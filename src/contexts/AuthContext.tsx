@@ -13,7 +13,7 @@ interface AuthContextValue {
 
 const mockUser: AppUser = {
   id: "u1",
-  email: "admin@sentinel.io",
+  email: "admin@ayonix.com",
   name: "Alexandra Noir",
   platformRole: "super_admin",
   tenants: [
