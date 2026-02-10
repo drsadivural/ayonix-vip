@@ -31,6 +31,7 @@ export type Database = {
           tenant_id: string
           type: Database["public"]["Enums"]["camera_type"]
           updated_at: string
+          xaddr: string | null
         }
         Insert: {
           created_at?: string
@@ -48,6 +49,7 @@ export type Database = {
           tenant_id: string
           type?: Database["public"]["Enums"]["camera_type"]
           updated_at?: string
+          xaddr?: string | null
         }
         Update: {
           created_at?: string
@@ -65,6 +67,7 @@ export type Database = {
           tenant_id?: string
           type?: Database["public"]["Enums"]["camera_type"]
           updated_at?: string
+          xaddr?: string | null
         }
         Relationships: []
       }
