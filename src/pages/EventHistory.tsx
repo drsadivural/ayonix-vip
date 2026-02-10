@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Search, Filter, ChevronDown } from "lucide-react";
+import { Search, ChevronDown } from "lucide-react";
+import { useI18n } from "@/contexts/I18nContext";
 
 const events = [
   { id: 1, time: "2025-02-10 14:32:07", camera: "Entrance A", person: "Dr. Sarah Chen", confidence: 98.7, type: "match" },
@@ -17,95 +18,53 @@ const events = [
 const EventHistory = () => {
   const [filter, setFilter] = useState("all");
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
-
+  const { t } = useI18n();
   const filtered = filter === "all" ? events : events.filter(e => e.type === filter);
+
+  const filterButtons = [
+    { label: t("events.all"), value: "all" },
+    { label: t("events.matches"), value: "match" },
+    { label: t("events.detections"), value: "detect" },
+    { label: t("events.alerts"), value: "blacklist" },
+  ];
 
   return (
     <div className="space-y-10">
       <div>
-        <h1 className="text-4xl font-display tracking-wide text-foreground">Event History</h1>
-        <p className="text-muted-foreground text-sm mt-2 tracking-wide">
-          {events.length} events recorded today
-        </p>
+        <h1 className="text-4xl font-display tracking-wide text-foreground">{t("events.title")}</h1>
+        <p className="text-muted-foreground text-sm mt-2 tracking-wide">{events.length} {t("events.eventsRecorded")}</p>
       </div>
-
-      {/* Filters */}
       <div className="flex items-center gap-4 opacity-0 animate-fade-in">
         <div className="relative flex-1 max-w-sm">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
-          <input
-            placeholder="Search events…"
-            className="w-full bg-card border border-border rounded pl-10 pr-4 py-2.5 text-sm text-foreground focus:border-primary/50 focus:outline-none transition-colors"
-          />
+          <input placeholder={t("events.searchEvents")} className="w-full bg-card border border-border rounded pl-10 pr-4 py-2.5 text-sm text-foreground focus:border-primary/50 focus:outline-none transition-colors" />
         </div>
         <div className="flex gap-2">
-          {[
-            { label: "All", value: "all" },
-            { label: "Matches", value: "match" },
-            { label: "Detections", value: "detect" },
-            { label: "Alerts", value: "blacklist" },
-          ].map((f) => (
-            <button
-              key={f.value}
-              onClick={() => setFilter(f.value)}
-              className={`px-3 py-1.5 text-xs rounded border transition-colors ${
-                filter === f.value
-                  ? "border-primary/50 text-foreground bg-primary/10"
-                  : "border-border text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {f.label}
-            </button>
+          {filterButtons.map((f) => (
+            <button key={f.value} onClick={() => setFilter(f.value)} className={`px-3 py-1.5 text-xs rounded border transition-colors ${filter === f.value ? "border-primary/50 text-foreground bg-primary/10" : "border-border text-muted-foreground hover:text-foreground"}`}>{f.label}</button>
           ))}
         </div>
       </div>
-
-      {/* Table */}
       <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in" style={{ animationDelay: "150ms" }}>
         <div className="grid grid-cols-[180px_1fr_1fr_100px_80px_40px] gap-4 px-6 py-3 text-xs text-muted-foreground tracking-widest uppercase border-b border-border/50">
-          <span>Timestamp</span>
-          <span>Camera</span>
-          <span>Identity</span>
-          <span>Confidence</span>
-          <span>Type</span>
-          <span />
+          <span>{t("events.timestamp")}</span><span>{t("events.camera")}</span><span>{t("events.identity")}</span><span>{t("events.confidence")}</span><span>{t("events.type")}</span><span />
         </div>
         {filtered.map((event) => (
           <div key={event.id}>
-            <div
-              className="grid grid-cols-[180px_1fr_1fr_100px_80px_40px] gap-4 px-6 py-4 border-b border-border/30 hover:bg-accent/30 transition-colors cursor-pointer"
-              onClick={() => setExpandedRow(expandedRow === event.id ? null : event.id)}
-            >
+            <div className="grid grid-cols-[180px_1fr_1fr_100px_80px_40px] gap-4 px-6 py-4 border-b border-border/30 hover:bg-accent/30 transition-colors cursor-pointer" onClick={() => setExpandedRow(expandedRow === event.id ? null : event.id)}>
               <span className="text-sm text-muted-foreground font-mono">{event.time.split(" ")[1]}</span>
               <span className="text-sm text-foreground">{event.camera}</span>
-              <span className={`text-sm ${event.person === "Unknown" ? "text-muted-foreground italic" : "text-foreground"}`}>
-                {event.person}
-              </span>
-              <span className="text-sm text-muted-foreground">
-                {event.confidence > 0 ? `${event.confidence}%` : "—"}
-              </span>
-              <span>
-                {event.type === "blacklist" ? (
-                  <span className="text-xs px-2 py-0.5 rounded bg-destructive/20 text-destructive">Alert</span>
-                ) : event.type === "match" ? (
-                  <span className="text-xs px-2 py-0.5 rounded bg-success/20 text-success">Match</span>
-                ) : (
-                  <span className="text-xs px-2 py-0.5 rounded bg-muted text-muted-foreground">Detect</span>
-                )}
-              </span>
-              <ChevronDown
-                className={`w-4 h-4 text-muted-foreground transition-transform ${
-                  expandedRow === event.id ? "rotate-180" : ""
-                }`}
-                strokeWidth={1.5}
-              />
+              <span className={`text-sm ${event.person === "Unknown" ? "text-muted-foreground italic" : "text-foreground"}`}>{event.person === "Unknown" ? t("dashboard.unknown") : event.person}</span>
+              <span className="text-sm text-muted-foreground">{event.confidence > 0 ? `${event.confidence}%` : "—"}</span>
+              <span>{event.type === "blacklist" ? <span className="text-xs px-2 py-0.5 rounded bg-destructive/20 text-destructive">{t("events.alerts")}</span> : event.type === "match" ? <span className="text-xs px-2 py-0.5 rounded bg-success/20 text-success">{t("events.matches")}</span> : <span className="text-xs px-2 py-0.5 rounded bg-muted text-muted-foreground">{t("events.detections")}</span>}</span>
+              <ChevronDown className={`w-4 h-4 text-muted-foreground transition-transform ${expandedRow === event.id ? "rotate-180" : ""}`} strokeWidth={1.5} />
             </div>
             {expandedRow === event.id && (
               <div className="px-6 py-4 bg-accent/20 border-b border-border/30 text-sm text-muted-foreground space-y-1 animate-fade-in">
-                <p>Full timestamp: {event.time}</p>
-                <p>Camera: {event.camera}</p>
-                <p>Detection source: Live RTSP stream</p>
-                <p>Face quality score: 92/100</p>
+                <p>{t("events.fullTimestamp")}: {event.time}</p>
+                <p>{t("events.camera")}: {event.camera}</p>
+                <p>{t("events.detectionSource")}</p>
+                <p>{t("events.faceQuality")}</p>
               </div>
             )}
           </div>
