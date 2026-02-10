@@ -3,35 +3,57 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { AuthProvider } from "@/contexts/AuthContext";
+import { TenantProvider } from "@/contexts/TenantContext";
 import { AppLayout } from "@/components/AppLayout";
 import Dashboard from "./pages/Dashboard";
 import Cameras from "./pages/Cameras";
 import Enrollment from "./pages/Enrollment";
 import Verification from "./pages/Verification";
 import EventHistory from "./pages/EventHistory";
+import Billing from "./pages/Billing";
+import Integrations from "./pages/Integrations";
 import SettingsPage from "./pages/SettingsPage";
+import Onboarding from "./pages/Onboarding";
+import AdminTenants from "./pages/admin/AdminTenants";
+import PlatformHealth from "./pages/admin/PlatformHealth";
+import AdminAuditLogs from "./pages/admin/AdminAuditLogs";
+import SystemDesign from "./pages/admin/SystemDesign";
 import NotFound from "./pages/NotFound";
 
 const queryClient = new QueryClient();
+
+const MainLayout = ({ children }: { children: React.ReactNode }) => (
+  <AppLayout>{children}</AppLayout>
+);
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
     <TooltipProvider>
       <Toaster />
       <Sonner />
-      <BrowserRouter>
-        <AppLayout>
-          <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/cameras" element={<Cameras />} />
-            <Route path="/enrollment" element={<Enrollment />} />
-            <Route path="/verification" element={<Verification />} />
-            <Route path="/events" element={<EventHistory />} />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route path="*" element={<NotFound />} />
-          </Routes>
-        </AppLayout>
-      </BrowserRouter>
+      <AuthProvider>
+        <TenantProvider>
+          <BrowserRouter>
+            <Routes>
+              <Route path="/onboarding" element={<Onboarding />} />
+              <Route path="/" element={<MainLayout><Dashboard /></MainLayout>} />
+              <Route path="/cameras" element={<MainLayout><Cameras /></MainLayout>} />
+              <Route path="/enrollment" element={<MainLayout><Enrollment /></MainLayout>} />
+              <Route path="/verification" element={<MainLayout><Verification /></MainLayout>} />
+              <Route path="/events" element={<MainLayout><EventHistory /></MainLayout>} />
+              <Route path="/billing" element={<MainLayout><Billing /></MainLayout>} />
+              <Route path="/integrations" element={<MainLayout><Integrations /></MainLayout>} />
+              <Route path="/settings" element={<MainLayout><SettingsPage /></MainLayout>} />
+              <Route path="/admin/tenants" element={<MainLayout><AdminTenants /></MainLayout>} />
+              <Route path="/admin/health" element={<MainLayout><PlatformHealth /></MainLayout>} />
+              <Route path="/admin/audit" element={<MainLayout><AdminAuditLogs /></MainLayout>} />
+              <Route path="/admin/system" element={<MainLayout><SystemDesign /></MainLayout>} />
+              <Route path="*" element={<MainLayout><NotFound /></MainLayout>} />
+            </Routes>
+          </BrowserRouter>
+        </TenantProvider>
+      </AuthProvider>
     </TooltipProvider>
   </QueryClientProvider>
 );
