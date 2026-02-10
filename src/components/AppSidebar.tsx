@@ -1,54 +1,56 @@
-import { useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
+import { useState } from "react";
+import { useAuth } from "@/contexts/AuthContext";
 import {
-  LayoutDashboard,
-  Camera,
-  UserPlus,
-  ShieldCheck,
-  Clock,
-  Settings,
-  ChevronLeft,
-  ChevronRight,
-  Scan,
+  LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
+  ChevronLeft, ChevronRight, Scan, CreditCard, Key, Server,
+  Building2, Activity, FileText, Sliders,
 } from "lucide-react";
+import type { Permission } from "@/types/tenant";
 
-const navItems = [
-  { title: "Dashboard", path: "/", icon: LayoutDashboard },
-  { title: "Cameras", path: "/cameras", icon: Camera },
-  { title: "Enrollment", path: "/enrollment", icon: UserPlus },
-  { title: "Verification", path: "/verification", icon: ShieldCheck },
-  { title: "Event History", path: "/events", icon: Clock },
-  { title: "Settings", path: "/settings", icon: Settings },
+interface NavItem {
+  title: string;
+  path: string;
+  icon: React.ElementType;
+  permission?: Permission;
+}
+
+const mainNav: NavItem[] = [
+  { title: "Dashboard", path: "/", icon: LayoutDashboard, permission: "view_dashboard" },
+  { title: "Cameras", path: "/cameras", icon: Camera, permission: "view_cameras" },
+  { title: "Enrollment", path: "/enrollment", icon: UserPlus, permission: "view_enrollment" },
+  { title: "Verification", path: "/verification", icon: ShieldCheck, permission: "run_verification" },
+  { title: "Event History", path: "/events", icon: Clock, permission: "view_events" },
+  { title: "Billing", path: "/billing", icon: CreditCard, permission: "manage_billing" },
+  { title: "Integrations", path: "/integrations", icon: Key, permission: "manage_integrations" },
+  { title: "Settings", path: "/settings", icon: Settings, permission: "manage_settings" },
+];
+
+const adminNav: NavItem[] = [
+  { title: "Tenants", path: "/admin/tenants", icon: Building2, permission: "admin_tenants" },
+  { title: "Platform Health", path: "/admin/health", icon: Activity, permission: "admin_platform" },
+  { title: "Audit Logs", path: "/admin/audit", icon: FileText, permission: "admin_platform" },
+  { title: "System Design", path: "/admin/system", icon: Server, permission: "admin_platform" },
+  { title: "Platform Settings", path: "/admin/settings", icon: Sliders, permission: "admin_platform" },
 ];
 
 export function AppSidebar() {
   const [collapsed, setCollapsed] = useState(false);
   const location = useLocation();
+  const { hasPermission } = useAuth();
 
-  return (
-    <aside
-      className={`fixed left-0 top-0 h-screen bg-sidebar border-r border-sidebar-border flex flex-col z-50 transition-all duration-500 ease-in-out ${
-        collapsed ? "w-[68px]" : "w-[240px]"
-      }`}
-    >
-      {/* Logo */}
-      <div className="flex items-center gap-3 px-5 h-16 border-b border-sidebar-border">
-        <Scan className="w-6 h-6 text-primary flex-shrink-0" />
-        {!collapsed && (
-          <span className="font-display text-lg tracking-widest text-foreground uppercase">
-            Sentinel
-          </span>
+  const renderNav = (items: NavItem[], label?: string) => {
+    const visible = items.filter((i) => !i.permission || hasPermission(i.permission));
+    if (visible.length === 0) return null;
+
+    return (
+      <div className="space-y-1">
+        {label && !collapsed && (
+          <p className="px-4 py-2 text-[10px] text-muted-foreground tracking-[0.2em] uppercase">{label}</p>
         )}
-      </div>
-
-      {/* Navigation */}
-      <nav className="flex-1 py-6 px-3 space-y-1">
-        {navItems.map((item) => {
-          const isActive =
-            item.path === "/"
-              ? location.pathname === "/"
-              : location.pathname.startsWith(item.path);
-
+        {label && collapsed && <div className="border-t border-sidebar-border mx-3 my-2" />}
+        {visible.map((item) => {
+          const isActive = item.path === "/" ? location.pathname === "/" : location.pathname.startsWith(item.path);
           return (
             <NavLink
               key={item.path}
@@ -61,18 +63,33 @@ export function AppSidebar() {
             </NavLink>
           );
         })}
+      </div>
+    );
+  };
+
+  return (
+    <aside
+      className={`fixed left-0 top-0 h-screen bg-sidebar border-r border-sidebar-border flex flex-col z-50 transition-all duration-500 ease-in-out ${
+        collapsed ? "w-[68px]" : "w-[240px]"
+      }`}
+    >
+      <div className="flex items-center gap-3 px-5 h-14 border-b border-sidebar-border">
+        <Scan className="w-6 h-6 text-primary flex-shrink-0" />
+        {!collapsed && (
+          <span className="font-display text-lg tracking-widest text-foreground uppercase">Sentinel</span>
+        )}
+      </div>
+
+      <nav className="flex-1 py-4 px-3 space-y-1 overflow-y-auto">
+        {renderNav(mainNav)}
+        {renderNav(adminNav, "Platform")}
       </nav>
 
-      {/* Collapse Toggle */}
       <button
         onClick={() => setCollapsed(!collapsed)}
         className="flex items-center justify-center h-12 border-t border-sidebar-border text-muted-foreground hover:text-foreground transition-colors"
       >
-        {collapsed ? (
-          <ChevronRight className="w-4 h-4" strokeWidth={1.5} />
-        ) : (
-          <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />
-        )}
+        {collapsed ? <ChevronRight className="w-4 h-4" strokeWidth={1.5} /> : <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />}
       </button>
     </aside>
   );
