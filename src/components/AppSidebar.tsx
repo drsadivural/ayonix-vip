@@ -83,7 +83,7 @@ export function AppSidebar() {
     <aside className={`fixed left-0 top-0 h-screen bg-sidebar border-r border-sidebar-border flex flex-col z-50 transition-all duration-500 ease-in-out ${collapsed ? "w-[68px]" : "w-[240px]"}`}>
       <div className="flex items-center gap-3 px-5 h-14 border-b border-sidebar-border">
         <Scan className="w-6 h-6 text-primary flex-shrink-0" />
-        {!collapsed && <span className="font-display text-lg tracking-widest text-foreground uppercase">Sentinel</span>}
+        {!collapsed && <span className="font-display text-lg tracking-widest text-foreground uppercase">Ayonix</span>}
       </div>
       <nav className="flex-1 py-4 px-3 space-y-1 overflow-y-auto">
         {renderNav(mainNav)}
