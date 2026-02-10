@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { TenantProvider } from "@/contexts/TenantContext";
+import { I18nProvider } from "@/contexts/I18nContext";
 import { AppLayout } from "@/components/AppLayout";
 import Dashboard from "./pages/Dashboard";
 import Cameras from "./pages/Cameras";
@@ -39,6 +40,7 @@ const App = () => (
       <Sonner />
       <AuthProvider>
         <TenantProvider>
+          <I18nProvider>
           <BrowserRouter>
             <Routes>
               <Route path="/onboarding" element={<Onboarding />} />
@@ -62,6 +64,7 @@ const App = () => (
               <Route path="*" element={<MainLayout><NotFound /></MainLayout>} />
             </Routes>
           </BrowserRouter>
+          </I18nProvider>
         </TenantProvider>
       </AuthProvider>
     </TooltipProvider>
