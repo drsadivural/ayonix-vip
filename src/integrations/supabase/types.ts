@@ -14,7 +14,221 @@ export type Database = {
   }
   public: {
     Tables: {
-      [_ in never]: never
+      cameras: {
+        Row: {
+          created_at: string
+          fps: number | null
+          id: string
+          ip: string | null
+          last_seen_at: string | null
+          name: string
+          onvif_password: string | null
+          onvif_username: string | null
+          port: number | null
+          resolution: string | null
+          rtsp_url: string | null
+          status: Database["public"]["Enums"]["camera_status"]
+          tenant_id: string
+          type: Database["public"]["Enums"]["camera_type"]
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          fps?: number | null
+          id?: string
+          ip?: string | null
+          last_seen_at?: string | null
+          name: string
+          onvif_password?: string | null
+          onvif_username?: string | null
+          port?: number | null
+          resolution?: string | null
+          rtsp_url?: string | null
+          status?: Database["public"]["Enums"]["camera_status"]
+          tenant_id: string
+          type?: Database["public"]["Enums"]["camera_type"]
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          fps?: number | null
+          id?: string
+          ip?: string | null
+          last_seen_at?: string | null
+          name?: string
+          onvif_password?: string | null
+          onvif_username?: string | null
+          port?: number | null
+          resolution?: string | null
+          rtsp_url?: string | null
+          status?: Database["public"]["Enums"]["camera_status"]
+          tenant_id?: string
+          type?: Database["public"]["Enums"]["camera_type"]
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      enrollment_images: {
+        Row: {
+          camera_id: string | null
+          created_at: string
+          id: string
+          image_url: string
+          person_id: string
+          quality_score: number | null
+          source: Database["public"]["Enums"]["enrollment_source"]
+          tenant_id: string
+        }
+        Insert: {
+          camera_id?: string | null
+          created_at?: string
+          id?: string
+          image_url: string
+          person_id: string
+          quality_score?: number | null
+          source?: Database["public"]["Enums"]["enrollment_source"]
+          tenant_id: string
+        }
+        Update: {
+          camera_id?: string | null
+          created_at?: string
+          id?: string
+          image_url?: string
+          person_id?: string
+          quality_score?: number | null
+          source?: Database["public"]["Enums"]["enrollment_source"]
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "enrollment_images_camera_id_fkey"
+            columns: ["camera_id"]
+            isOneToOne: false
+            referencedRelation: "cameras"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "enrollment_images_person_id_fkey"
+            columns: ["person_id"]
+            isOneToOne: false
+            referencedRelation: "persons"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      event_logs: {
+        Row: {
+          camera_id: string | null
+          created_at: string
+          details: Json | null
+          event_type: string
+          id: string
+          person_id: string | null
+          tenant_id: string
+        }
+        Insert: {
+          camera_id?: string | null
+          created_at?: string
+          details?: Json | null
+          event_type: string
+          id?: string
+          person_id?: string | null
+          tenant_id: string
+        }
+        Update: {
+          camera_id?: string | null
+          created_at?: string
+          details?: Json | null
+          event_type?: string
+          id?: string
+          person_id?: string | null
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "event_logs_camera_id_fkey"
+            columns: ["camera_id"]
+            isOneToOne: false
+            referencedRelation: "cameras"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "event_logs_person_id_fkey"
+            columns: ["person_id"]
+            isOneToOne: false
+            referencedRelation: "persons"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      face_embeddings: {
+        Row: {
+          created_at: string
+          embedding: number[] | null
+          id: string
+          model_version: string | null
+          person_id: string
+          tenant_id: string
+        }
+        Insert: {
+          created_at?: string
+          embedding?: number[] | null
+          id?: string
+          model_version?: string | null
+          person_id: string
+          tenant_id: string
+        }
+        Update: {
+          created_at?: string
+          embedding?: number[] | null
+          id?: string
+          model_version?: string | null
+          person_id?: string
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "face_embeddings_person_id_fkey"
+            columns: ["person_id"]
+            isOneToOne: false
+            referencedRelation: "persons"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      persons: {
+        Row: {
+          created_at: string
+          display_name: string
+          external_id: string | null
+          id: string
+          status: string
+          tags: Database["public"]["Enums"]["person_tag"][] | null
+          tenant_id: string
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          display_name: string
+          external_id?: string | null
+          id?: string
+          status?: string
+          tags?: Database["public"]["Enums"]["person_tag"][] | null
+          tenant_id: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          display_name?: string
+          external_id?: string | null
+          id?: string
+          status?: string
+          tags?: Database["public"]["Enums"]["person_tag"][] | null
+          tenant_id?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
@@ -23,7 +237,10 @@ export type Database = {
       [_ in never]: never
     }
     Enums: {
-      [_ in never]: never
+      camera_status: "ONLINE" | "OFFLINE" | "ERROR" | "UNKNOWN"
+      camera_type: "ONVIF" | "RTSP"
+      enrollment_source: "UPLOAD" | "CAMERA_CAPTURE"
+      person_tag: "Employee" | "VIP" | "Visitor" | "Blacklist"
     }
     CompositeTypes: {
       [_ in never]: never
@@ -150,6 +367,11 @@ export type CompositeTypes<
 
 export const Constants = {
   public: {
-    Enums: {},
+    Enums: {
+      camera_status: ["ONLINE", "OFFLINE", "ERROR", "UNKNOWN"],
+      camera_type: ["ONVIF", "RTSP"],
+      enrollment_source: ["UPLOAD", "CAMERA_CAPTURE"],
+      person_tag: ["Employee", "VIP", "Visitor", "Blacklist"],
+    },
   },
 } as const

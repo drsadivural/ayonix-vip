@@ -1,67 +1,249 @@
-import { useState } from "react";
-import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2 } from "lucide-react";
+import { useState, useRef } from "react";
+import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
-
-const mockCameras = [
-  { id: 1, name: "Entrance A", ip: "192.168.1.101", status: "online", resolution: "1080p", fps: 30, detections: 234 },
-  { id: 2, name: "Lobby B", ip: "192.168.1.102", status: "online", resolution: "4K", fps: 25, detections: 187 },
-  { id: 3, name: "Parking C", ip: "192.168.1.103", status: "online", resolution: "1080p", fps: 30, detections: 92 },
-  { id: 4, name: "Gate D", ip: "192.168.1.104", status: "offline", resolution: "720p", fps: 15, detections: 0 },
-  { id: 5, name: "Hall E", ip: "192.168.1.105", status: "online", resolution: "1080p", fps: 30, detections: 156 },
-  { id: 6, name: "Server Room", ip: "192.168.1.106", status: "error", resolution: "1080p", fps: 0, detections: 0 },
-  { id: 7, name: "Roof Access", ip: "192.168.1.107", status: "online", resolution: "4K", fps: 20, detections: 12 },
-  { id: 8, name: "Basement", ip: "192.168.1.108", status: "online", resolution: "1080p", fps: 30, detections: 45 },
-];
+import { useCameras, useAddCamera, useDeleteCamera, useTestCamera, useScanCameras, type ScanResult } from "@/hooks/useCameras";
 
 const Cameras = () => {
-  const [selectedCamera, setSelectedCamera] = useState<number | null>(null);
   const { t } = useI18n();
+  const { data: cameras = [], isLoading } = useCameras();
+  const addCamera = useAddCamera();
+  const deleteCamera = useDeleteCamera();
+  const testCamera = useTestCamera();
+  const scanCameras = useScanCameras();
+
+  const [selectedCamera, setSelectedCamera] = useState<string | null>(null);
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [showScanModal, setShowScanModal] = useState(false);
+  const [scanResults, setScanResults] = useState<ScanResult[]>([]);
+  const [scanning, setScanning] = useState(false);
+
+  // Add form state
+  const [addForm, setAddForm] = useState({
+    name: "", type: "RTSP" as "ONVIF" | "RTSP", ip: "", port: 80,
+    onvif_username: "", onvif_password: "", rtsp_url: "", resolution: "1080p", fps: 30,
+  });
 
   const StatusIndicator = ({ status }: { status: string }) => {
-    if (status === "online") return <span className="flex items-center gap-1.5 text-xs text-success"><span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />{t("cameras.online")}</span>;
-    if (status === "offline") return <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><WifiOff className="w-3 h-3" />{t("cameras.offline")}</span>;
-    return <span className="flex items-center gap-1.5 text-xs text-warning"><AlertCircle className="w-3 h-3" />{t("cameras.error")}</span>;
+    if (status === "ONLINE") return <span className="flex items-center gap-1.5 text-xs text-success"><span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />{t("cameras.online")}</span>;
+    if (status === "OFFLINE") return <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><WifiOff className="w-3 h-3" />{t("cameras.offline")}</span>;
+    if (status === "ERROR") return <span className="flex items-center gap-1.5 text-xs text-warning"><AlertCircle className="w-3 h-3" />{t("cameras.error")}</span>;
+    return <span className="flex items-center gap-1.5 text-xs text-muted-foreground">Unknown</span>;
   };
 
-  const onlineCount = mockCameras.filter(c => c.status === "online").length;
+  const onlineCount = cameras.filter(c => c.status === "ONLINE").length;
+
+  const handleScan = async () => {
+    setShowScanModal(true);
+    setScanning(true);
+    setScanResults([]);
+    try {
+      const results = await scanCameras.mutateAsync();
+      setScanResults(results);
+    } catch {
+      // error handled by mutation
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleAddFromScan = (result: ScanResult) => {
+    setAddForm({
+      name: `${result.manufacturer} ${result.model}`,
+      type: "ONVIF",
+      ip: result.ip,
+      port: result.port,
+      onvif_username: "",
+      onvif_password: "",
+      rtsp_url: `rtsp://${result.ip}:554/${result.profiles[0]?.toLowerCase() || "stream1"}`,
+      resolution: "1080p",
+      fps: 30,
+    });
+    setShowScanModal(false);
+    setShowAddModal(true);
+  };
+
+  const handleSubmitAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!addForm.name.trim()) return;
+    await addCamera.mutateAsync(addForm);
+    setShowAddModal(false);
+    setAddForm({ name: "", type: "RTSP", ip: "", port: 80, onvif_username: "", onvif_password: "", rtsp_url: "", resolution: "1080p", fps: 30 });
+  };
+
+  const handleTest = () => {
+    testCamera.mutate({ rtsp_url: addForm.rtsp_url, ip: addForm.ip, port: addForm.port });
+  };
+
+  const InputField = ({ label, value, onChange, placeholder, type = "text" }: { label: string; value: string | number; onChange: (v: string) => void; placeholder?: string; type?: string }) => (
+    <div>
+      <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">{label}</label>
+      <input type={type} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder}
+        className="w-full bg-background border border-border rounded px-4 py-3 text-sm text-foreground focus:border-primary/50 focus:outline-none transition-colors" />
+    </div>
+  );
 
   return (
     <div className="space-y-10">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-4xl font-display tracking-wide text-foreground">{t("cameras.title")}</h1>
-          <p className="text-muted-foreground text-sm mt-2 tracking-wide">{onlineCount} {t("cameras.ofOnline")} {mockCameras.length} {t("cameras.camerasOnline")}</p>
+          <p className="text-muted-foreground text-sm mt-2 tracking-wide">{onlineCount} {t("cameras.ofOnline")} {cameras.length} {t("cameras.camerasOnline")}</p>
         </div>
         <div className="flex gap-3">
-          <button className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors"><Wifi className="w-4 h-4" strokeWidth={1.5} />{t("cameras.autoScan")}</button>
-          <button className="flex items-center gap-2 px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity"><Plus className="w-4 h-4" strokeWidth={1.5} />{t("cameras.addCamera")}</button>
+          <button onClick={handleScan} className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors">
+            <Search className="w-4 h-4" strokeWidth={1.5} />{t("cameras.autoScan")}
+          </button>
+          <button onClick={() => setShowAddModal(true)} className="flex items-center gap-2 px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity">
+            <Plus className="w-4 h-4" strokeWidth={1.5} />{t("cameras.addCamera")}
+          </button>
         </div>
       </div>
-      {selectedCamera !== null && (
-        <div className="glass-card rounded p-6 opacity-0 animate-fade-in">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="font-display text-xl text-foreground">{mockCameras.find(c => c.id === selectedCamera)?.name}</h3>
-            <button onClick={() => setSelectedCamera(null)} className="text-muted-foreground hover:text-foreground transition-colors text-sm">{t("cameras.close")}</button>
-          </div>
-          <div className="aspect-video bg-background rounded flex items-center justify-center border border-border/30">
-            <div className="text-center">
-              <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto mb-3" strokeWidth={1} />
-              <p className="text-sm text-muted-foreground">{t("cameras.liveStream")}</p>
-              <p className="text-xs text-muted-foreground/50 mt-1">{mockCameras.find(c => c.id === selectedCamera)?.ip}</p>
+
+      {/* Scan Modal */}
+      {showScanModal && (
+        <div className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 flex items-center justify-center" onClick={() => !scanning && setShowScanModal(false)}>
+          <div className="glass-card rounded p-8 w-full max-w-2xl max-h-[80vh] overflow-y-auto animate-fade-in" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-6">
+              <h3 className="font-display text-2xl text-foreground">ONVIF Discovery</h3>
+              <button onClick={() => setShowScanModal(false)} className="text-muted-foreground hover:text-foreground"><X className="w-5 h-5" strokeWidth={1.5} /></button>
+            </div>
+            {scanning && (
+              <div className="flex items-center gap-3 mb-6 p-4 rounded bg-primary/5 border border-primary/10">
+                <Loader2 className="w-5 h-5 text-primary animate-spin" strokeWidth={1.5} />
+                <span className="text-sm text-foreground">Scanning network…</span>
+              </div>
+            )}
+            {scanResults.length === 0 && !scanning && (
+              <p className="text-sm text-muted-foreground text-center py-8">No devices discovered.</p>
+            )}
+            <div className="space-y-3">
+              {scanResults.map((r, i) => (
+                <div key={i} className="flex items-center justify-between p-4 border border-border/30 rounded hover:bg-accent/20 transition-colors">
+                  <div>
+                    <p className="text-sm text-foreground">{r.manufacturer} {r.model}</p>
+                    <p className="text-xs text-muted-foreground font-mono">{r.ip}:{r.port} · {r.profiles.join(", ")}</p>
+                    {r.auth_required && <p className="text-[10px] text-warning mt-1">Auth required</p>}
+                  </div>
+                  <button onClick={() => handleAddFromScan(r)} className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90">Add</button>
+                </div>
+              ))}
             </div>
           </div>
         </div>
       )}
+
+      {/* Add Camera Modal */}
+      {showAddModal && (
+        <div className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 flex items-center justify-center" onClick={() => setShowAddModal(false)}>
+          <form onSubmit={handleSubmitAdd} className="glass-card rounded p-8 w-full max-w-lg animate-fade-in space-y-5" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-2xl text-foreground">{t("cameras.addCamera")}</h3>
+              <button type="button" onClick={() => setShowAddModal(false)} className="text-muted-foreground hover:text-foreground"><X className="w-5 h-5" strokeWidth={1.5} /></button>
+            </div>
+            <InputField label="Camera Name" value={addForm.name} onChange={v => setAddForm(f => ({ ...f, name: v }))} placeholder="e.g., Entrance A" />
+            <div>
+              <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">Type</label>
+              <div className="flex gap-2">
+                {(["RTSP", "ONVIF"] as const).map(t => (
+                  <button key={t} type="button" onClick={() => setAddForm(f => ({ ...f, type: t }))}
+                    className={`px-4 py-2 text-xs rounded border transition-all ${addForm.type === t ? "border-primary bg-primary/5 text-primary" : "border-border text-muted-foreground hover:border-primary/30"}`}>
+                    {t}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <InputField label="RTSP URL" value={addForm.rtsp_url} onChange={v => setAddForm(f => ({ ...f, rtsp_url: v }))} placeholder="rtsp://192.168.1.100:554/stream1" />
+            {addForm.type === "ONVIF" && (
+              <>
+                <div className="grid grid-cols-2 gap-4">
+                  <InputField label="IP Address" value={addForm.ip} onChange={v => setAddForm(f => ({ ...f, ip: v }))} placeholder="192.168.1.100" />
+                  <InputField label="Port" value={addForm.port} onChange={v => setAddForm(f => ({ ...f, port: parseInt(v) || 80 }))} type="number" />
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <InputField label="Username" value={addForm.onvif_username} onChange={v => setAddForm(f => ({ ...f, onvif_username: v }))} placeholder="admin" />
+                  <InputField label="Password" value={addForm.onvif_password} onChange={v => setAddForm(f => ({ ...f, onvif_password: v }))} placeholder="••••••" />
+                </div>
+              </>
+            )}
+            <div className="flex gap-3 pt-2">
+              <button type="button" onClick={handleTest} disabled={testCamera.isPending}
+                className="flex items-center gap-2 px-4 py-2.5 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
+                {testCamera.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
+                Test Connection
+              </button>
+              <button type="submit" disabled={addCamera.isPending || !addForm.name.trim()}
+                className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
+                {addCamera.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                Save Camera
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Preview panel */}
+      {selectedCamera && (() => {
+        const cam = cameras.find(c => c.id === selectedCamera);
+        if (!cam) return null;
+        return (
+          <div className="glass-card rounded p-6 opacity-0 animate-fade-in">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-display text-xl text-foreground">{cam.name}</h3>
+              <div className="flex items-center gap-3">
+                <button onClick={() => { if (confirm("Delete this camera?")) deleteCamera.mutate(cam.id); setSelectedCamera(null); }}
+                  className="text-destructive hover:text-destructive/80 transition-colors"><Trash2 className="w-4 h-4" strokeWidth={1.5} /></button>
+                <button onClick={() => setSelectedCamera(null)} className="text-muted-foreground hover:text-foreground transition-colors text-sm">{t("cameras.close")}</button>
+              </div>
+            </div>
+            <div className="aspect-video bg-background rounded flex items-center justify-center border border-border/30">
+              <div className="text-center">
+                <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto mb-3" strokeWidth={1} />
+                <p className="text-sm text-muted-foreground">{t("cameras.liveStream")}</p>
+                <p className="text-xs text-muted-foreground/50 mt-1">{cam.rtsp_url || cam.ip}</p>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Loading state */}
+      {isLoading && (
+        <div className="flex items-center justify-center py-20">
+          <Loader2 className="w-6 h-6 text-muted-foreground animate-spin" />
+        </div>
+      )}
+
+      {/* Empty state */}
+      {!isLoading && cameras.length === 0 && (
+        <div className="glass-card rounded p-12 text-center opacity-0 animate-fade-in">
+          <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto mb-4" strokeWidth={1} />
+          <p className="text-sm text-muted-foreground">No cameras configured yet.</p>
+          <p className="text-xs text-muted-foreground/60 mt-1">Use "Auto Scan" to discover ONVIF devices or add one manually.</p>
+        </div>
+      )}
+
+      {/* Camera grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        {mockCameras.map((cam, i) => (
-          <div key={cam.id} className={`glass-card rounded overflow-hidden group cursor-pointer transition-all duration-500 hover:border-primary/20 opacity-0 animate-fade-in ${cam.status !== "online" ? "opacity-60" : ""}`} style={{ animationDelay: `${i * 80}ms` }} onClick={() => cam.status === "online" && setSelectedCamera(cam.id)}>
+        {cameras.map((cam, i) => (
+          <div key={cam.id}
+            className={`glass-card rounded overflow-hidden group cursor-pointer transition-all duration-500 hover:border-primary/20 opacity-0 animate-fade-in ${cam.status !== "ONLINE" ? "opacity-60" : ""}`}
+            style={{ animationDelay: `${i * 80}ms` }}
+            onClick={() => setSelectedCamera(cam.id)}>
             <div className="aspect-video bg-background relative flex items-center justify-center">
               <Camera className="w-8 h-8 text-muted-foreground/20" strokeWidth={1} />
-              {cam.status === "online" && (<><div className="absolute top-2 left-2"><span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">{cam.resolution} · {cam.fps}fps</span></div><div className="absolute top-2 right-2"><span className="w-2 h-2 rounded-full bg-success block animate-pulse" /></div><div className="absolute inset-0 bg-primary/0 group-hover:bg-primary/5 transition-colors duration-500 flex items-center justify-center"><Maximize2 className="w-6 h-6 text-foreground opacity-0 group-hover:opacity-50 transition-opacity duration-300" strokeWidth={1} /></div></>)}
+              {cam.status === "ONLINE" && (
+                <>
+                  <div className="absolute top-2 left-2"><span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">{cam.resolution} · {cam.fps}fps</span></div>
+                  <div className="absolute top-2 right-2"><span className="w-2 h-2 rounded-full bg-success block animate-pulse" /></div>
+                  <div className="absolute inset-0 bg-primary/0 group-hover:bg-primary/5 transition-colors duration-500 flex items-center justify-center">
+                    <Maximize2 className="w-6 h-6 text-foreground opacity-0 group-hover:opacity-50 transition-opacity duration-300" strokeWidth={1} />
+                  </div>
+                </>
+              )}
             </div>
             <div className="p-4 space-y-2">
               <div className="flex items-center justify-between"><span className="text-sm text-foreground">{cam.name}</span><StatusIndicator status={cam.status} /></div>
-              <div className="flex items-center justify-between"><span className="text-xs text-muted-foreground font-mono">{cam.ip}</span><span className="text-xs text-muted-foreground">{cam.detections} {t("cameras.detections")}</span></div>
+              <div className="flex items-center justify-between"><span className="text-xs text-muted-foreground font-mono">{cam.ip || "—"}</span><span className="text-xs text-muted-foreground uppercase">{cam.type}</span></div>
             </div>
           </div>
         ))}
