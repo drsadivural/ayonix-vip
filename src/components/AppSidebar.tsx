@@ -4,7 +4,8 @@ import { useAuth } from "@/contexts/AuthContext";
 import {
   LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
   ChevronLeft, ChevronRight, Scan, CreditCard, Key, Server,
-  Building2, Activity, FileText, Sliders,
+  Building2, Activity, FileText, Sliders, Workflow, Box, FlaskConical,
+  Database, ClipboardCheck,
 } from "lucide-react";
 import type { Permission } from "@/types/tenant";
 
@@ -24,6 +25,14 @@ const mainNav: NavItem[] = [
   { title: "Billing", path: "/billing", icon: CreditCard, permission: "manage_billing" },
   { title: "Integrations", path: "/integrations", icon: Key, permission: "manage_integrations" },
   { title: "Settings", path: "/settings", icon: Settings, permission: "manage_settings" },
+];
+
+const pipelineNav: NavItem[] = [
+  { title: "Pipeline Config", path: "/pipeline", icon: Workflow, permission: "manage_settings" },
+  { title: "Models", path: "/models", icon: Box, permission: "manage_settings" },
+  { title: "Evaluation", path: "/evaluation", icon: FlaskConical, permission: "manage_settings" },
+  { title: "Index", path: "/index", icon: Database, permission: "manage_settings" },
+  { title: "Pipeline Audit", path: "/pipeline-audit", icon: ClipboardCheck, permission: "view_events" },
 ];
 
 const adminNav: NavItem[] = [
@@ -82,6 +91,7 @@ export function AppSidebar() {
 
       <nav className="flex-1 py-4 px-3 space-y-1 overflow-y-auto">
         {renderNav(mainNav)}
+        {renderNav(pipelineNav, "Pipeline")}
         {renderNav(adminNav, "Platform")}
       </nav>
 

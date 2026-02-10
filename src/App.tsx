@@ -15,6 +15,11 @@ import Billing from "./pages/Billing";
 import Integrations from "./pages/Integrations";
 import SettingsPage from "./pages/SettingsPage";
 import Onboarding from "./pages/Onboarding";
+import PipelineSettings from "./pages/PipelineSettings";
+import ModelManagement from "./pages/ModelManagement";
+import Evaluation from "./pages/Evaluation";
+import IndexManagement from "./pages/IndexManagement";
+import PipelineAudit from "./pages/PipelineAudit";
 import AdminTenants from "./pages/admin/AdminTenants";
 import PlatformHealth from "./pages/admin/PlatformHealth";
 import AdminAuditLogs from "./pages/admin/AdminAuditLogs";
@@ -45,6 +50,11 @@ const App = () => (
               <Route path="/billing" element={<MainLayout><Billing /></MainLayout>} />
               <Route path="/integrations" element={<MainLayout><Integrations /></MainLayout>} />
               <Route path="/settings" element={<MainLayout><SettingsPage /></MainLayout>} />
+              <Route path="/pipeline" element={<MainLayout><PipelineSettings /></MainLayout>} />
+              <Route path="/models" element={<MainLayout><ModelManagement /></MainLayout>} />
+              <Route path="/evaluation" element={<MainLayout><Evaluation /></MainLayout>} />
+              <Route path="/index" element={<MainLayout><IndexManagement /></MainLayout>} />
+              <Route path="/pipeline-audit" element={<MainLayout><PipelineAudit /></MainLayout>} />
               <Route path="/admin/tenants" element={<MainLayout><AdminTenants /></MainLayout>} />
               <Route path="/admin/health" element={<MainLayout><PlatformHealth /></MainLayout>} />
               <Route path="/admin/audit" element={<MainLayout><AdminAuditLogs /></MainLayout>} />
