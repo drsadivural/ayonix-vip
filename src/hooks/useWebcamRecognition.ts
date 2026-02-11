@@ -1,17 +1,19 @@
 /**
  * Live webcam recognition hook.
- * Crops detected faces, sends to inference server for embedding extraction,
- * then calls the verification-api /identify endpoint to match against enrolled persons.
+ * Crops detected faces, sends to edge function for embedding extraction,
+ * then calls /identify to match against enrolled persons.
+ * Supports HuggingFace, FastAPI, and graceful "disabled" mode.
  */
 import { useRef, useCallback, useEffect, useState } from "react";
-import type { DetectedFace, FaceRecognitionResult, PersonCategory, LiveDetection } from "@/types/verification";
+import type { DetectedFace, PersonCategory, LiveDetection } from "@/types/verification";
 import { useTenant } from "@/contexts/TenantContext";
 
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
-// Throttle: one recognition call at a time, min interval between calls
 const MIN_RECOGNITION_INTERVAL_MS = 800;
+
+export type InferenceProvider = "huggingface" | "fastapi" | "disabled" | "checking";
 
 export interface RecognitionMatch {
   personId: string;
@@ -22,13 +24,15 @@ export interface RecognitionMatch {
 }
 
 export interface RecognitionState {
-  status: "idle" | "loading_models" | "no_enrolled" | "no_face" | "recognizing" | "matched" | "unknown" | "error";
+  status: "idle" | "loading_models" | "no_enrolled" | "no_face" | "recognizing" | "matched" | "unknown" | "error" | "disabled";
   currentMatch: RecognitionMatch | null;
   topMatches: RecognitionMatch[];
   threshold: number;
   lastUpdated: number;
   error?: string;
   enrolledCount: number;
+  provider: InferenceProvider;
+  providerMessage?: string;
 }
 
 function tagToCategory(tags: string[] | null): PersonCategory {
@@ -39,18 +43,11 @@ function tagToCategory(tags: string[] | null): PersonCategory {
   return "Guest";
 }
 
-/**
- * Crop a face from a video element to a canvas, returns base64 JPEG.
- */
-function cropFaceFromVideo(
-  video: HTMLVideoElement,
-  face: DetectedFace
-): string | null {
+function cropFaceFromVideo(video: HTMLVideoElement, face: DetectedFace): string | null {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   if (!vw || !vh) return null;
 
-  // Expand bbox slightly for better recognition
   const pad = 0.15;
   const x = Math.max(0, face.bbox.x - pad * face.bbox.w) * vw;
   const y = Math.max(0, face.bbox.y - pad * face.bbox.h) * vh;
@@ -83,15 +80,50 @@ export function useWebcamRecognition(
     threshold,
     lastUpdated: 0,
     enrolledCount: 0,
+    provider: "checking",
   });
 
   const busyRef = useRef(false);
   const lastCallRef = useRef(0);
   const detectionsRef = useRef<LiveDetection[]>([]);
+  const providerRef = useRef<InferenceProvider>("checking");
+  const providerMsgRef = useRef<string>("");
 
-  // Check enrolled count on mount
+  // Check provider status + enrolled count on mount
   useEffect(() => {
     if (!tenantId || !enabled) return;
+
+    // Check provider
+    fetch(`${FUNC_URL}/provider-status`, { headers: { apikey: ANON_KEY } })
+      .then((r) => r.json())
+      .then((data) => {
+        const p = data.provider as InferenceProvider;
+        providerRef.current = p;
+        providerMsgRef.current = data.message || "";
+        console.log(`[Recognition] Provider: ${p} — ${data.message}`);
+        if (p === "disabled") {
+          setState((s) => ({
+            ...s,
+            provider: p,
+            providerMessage: data.message,
+            status: "disabled",
+          }));
+        } else {
+          setState((s) => ({ ...s, provider: p, providerMessage: data.message }));
+        }
+      })
+      .catch((e) => {
+        console.warn("[Recognition] Provider check failed:", e);
+        providerRef.current = "disabled";
+        setState((s) => ({
+          ...s,
+          provider: "disabled",
+          status: "disabled",
+          providerMessage: "Could not reach inference backend.",
+        }));
+      });
+
+    // Check enrolled count
     fetch(`${FUNC_URL}/persons/search?tenant_id=${tenantId}`, {
       headers: { apikey: ANON_KEY },
     })
@@ -101,19 +133,17 @@ export function useWebcamRecognition(
         setState((s) => ({
           ...s,
           enrolledCount: count,
-          status: count === 0 ? "no_enrolled" : s.status,
+          status: s.provider === "disabled" ? "disabled" : count === 0 ? "no_enrolled" : s.status === "idle" ? "idle" : s.status,
         }));
-        if (count === 0) {
-          console.log("[Recognition] No enrolled persons found for tenant:", tenantId);
-        } else {
-          console.log(`[Recognition] ${count} enrolled persons loaded`);
-        }
+        console.log(`[Recognition] ${count} enrolled persons loaded`);
       })
       .catch(() => {});
   }, [tenantId, enabled]);
 
   const recognize = useCallback(async () => {
     if (busyRef.current || !enabled || !tenantId) return;
+    if (providerRef.current === "disabled" || providerRef.current === "checking") return;
+
     const now = performance.now();
     if (now - lastCallRef.current < MIN_RECOGNITION_INTERVAL_MS) return;
 
@@ -121,11 +151,10 @@ export function useWebcamRecognition(
     const video = videoRef.current;
 
     if (!faces.length || !video || video.readyState < 2) {
-      setState((s) => (s.status !== "no_face" ? { ...s, status: "no_face", currentMatch: null, topMatches: [] } : s));
+      setState((s) => (s.status !== "no_face" && s.status !== "disabled" ? { ...s, status: "no_face", currentMatch: null, topMatches: [] } : s));
       return;
     }
 
-    // Use the largest face (by area)
     const bestFace = faces.reduce((a, b) => (a.bbox.w * a.bbox.h > b.bbox.w * b.bbox.h ? a : b));
     const faceImage = cropFaceFromVideo(video, bestFace);
     if (!faceImage) return;
@@ -135,8 +164,7 @@ export function useWebcamRecognition(
     setState((s) => ({ ...s, status: "recognizing" }));
 
     try {
-      // Step 1: Send face crop to inference server for embedding extraction
-      // The inference server should be accessible via an edge function or direct URL
+      // Extract embedding via edge function (handles HF or FastAPI routing)
       const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
         headers: { "Content-Type": "application/json", apikey: ANON_KEY },
@@ -144,28 +172,39 @@ export function useWebcamRecognition(
       });
 
       if (!embedRes.ok) {
-        // If embedding extraction endpoint isn't available, log and set error
         const errText = await embedRes.text();
         console.warn("[Recognition] Embedding extraction failed:", errText);
-        setState((s) => ({
-          ...s,
-          status: "error",
-          error: "Embedding extraction unavailable. Configure inference server.",
-        }));
+        // If 503 it means backend not configured
+        if (embedRes.status === 503) {
+          providerRef.current = "disabled";
+          setState((s) => ({
+            ...s,
+            status: "disabled",
+            provider: "disabled",
+            providerMessage: "Inference backend not configured.",
+          }));
+        } else {
+          setState((s) => ({
+            ...s,
+            status: "error",
+            error: `Embedding extraction failed (${embedRes.status})`,
+          }));
+        }
         busyRef.current = false;
         return;
       }
 
-      const { embedding } = await embedRes.json();
+      const embedData = await embedRes.json();
+      const embedding = embedData.embedding;
       if (!embedding || !Array.isArray(embedding)) {
         console.warn("[Recognition] Invalid embedding response");
         busyRef.current = false;
         return;
       }
 
-      console.log(`[Recognition] Embedding extracted: ${embedding.length} dims`);
+      console.log(`[Recognition] Embedding: ${embedding.length} dims via ${embedData.provider || "unknown"}`);
 
-      // Step 2: Identify against enrolled persons
+      // Identify against enrolled persons
       const identRes = await fetch(`${FUNC_URL}/identify`, {
         method: "POST",
         headers: { "Content-Type": "application/json", apikey: ANON_KEY },
@@ -198,7 +237,6 @@ export function useWebcamRecognition(
           }
         : null;
 
-      // Apply recognition result to the face for overlay rendering
       if (currentMatch) {
         bestFace.recognition = {
           personId: currentMatch.personId,
@@ -206,8 +244,6 @@ export function useWebcamRecognition(
           category: currentMatch.category,
           confidence: currentMatch.confidence,
         };
-
-        // Add to live detections
         const det: LiveDetection = {
           id: `webcam_${Date.now()}_${bestFace.trackId}`,
           trackId: bestFace.trackId,
@@ -221,17 +257,19 @@ export function useWebcamRecognition(
         bestFace.recognition = null;
       }
 
-      setState({
+      setState((s) => ({
         status: currentMatch ? "matched" : "unknown",
         currentMatch,
         topMatches,
         threshold,
         lastUpdated: Date.now(),
-        enrolledCount: state.enrolledCount,
-      });
+        enrolledCount: s.enrolledCount,
+        provider: s.provider,
+        providerMessage: s.providerMessage,
+      }));
 
       console.log(
-        `[Recognition] ${currentMatch ? `Matched: ${currentMatch.name} (${(currentMatch.confidence * 100).toFixed(1)}%)` : "No match"} | Top ${topMatches.length} candidates`
+        `[Recognition] ${currentMatch ? `Matched: ${currentMatch.name} (${(currentMatch.confidence * 100).toFixed(1)}%)` : "No match"} | Top ${topMatches.length}`
       );
     } catch (e) {
       console.error("[Recognition] Error:", e);
@@ -239,7 +277,7 @@ export function useWebcamRecognition(
     } finally {
       busyRef.current = false;
     }
-  }, [enabled, tenantId, facesRef, videoRef, threshold, state.enrolledCount]);
+  }, [enabled, tenantId, facesRef, videoRef, threshold]);
 
   // Recognition loop
   useEffect(() => {
