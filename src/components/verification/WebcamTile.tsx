@@ -1,0 +1,201 @@
+/**
+ * Real webcam tile with browser-side MediaPipe face detection.
+ * Renders live video with canvas overlay for bounding boxes + landmarks.
+ */
+import { useRef, useEffect, useCallback, useState, memo } from "react";
+import { Video, VideoOff, Circle, Maximize2, Camera as CameraIcon } from "lucide-react";
+import { useWebcamStream } from "@/hooks/useWebcamStream";
+import { useMediaPipeFaceDetection } from "@/hooks/useMediaPipeFaceDetection";
+import { drawFaceOverlays } from "@/lib/drawOverlay";
+
+interface WebcamTileProps {
+  tileId: string;
+  label?: string;
+  onFullscreen?: () => void;
+  onSnapshot?: (canvas: HTMLCanvasElement) => void;
+}
+
+const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot }: WebcamTileProps) {
+  const { videoRef, active, error, start, stop, captureFrame } = useWebcamStream();
+  const { facesRef, ready: mpReady, error: mpError } = useMediaPipeFaceDetection(videoRef, { enabled: active });
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const rafRef = useRef<number>(0);
+  const flashRef = useRef(false);
+  const [faceCount, setFaceCount] = useState(0);
+  const frameCounter = useRef(0);
+
+  // Flash toggle for blacklist alerts
+  useEffect(() => {
+    const iv = setInterval(() => { flashRef.current = !flashRef.current; }, 500);
+    return () => clearInterval(iv);
+  }, []);
+
+  // Canvas overlay drawing loop
+  const draw = useCallback(() => {
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    if (!canvas || !container) {
+      rafRef.current = requestAnimationFrame(draw);
+      return;
+    }
+
+    const rect = container.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+    canvas.style.width = `${rect.width}px`;
+    canvas.style.height = `${rect.height}px`;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      rafRef.current = requestAnimationFrame(draw);
+      return;
+    }
+    ctx.scale(dpr, dpr);
+
+    const faces = facesRef.current;
+    if (faces.length > 0) {
+      drawFaceOverlays(ctx, faces, rect.width, rect.height, flashRef.current);
+      frameCounter.current++;
+      if (frameCounter.current % 15 === 0) setFaceCount(faces.length);
+    } else {
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      if (frameCounter.current % 15 === 0) setFaceCount(0);
+      frameCounter.current++;
+    }
+
+    rafRef.current = requestAnimationFrame(draw);
+  }, [facesRef]);
+
+  useEffect(() => {
+    if (active) {
+      rafRef.current = requestAnimationFrame(draw);
+      return () => cancelAnimationFrame(rafRef.current);
+    }
+  }, [active, draw]);
+
+  const handleSnapshot = useCallback(() => {
+    const canvas = captureFrame();
+    if (canvas) onSnapshot?.(canvas);
+  }, [captureFrame, onSnapshot]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative w-full h-full bg-[hsl(0,0%,6%)] rounded overflow-hidden group border border-border/30"
+    >
+      {/* Video element */}
+      <video
+        ref={videoRef}
+        className="absolute inset-0 w-full h-full object-cover"
+        playsInline
+        muted
+        style={{ transform: "scaleX(-1)" }}
+      />
+
+      {/* Canvas overlay */}
+      {active && (
+        <canvas
+          ref={canvasRef}
+          className="absolute inset-0 z-10 pointer-events-none"
+          style={{ transform: "scaleX(-1)" }}
+        />
+      )}
+
+      {/* Top info bar */}
+      <div className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between px-3 py-2 bg-gradient-to-b from-black/60 to-transparent">
+        <div className="flex items-center gap-2">
+          <Circle
+            className={`w-2 h-2 ${active ? "text-[hsl(var(--success))] fill-[hsl(var(--success))]" : "text-muted-foreground fill-muted-foreground"}`}
+          />
+          <span className="text-[11px] text-white/90 font-medium tracking-wide">
+            {label || "Webcam"}
+          </span>
+          {mpReady && active && (
+            <span className="text-[9px] text-white/40 tracking-wider uppercase">MediaPipe</span>
+          )}
+        </div>
+        {active && (
+          <div className="flex items-center gap-1.5 bg-[hsl(0,60%,45%)]/80 px-2 py-0.5 rounded text-[9px] text-white font-semibold tracking-wider uppercase">
+            <div className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+            LIVE
+          </div>
+        )}
+      </div>
+
+      {/* Bottom bar */}
+      <div className="absolute bottom-0 left-0 right-0 z-20 flex items-center justify-between px-3 py-2 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300">
+        <div className="flex items-center gap-2">
+          {faceCount > 0 && (
+            <span className="text-[10px] text-white/70 bg-white/10 px-2 py-0.5 rounded">
+              {faceCount} face{faceCount !== 1 ? "s" : ""}
+            </span>
+          )}
+          {mpError && (
+            <span className="text-[10px] text-destructive/70 bg-destructive/10 px-2 py-0.5 rounded">
+              Detection unavailable
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={handleSnapshot}
+            className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white"
+            title="Snapshot"
+          >
+            <CameraIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </button>
+          <button
+            onClick={onFullscreen}
+            className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white"
+            title="Fullscreen"
+          >
+            <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </button>
+        </div>
+      </div>
+
+      {/* Start / Stop overlay */}
+      {!active && (
+        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/50">
+          {error ? (
+            <>
+              <VideoOff className="w-8 h-8 text-destructive/50" strokeWidth={1} />
+              <span className="text-[11px] text-destructive/70 max-w-[200px] text-center">{error}</span>
+              <button
+                onClick={start}
+                className="px-4 py-2 text-[11px] bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity tracking-wider uppercase"
+              >
+                Retry
+              </button>
+            </>
+          ) : (
+            <>
+              <Video className="w-8 h-8 text-muted-foreground/30" strokeWidth={1} />
+              <button
+                onClick={start}
+                className="px-4 py-2 text-[11px] bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity tracking-wider uppercase"
+              >
+                Start Webcam
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Stop button when active */}
+      {active && (
+        <button
+          onClick={stop}
+          className="absolute bottom-2 left-2 z-30 p-1.5 rounded bg-destructive/20 text-destructive hover:bg-destructive/30 transition-colors opacity-0 group-hover:opacity-100"
+          title="Stop webcam"
+        >
+          <VideoOff className="w-3.5 h-3.5" strokeWidth={1.5} />
+        </button>
+      )}
+    </div>
+  );
+});
+
+export default WebcamTile;

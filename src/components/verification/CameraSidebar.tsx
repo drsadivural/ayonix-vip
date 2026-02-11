@@ -1,5 +1,5 @@
 import { memo, useState } from "react";
-import { Camera, Circle, Search, Filter } from "lucide-react";
+import { Camera, Circle, Search, Filter, Video } from "lucide-react";
 import { MOCK_CAMERAS } from "@/lib/mockAnalytics";
 import type { PersonCategory } from "@/types/verification";
 
@@ -12,6 +12,8 @@ interface CameraSidebarProps {
 
 const CATEGORIES: PersonCategory[] = ["VIP", "Employee", "Guest", "Blacklist"];
 
+const WEBCAM_ENTRY = { id: "webcam", name: "Local Webcam", status: "ONLINE" as const, location: "Browser", fps: 30, resolution: "1280×720" };
+
 const CameraSidebar = memo(function CameraSidebar({
   selectedIds,
   onToggle,
@@ -20,13 +22,15 @@ const CameraSidebar = memo(function CameraSidebar({
 }: CameraSidebarProps) {
   const [search, setSearch] = useState("");
 
-  const filtered = MOCK_CAMERAS.filter(
+  const allCameras = [WEBCAM_ENTRY, ...MOCK_CAMERAS];
+
+  const filtered = allCameras.filter(
     (c) =>
       c.name.toLowerCase().includes(search.toLowerCase()) ||
       c.location?.toLowerCase().includes(search.toLowerCase())
   );
 
-  const onlineCount = MOCK_CAMERAS.filter((c) => c.status === "ONLINE").length;
+  const onlineCount = allCameras.filter((c) => c.status === "ONLINE").length;
 
   return (
     <div className="w-[220px] bg-[hsl(0,0%,6%)] border-r border-border/30 flex flex-col h-full">
@@ -35,7 +39,7 @@ const CameraSidebar = memo(function CameraSidebar({
         <div className="flex items-center justify-between mb-2">
           <span className="text-[10px] text-muted-foreground tracking-[0.2em] uppercase">Cameras</span>
           <span className="text-[10px] text-muted-foreground">
-            {onlineCount}/{MOCK_CAMERAS.length} online
+            {onlineCount}/{allCameras.length} online
           </span>
         </div>
         <div className="relative">
@@ -88,6 +92,7 @@ const CameraSidebar = memo(function CameraSidebar({
         {filtered.map((cam) => {
           const selected = selectedIds.includes(cam.id);
           const isOnline = cam.status === "ONLINE";
+          const isWebcam = cam.id === "webcam";
           const disabled = !selected && selectedIds.length >= 4;
 
           return (
@@ -102,7 +107,11 @@ const CameraSidebar = memo(function CameraSidebar({
               } ${disabled && !selected ? "opacity-30 cursor-not-allowed" : ""}`}
             >
               <div className="relative flex-shrink-0">
-                <Camera className="w-4 h-4 text-muted-foreground/50" strokeWidth={1.5} />
+                {isWebcam ? (
+                  <Video className="w-4 h-4 text-primary/70" strokeWidth={1.5} />
+                ) : (
+                  <Camera className="w-4 h-4 text-muted-foreground/50" strokeWidth={1.5} />
+                )}
                 <Circle
                   className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 ${
                     isOnline ? "text-[hsl(var(--success))] fill-[hsl(var(--success))]" : "text-muted-foreground/30 fill-muted-foreground/30"
@@ -111,7 +120,9 @@ const CameraSidebar = memo(function CameraSidebar({
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-[11px] text-foreground/90 truncate">{cam.name}</p>
-                <p className="text-[9px] text-muted-foreground/50 tracking-wider">{cam.location}</p>
+                <p className="text-[9px] text-muted-foreground/50 tracking-wider">
+                  {isWebcam ? "Real-time detection" : cam.location}
+                </p>
               </div>
               {selected && (
                 <div className="w-4 h-4 rounded bg-primary/20 flex items-center justify-center">
