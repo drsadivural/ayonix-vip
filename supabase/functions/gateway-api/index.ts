@@ -325,30 +325,78 @@ Deno.serve(async (req) => {
     // RELEASE MANIFEST (public, used by download UI)
     // ========================
     if (path === "/gateway-releases/latest" && method === "GET") {
-      // Static manifest — updated by CI/CD pipeline via storage upload
-      // In production, this would read from storage bucket or DB
-      const manifest = {
-        version: "1.0.0",
-        releaseNotesUrl: "https://docs.ayonix.com/gateway/releases/v1.0.0",
+      const { data: release } = await sb
+        .from("gateway_releases")
+        .select("*")
+        .eq("is_latest", true)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .single();
+
+      if (!release) {
+        return json({
+          version: null,
+          releaseNotesUrl: null,
+          artifacts: { windows: {}, macos: {}, linux: {} },
+        });
+      }
+
+      return json({
+        version: release.version,
+        releaseNotesUrl: release.release_notes_url,
         artifacts: {
           windows: {
-            url: "",
-            sha256: "e3b0c44298fc1c149afb...",
-            filename: "AyonixCameraGateway-Setup-1.0.0.exe",
+            url: release.windows_url || "",
+            sha256: release.windows_sha256 || "",
+            filename: release.windows_filename || `AyonixCameraGateway-Setup-${release.version}.exe`,
           },
           macos: {
-            url: "",
-            sha256: "a7ffc6f8bf1ed76651c1...",
-            filename: "AyonixCameraGateway-1.0.0.dmg",
+            url: release.macos_url || "",
+            sha256: release.macos_sha256 || "",
+            filename: release.macos_filename || `AyonixCameraGateway-${release.version}.dmg`,
           },
           linux: {
-            url: "",
-            sha256: "d7a8fbb307d7809469ca...",
-            filename: "ayonix-camera-gateway-1.0.0.tar.gz",
+            url: release.linux_url || "",
+            sha256: release.linux_sha256 || "",
+            filename: release.linux_filename || `ayonix-camera-gateway-${release.version}.tar.gz`,
           },
         },
-      };
-      return json(manifest);
+      });
+    }
+
+    // ========================
+    // ADMIN: UPSERT RELEASE (POST /gateway-releases)
+    // ========================
+    if (path === "/gateway-releases" && method === "POST") {
+      const body = await req.json();
+      if (!body.version) return err("version required");
+
+      // Mark all existing as not latest
+      await sb.from("gateway_releases").update({ is_latest: false }).eq("is_latest", true);
+
+      const { data, error } = await sb
+        .from("gateway_releases")
+        .upsert(
+          {
+            version: body.version,
+            release_notes_url: body.release_notes_url || null,
+            windows_url: body.windows_url || null,
+            windows_sha256: body.windows_sha256 || null,
+            windows_filename: body.windows_filename || `AyonixCameraGateway-Setup-${body.version}.exe`,
+            macos_url: body.macos_url || null,
+            macos_sha256: body.macos_sha256 || null,
+            macos_filename: body.macos_filename || `AyonixCameraGateway-${body.version}.dmg`,
+            linux_url: body.linux_url || null,
+            linux_sha256: body.linux_sha256 || null,
+            linux_filename: body.linux_filename || `ayonix-camera-gateway-${body.version}.tar.gz`,
+            is_latest: true,
+          },
+          { onConflict: "version" }
+        )
+        .select()
+        .single();
+      if (error) return err(error.message, 500);
+      return json(data);
     }
 
     return err("Not found", 404);

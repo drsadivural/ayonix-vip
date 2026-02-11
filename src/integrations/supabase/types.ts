@@ -257,6 +257,57 @@ export type Database = {
           },
         ]
       }
+      gateway_releases: {
+        Row: {
+          created_at: string
+          id: string
+          is_latest: boolean
+          linux_filename: string | null
+          linux_sha256: string | null
+          linux_url: string | null
+          macos_filename: string | null
+          macos_sha256: string | null
+          macos_url: string | null
+          release_notes_url: string | null
+          version: string
+          windows_filename: string | null
+          windows_sha256: string | null
+          windows_url: string | null
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          is_latest?: boolean
+          linux_filename?: string | null
+          linux_sha256?: string | null
+          linux_url?: string | null
+          macos_filename?: string | null
+          macos_sha256?: string | null
+          macos_url?: string | null
+          release_notes_url?: string | null
+          version: string
+          windows_filename?: string | null
+          windows_sha256?: string | null
+          windows_url?: string | null
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          is_latest?: boolean
+          linux_filename?: string | null
+          linux_sha256?: string | null
+          linux_url?: string | null
+          macos_filename?: string | null
+          macos_sha256?: string | null
+          macos_url?: string | null
+          release_notes_url?: string | null
+          version?: string
+          windows_filename?: string | null
+          windows_sha256?: string | null
+          windows_url?: string | null
+        }
+        Relationships: []
+      }
       gateway_tokens: {
         Row: {
           created_at: string
