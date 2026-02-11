@@ -15,6 +15,7 @@ import EventHistory from "./pages/EventHistory";
 import Billing from "./pages/Billing";
 import Integrations from "./pages/Integrations";
 import SettingsPage from "./pages/SettingsPage";
+import GatewaysSettings from "./pages/GatewaysSettings";
 import Onboarding from "./pages/Onboarding";
 import PipelineSettings from "./pages/PipelineSettings";
 import ModelManagement from "./pages/ModelManagement";
@@ -52,6 +53,7 @@ const App = () => (
               <Route path="/billing" element={<MainLayout><Billing /></MainLayout>} />
               <Route path="/integrations" element={<MainLayout><Integrations /></MainLayout>} />
               <Route path="/settings" element={<MainLayout><SettingsPage /></MainLayout>} />
+              <Route path="/settings/gateways" element={<MainLayout><GatewaysSettings /></MainLayout>} />
               <Route path="/pipeline" element={<MainLayout><PipelineSettings /></MainLayout>} />
               <Route path="/models" element={<MainLayout><ModelManagement /></MainLayout>} />
               <Route path="/evaluation" element={<MainLayout><Evaluation /></MainLayout>} />

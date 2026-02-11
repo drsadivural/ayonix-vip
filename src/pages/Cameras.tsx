@@ -1,23 +1,76 @@
-import { useState, useRef } from "react";
-import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search } from "lucide-react";
+import { useState, useEffect } from "react";
+import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
-import { useCameras, useAddCamera, useDeleteCamera, useTestCamera, useScanCameras, type ScanResult } from "@/hooks/useCameras";
+import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
+import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
+import { toast } from "sonner";
+
+interface DiscoveredDevice {
+  ip: string;
+  port: number;
+  xaddr: string;
+  manufacturer: string;
+  model: string;
+  authRequired: boolean;
+}
 
 const Cameras = () => {
   const { t } = useI18n();
   const { data: cameras = [], isLoading } = useCameras();
   const addCamera = useAddCamera();
   const deleteCamera = useDeleteCamera();
-  const testCamera = useTestCamera();
-  const scanCameras = useScanCameras();
+  const onlineGateways = useOnlineGateways();
+  const createCommand = useCreateCommand();
 
   const [selectedCamera, setSelectedCamera] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
-  const [scanResults, setScanResults] = useState<ScanResult[]>([]);
-  const [scanning, setScanning] = useState(false);
 
-  // Add form state
+  // Scan state
+  const [selectedGatewayId, setSelectedGatewayId] = useState<string>("");
+  const [scanCommandId, setScanCommandId] = useState<string | null>(null);
+  const [discoveredDevices, setDiscoveredDevices] = useState<DiscoveredDevice[]>([]);
+
+  // Scan polling
+  const { data: scanCommand } = usePollCommand(scanCommandId, true);
+
+  useEffect(() => {
+    if (scanCommand?.status === "DONE" && scanCommand.result) {
+      const found = (scanCommand.result as any).found || [];
+      setDiscoveredDevices(found);
+    }
+    if (scanCommand?.status === "ERROR") {
+      toast.error(`Scan failed: ${scanCommand.error}`);
+    }
+  }, [scanCommand?.status, scanCommand?.result, scanCommand?.error]);
+
+  // Add-from-discovery state
+  const [addingDevice, setAddingDevice] = useState<DiscoveredDevice | null>(null);
+  const [profileCommandId, setProfileCommandId] = useState<string | null>(null);
+  const [testCommandId, setTestCommandId] = useState<string | null>(null);
+  const [onvifCreds, setOnvifCreds] = useState({ username: "", password: "" });
+  const [profiles, setProfiles] = useState<any[]>([]);
+  const [selectedProfile, setSelectedProfile] = useState("");
+  const [rtspUrl, setRtspUrl] = useState("");
+
+  const { data: profileCmd } = usePollCommand(profileCommandId);
+  const { data: testCmd } = usePollCommand(testCommandId);
+
+  useEffect(() => {
+    if (profileCmd?.status === "DONE" && profileCmd.result) {
+      const r = profileCmd.result as any;
+      setProfiles(r.profiles || []);
+      if (r.profiles?.length > 0) setSelectedProfile(r.profiles[0].token);
+    }
+    if (profileCmd?.status === "ERROR") toast.error(`Failed to get profiles: ${profileCmd.error}`);
+  }, [profileCmd?.status]);
+
+  useEffect(() => {
+    if (testCmd?.status === "DONE") toast.success("Connection test passed");
+    if (testCmd?.status === "ERROR") toast.error(`Connection test failed: ${testCmd.error}`);
+  }, [testCmd?.status]);
+
+  // Manual add form
   const [addForm, setAddForm] = useState({
     name: "", type: "RTSP" as "ONVIF" | "RTSP", ip: "", port: 80,
     onvif_username: "", onvif_password: "", rtsp_url: "", resolution: "1080p", fps: 30,
@@ -33,33 +86,115 @@ const Cameras = () => {
   const onlineCount = cameras.filter(c => c.status === "ONLINE").length;
 
   const handleScan = async () => {
+    if (!selectedGatewayId) {
+      toast.error("Select a gateway first");
+      return;
+    }
     setShowScanModal(true);
-    setScanning(true);
-    setScanResults([]);
+    setDiscoveredDevices([]);
+    setScanCommandId(null);
     try {
-      const results = await scanCameras.mutateAsync();
-      setScanResults(results);
+      const cmd = await createCommand.mutateAsync({
+        gateway_id: selectedGatewayId,
+        command_type: "ONVIF_DISCOVER",
+        params: { cidrs: ["192.168.0.0/24", "192.168.1.0/24"], timeoutSec: 30 },
+      });
+      setScanCommandId(cmd.id);
     } catch {
-      // error handled by mutation
-    } finally {
-      setScanning(false);
+      // handled by mutation
     }
   };
 
-  const handleAddFromScan = (result: ScanResult) => {
-    setAddForm({
-      name: `${result.manufacturer} ${result.model}`,
+  const handleAddFromDiscovery = (dev: DiscoveredDevice) => {
+    setAddingDevice(dev);
+    setOnvifCreds({ username: "", password: "" });
+    setProfiles([]);
+    setSelectedProfile("");
+    setRtspUrl("");
+    setProfileCommandId(null);
+    setTestCommandId(null);
+  };
+
+  const handleFetchProfiles = async () => {
+    if (!addingDevice || !selectedGatewayId) return;
+    try {
+      const cmd = await createCommand.mutateAsync({
+        gateway_id: selectedGatewayId,
+        command_type: "ONVIF_PROFILES",
+        params: { xaddr: addingDevice.xaddr, username: onvifCreds.username, password: onvifCreds.password },
+      });
+      setProfileCommandId(cmd.id);
+    } catch {}
+  };
+
+  const handleGetStreamUri = async () => {
+    if (!addingDevice || !selectedGatewayId || !selectedProfile) return;
+    try {
+      const cmd = await createCommand.mutateAsync({
+        gateway_id: selectedGatewayId,
+        command_type: "ONVIF_STREAM_URI",
+        params: { xaddr: addingDevice.xaddr, username: onvifCreds.username, password: onvifCreds.password, profileToken: selectedProfile },
+      });
+      // Poll for result
+      const poll = setInterval(async () => {
+        try {
+          const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/gateway-api/commands/${cmd.id}`, {
+            headers: { apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}` },
+          });
+          const data = await res.json();
+          if (data.status === "DONE") {
+            setRtspUrl((data.result as any)?.rtspUrl || "");
+            clearInterval(poll);
+          }
+          if (data.status === "ERROR") {
+            toast.error("Failed to get stream URI");
+            clearInterval(poll);
+          }
+        } catch { clearInterval(poll); }
+      }, 1500);
+    } catch {}
+  };
+
+  const handleTestFromDiscovery = async () => {
+    if (!rtspUrl || !selectedGatewayId) return;
+    try {
+      const cmd = await createCommand.mutateAsync({
+        gateway_id: selectedGatewayId,
+        command_type: "RTSP_TEST",
+        params: { rtspUrl, timeoutSec: 8 },
+      });
+      setTestCommandId(cmd.id);
+    } catch {}
+  };
+
+  const handleSaveFromDiscovery = async () => {
+    if (!addingDevice) return;
+    await addCamera.mutateAsync({
+      name: `${addingDevice.manufacturer} ${addingDevice.model}`,
       type: "ONVIF",
-      ip: result.ip,
-      port: result.port,
-      onvif_username: "",
-      onvif_password: "",
-      rtsp_url: `rtsp://${result.ip}:554/${result.profiles[0]?.toLowerCase() || "stream1"}`,
-      resolution: "1080p",
-      fps: 30,
+      ip: addingDevice.ip,
+      port: addingDevice.port,
+      onvif_username: onvifCreds.username,
+      onvif_password: onvifCreds.password,
+      rtsp_url: rtspUrl,
     });
+    setAddingDevice(null);
     setShowScanModal(false);
-    setShowAddModal(true);
+  };
+
+  const handleManualTest = async () => {
+    if (!selectedGatewayId) {
+      toast.error("No online gateway available for testing");
+      return;
+    }
+    try {
+      const cmd = await createCommand.mutateAsync({
+        gateway_id: selectedGatewayId,
+        command_type: "RTSP_TEST",
+        params: { rtspUrl: addForm.rtsp_url, timeoutSec: 8 },
+      });
+      setTestCommandId(cmd.id);
+    } catch {}
   };
 
   const handleSubmitAdd = async (e: React.FormEvent) => {
@@ -70,10 +205,6 @@ const Cameras = () => {
     setAddForm({ name: "", type: "RTSP", ip: "", port: 80, onvif_username: "", onvif_password: "", rtsp_url: "", resolution: "1080p", fps: 30 });
   };
 
-  const handleTest = () => {
-    testCamera.mutate({ rtsp_url: addForm.rtsp_url, ip: addForm.ip, port: addForm.port });
-  };
-
   const InputField = ({ label, value, onChange, placeholder, type = "text" }: { label: string; value: string | number; onChange: (v: string) => void; placeholder?: string; type?: string }) => (
     <div>
       <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">{label}</label>
@@ -82,6 +213,15 @@ const Cameras = () => {
     </div>
   );
 
+  // Auto-select first online gateway
+  useEffect(() => {
+    if (!selectedGatewayId && onlineGateways.length > 0) {
+      setSelectedGatewayId(onlineGateways[0].id);
+    }
+  }, [onlineGateways, selectedGatewayId]);
+
+  const scanInProgress = scanCommand && scanCommand.status !== "DONE" && scanCommand.status !== "ERROR";
+
   return (
     <div className="space-y-10">
       <div className="flex items-center justify-between">
@@ -89,8 +229,20 @@ const Cameras = () => {
           <h1 className="text-4xl font-display tracking-wide text-foreground">{t("cameras.title")}</h1>
           <p className="text-muted-foreground text-sm mt-2 tracking-wide">{onlineCount} {t("cameras.ofOnline")} {cameras.length} {t("cameras.camerasOnline")}</p>
         </div>
-        <div className="flex gap-3">
-          <button onClick={handleScan} className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors">
+        <div className="flex gap-3 items-center">
+          {/* Gateway selector */}
+          <div className="relative">
+            <select value={selectedGatewayId} onChange={e => setSelectedGatewayId(e.target.value)}
+              className="appearance-none bg-background border border-border rounded px-3 py-2 pr-8 text-xs text-foreground focus:border-primary/50 focus:outline-none">
+              <option value="">Select Gateway</option>
+              {onlineGateways.map(g => (
+                <option key={g.id} value={g.id}>{g.name}</option>
+              ))}
+            </select>
+            <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
+          </div>
+          <button onClick={handleScan} disabled={!selectedGatewayId}
+            className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
             <Search className="w-4 h-4" strokeWidth={1.5} />{t("cameras.autoScan")}
           </button>
           <button onClick={() => setShowAddModal(true)} className="flex items-center gap-2 px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity">
@@ -99,32 +251,98 @@ const Cameras = () => {
         </div>
       </div>
 
+      {onlineGateways.length === 0 && (
+        <div className="glass-card rounded p-6 border-warning/20 opacity-0 animate-fade-in">
+          <p className="text-sm text-foreground">No online gateways</p>
+          <p className="text-xs text-muted-foreground mt-1">Install and pair a Camera Gateway from Settings → Gateways to enable ONVIF discovery and RTSP testing.</p>
+        </div>
+      )}
+
       {/* Scan Modal */}
       {showScanModal && (
-        <div className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 flex items-center justify-center" onClick={() => !scanning && setShowScanModal(false)}>
+        <div className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 flex items-center justify-center" onClick={() => !scanInProgress && setShowScanModal(false)}>
           <div className="glass-card rounded p-8 w-full max-w-2xl max-h-[80vh] overflow-y-auto animate-fade-in" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-6">
               <h3 className="font-display text-2xl text-foreground">ONVIF Discovery</h3>
               <button onClick={() => setShowScanModal(false)} className="text-muted-foreground hover:text-foreground"><X className="w-5 h-5" strokeWidth={1.5} /></button>
             </div>
-            {scanning && (
+
+            {scanInProgress && (
               <div className="flex items-center gap-3 mb-6 p-4 rounded bg-primary/5 border border-primary/10">
                 <Loader2 className="w-5 h-5 text-primary animate-spin" strokeWidth={1.5} />
-                <span className="text-sm text-foreground">Scanning network…</span>
+                <span className="text-sm text-foreground">
+                  Scanning network via gateway… ({scanCommand?.status})
+                </span>
               </div>
             )}
-            {scanResults.length === 0 && !scanning && (
-              <p className="text-sm text-muted-foreground text-center py-8">No devices discovered.</p>
+
+            {!scanInProgress && discoveredDevices.length === 0 && (
+              <p className="text-sm text-muted-foreground text-center py-8">
+                {scanCommand?.status === "ERROR" ? `Error: ${scanCommand.error}` : scanCommand?.status === "DONE" ? "No devices discovered." : "Waiting for scan to start…"}
+              </p>
             )}
+
+            {/* Discovery add modal */}
+            {addingDevice && (
+              <div className="mb-6 p-5 border border-primary/20 rounded bg-primary/5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm text-foreground">{addingDevice.manufacturer} {addingDevice.model}</p>
+                  <button onClick={() => setAddingDevice(null)}><X className="w-4 h-4 text-muted-foreground" /></button>
+                </div>
+                {addingDevice.authRequired && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <InputField label="Username" value={onvifCreds.username} onChange={v => setOnvifCreds(c => ({ ...c, username: v }))} placeholder="admin" />
+                    <InputField label="Password" value={onvifCreds.password} onChange={v => setOnvifCreds(c => ({ ...c, password: v }))} placeholder="••••••" />
+                  </div>
+                )}
+                <div className="flex gap-2 flex-wrap">
+                  <button onClick={handleFetchProfiles} disabled={profileCmd?.status === "IN_PROGRESS" || profileCmd?.status === "PENDING"}
+                    className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors disabled:opacity-50">
+                    {profileCmd?.status === "IN_PROGRESS" || profileCmd?.status === "PENDING" ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : null}
+                    Get Profiles
+                  </button>
+                  {profiles.length > 0 && (
+                    <>
+                      <select value={selectedProfile} onChange={e => setSelectedProfile(e.target.value)}
+                        className="bg-background border border-border rounded px-2 py-1 text-xs text-foreground">
+                        {profiles.map((p: any) => <option key={p.token} value={p.token}>{p.name}</option>)}
+                      </select>
+                      <button onClick={handleGetStreamUri} className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">
+                        Get Stream URI
+                      </button>
+                    </>
+                  )}
+                </div>
+                {rtspUrl && (
+                  <div className="space-y-3">
+                    <p className="text-xs text-muted-foreground font-mono break-all">{rtspUrl}</p>
+                    <div className="flex gap-2">
+                      <button onClick={handleTestFromDiscovery}
+                        disabled={testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING"}
+                        className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors disabled:opacity-50">
+                        {testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING" ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : <Wifi className="w-3 h-3 inline mr-1" />}
+                        Test
+                      </button>
+                      <button onClick={handleSaveFromDiscovery} disabled={addCamera.isPending}
+                        className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50">
+                        {addCamera.isPending ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : <Plus className="w-3 h-3 inline mr-1" />}
+                        Save Camera
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="space-y-3">
-              {scanResults.map((r, i) => (
+              {discoveredDevices.map((r, i) => (
                 <div key={i} className="flex items-center justify-between p-4 border border-border/30 rounded hover:bg-accent/20 transition-colors">
                   <div>
                     <p className="text-sm text-foreground">{r.manufacturer} {r.model}</p>
-                    <p className="text-xs text-muted-foreground font-mono">{r.ip}:{r.port} · {r.profiles.join(", ")}</p>
-                    {r.auth_required && <p className="text-[10px] text-warning mt-1">Auth required</p>}
+                    <p className="text-xs text-muted-foreground font-mono">{r.ip}:{r.port}</p>
+                    {r.authRequired && <p className="text-[10px] text-warning mt-1">Auth required</p>}
                   </div>
-                  <button onClick={() => handleAddFromScan(r)} className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90">Add</button>
+                  <button onClick={() => handleAddFromDiscovery(r)} className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90">Add</button>
                 </div>
               ))}
             </div>
@@ -144,10 +362,10 @@ const Cameras = () => {
             <div>
               <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">Type</label>
               <div className="flex gap-2">
-                {(["RTSP", "ONVIF"] as const).map(t => (
-                  <button key={t} type="button" onClick={() => setAddForm(f => ({ ...f, type: t }))}
-                    className={`px-4 py-2 text-xs rounded border transition-all ${addForm.type === t ? "border-primary bg-primary/5 text-primary" : "border-border text-muted-foreground hover:border-primary/30"}`}>
-                    {t}
+                {(["RTSP", "ONVIF"] as const).map(tp => (
+                  <button key={tp} type="button" onClick={() => setAddForm(f => ({ ...f, type: tp }))}
+                    className={`px-4 py-2 text-xs rounded border transition-all ${addForm.type === tp ? "border-primary bg-primary/5 text-primary" : "border-border text-muted-foreground hover:border-primary/30"}`}>
+                    {tp}
                   </button>
                 ))}
               </div>
@@ -166,9 +384,10 @@ const Cameras = () => {
               </>
             )}
             <div className="flex gap-3 pt-2">
-              <button type="button" onClick={handleTest} disabled={testCamera.isPending}
+              <button type="button" onClick={handleManualTest}
+                disabled={!selectedGatewayId || testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING"}
                 className="flex items-center gap-2 px-4 py-2.5 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
-                {testCamera.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
+                {testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
                 Test Connection
               </button>
               <button type="submit" disabled={addCamera.isPending || !addForm.name.trim()}
@@ -206,14 +425,12 @@ const Cameras = () => {
         );
       })()}
 
-      {/* Loading state */}
       {isLoading && (
         <div className="flex items-center justify-center py-20">
           <Loader2 className="w-6 h-6 text-muted-foreground animate-spin" />
         </div>
       )}
 
-      {/* Empty state */}
       {!isLoading && cameras.length === 0 && (
         <div className="glass-card rounded p-12 text-center opacity-0 animate-fade-in">
           <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto mb-4" strokeWidth={1} />
@@ -222,7 +439,6 @@ const Cameras = () => {
         </div>
       )}
 
-      {/* Camera grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         {cameras.map((cam, i) => (
           <div key={cam.id}
