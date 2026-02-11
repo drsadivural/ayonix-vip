@@ -1,0 +1,130 @@
+name: Release Camera Gateway
+
+on:
+  push:
+    tags:
+      - 'gateway-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (e.g. 1.0.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  # ── macOS Build ──────────────────────────────────────────
+  build-macos:
+    runs-on: macos-latest
+    outputs:
+      dmg_name: ${{ steps.build.outputs.dmg_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Determine version
+        id: version
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            V="${{ github.event.inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#gateway-v}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Build DMG
+        id: build
+        run: |
+          V="${{ steps.version.outputs.version }}"
+          chmod +x scripts/build-dmg.sh
+          bash scripts/build-dmg.sh "$V"
+          echo "dmg_name=AyonixCameraGateway-${V}.dmg" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/AyonixCameraGateway-*.dmg
+
+  # ── Publish: GitHub Release + SaaS DB upsert ─────────────
+  publish:
+    needs: [build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts/
+
+      - name: Determine version
+        id: version
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            V="${{ github.event.inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#gateway-v}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Version: $V"
+
+      - name: Compute SHA256
+        id: sha
+        run: |
+          MAC_FILE=$(ls artifacts/macos-dmg/*.dmg 2>/dev/null | head -1)
+          MAC_SHA=""
+          [ -f "$MAC_FILE" ] && MAC_SHA=$(sha256sum "$MAC_FILE" | awk '{print $1}')
+          echo "mac_sha=$MAC_SHA" >> "$GITHUB_OUTPUT"
+          echo "macOS SHA256: $MAC_SHA"
+
+      - name: Create GitHub Release & upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: gateway-v${{ steps.version.outputs.version }}
+          name: "Camera Gateway v${{ steps.version.outputs.version }}"
+          generate_release_notes: true
+          files: |
+            artifacts/macos-dmg/*.dmg
+
+      - name: Get asset download URLs
+        id: urls
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${{ steps.version.outputs.version }}"
+          TAG="gateway-v${V}"
+          sleep 5
+          ASSETS=$(gh api "repos/${{ github.repository }}/releases/tags/${TAG}" --jq '.assets[] | "\(.name) \(.browser_download_url)"')
+          MAC_URL=$(echo "$ASSETS" | grep -i '\.dmg' | head -1 | awk '{print $2}')
+          echo "mac_url=$MAC_URL" >> "$GITHUB_OUTPUT"
+          echo "macOS URL: $MAC_URL"
+
+      - name: Publish release manifest to SaaS
+        env:
+          SAAS_BASE_URL: ${{ secrets.SAAS_BASE_URL }}
+          GATEWAY_RELEASE_PUBLISH_TOKEN: ${{ secrets.GATEWAY_RELEASE_PUBLISH_TOKEN }}
+        run: |
+          V="${{ steps.version.outputs.version }}"
+          REPO="${{ github.repository }}"
+
+          curl -fSs -X POST "${SAAS_BASE_URL}/functions/v1/gateway-api/gateway-releases" \
+            -H "Authorization: Bearer ${GATEWAY_RELEASE_PUBLISH_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d @- <<EOF
+          {
+            "version": "${V}",
+            "releaseNotesUrl": "https://github.com/${REPO}/releases/tag/gateway-v${V}",
+            "macosUrl": "${{ steps.urls.outputs.mac_url }}",
+            "macosSha256": "${{ steps.sha.outputs.mac_sha }}",
+            "macosFilename": "AyonixCameraGateway-${V}.dmg"
+          }
+          EOF
+
+          echo "✅ Release manifest published to SaaS"
