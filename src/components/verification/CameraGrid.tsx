@@ -1,11 +1,12 @@
 import { memo } from "react";
 import type { GridPreset, AnalyticsFrame } from "@/types/verification";
+import type { SidebarCamera } from "./CameraSidebar";
 import CameraTile from "./CameraTile";
 import WebcamTile from "./WebcamTile";
-import { MOCK_CAMERAS } from "@/lib/mockAnalytics";
 
 interface CameraGridProps {
   selectedCameraIds: string[];
+  cameras: SidebarCamera[];
   preset: GridPreset;
   framesRef: React.MutableRefObject<Map<string, AnalyticsFrame>>;
   onFullscreen?: (cameraId: string) => void;
@@ -21,6 +22,7 @@ const GRID_CLASSES: Record<GridPreset, string> = {
 
 const CameraGrid = memo(function CameraGrid({
   selectedCameraIds,
+  cameras,
   preset,
   framesRef,
   onFullscreen,
@@ -62,7 +64,7 @@ const CameraGrid = memo(function CameraGrid({
           );
         }
 
-        const cam = MOCK_CAMERAS.find((c) => c.id === camId);
+        const cam = cameras.find((c) => c.id === camId);
         if (!cam) return null;
 
         return (
@@ -72,7 +74,7 @@ const CameraGrid = memo(function CameraGrid({
               cameraName={cam.name}
               resolution={cam.resolution}
               fps={cam.fps}
-              status={cam.status}
+              status={cam.status as "ONLINE" | "OFFLINE"}
               location={cam.location}
               framesRef={framesRef}
               onFullscreen={onFullscreen}
