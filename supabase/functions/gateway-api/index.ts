@@ -409,7 +409,8 @@ Deno.serve(async (req) => {
     }
 
     return err("Not found", 404);
-  } catch (e) {
-    return err(e.message || "Internal error", 500);
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : "Internal error";
+    return err(message, 500);
   }
 });

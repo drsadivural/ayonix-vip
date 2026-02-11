@@ -13,13 +13,8 @@ on:
 permissions:
   contents: write
 
-# IMPORTANT: the gateway lives in camera-gateway/
-defaults:
-  run:
-    working-directory: camera-gateway
-
 jobs:
-  # ── macOS Build ──────────────────────────────────────────
+  # ── macOS Build (Electron) ──────────────────────────────
   build-macos:
     runs-on: macos-latest
     steps:
@@ -31,7 +26,8 @@ jobs:
           cache: npm
           cache-dependency-path: camera-gateway/package-lock.json
 
-      - name: Install dependencies
+      - name: Install gateway dependencies
+        working-directory: camera-gateway
         run: npm ci
 
       - name: Determine version
@@ -45,22 +41,64 @@ jobs:
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "Version: $V"
 
-      - name: Build DMG
+      - name: Build gateway binaries (pkg)
+        working-directory: camera-gateway
+        run: |
+          npx pkg index.js \
+            --targets node18-macos-x64,node18-macos-arm64 \
+            --out-path dist \
+            --compress GZip
+          mv dist/index-macos-x64 dist/gateway-macos-x64 2>/dev/null || true
+          mv dist/index-macos-arm64 dist/gateway-macos-arm64 2>/dev/null || true
+          mv dist/index-macos dist/gateway-macos-x64 2>/dev/null || true
+          chmod +x dist/gateway-macos-* 2>/dev/null || true
+          ls -lah dist/gateway-macos-*
+
+      - name: Install Electron dependencies
+        working-directory: camera-gateway/ui-mac
+        run: npm ci
+
+      - name: Set Electron app version
+        working-directory: camera-gateway/ui-mac
+        run: |
+          V="${{ steps.version.outputs.version }}"
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json','utf8'));
+            pkg.version = '${V}';
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2));
+          "
+
+      - name: Build Electron DMG
+        working-directory: camera-gateway/ui-mac
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npx electron-builder --mac dmg --universal
+
+      - name: Rename DMG to expected name
         id: build
         run: |
           V="${{ steps.version.outputs.version }}"
-          chmod +x scripts/build-dmg.sh
-          bash scripts/build-dmg.sh "$V"
-          ls -lah dist
-          echo "dmg_name=AyonixCameraGateway-${V}.dmg" >> "$GITHUB_OUTPUT"
+          DMG_NAME="AyonixCameraGateway-${V}.dmg"
+          ELECTRON_DMG=$(ls camera-gateway/dist/electron/*.dmg 2>/dev/null | head -1)
+          if [ -z "$ELECTRON_DMG" ]; then
+            echo "ERROR: No DMG found in dist/electron/"
+            ls -R camera-gateway/dist/ || true
+            exit 1
+          fi
+          mkdir -p camera-gateway/dist/release
+          cp "$ELECTRON_DMG" "camera-gateway/dist/release/${DMG_NAME}"
+          echo "dmg_name=${DMG_NAME}" >> "$GITHUB_OUTPUT"
+          ls -lah "camera-gateway/dist/release/"
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
-          path: camera-gateway/dist/AyonixCameraGateway-*.dmg
+          path: camera-gateway/dist/release/AyonixCameraGateway-*.dmg
           if-no-files-found: error
 
-  # ── Publish: GitHub Release + SaaS DB upsert ─────────────
+  # ── Publish: GitHub Release + SaaS manifest ─────────────
   publish:
     needs: [build-macos]
     runs-on: ubuntu-latest
@@ -87,15 +125,14 @@ jobs:
         run: |
           MAC_FILE=$(ls artifacts/macos-dmg/*.dmg 2>/dev/null | head -1)
           if [ -z "$MAC_FILE" ]; then
-            echo "No DMG found in artifacts/macos-dmg"
+            echo "No DMG found in artifacts"
             exit 1
           fi
-          echo "DMG: $MAC_FILE"
           MAC_SHA=$(sha256sum "$MAC_FILE" | awk '{print $1}')
           echo "mac_sha=$MAC_SHA" >> "$GITHUB_OUTPUT"
           echo "macOS SHA256: $MAC_SHA"
 
-      - name: Create GitHub Release & upload assets
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: gateway-v${{ steps.version.outputs.version }}
@@ -104,7 +141,7 @@ jobs:
           files: |
             artifacts/macos-dmg/*.dmg
 
-      - name: Get asset download URLs
+      - name: Get asset download URL
         id: urls
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,21 +151,21 @@ jobs:
           sleep 5
           ASSETS=$(gh api "repos/${{ github.repository }}/releases/tags/${TAG}" --jq '.assets[] | "\(.name) \(.browser_download_url)"')
           echo "$ASSETS"
-          MAC_URL=$(echo "$ASSETS" | grep -E '\.dmg$' | head -1 | awk '{print $2}')
+          MAC_URL=$(echo "$ASSETS" | grep -E '\.dmg' | head -1 | awk '{print $2}')
           if [ -z "$MAC_URL" ]; then
-            echo "Could not find DMG browser_download_url for tag ${TAG}"
+            echo "Could not find DMG URL for tag ${TAG}"
             exit 1
           fi
           echo "mac_url=$MAC_URL" >> "$GITHUB_OUTPUT"
           echo "macOS URL: $MAC_URL"
 
-      - name: Publish release manifest to SaaS
+      - name: Publish manifest to SaaS
         env:
           SAAS_BASE_URL: ${{ secrets.SAAS_BASE_URL }}
           GATEWAY_RELEASE_PUBLISH_TOKEN: ${{ secrets.GATEWAY_RELEASE_PUBLISH_TOKEN }}
         run: |
           if [ -z "${SAAS_BASE_URL}" ] || [ -z "${GATEWAY_RELEASE_PUBLISH_TOKEN}" ]; then
-            echo "Missing SAAS_BASE_URL or GATEWAY_RELEASE_PUBLISH_TOKEN secrets."
+            echo "Missing SAAS_BASE_URL or GATEWAY_RELEASE_PUBLISH_TOKEN secrets"
             exit 1
           fi
 

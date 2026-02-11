@@ -1,73 +1,72 @@
 #!/bin/bash
-# Build macOS DMG for Ayonix Camera Gateway (Node.js version)
+# Build macOS DMG for Ayonix Camera Gateway (Electron app + pkg'd gateway binary)
 # Usage: ./scripts/build-dmg.sh [VERSION]
-# Requires: pkg, create-dmg (brew install create-dmg)
-
 set -euo pipefail
 
 VERSION="${1:-1.0.0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
-DMG_STAGE="$DIST/dmg-stage/AyonixCameraGateway"
 DMG_NAME="AyonixCameraGateway-${VERSION}.dmg"
 
-echo "=== Building Ayonix Camera Gateway v${VERSION} DMG ==="
+echo "=== Building Ayonix Camera Gateway v${VERSION} DMG (Electron) ==="
 
 # Clean
-rm -rf "$DIST/dmg-stage" "$DIST/$DMG_NAME"
-mkdir -p "$DMG_STAGE"
+rm -rf "$DIST/release" "$DIST/electron"
+mkdir -p "$DIST/release"
 
-# Build binaries with pkg
-echo "→ Building macOS binaries with pkg..."
+# ── Step 1: Build gateway binaries with pkg ────────────────
+echo "→ Building gateway binaries with pkg..."
+cd "$ROOT"
 npx pkg index.js \
   --targets node18-macos-x64,node18-macos-arm64 \
   --out-path "$DIST" \
   --compress GZip
 
-# Rename binaries to our naming convention
-mv "$DIST/index-macos-x64" "$DIST/ayonix-camera-gateway-macos-x64" 2>/dev/null || true
-mv "$DIST/index-macos-arm64" "$DIST/ayonix-camera-gateway-macos-arm64" 2>/dev/null || true
-# pkg may also name them index-macos
-mv "$DIST/index-macos" "$DIST/ayonix-camera-gateway-macos-x64" 2>/dev/null || true
+# Rename to expected names
+mv "$DIST/index-macos-x64" "$DIST/gateway-macos-x64" 2>/dev/null || true
+mv "$DIST/index-macos-arm64" "$DIST/gateway-macos-arm64" 2>/dev/null || true
+mv "$DIST/index-macos" "$DIST/gateway-macos-x64" 2>/dev/null || true
+chmod +x "$DIST/gateway-macos-x64" "$DIST/gateway-macos-arm64" 2>/dev/null || true
 
-# Copy files into DMG staging area
-echo "→ Staging DMG contents..."
-cp "$DIST/ayonix-camera-gateway-macos-x64" "$DMG_STAGE/" 2>/dev/null || echo "⚠ x64 binary not found"
-cp "$DIST/ayonix-camera-gateway-macos-arm64" "$DMG_STAGE/" 2>/dev/null || echo "⚠ arm64 binary not found"
-cp "$ROOT/start-gateway.command" "$DMG_STAGE/"
-cp "$ROOT/README-mac.txt" "$DMG_STAGE/"
-chmod +x "$DMG_STAGE/start-gateway.command"
-chmod +x "$DMG_STAGE/ayonix-camera-gateway-macos-"* 2>/dev/null || true
+echo "→ Gateway binaries:"
+ls -lah "$DIST"/gateway-macos-* 2>/dev/null || echo "⚠ Some binaries missing"
 
-# Create DMG
-echo "→ Creating DMG..."
-if command -v create-dmg &>/dev/null; then
-  create-dmg \
-    --volname "Ayonix Camera Gateway" \
-    --window-pos 200 120 \
-    --window-size 600 400 \
-    --icon-size 80 \
-    --no-internet-enable \
-    "$DIST/$DMG_NAME" \
-    "$DIST/dmg-stage/AyonixCameraGateway/" \
-    || true
-  # create-dmg exits 2 on "no icon" which is fine
-  if [ ! -f "$DIST/$DMG_NAME" ]; then
-    echo "→ Falling back to hdiutil..."
-    hdiutil create -volname "Ayonix Camera Gateway" \
-      -srcfolder "$DIST/dmg-stage/AyonixCameraGateway/" \
-      -ov -format UDZO "$DIST/$DMG_NAME"
-  fi
-else
-  hdiutil create -volname "Ayonix Camera Gateway" \
-    -srcfolder "$DIST/dmg-stage/AyonixCameraGateway/" \
-    -ov -format UDZO "$DIST/$DMG_NAME"
+# ── Step 2: Build Electron app ─────────────────────────────
+echo "→ Installing Electron dependencies..."
+cd "$ROOT/ui-mac"
+npm ci
+
+# Set version
+node -e "
+  const fs = require('fs');
+  const pkg = JSON.parse(fs.readFileSync('package.json','utf8'));
+  pkg.version = '${VERSION}';
+  fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2));
+"
+
+echo "→ Building Electron DMG..."
+CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dmg --universal
+
+# ── Step 3: Rename DMG ─────────────────────────────────────
+cd "$ROOT"
+ELECTRON_DMG=$(ls "$DIST/electron/"*.dmg 2>/dev/null | head -1)
+if [ -z "$ELECTRON_DMG" ]; then
+  echo "ERROR: No DMG found in dist/electron/"
+  ls -R "$DIST/" || true
+  exit 1
 fi
 
-# SHA256
-SHA=$(shasum -a 256 "$DIST/$DMG_NAME" | awk '{print $1}')
-echo "$SHA" > "$DIST/$DMG_NAME.sha256"
+cp "$ELECTRON_DMG" "$DIST/release/${DMG_NAME}"
+
+# ── Step 4: SHA256 ─────────────────────────────────────────
+if command -v shasum &>/dev/null; then
+  SHA=$(shasum -a 256 "$DIST/release/${DMG_NAME}" | awk '{print $1}')
+else
+  SHA=$(sha256sum "$DIST/release/${DMG_NAME}" | awk '{print $1}')
+fi
+
+echo "${SHA}" > "$DIST/release/${DMG_NAME}.sha256"
 
 echo "=== DMG built ==="
-echo "  File: $DIST/$DMG_NAME"
-echo "  SHA256: $SHA"
+echo "  File: $DIST/release/${DMG_NAME}"
+echo "  SHA256: ${SHA}"
