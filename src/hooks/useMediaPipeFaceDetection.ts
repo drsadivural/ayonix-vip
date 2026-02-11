@@ -1,6 +1,7 @@
 /**
  * Browser-side face detection using MediaPipe Tasks Vision (WASM).
  * Provides real-time bounding boxes and landmarks from webcam or video elements.
+ * Includes temporal smoothing for stable overlays.
  */
 import { useRef, useCallback, useEffect, useState } from "react";
 import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
@@ -10,6 +11,7 @@ interface UseMediaPipeFaceDetectionOptions {
   enabled?: boolean;
   maxFaces?: number;
   minConfidence?: number;
+  smoothingFactor?: number; // 0 = no smoothing, 1 = full lock
 }
 
 let detectorPromise: Promise<FaceDetector> | null = null;
@@ -34,6 +36,33 @@ async function getOrCreateDetector(minConfidence: number): Promise<FaceDetector>
   return detectorPromise;
 }
 
+// ─── Smoothing helpers ───
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function smoothBBox(prev: NormalizedBBox, curr: NormalizedBBox, t: number): NormalizedBBox {
+  return {
+    x: lerp(prev.x, curr.x, t),
+    y: lerp(prev.y, curr.y, t),
+    w: lerp(prev.w, curr.w, t),
+    h: lerp(prev.h, curr.h, t),
+  };
+}
+
+function smoothLandmarks(prev: FaceLandmarks, curr: FaceLandmarks, t: number): FaceLandmarks {
+  return {
+    leftEye:   { x: lerp(prev.leftEye.x, curr.leftEye.x, t),     y: lerp(prev.leftEye.y, curr.leftEye.y, t) },
+    rightEye:  { x: lerp(prev.rightEye.x, curr.rightEye.x, t),    y: lerp(prev.rightEye.y, curr.rightEye.y, t) },
+    noseTip:   { x: lerp(prev.noseTip.x, curr.noseTip.x, t),      y: lerp(prev.noseTip.y, curr.noseTip.y, t) },
+    mouthLeft: { x: lerp(prev.mouthLeft.x, curr.mouthLeft.x, t),  y: lerp(prev.mouthLeft.y, curr.mouthLeft.y, t) },
+    mouthRight:{ x: lerp(prev.mouthRight.x, curr.mouthRight.x, t),y: lerp(prev.mouthRight.y, curr.mouthRight.y, t) },
+  };
+}
+
+// ─── Convert raw MediaPipe detection → DetectedFace ───
+
 function toDetectedFace(
   det: { boundingBox?: { originX: number; originY: number; width: number; height: number };
          keypoints?: Array<{ x: number; y: number }> },
@@ -49,6 +78,7 @@ function toDetectedFace(
     h: bb.height / videoH,
   };
 
+  // MediaPipe keypoints are already normalised (0..1)
   const kp = det.keypoints || [];
   const landmarks: FaceLandmarks = {
     rightEye:  kp[0] ? { x: kp[0].x, y: kp[0].y } : { x: bbox.x + bbox.w * 0.3, y: bbox.y + bbox.h * 0.35 },
@@ -71,12 +101,17 @@ export function useMediaPipeFaceDetection(
   videoRef: React.RefObject<HTMLVideoElement | null>,
   options: UseMediaPipeFaceDetectionOptions = {}
 ) {
-  const { enabled = true, maxFaces = 10, minConfidence = 0.5 } = options;
+  const { enabled = true, maxFaces = 10, minConfidence = 0.5, smoothingFactor = 0.45 } = options;
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const facesRef = useRef<DetectedFace[]>([]);
+  const facesRef = useRef<DetectedFace[]>([]);        // smoothed
+  const rawFacesRef = useRef<DetectedFace[]>([]);      // un-smoothed (for debug)
+  const prevFacesRef = useRef<DetectedFace[]>([]);     // previous smoothed frame
   const detectorRef = useRef<FaceDetector | null>(null);
   const animFrameRef = useRef<number>(0);
+  const lastDetectRef = useRef<number>(0);
+  const inferenceTimeRef = useRef<number>(0);
+  const fpsCounterRef = useRef({ frames: 0, lastTime: performance.now(), fps: 0 });
 
   useEffect(() => {
     if (!enabled) return;
@@ -101,15 +136,46 @@ export function useMediaPipeFaceDetection(
     if (!video || !detector || video.readyState < 2) return;
 
     try {
-      const nowMs = performance.now();
-      const results = detector.detectForVideo(video, nowMs);
-      facesRef.current = (results.detections || [])
+      const t0 = performance.now();
+      const results = detector.detectForVideo(video, t0);
+      inferenceTimeRef.current = performance.now() - t0;
+
+      const raw = (results.detections || [])
         .slice(0, maxFaces)
         .map((d, i) => toDetectedFace(d as any, i, video.videoWidth, video.videoHeight));
+
+      rawFacesRef.current = raw;
+
+      // ─── Temporal smoothing ───
+      const prev = prevFacesRef.current;
+      const t = 1 - smoothingFactor; // higher = snappier
+
+      const smoothed: DetectedFace[] = raw.map((face, i) => {
+        const match = prev[i]; // simple index-based matching (works for small N)
+        if (!match) return face;
+        return {
+          ...face,
+          bbox: smoothBBox(match.bbox, face.bbox, t),
+          landmarks: smoothLandmarks(match.landmarks, face.landmarks, t),
+        };
+      });
+
+      facesRef.current = smoothed;
+      prevFacesRef.current = smoothed;
+
+      // FPS counter
+      const counter = fpsCounterRef.current;
+      counter.frames++;
+      const elapsed = t0 - counter.lastTime;
+      if (elapsed >= 1000) {
+        counter.fps = (counter.frames / elapsed) * 1000;
+        counter.frames = 0;
+        counter.lastTime = t0;
+      }
     } catch {
       // silently skip frame errors
     }
-  }, [videoRef, maxFaces]);
+  }, [videoRef, maxFaces, smoothingFactor]);
 
   useEffect(() => {
     if (!ready || !enabled) return;
@@ -129,5 +195,12 @@ export function useMediaPipeFaceDetection(
     return () => cancelAnimationFrame(animFrameRef.current);
   }, [ready, enabled, processFrame]);
 
-  return { facesRef, ready, error };
+  return {
+    facesRef,
+    rawFacesRef,
+    ready,
+    error,
+    inferenceTimeRef,
+    fpsRef: fpsCounterRef,
+  };
 }
