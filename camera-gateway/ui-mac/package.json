@@ -20,7 +20,8 @@
       "hardenedRuntime": true,
       "entitlements": "entitlements.mac.plist",
       "entitlementsInherit": "entitlements.mac.plist",
-      "gatekeeperAssess": false
+      "gatekeeperAssess": false,
+      "x64ArchFiles": "Contents/Resources/gateway-bin/**"
     },
     "extraResources": [
       {
