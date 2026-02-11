@@ -72,7 +72,7 @@ const Cameras = () => {
 
   // Manual add form
   const [addForm, setAddForm] = useState({
-    name: "", type: "RTSP" as "ONVIF" | "RTSP", ip: "", port: 80,
+    name: "", type: "RTSP" as "ONVIF" | "RTSP" | "WEBCAM", ip: "", port: 80,
     onvif_username: "", onvif_password: "", rtsp_url: "", resolution: "1080p", fps: 30,
   });
 
@@ -202,7 +202,7 @@ const Cameras = () => {
     if (!addForm.name.trim()) return;
     await addCamera.mutateAsync(addForm);
     setShowAddModal(false);
-    setAddForm({ name: "", type: "RTSP", ip: "", port: 80, onvif_username: "", onvif_password: "", rtsp_url: "", resolution: "1080p", fps: 30 });
+    setAddForm({ name: "", type: "RTSP" as "ONVIF" | "RTSP" | "WEBCAM", ip: "", port: 80, onvif_username: "", onvif_password: "", rtsp_url: "", resolution: "1080p", fps: 30 });
   };
 
   const InputField = ({ label, value, onChange, placeholder, type = "text" }: { label: string; value: string | number; onChange: (v: string) => void; placeholder?: string; type?: string }) => (
@@ -362,7 +362,7 @@ const Cameras = () => {
             <div>
               <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">Type</label>
               <div className="flex gap-2">
-                {(["RTSP", "ONVIF"] as const).map(tp => (
+                {(["RTSP", "ONVIF", "WEBCAM"] as const).map(tp => (
                   <button key={tp} type="button" onClick={() => setAddForm(f => ({ ...f, type: tp }))}
                     className={`px-4 py-2 text-xs rounded border transition-all ${addForm.type === tp ? "border-primary bg-primary/5 text-primary" : "border-border text-muted-foreground hover:border-primary/30"}`}>
                     {tp}
@@ -370,7 +370,15 @@ const Cameras = () => {
                 ))}
               </div>
             </div>
-            <InputField label="RTSP URL" value={addForm.rtsp_url} onChange={v => setAddForm(f => ({ ...f, rtsp_url: v }))} placeholder="rtsp://192.168.1.100:554/stream1" />
+            {addForm.type === "WEBCAM" && (
+              <div className="p-4 rounded border border-border/30 bg-accent/10 space-y-2">
+                <p className="text-sm text-foreground">Webcam</p>
+                <p className="text-xs text-muted-foreground">This camera will use the browser's MediaDevices API to capture video from a connected USB or built-in webcam. No IP address or RTSP URL is needed.</p>
+              </div>
+            )}
+            {addForm.type !== "WEBCAM" && (
+              <InputField label="RTSP URL" value={addForm.rtsp_url} onChange={v => setAddForm(f => ({ ...f, rtsp_url: v }))} placeholder="rtsp://192.168.1.100:554/stream1" />
+            )}
             {addForm.type === "ONVIF" && (
               <>
                 <div className="grid grid-cols-2 gap-4">
@@ -384,12 +392,14 @@ const Cameras = () => {
               </>
             )}
             <div className="flex gap-3 pt-2">
-              <button type="button" onClick={handleManualTest}
-                disabled={!selectedGatewayId || testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING"}
-                className="flex items-center gap-2 px-4 py-2.5 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
-                {testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
-                Test Connection
-              </button>
+              {addForm.type !== "WEBCAM" && (
+                <button type="button" onClick={handleManualTest}
+                  disabled={!selectedGatewayId || testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING"}
+                  className="flex items-center gap-2 px-4 py-2.5 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
+                  {testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
+                  Test Connection
+                </button>
+              )}
               <button type="submit" disabled={addCamera.isPending || !addForm.name.trim()}
                 className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
                 {addCamera.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}

@@ -445,7 +445,7 @@ export type Database = {
     }
     Enums: {
       camera_status: "ONLINE" | "OFFLINE" | "ERROR" | "UNKNOWN"
-      camera_type: "ONVIF" | "RTSP"
+      camera_type: "ONVIF" | "RTSP" | "WEBCAM"
       enrollment_source: "UPLOAD" | "CAMERA_CAPTURE"
       person_tag: "Employee" | "VIP" | "Visitor" | "Blacklist"
     }
@@ -576,7 +576,7 @@ export const Constants = {
   public: {
     Enums: {
       camera_status: ["ONLINE", "OFFLINE", "ERROR", "UNKNOWN"],
-      camera_type: ["ONVIF", "RTSP"],
+      camera_type: ["ONVIF", "RTSP", "WEBCAM"],
       enrollment_source: ["UPLOAD", "CAMERA_CAPTURE"],
       person_tag: ["Employee", "VIP", "Visitor", "Blacklist"],
     },
