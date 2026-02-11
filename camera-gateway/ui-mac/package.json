@@ -23,6 +23,7 @@
       "hardenedRuntime": true,
       "entitlements": "entitlements.plist",
       "entitlementsInherit": "entitlements.plist",
+      "x64ArchFiles": "gateway-bin/gateway-macos-x64",
       "extraResources": [
         {
           "from": "../dist/gateway-macos-x64",
