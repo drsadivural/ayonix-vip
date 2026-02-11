@@ -44,14 +44,10 @@ jobs:
       - name: Build gateway binaries (pkg)
         working-directory: camera-gateway
         run: |
-          npx pkg index.js \
-            --targets node18-macos-x64,node18-macos-arm64 \
-            --out-path dist \
-            --compress GZip
-          mv dist/index-macos-x64 dist/gateway-macos-x64 2>/dev/null || true
-          mv dist/index-macos-arm64 dist/gateway-macos-arm64 2>/dev/null || true
-          mv dist/index-macos dist/gateway-macos-x64 2>/dev/null || true
-          chmod +x dist/gateway-macos-* 2>/dev/null || true
+          mkdir -p dist
+          npx pkg index.js --targets node18-macos-x64   --output dist/gateway-macos-x64   --compress GZip
+          npx pkg index.js --targets node18-macos-arm64 --output dist/gateway-macos-arm64 --compress GZip
+          chmod +x dist/gateway-macos-x64 dist/gateway-macos-arm64 || true
           ls -lah dist/gateway-macos-*
 
       - name: Install Electron dependencies
