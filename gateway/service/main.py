@@ -1,0 +1,231 @@
+"""
+Ayonix Camera Gateway — Local FastAPI Service
+Listens on 127.0.0.1:17610 (localhost only, no external exposure).
+"""
+
+import asyncio
+import logging
+import os
+import sys
+import uuid
+from contextlib import asynccontextmanager
+from typing import Any, Dict
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+from .config import GatewayConfig, SERVICE_HOST, SERVICE_PORT, VERSION, LOG_FILE, CONFIG_DIR
+from .cloud_client import CloudClient
+from . import onvif_handler, rtsp_handler
+
+# ── Logging ──────────────────────────────────────────────────
+
+CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(name)s] %(levelname)s %(message)s",
+    handlers=[
+        logging.StreamHandler(sys.stdout),
+        logging.FileHandler(LOG_FILE, encoding="utf-8"),
+    ],
+)
+logger = logging.getLogger("ayonix.service")
+
+# ── State ────────────────────────────────────────────────────
+
+config = GatewayConfig.load()
+cloud = CloudClient(config)
+
+# In-flight local discovery jobs (for async polling from tray UI)
+_discovery_jobs: Dict[str, Dict[str, Any]] = {}
+
+# ── Command dispatch ─────────────────────────────────────────
+
+COMMAND_HANDLERS = {
+    "ONVIF_DISCOVER": onvif_handler.discover,
+    "ONVIF_PROFILES": onvif_handler.get_profiles,
+    "ONVIF_STREAM_URI": onvif_handler.get_stream_uri,
+    "RTSP_TEST": rtsp_handler.test_rtsp,
+    "SNAPSHOT": rtsp_handler.capture_snapshot,
+}
+
+
+async def handle_command(command_type: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    handler = COMMAND_HANDLERS.get(command_type)
+    if not handler:
+        return {"error": f"Unknown command type: {command_type}"}
+    return await handler(params)
+
+
+# ── App lifecycle ────────────────────────────────────────────
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info(f"Ayonix Camera Gateway v{VERSION}")
+    logger.info(f"Listening on http://{SERVICE_HOST}:{SERVICE_PORT}")
+    if config.is_paired:
+        logger.info(f"Paired to tenant: {config.tenant_name} (gateway {config.gateway_id})")
+        await cloud.start_background_loops(handle_command)
+    else:
+        logger.info("Not paired yet — waiting for pairing code via tray UI")
+    yield
+    await cloud.close()
+    logger.info("Gateway service stopped")
+
+
+app = FastAPI(title="Ayonix Camera Gateway", version=VERSION, lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+
+# ── Pydantic models ─────────────────────────────────────────
+
+class PairRequest(BaseModel):
+    pairing_code: str
+
+
+class DiscoverRequest(BaseModel):
+    timeoutSec: int = 10
+
+
+class ProfilesRequest(BaseModel):
+    xaddr: str
+    username: str = ""
+    password: str = ""
+
+
+class StreamUriRequest(BaseModel):
+    xaddr: str
+    username: str = ""
+    password: str = ""
+    profileToken: str = ""
+
+
+class RtspTestRequest(BaseModel):
+    rtspUrl: str
+    timeoutSec: int = 8
+
+
+class SnapshotRequest(BaseModel):
+    rtspUrl: str
+    width: int = 1280
+    timeoutSec: int = 15
+
+
+# ── Health / Status ──────────────────────────────────────────
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "version": VERSION}
+
+
+@app.get("/status")
+async def status():
+    return {
+        "version": VERSION,
+        "paired": config.is_paired,
+        "gateway_id": config.gateway_id,
+        "tenant_name": config.tenant_name,
+        "cloud_api_base": config.cloud_api_base,
+    }
+
+
+# ── Pairing ──────────────────────────────────────────────────
+
+@app.post("/pair")
+async def pair(req: PairRequest):
+    """Exchange a pairing code for gateway credentials."""
+    if not req.pairing_code:
+        raise HTTPException(400, "pairing_code required")
+
+    # We need a cloud_api_base to pair — user must configure it
+    # or it can be hardcoded / discovered. For now, check env or use stored.
+    api_base = os.environ.get("CLOUD_API_BASE") or config.cloud_api_base
+    if not api_base:
+        raise HTTPException(400, "CLOUD_API_BASE not configured. Set it as an environment variable.")
+
+    config.cloud_api_base = api_base
+    try:
+        result = await cloud.pair(req.pairing_code)
+    except Exception as e:
+        raise HTTPException(400, f"Pairing failed: {e}")
+
+    config.gateway_id = result["gateway_id"]
+    config.gateway_token = result["gateway_token"]
+    config.tenant_name = result.get("tenant_name", "Unknown")
+    config.cloud_api_base = result.get("cloud_api_base", api_base)
+    config.save()
+
+    # Reinitialize cloud client with new config
+    cloud.config = config
+    await cloud.start_background_loops(handle_command)
+
+    logger.info(f"Paired to tenant: {config.tenant_name}")
+    return {"ok": True, "tenant_name": config.tenant_name, "gateway_id": config.gateway_id}
+
+
+@app.post("/unpair")
+async def unpair():
+    """Unpair from current tenant."""
+    cloud.stop()
+    config.clear()
+    logger.info("Unpaired from tenant")
+    return {"ok": True}
+
+
+# ── ONVIF Endpoints (local) ─────────────────────────────────
+
+@app.post("/v1/onvif/discover")
+async def onvif_discover(req: DiscoverRequest):
+    """Start async ONVIF WS-Discovery scan."""
+    job_id = str(uuid.uuid4())
+    _discovery_jobs[job_id] = {"status": "running", "result": None}
+
+    async def _run():
+        result = await onvif_handler.discover({"timeoutSec": req.timeoutSec})
+        _discovery_jobs[job_id] = {"status": "done", "result": result}
+
+    asyncio.create_task(_run())
+    return {"jobId": job_id}
+
+
+@app.get("/v1/onvif/discover/{job_id}")
+async def onvif_discover_result(job_id: str):
+    """Poll discovery job status."""
+    job = _discovery_jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    return job
+
+
+@app.post("/v1/onvif/profiles")
+async def onvif_profiles(req: ProfilesRequest):
+    return await onvif_handler.get_profiles(req.model_dump())
+
+
+@app.post("/v1/onvif/stream-uri")
+async def onvif_stream_uri(req: StreamUriRequest):
+    return await onvif_handler.get_stream_uri(req.model_dump())
+
+
+# ── RTSP Endpoints (local) ──────────────────────────────────
+
+@app.post("/v1/rtsp/test")
+async def rtsp_test(req: RtspTestRequest):
+    return await rtsp_handler.test_rtsp(req.model_dump())
+
+
+@app.post("/v1/rtsp/snapshot")
+async def rtsp_snapshot(req: SnapshotRequest):
+    return await rtsp_handler.capture_snapshot(req.model_dump())
+
+
+# ── Entry point ──────────────────────────────────────────────
+
+def run():
+    import uvicorn
+    uvicorn.run(app, host=SERVICE_HOST, port=SERVICE_PORT, log_level="info")
+
+
+if __name__ == "__main__":
+    run()

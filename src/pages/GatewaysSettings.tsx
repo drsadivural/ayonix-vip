@@ -1,16 +1,32 @@
-import { useState } from "react";
-import { Download, Copy, Check, Loader2, Wifi, WifiOff, MoreHorizontal, RefreshCw, X } from "lucide-react";
+import { useState, useEffect } from "react";
+import { Download, Copy, Check, Loader2, Wifi, WifiOff, MoreHorizontal, RefreshCw, X, ExternalLink } from "lucide-react";
 import { useGateways, useGeneratePairingCode, usePairingCodes, useRenameGateway, useRevokeGateway, type Gateway } from "@/hooks/useGateways";
 import { useI18n } from "@/contexts/I18nContext";
 import { useTenant } from "@/contexts/TenantContext";
 
-const GATEWAY_VERSION = "1.0.0";
+const API_BASE = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/gateway-api`;
 
-const downloads = [
-  { os: "Windows", file: `AyonixCameraGateway-Setup-${GATEWAY_VERSION}.exe`, icon: "🪟", sha: "e3b0c44298fc1c149afb..." },
-  { os: "macOS", file: `AyonixCameraGateway-${GATEWAY_VERSION}.dmg`, icon: "🍎", sha: "a7ffc6f8bf1ed76651c1..." },
-  { os: "Linux", file: `ayonix-camera-gateway-${GATEWAY_VERSION}.tar.gz`, icon: "🐧", sha: "d7a8fbb307d7809469ca..." },
-];
+interface ReleaseArtifact {
+  url: string;
+  sha256: string;
+  filename: string;
+}
+
+interface ReleaseManifest {
+  version: string;
+  releaseNotesUrl: string;
+  artifacts: {
+    windows: ReleaseArtifact;
+    macos: ReleaseArtifact;
+    linux: ReleaseArtifact;
+  };
+}
+
+const OS_META: Record<string, { icon: string; label: string }> = {
+  windows: { icon: "🪟", label: "Windows" },
+  macos: { icon: "🍎", label: "macOS" },
+  linux: { icon: "🐧", label: "Linux" },
+};
 
 const GatewaysSettings = () => {
   const { t } = useI18n();
@@ -24,6 +40,19 @@ const GatewaysSettings = () => {
   const [copied, setCopied] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [manifest, setManifest] = useState<ReleaseManifest | null>(null);
+  const [manifestLoading, setManifestLoading] = useState(true);
+
+  // Fetch release manifest
+  useEffect(() => {
+    fetch(`${API_BASE}/gateway-releases/latest`)
+      .then(r => r.json())
+      .then(data => {
+        if (data.version) setManifest(data);
+      })
+      .catch(() => {})
+      .finally(() => setManifestLoading(false));
+  }, []);
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -34,6 +63,16 @@ const GatewaysSettings = () => {
   const activeCodes = pairingCodes.filter(
     (c: any) => !c.claimed_at && new Date(c.expires_at) > new Date()
   );
+
+  const downloadItems = manifest
+    ? Object.entries(manifest.artifacts).map(([os, art]) => ({
+        os: OS_META[os]?.label || os,
+        icon: OS_META[os]?.icon || "📦",
+        file: art.filename,
+        sha: art.sha256,
+        url: art.url,
+      }))
+    : [];
 
   return (
     <div className="space-y-10">
@@ -49,7 +88,8 @@ const GatewaysSettings = () => {
           <p className="text-xs text-muted-foreground mt-0.5">Install on a machine with network access to your cameras</p>
         </div>
         <div className="px-6 py-5 space-y-3">
-          {downloads.map(d => (
+          {manifestLoading && <Loader2 className="w-5 h-5 text-muted-foreground animate-spin mx-auto" />}
+          {downloadItems.map(d => (
             <div key={d.os} className="flex items-center justify-between p-4 border border-border/30 rounded hover:bg-accent/20 transition-colors">
               <div className="flex items-center gap-3">
                 <span className="text-xl">{d.icon}</span>
@@ -60,13 +100,32 @@ const GatewaysSettings = () => {
               </div>
               <div className="flex items-center gap-3">
                 <span className="text-[10px] text-muted-foreground font-mono hidden md:block">SHA256: {d.sha}</span>
-                <button className="flex items-center gap-2 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">
-                  <Download className="w-3.5 h-3.5" strokeWidth={1.5} />Download
-                </button>
+                {d.url ? (
+                  <a href={d.url} download className="flex items-center gap-2 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">
+                    <Download className="w-3.5 h-3.5" strokeWidth={1.5} />Download
+                  </a>
+                ) : (
+                  <span className="flex items-center gap-2 px-3 py-1.5 text-xs border border-border/30 rounded text-muted-foreground cursor-not-allowed">
+                    <Download className="w-3.5 h-3.5" strokeWidth={1.5} />Coming Soon
+                  </span>
+                )}
               </div>
             </div>
           ))}
-          <p className="text-[10px] text-muted-foreground">Version {GATEWAY_VERSION} · Release notes</p>
+          {manifest && (
+            <div className="flex items-center gap-3">
+              <p className="text-[10px] text-muted-foreground">Version {manifest.version}</p>
+              {manifest.releaseNotesUrl && (
+                <a href={manifest.releaseNotesUrl} target="_blank" rel="noopener noreferrer"
+                  className="text-[10px] text-primary hover:underline flex items-center gap-1">
+                  Release notes <ExternalLink className="w-2.5 h-2.5" />
+                </a>
+              )}
+            </div>
+          )}
+          {!manifestLoading && !manifest && (
+            <p className="text-xs text-muted-foreground text-center py-4">No releases available yet. Check back soon.</p>
+          )}
         </div>
       </div>
 

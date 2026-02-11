@@ -1,0 +1,271 @@
+"""
+Ayonix Camera Gateway — System Tray (Windows) / Menu Bar (macOS) UI
+
+Uses pystray for cross-platform tray icon with a simple menu:
+  - Status indicator (paired / unpaired, online / offline)
+  - Pair / Re-pair action (enter pairing code)
+  - Open SaaS Portal
+  - Diagnostics (copy log path)
+  - Quit
+
+The tray app ensures the local FastAPI service is running.
+"""
+
+import os
+import sys
+import subprocess
+import platform
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+try:
+    import pystray
+    from PIL import Image, ImageDraw
+except ImportError:
+    print("ERROR: pystray and Pillow are required. Install with: pip install pystray Pillow")
+    sys.exit(1)
+
+try:
+    import httpx
+except ImportError:
+    print("ERROR: httpx is required. Install with: pip install httpx")
+    sys.exit(1)
+
+# ── Constants ────────────────────────────────────────────────
+
+SERVICE_URL = "http://127.0.0.1:17610"
+POLL_SEC = 5
+CONFIG_DIR = Path.home() / ".ayonix-gateway"
+LOG_FILE = CONFIG_DIR / "gateway.log"
+
+
+# ── Icon generation ──────────────────────────────────────────
+
+def _create_icon(color: str = "#2563eb") -> Image.Image:
+    """Create a simple 64x64 tray icon."""
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    # Camera-lens style circle
+    draw.ellipse([4, 4, 60, 60], fill=color, outline="#ffffff", width=2)
+    draw.ellipse([20, 20, 44, 44], fill="#ffffff")
+    draw.ellipse([26, 26, 38, 38], fill=color)
+    return img
+
+
+ICON_ONLINE = _create_icon("#22c55e")   # green
+ICON_OFFLINE = _create_icon("#ef4444")  # red
+ICON_UNPAIRED = _create_icon("#6b7280") # gray
+
+
+# ── Service management ───────────────────────────────────────
+
+class ServiceManager:
+    """Manages the local FastAPI service process."""
+
+    def __init__(self):
+        self._process = None
+
+    def is_running(self) -> bool:
+        try:
+            resp = httpx.get(f"{SERVICE_URL}/health", timeout=2.0)
+            return resp.status_code == 200
+        except Exception:
+            return False
+
+    def start(self):
+        if self.is_running():
+            return
+        # Start service as a subprocess
+        gateway_dir = Path(__file__).parent.parent
+        self._process = subprocess.Popen(
+            [sys.executable, "-m", "service.main"],
+            cwd=str(gateway_dir),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0,
+        )
+
+    def stop(self):
+        if self._process:
+            self._process.terminate()
+            self._process = None
+
+
+# ── Status polling ───────────────────────────────────────────
+
+class StatusPoller:
+    def __init__(self):
+        self.paired = False
+        self.online = False
+        self.tenant_name = ""
+        self.gateway_id = ""
+        self.version = ""
+
+    def poll(self):
+        try:
+            resp = httpx.get(f"{SERVICE_URL}/status", timeout=2.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                self.paired = data.get("paired", False)
+                self.tenant_name = data.get("tenant_name", "")
+                self.gateway_id = data.get("gateway_id", "")
+                self.version = data.get("version", "")
+                self.online = True
+                return
+        except Exception:
+            pass
+        self.online = False
+
+
+# ── Pairing dialog ───────────────────────────────────────────
+
+def _pair_dialog():
+    """Simple pairing input — uses tkinter for cross-platform simplicity."""
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+
+        root = tk.Tk()
+        root.title("Ayonix Gateway — Pair")
+        root.geometry("400x200")
+        root.resizable(False, False)
+
+        tk.Label(root, text="Enter Pairing Code", font=("Arial", 14)).pack(pady=(20, 5))
+        tk.Label(root, text="Get this code from Settings → Gateways in the Ayonix portal", font=("Arial", 9), fg="gray").pack()
+
+        entry = tk.Entry(root, font=("Courier", 18), justify="center", width=12)
+        entry.pack(pady=15)
+        entry.focus()
+
+        def submit():
+            code = entry.get().strip()
+            if not code:
+                return
+            try:
+                resp = httpx.post(f"{SERVICE_URL}/pair", json={"pairing_code": code}, timeout=10.0)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    messagebox.showinfo("Paired", f"Successfully paired to {data.get('tenant_name', 'tenant')}!")
+                    root.destroy()
+                else:
+                    err = resp.json().get("detail", "Pairing failed")
+                    messagebox.showerror("Error", str(err))
+            except Exception as e:
+                messagebox.showerror("Error", str(e))
+
+        tk.Button(root, text="Pair", command=submit, font=("Arial", 11), width=12).pack()
+
+        root.mainloop()
+    except Exception as e:
+        print(f"Dialog error: {e}")
+
+
+# ── Tray application ────────────────────────────────────────
+
+class TrayApp:
+    def __init__(self):
+        self.svc = ServiceManager()
+        self.poller = StatusPoller()
+        self.icon = None
+        self._stop_event = threading.Event()
+
+    def _get_icon_image(self) -> Image.Image:
+        if not self.poller.online:
+            return ICON_OFFLINE
+        if not self.poller.paired:
+            return ICON_UNPAIRED
+        return ICON_ONLINE
+
+    def _build_menu(self) -> pystray.Menu:
+        status_text = "● Online" if self.poller.online else "○ Offline"
+        if self.poller.paired:
+            status_text += f" — {self.poller.tenant_name}"
+        else:
+            status_text += " — Not paired"
+
+        items = [
+            pystray.MenuItem(f"Ayonix Gateway v{self.poller.version or '1.0.0'}", None, enabled=False),
+            pystray.MenuItem(status_text, None, enabled=False),
+            pystray.Menu.SEPARATOR,
+        ]
+
+        if self.poller.paired:
+            items.append(pystray.MenuItem("Open Ayonix Portal", self._open_portal))
+            items.append(pystray.MenuItem("Re-pair...", self._pair))
+        else:
+            items.append(pystray.MenuItem("Pair Gateway...", self._pair))
+
+        items.extend([
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Diagnostics — Copy Log Path", self._copy_logs),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Quit", self._quit),
+        ])
+
+        return pystray.Menu(*items)
+
+    def _pair(self, icon=None, item=None):
+        threading.Thread(target=_pair_dialog, daemon=True).start()
+
+    def _open_portal(self, icon=None, item=None):
+        # Open the SaaS portal in default browser
+        webbrowser.open("https://app.ayonix.com")
+
+    def _copy_logs(self, icon=None, item=None):
+        log_path = str(LOG_FILE)
+        try:
+            if platform.system() == "Darwin":
+                subprocess.run(["pbcopy"], input=log_path.encode(), check=True)
+            elif platform.system() == "Windows":
+                subprocess.run(["clip"], input=log_path.encode(), check=True)
+            else:
+                subprocess.run(["xclip", "-selection", "clipboard"], input=log_path.encode(), check=True)
+        except Exception:
+            pass  # Silently fail if clipboard tool not available
+
+    def _quit(self, icon=None, item=None):
+        self._stop_event.set()
+        self.svc.stop()
+        if self.icon:
+            self.icon.stop()
+
+    def _poll_loop(self):
+        """Background thread to poll service status and update icon."""
+        while not self._stop_event.is_set():
+            self.poller.poll()
+            if self.icon:
+                self.icon.icon = self._get_icon_image()
+                self.icon.menu = self._build_menu()
+            time.sleep(POLL_SEC)
+
+    def run(self):
+        # Ensure service is running
+        self.svc.start()
+        time.sleep(1)
+
+        # Initial poll
+        self.poller.poll()
+
+        # Start background polling
+        poll_thread = threading.Thread(target=self._poll_loop, daemon=True)
+        poll_thread.start()
+
+        # Create and run tray icon
+        self.icon = pystray.Icon(
+            "ayonix-gateway",
+            self._get_icon_image(),
+            "Ayonix Camera Gateway",
+            self._build_menu(),
+        )
+        self.icon.run()
+
+
+def main():
+    app = TrayApp()
+    app.run()
+
+
+if __name__ == "__main__":
+    main()
