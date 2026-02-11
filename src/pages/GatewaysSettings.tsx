@@ -45,7 +45,12 @@ const GatewaysSettings = () => {
 
   // Fetch release manifest
   useEffect(() => {
-    fetch(`${API_BASE}/gateway-releases/latest`)
+    fetch(`${API_BASE}/gateway-releases/latest`, {
+      headers: {
+        apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+        Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
+      },
+    })
       .then(r => r.json())
       .then(data => {
         if (data.version) setManifest(data);
