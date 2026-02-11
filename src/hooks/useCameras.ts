@@ -7,7 +7,7 @@ export interface CameraRow {
   id: string;
   tenant_id: string;
   name: string;
-  type: "ONVIF" | "RTSP";
+  type: "ONVIF" | "RTSP" | "WEBCAM";
   ip: string | null;
   port: number;
   onvif_username: string | null;
@@ -50,7 +50,7 @@ export function useAddCamera() {
   return useMutation({
     mutationFn: async (cam: {
       name: string;
-      type: "ONVIF" | "RTSP";
+      type: "ONVIF" | "RTSP" | "WEBCAM";
       ip?: string;
       port?: number;
       onvif_username?: string;
