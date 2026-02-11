@@ -1,12 +1,12 @@
 /**
  * Real webcam tile with browser-side MediaPipe face detection.
- * Renders live video with canvas overlay for bounding boxes + landmarks.
+ * Renders live video with canvas overlay using proper coordinate mapping.
  */
 import { useRef, useEffect, useCallback, useState, memo } from "react";
-import { Video, VideoOff, Circle, Maximize2, Camera as CameraIcon } from "lucide-react";
+import { Video, VideoOff, Circle, Maximize2, Camera as CameraIcon, Bug } from "lucide-react";
 import { useWebcamStream } from "@/hooks/useWebcamStream";
 import { useMediaPipeFaceDetection } from "@/hooks/useMediaPipeFaceDetection";
-import { drawFaceOverlays } from "@/lib/drawOverlay";
+import { drawFaceOverlays, type OverlayDebugInfo } from "@/lib/drawOverlay";
 
 interface WebcamTileProps {
   tileId: string;
@@ -17,12 +17,15 @@ interface WebcamTileProps {
 
 const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot }: WebcamTileProps) {
   const { videoRef, active, error, start, stop, captureFrame } = useWebcamStream();
-  const { facesRef, ready: mpReady, error: mpError } = useMediaPipeFaceDetection(videoRef, { enabled: active });
+  const { facesRef, rawFacesRef, ready: mpReady, error: mpError, inferenceTimeRef, fpsRef } =
+    useMediaPipeFaceDetection(videoRef, { enabled: active });
+
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number>(0);
   const flashRef = useRef(false);
   const [faceCount, setFaceCount] = useState(0);
+  const [debugMode, setDebugMode] = useState(false);
   const frameCounter = useRef(0);
 
   // Flash toggle for blacklist alerts
@@ -35,6 +38,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
+    const video = videoRef.current;
     if (!canvas || !container) {
       rafRef.current = requestAnimationFrame(draw);
       return;
@@ -55,18 +59,50 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
     ctx.scale(dpr, dpr);
 
     const faces = facesRef.current;
+    const videoW = video?.videoWidth || 0;
+    const videoH = video?.videoHeight || 0;
+
+    // Build debug info if enabled
+    let debugInfo: OverlayDebugInfo | null = null;
+    if (debugMode) {
+      debugInfo = {
+        videoWidth: videoW,
+        videoHeight: videoH,
+        containerWidth: rect.width,
+        containerHeight: rect.height,
+        mirrored: true,
+        fps: fpsRef.current.fps,
+        inferenceMs: inferenceTimeRef.current,
+      };
+    }
+
     if (faces.length > 0) {
-      drawFaceOverlays(ctx, faces, rect.width, rect.height, flashRef.current);
+      drawFaceOverlays(
+        ctx,
+        faces,
+        rect.width,
+        rect.height,
+        videoW,
+        videoH,
+        flashRef.current,
+        debugMode ? rawFacesRef.current : undefined,
+        debugInfo
+      );
       frameCounter.current++;
       if (frameCounter.current % 15 === 0) setFaceCount(faces.length);
     } else {
-      ctx.clearRect(0, 0, rect.width, rect.height);
+      // Still draw debug info even with no faces
+      if (debugInfo) {
+        drawFaceOverlays(ctx, [], rect.width, rect.height, videoW, videoH, false, undefined, debugInfo);
+      } else {
+        ctx.clearRect(0, 0, rect.width, rect.height);
+      }
       if (frameCounter.current % 15 === 0) setFaceCount(0);
       frameCounter.current++;
     }
 
     rafRef.current = requestAnimationFrame(draw);
-  }, [facesRef]);
+  }, [facesRef, rawFacesRef, videoRef, debugMode, fpsRef, inferenceTimeRef]);
 
   useEffect(() => {
     if (active) {
@@ -94,7 +130,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
         style={{ transform: "scaleX(-1)" }}
       />
 
-      {/* Canvas overlay */}
+      {/* Canvas overlay — mirrored to match video */}
       {active && (
         <canvas
           ref={canvasRef}
@@ -116,12 +152,23 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
             <span className="text-[9px] text-white/40 tracking-wider uppercase">MediaPipe</span>
           )}
         </div>
-        {active && (
-          <div className="flex items-center gap-1.5 bg-[hsl(0,60%,45%)]/80 px-2 py-0.5 rounded text-[9px] text-white font-semibold tracking-wider uppercase">
-            <div className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-            LIVE
-          </div>
-        )}
+        <div className="flex items-center gap-1.5">
+          {active && (
+            <button
+              onClick={() => setDebugMode((d) => !d)}
+              className={`p-1 rounded transition-colors ${debugMode ? "bg-green-500/30 text-green-400" : "text-white/40 hover:text-white/70"}`}
+              title="Toggle debug overlay"
+            >
+              <Bug className="w-3 h-3" strokeWidth={1.5} />
+            </button>
+          )}
+          {active && (
+            <div className="flex items-center gap-1.5 bg-[hsl(0,60%,45%)]/80 px-2 py-0.5 rounded text-[9px] text-white font-semibold tracking-wider uppercase">
+              <div className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+              LIVE
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Bottom bar */}

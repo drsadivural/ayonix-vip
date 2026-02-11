@@ -67,7 +67,9 @@ const CameraTile = memo(function CameraTile({
 
     const frame = framesRef.current.get(cameraId);
     if (frame) {
-      drawFaceOverlays(ctx, frame.faces, rect.width, rect.height, flashRef.current);
+      // CameraTile uses mock/simulated data — pass container dims as video dims
+      // so the 1:1 mapping produces the same result as before.
+      drawFaceOverlays(ctx, frame.faces, rect.width, rect.height, rect.width, rect.height, flashRef.current);
       // Update face count sparingly (every ~30 frames)
       if (frame.frameId % 30 === 0) {
         setFaceCount(frame.faces.length);

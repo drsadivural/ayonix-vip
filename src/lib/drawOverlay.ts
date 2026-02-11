@@ -1,147 +1,234 @@
 /**
  * High-performance canvas overlay renderer for face detection bounding boxes,
- * landmarks, and labels. Called from rAF loop — no React state involved.
+ * landmarks, and labels.  All coordinates go through the video→canvas mapper
+ * so they align with the displayed video regardless of object-fit or aspect ratio.
  */
 import type { DetectedFace, PersonCategory } from "@/types/verification";
 import { CATEGORY_COLORS } from "@/types/verification";
+import { computeCoverMapping, mapNormToCanvas, type VideoDisplayMapping } from "@/lib/videoCoordMapper";
 
 const BBOX_LINE_WIDTH = 2;
 const LANDMARK_RADIUS = 3;
 const LABEL_FONT = '600 11px "Inter", sans-serif';
 const CATEGORY_FONT = '700 9px "Inter", sans-serif';
 
+export interface OverlayDebugInfo {
+  videoWidth: number;
+  videoHeight: number;
+  containerWidth: number;
+  containerHeight: number;
+  mirrored: boolean;
+  fps: number;
+  inferenceMs: number;
+}
+
+/**
+ * Main draw call — invoked from rAF loop.
+ *
+ * @param ctx           Canvas 2D context (canvas sized to container CSS px)
+ * @param faces         Detected faces with normalised coords (0..1)
+ * @param containerW    Container / canvas CSS width
+ * @param containerH    Container / canvas CSS height
+ * @param videoWidth    Intrinsic video width (video.videoWidth)
+ * @param videoHeight   Intrinsic video height (video.videoHeight)
+ * @param flashBlacklist Toggle for blacklist flash effect
+ * @param rawFaces      Optional un-smoothed faces for debug overlay
+ * @param debug         Optional debug info to render
+ */
 export function drawFaceOverlays(
   ctx: CanvasRenderingContext2D,
   faces: DetectedFace[],
-  width: number,
-  height: number,
-  flashBlacklist: boolean
+  containerW: number,
+  containerH: number,
+  videoWidth: number,
+  videoHeight: number,
+  flashBlacklist: boolean,
+  rawFaces?: DetectedFace[],
+  debug?: OverlayDebugInfo | null
 ) {
-  ctx.clearRect(0, 0, width, height);
+  ctx.clearRect(0, 0, containerW, containerH);
+
+  // Nothing to draw if video dimensions unknown
+  if (!videoWidth || !videoHeight) return;
+
+  const mapping = computeCoverMapping(videoWidth, videoHeight, containerW, containerH);
+
+  // ─── Debug overlay (raw dots + info) ───
+  if (debug) {
+    drawDebugInfo(ctx, debug, mapping);
+    if (rawFaces) {
+      for (const face of rawFaces) {
+        drawRawLandmarks(ctx, face, videoWidth, videoHeight, mapping);
+      }
+    }
+  }
 
   for (const face of faces) {
-    const { bbox, landmarks, recognition } = face;
-    const category = recognition?.category ?? "Guest";
-    const color = CATEGORY_COLORS[category] || "#999";
-
-    const bx = bbox.x * width;
-    const by = bbox.y * height;
-    const bw = bbox.w * width;
-    const bh = bbox.h * height;
-
-    // ─── Blacklist flash effect ───
-    if (category === "Blacklist" && flashBlacklist) {
-      ctx.save();
-      ctx.strokeStyle = "rgba(192,57,43,0.7)";
-      ctx.lineWidth = 4;
-      ctx.setLineDash([6, 4]);
-      ctx.strokeRect(bx - 4, by - 4, bw + 8, bh + 8);
-      ctx.restore();
-    }
-
-    // ─── Bounding box ───
-    ctx.strokeStyle = color;
-    ctx.lineWidth = BBOX_LINE_WIDTH;
-    ctx.setLineDash([]);
-
-    // Corner bracket style
-    const cornerLen = Math.min(bw, bh) * 0.2;
-    drawCorners(ctx, bx, by, bw, bh, cornerLen);
-
-    // ─── Landmarks ───
-    ctx.fillStyle = "rgba(255,255,255,0.9)";
-    const pts = [
-      landmarks.leftEye,
-      landmarks.rightEye,
-      landmarks.noseTip,
-      landmarks.mouthLeft,
-      landmarks.mouthRight,
-    ];
-    for (const p of pts) {
-      ctx.beginPath();
-      ctx.arc(p.x * width, p.y * height, LANDMARK_RADIUS, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // ─── Label ───
-    if (recognition) {
-      const labelY = by - 8;
-      const conf = `${Math.round(recognition.confidence * 100)}%`;
-      const name = recognition.name;
-      
-      // Measure
-      ctx.font = LABEL_FONT;
-      const nameW = ctx.measureText(name).width;
-      ctx.font = CATEGORY_FONT;
-      const catW = ctx.measureText(recognition.category).width;
-      const confW = ctx.measureText(conf).width;
-      const totalW = nameW + catW + confW + 28;
-
-      // Background pill
-      const pillX = bx;
-      const pillY = labelY - 16;
-      ctx.fillStyle = "rgba(0,0,0,0.75)";
-      roundRect(ctx, pillX, pillY, totalW, 20, 3);
-      ctx.fill();
-
-      // Name
-      ctx.font = LABEL_FONT;
-      ctx.fillStyle = "#e5e5e5";
-      ctx.fillText(name, pillX + 6, labelY - 2);
-
-      // Category badge
-      ctx.font = CATEGORY_FONT;
-      ctx.fillStyle = color;
-      ctx.fillText(recognition.category, pillX + nameW + 12, labelY - 2);
-
-      // Confidence
-      ctx.fillStyle = "rgba(255,255,255,0.5)";
-      ctx.fillText(conf, pillX + nameW + catW + 20, labelY - 2);
-    }
+    drawSingleFace(ctx, face, videoWidth, videoHeight, mapping, flashBlacklist);
   }
 }
 
+// ─── Internal helpers ──────────────────────────────────────────
+
+function mapPt(nx: number, ny: number, vw: number, vh: number, m: VideoDisplayMapping) {
+  return mapNormToCanvas(nx, ny, vw, vh, m);
+}
+
+function drawSingleFace(
+  ctx: CanvasRenderingContext2D,
+  face: DetectedFace,
+  vw: number,
+  vh: number,
+  m: VideoDisplayMapping,
+  flashBlacklist: boolean
+) {
+  const { bbox, landmarks, recognition } = face;
+  const category = recognition?.category ?? "Guest";
+  const color = CATEGORY_COLORS[category] || "#999";
+
+  // Map bbox corners
+  const topLeft = mapPt(bbox.x, bbox.y, vw, vh, m);
+  const bottomRight = mapPt(bbox.x + bbox.w, bbox.y + bbox.h, vw, vh, m);
+  const bx = topLeft.x;
+  const by = topLeft.y;
+  const bw = bottomRight.x - topLeft.x;
+  const bh = bottomRight.y - topLeft.y;
+
+  // ─── Blacklist flash effect ───
+  if (category === "Blacklist" && flashBlacklist) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(192,57,43,0.7)";
+    ctx.lineWidth = 4;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(bx - 4, by - 4, bw + 8, bh + 8);
+    ctx.restore();
+  }
+
+  // ─── Bounding box corners ───
+  ctx.strokeStyle = color;
+  ctx.lineWidth = BBOX_LINE_WIDTH;
+  ctx.setLineDash([]);
+  const cornerLen = Math.min(bw, bh) * 0.2;
+  drawCorners(ctx, bx, by, bw, bh, cornerLen);
+
+  // ─── Landmarks ───
+  ctx.fillStyle = "rgba(255,255,255,0.9)";
+  const pts = [
+    landmarks.leftEye,
+    landmarks.rightEye,
+    landmarks.noseTip,
+    landmarks.mouthLeft,
+    landmarks.mouthRight,
+  ];
+  for (const p of pts) {
+    const cp = mapPt(p.x, p.y, vw, vh, m);
+    ctx.beginPath();
+    ctx.arc(cp.x, cp.y, LANDMARK_RADIUS, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // ─── Label ───
+  if (recognition) {
+    const labelY = by - 8;
+    const conf = `${Math.round(recognition.confidence * 100)}%`;
+    const name = recognition.name;
+
+    ctx.font = LABEL_FONT;
+    const nameW = ctx.measureText(name).width;
+    ctx.font = CATEGORY_FONT;
+    const catW = ctx.measureText(recognition.category).width;
+    const confW = ctx.measureText(conf).width;
+    const totalW = nameW + catW + confW + 28;
+
+    const pillX = bx;
+    const pillY = labelY - 16;
+    ctx.fillStyle = "rgba(0,0,0,0.75)";
+    roundRect(ctx, pillX, pillY, totalW, 20, 3);
+    ctx.fill();
+
+    ctx.font = LABEL_FONT;
+    ctx.fillStyle = "#e5e5e5";
+    ctx.fillText(name, pillX + 6, labelY - 2);
+
+    ctx.font = CATEGORY_FONT;
+    ctx.fillStyle = color;
+    ctx.fillText(recognition.category, pillX + nameW + 12, labelY - 2);
+
+    ctx.fillStyle = "rgba(255,255,255,0.5)";
+    ctx.fillText(conf, pillX + nameW + catW + 20, labelY - 2);
+  }
+}
+
+function drawRawLandmarks(
+  ctx: CanvasRenderingContext2D,
+  face: DetectedFace,
+  vw: number,
+  vh: number,
+  m: VideoDisplayMapping
+) {
+  ctx.fillStyle = "rgba(255,100,100,0.6)";
+  const pts = [
+    face.landmarks.leftEye,
+    face.landmarks.rightEye,
+    face.landmarks.noseTip,
+    face.landmarks.mouthLeft,
+    face.landmarks.mouthRight,
+  ];
+  for (const p of pts) {
+    const cp = mapPt(p.x, p.y, vw, vh, m);
+    ctx.beginPath();
+    ctx.arc(cp.x, cp.y, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawDebugInfo(
+  ctx: CanvasRenderingContext2D,
+  info: OverlayDebugInfo,
+  mapping: VideoDisplayMapping
+) {
+  const lines = [
+    `Video: ${info.videoWidth}×${info.videoHeight}`,
+    `Display: ${info.containerWidth}×${info.containerHeight}`,
+    `Scale: ${mapping.scale.toFixed(3)}  Offset: ${mapping.offsetX.toFixed(1)}, ${mapping.offsetY.toFixed(1)}`,
+    `object-fit: cover  Mirror: ${info.mirrored ? "ON" : "OFF"}`,
+    `FPS: ${info.fps.toFixed(1)}  Inference: ${info.inferenceMs.toFixed(1)}ms`,
+  ];
+
+  ctx.save();
+  ctx.font = '500 10px "JetBrains Mono", monospace';
+  ctx.fillStyle = "rgba(0,255,120,0.85)";
+  ctx.shadowColor = "rgba(0,0,0,0.8)";
+  ctx.shadowBlur = 3;
+  lines.forEach((line, i) => {
+    ctx.fillText(line, 8, 50 + i * 14);
+  });
+  ctx.restore();
+}
+
+// ─── Geometry primitives ──────────────────────────────────────
+
 function drawCorners(
   ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  len: number
+  x: number, y: number, w: number, h: number, len: number
 ) {
-  // Top-left
   ctx.beginPath();
-  ctx.moveTo(x, y + len);
-  ctx.lineTo(x, y);
-  ctx.lineTo(x + len, y);
+  ctx.moveTo(x, y + len); ctx.lineTo(x, y); ctx.lineTo(x + len, y);
   ctx.stroke();
-  // Top-right
   ctx.beginPath();
-  ctx.moveTo(x + w - len, y);
-  ctx.lineTo(x + w, y);
-  ctx.lineTo(x + w, y + len);
+  ctx.moveTo(x + w - len, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + len);
   ctx.stroke();
-  // Bottom-right
   ctx.beginPath();
-  ctx.moveTo(x + w, y + h - len);
-  ctx.lineTo(x + w, y + h);
-  ctx.lineTo(x + w - len, y + h);
+  ctx.moveTo(x + w, y + h - len); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w - len, y + h);
   ctx.stroke();
-  // Bottom-left
   ctx.beginPath();
-  ctx.moveTo(x + len, y + h);
-  ctx.lineTo(x, y + h);
-  ctx.lineTo(x, y + h - len);
+  ctx.moveTo(x + len, y + h); ctx.lineTo(x, y + h); ctx.lineTo(x, y + h - len);
   ctx.stroke();
 }
 
 function roundRect(
   ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
+  x: number, y: number, w: number, h: number, r: number
 ) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
