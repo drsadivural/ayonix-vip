@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
@@ -13,6 +13,90 @@ interface DiscoveredDevice {
   model: string;
   authRequired: boolean;
 }
+
+const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose: () => void; onDelete: () => void; t: (k: string) => string }) => {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const [webcamActive, setWebcamActive] = useState(false);
+  const [webcamError, setWebcamError] = useState<string | null>(null);
+
+  const stopStream = useCallback(() => {
+    streamRef.current?.getTracks().forEach(track => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setWebcamActive(false);
+  }, []);
+
+  useEffect(() => {
+    return () => { stopStream(); };
+  }, [stopStream]);
+
+  const handleOpenWebcam = async () => {
+    setWebcamError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
+      setWebcamActive(true);
+    } catch (error: any) {
+      if (error.name === "NotAllowedError") {
+        setWebcamError("Webcam access denied. Please allow camera permission in your browser.");
+      } else if (error.name === "NotFoundError") {
+        setWebcamError("No webcam found. Please connect a USB camera.");
+      } else {
+        setWebcamError(`Webcam error: ${error.message}`);
+      }
+    }
+  };
+
+  const handleClose = () => {
+    stopStream();
+    onClose();
+  };
+
+  return (
+    <div className="glass-card rounded p-6 opacity-0 animate-fade-in">
+      <div className="flex items-center justify-between mb-4">
+        <h3 className="font-display text-xl text-foreground">{cam.name}</h3>
+        <div className="flex items-center gap-3">
+          <button onClick={onDelete} className="text-destructive hover:text-destructive/80 transition-colors"><Trash2 className="w-4 h-4" strokeWidth={1.5} /></button>
+          <button onClick={handleClose} className="text-muted-foreground hover:text-foreground transition-colors text-sm">{t("cameras.close")}</button>
+        </div>
+      </div>
+      <div className="aspect-video bg-background rounded flex items-center justify-center border border-border/30 overflow-hidden relative">
+        {cam.type === "WEBCAM" ? (
+          <>
+            <video ref={videoRef} autoPlay playsInline muted className={`w-full h-full object-cover ${webcamActive ? "block" : "hidden"}`} />
+            {!webcamActive && (
+              <div className="text-center space-y-3">
+                <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto" strokeWidth={1} />
+                {webcamError && <p className="text-xs text-destructive max-w-xs">{webcamError}</p>}
+                <button onClick={handleOpenWebcam} className="px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity">
+                  Open Webcam
+                </button>
+              </div>
+            )}
+            {webcamActive && (
+              <div className="absolute top-2 left-2">
+                <span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">
+                  <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" /> Live
+                </span>
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="text-center">
+            <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto mb-3" strokeWidth={1} />
+            <p className="text-sm text-muted-foreground">{t("cameras.liveStream")}</p>
+            <p className="text-xs text-muted-foreground/50 mt-1">{cam.rtsp_url || cam.ip}</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
 
 const Cameras = () => {
   const { t } = useI18n();
@@ -415,23 +499,12 @@ const Cameras = () => {
         const cam = cameras.find(c => c.id === selectedCamera);
         if (!cam) return null;
         return (
-          <div className="glass-card rounded p-6 opacity-0 animate-fade-in">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="font-display text-xl text-foreground">{cam.name}</h3>
-              <div className="flex items-center gap-3">
-                <button onClick={() => { if (confirm("Delete this camera?")) deleteCamera.mutate(cam.id); setSelectedCamera(null); }}
-                  className="text-destructive hover:text-destructive/80 transition-colors"><Trash2 className="w-4 h-4" strokeWidth={1.5} /></button>
-                <button onClick={() => setSelectedCamera(null)} className="text-muted-foreground hover:text-foreground transition-colors text-sm">{t("cameras.close")}</button>
-              </div>
-            </div>
-            <div className="aspect-video bg-background rounded flex items-center justify-center border border-border/30">
-              <div className="text-center">
-                <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto mb-3" strokeWidth={1} />
-                <p className="text-sm text-muted-foreground">{t("cameras.liveStream")}</p>
-                <p className="text-xs text-muted-foreground/50 mt-1">{cam.rtsp_url || cam.ip}</p>
-              </div>
-            </div>
-          </div>
+          <CameraPreview
+            cam={cam}
+            onClose={() => setSelectedCamera(null)}
+            onDelete={() => { if (confirm("Delete this camera?")) deleteCamera.mutate(cam.id); setSelectedCamera(null); }}
+            t={t}
+          />
         );
       })()}
 
