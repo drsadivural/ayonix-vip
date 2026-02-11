@@ -1,1 +1,4 @@
 project_id = "uixndefeaygcalhomppw"
+
+[functions.gateway-api]
+verify_jwt = false
