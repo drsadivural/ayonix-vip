@@ -1,8 +1,8 @@
 import { memo, useState, useEffect } from "react";
-import { User, AlertTriangle, Loader2, UserX, Search } from "lucide-react";
+import { User, AlertTriangle, Loader2, UserX, Search, Server, ServerOff } from "lucide-react";
 import type { LiveDetection, PersonCategory } from "@/types/verification";
 import { CATEGORY_COLORS } from "@/types/verification";
-import type { RecognitionState } from "@/hooks/useWebcamRecognition";
+import type { RecognitionState, InferenceProvider } from "@/hooks/useWebcamRecognition";
 
 interface LiveMatchesPanelProps {
   detectionsRef: React.MutableRefObject<LiveDetection[]>;
@@ -17,13 +17,11 @@ const CATEGORY_BADGE_CLASSES: Record<PersonCategory, string> = {
   Blacklist: "bg-[rgba(192,57,43,0.25)] text-[#C0392B]",
 };
 
-const STATUS_MESSAGES: Record<string, { icon: React.ReactNode; text: string; sub?: string }> = {
-  idle: { icon: <Search className="w-8 h-8 text-muted-foreground/15" strokeWidth={1} />, text: "Waiting for stream", sub: "Select a camera to start" },
-  loading_models: { icon: <Loader2 className="w-8 h-8 text-muted-foreground/30 animate-spin" strokeWidth={1} />, text: "Loading models…" },
-  no_enrolled: { icon: <UserX className="w-8 h-8 text-muted-foreground/15" strokeWidth={1} />, text: "No enrolled people", sub: "Enroll persons first to enable matching" },
-  no_face: { icon: <User className="w-8 h-8 text-muted-foreground/15" strokeWidth={1} />, text: "No face detected", sub: "Position face in camera view" },
-  recognizing: { icon: <Loader2 className="w-6 h-6 text-primary/50 animate-spin" strokeWidth={1.5} />, text: "Recognizing…" },
-  error: { icon: <AlertTriangle className="w-8 h-8 text-destructive/30" strokeWidth={1} />, text: "Recognition error" },
+const PROVIDER_LABELS: Record<InferenceProvider, { label: string; color: string }> = {
+  huggingface: { label: "HuggingFace", color: "text-yellow-500" },
+  fastapi: { label: "FastAPI", color: "text-blue-400" },
+  disabled: { label: "Disabled", color: "text-destructive/70" },
+  checking: { label: "Checking…", color: "text-muted-foreground/50" },
 };
 
 const LiveMatchesPanel = memo(function LiveMatchesPanel({
@@ -41,6 +39,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
   }, [detectionsRef]);
 
   const rs = recognitionState;
+  const providerInfo = rs ? PROVIDER_LABELS[rs.provider] : null;
 
   return (
     <div className="w-[260px] bg-[hsl(0,0%,6%)] border-l border-border/30 flex flex-col h-full">
@@ -54,10 +53,43 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
             {detections.length} recent
           </span>
         </div>
+        {/* Provider status */}
+        {providerInfo && (
+          <div className="flex items-center gap-1.5 mt-1.5">
+            {rs?.provider === "disabled" ? (
+              <ServerOff className="w-3 h-3 text-destructive/50" strokeWidth={1.5} />
+            ) : (
+              <Server className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
+            )}
+            <span className={`text-[9px] ${providerInfo.color}`}>
+              Backend: {providerInfo.label}
+            </span>
+          </div>
+        )}
       </div>
 
+      {/* Disabled backend banner */}
+      {rs?.status === "disabled" && (
+        <div className="px-3 py-2.5 border-b border-border/20 bg-destructive/5">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 text-destructive/60 flex-shrink-0 mt-0.5" strokeWidth={1.5} />
+            <div className="space-y-1">
+              <p className="text-[10px] text-destructive/80 font-medium">Inference backend not configured</p>
+              <p className="text-[9px] text-muted-foreground/50 leading-relaxed">
+                Add these secrets to enable recognition:
+              </p>
+              <div className="space-y-0.5">
+                <code className="text-[8px] text-muted-foreground/60 bg-muted/20 px-1 py-0.5 rounded block">HF_ARCFACE_EMBED_URL</code>
+                <code className="text-[8px] text-muted-foreground/60 bg-muted/20 px-1 py-0.5 rounded block">HF_API_TOKEN</code>
+                <code className="text-[8px] text-muted-foreground/40 bg-muted/10 px-1 py-0.5 rounded block">HF_FACE_DETECT_URL (optional)</code>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Recognition status card */}
-      {rs && (
+      {rs && rs.status !== "disabled" && (
         <div className="px-3 py-2.5 border-b border-border/20">
           {rs.currentMatch ? (
             <div className="space-y-1.5">
@@ -95,7 +127,6 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
             </div>
           )}
 
-          {/* Top matches */}
           {rs.topMatches.length > 1 && (
             <div className="mt-2 space-y-1">
               <span className="text-[8px] text-muted-foreground/40 tracking-wider uppercase">Top matches</span>
@@ -114,13 +145,27 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
       <div className="flex-1 overflow-y-auto">
         {detections.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center px-4">
-            {rs ? (
+            {rs?.status === "disabled" ? (
               <>
-                {STATUS_MESSAGES[rs.status]?.icon || <User className="w-8 h-8 text-muted-foreground/15 mb-2" strokeWidth={1} />}
-                <p className="text-[11px] text-muted-foreground/40 mt-2">{STATUS_MESSAGES[rs.status]?.text || "Waiting"}</p>
-                {STATUS_MESSAGES[rs.status]?.sub && (
-                  <p className="text-[9px] text-muted-foreground/25 mt-1">{STATUS_MESSAGES[rs.status]?.sub}</p>
-                )}
+                <ServerOff className="w-8 h-8 text-muted-foreground/15 mb-2" strokeWidth={1} />
+                <p className="text-[11px] text-muted-foreground/40">Configure backend to see matches</p>
+              </>
+            ) : rs ? (
+              <>
+                {rs.status === "no_face" && <User className="w-8 h-8 text-muted-foreground/15 mb-2" strokeWidth={1} />}
+                {rs.status === "no_enrolled" && <UserX className="w-8 h-8 text-muted-foreground/15 mb-2" strokeWidth={1} />}
+                {rs.status === "recognizing" && <Loader2 className="w-6 h-6 text-primary/50 animate-spin mb-2" strokeWidth={1.5} />}
+                {rs.status === "error" && <AlertTriangle className="w-8 h-8 text-destructive/30 mb-2" strokeWidth={1} />}
+                {(rs.status === "idle" || rs.status === "loading_models" || rs.status === "unknown" || rs.status === "matched") && <Search className="w-8 h-8 text-muted-foreground/15 mb-2" strokeWidth={1} />}
+                <p className="text-[11px] text-muted-foreground/40 mt-1">
+                  {rs.status === "no_face" && "No face detected"}
+                  {rs.status === "no_enrolled" && "No enrolled people"}
+                  {rs.status === "recognizing" && "Recognizing…"}
+                  {rs.status === "error" && (rs.error || "Recognition error")}
+                  {rs.status === "idle" && "Waiting for stream"}
+                  {rs.status === "loading_models" && "Loading models…"}
+                  {(rs.status === "unknown" || rs.status === "matched") && "No recent detections"}
+                </p>
               </>
             ) : (
               <>
@@ -136,10 +181,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
             if (!rec) return null;
             const isBlacklist = rec.category === "Blacklist";
             const time = new Date(det.timestamp).toLocaleTimeString("en-US", {
-              hour12: false,
-              hour: "2-digit",
-              minute: "2-digit",
-              second: "2-digit",
+              hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit",
             });
 
             return (

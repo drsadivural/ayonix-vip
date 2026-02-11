@@ -9,6 +9,20 @@ const corsHeaders = {
 const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
+// Inference provider config
+const HF_FACE_DETECT_URL = Deno.env.get("HF_FACE_DETECT_URL");
+const HF_ARCFACE_EMBED_URL = Deno.env.get("HF_ARCFACE_EMBED_URL");
+const HF_API_TOKEN = Deno.env.get("HF_API_TOKEN");
+const INFERENCE_SERVER_URL = Deno.env.get("INFERENCE_SERVER_URL");
+
+type InferenceProvider = "huggingface" | "fastapi" | "disabled";
+
+function getProvider(): InferenceProvider {
+  if (HF_ARCFACE_EMBED_URL && HF_API_TOKEN) return "huggingface";
+  if (INFERENCE_SERVER_URL) return "fastapi";
+  return "disabled";
+}
+
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -20,6 +34,46 @@ function err(message: string, status = 400) {
   return json({ error: message }, status);
 }
 
+/**
+ * Convert base64 data URL to binary Uint8Array
+ */
+function base64ToBytes(dataUrl: string): Uint8Array {
+  const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * Call HuggingFace Inference Endpoint with image bytes.
+ * Returns the raw JSON response from the endpoint.
+ */
+async function callHFEndpoint(url: string, imageBytes: Uint8Array, token: string): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${token}`,
+      "Content-Type": "application/octet-stream",
+    },
+    body: imageBytes,
+  });
+}
+
+/**
+ * Call HuggingFace Inference Endpoint with JSON body.
+ */
+async function callHFEndpointJson(url: string, body: Record<string, unknown>, token: string): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -29,33 +83,141 @@ Deno.serve(async (req) => {
   const path = url.pathname.replace(/^\/verification-api/, "");
   const method = req.method;
   const sb = createClient(supabaseUrl, serviceKey);
+  const provider = getProvider();
 
   try {
     // ========================
-    // POST /extract-embedding - Proxy to inference server for embedding extraction
+    // GET /provider-status — Check what inference backend is available
     // ========================
-    if (path === "/extract-embedding" && method === "POST") {
-      const inferenceUrl = Deno.env.get("INFERENCE_SERVER_URL");
-      if (!inferenceUrl) {
-        return err("INFERENCE_SERVER_URL not configured. Set it in backend secrets.", 503);
+    if (path === "/provider-status" && method === "GET") {
+      return json({
+        provider,
+        has_detect: provider === "huggingface" ? !!HF_FACE_DETECT_URL : provider === "fastapi",
+        has_embed: provider !== "disabled",
+        message: provider === "disabled"
+          ? "No inference backend configured. Add HF_ARCFACE_EMBED_URL + HF_API_TOKEN (and optionally HF_FACE_DETECT_URL) to enable recognition."
+          : `Using ${provider} backend`,
+      });
+    }
+
+    // ========================
+    // POST /detect-face — Detect faces in image via HF InsightFace or FastAPI
+    // ========================
+    if (path === "/detect-face" && method === "POST") {
+      if (provider === "disabled") {
+        return err("No inference backend configured. Add HF_FACE_DETECT_URL + HF_API_TOKEN.", 503);
       }
 
       const { image } = await req.json();
       if (!image) return err("image (base64 JPEG) required");
 
-      const res = await fetch(`${inferenceUrl}/extract`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ image }),
-      });
-
-      if (!res.ok) {
-        const text = await res.text();
-        return err(`Inference server error: ${text}`, 502);
+      if (provider === "huggingface" && HF_FACE_DETECT_URL) {
+        const imageBytes = base64ToBytes(image);
+        const res = await callHFEndpoint(HF_FACE_DETECT_URL, imageBytes, HF_API_TOKEN!);
+        if (!res.ok) {
+          const text = await res.text();
+          console.error("[detect-face] HF error:", res.status, text);
+          return err(`HuggingFace detection error (${res.status}): ${text}`, 502);
+        }
+        const hfResult = await res.json();
+        // HF object-detection pipeline returns: [{label, score, box: {xmin, ymin, xmax, ymax}}]
+        // Normalize to our format
+        const detections = Array.isArray(hfResult) ? hfResult.map((d: any) => ({
+          label: d.label || "face",
+          score: d.score || 0,
+          box: d.box || null,
+          // Some models return landmarks
+          landmarks: d.landmarks || null,
+        })) : [];
+        return json({ provider: "huggingface", detections });
       }
 
-      const result = await res.json();
-      return json(result);
+      if (provider === "fastapi") {
+        const res = await fetch(`${INFERENCE_SERVER_URL}/detect`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image }),
+        });
+        if (!res.ok) {
+          const text = await res.text();
+          return err(`FastAPI detection error: ${text}`, 502);
+        }
+        const result = await res.json();
+        return json({ provider: "fastapi", ...result });
+      }
+
+      return err("Detection not available for current provider", 503);
+    }
+
+    // ========================
+    // POST /extract-embedding — Extract face embedding via HF ArcFace or FastAPI
+    // ========================
+    if (path === "/extract-embedding" && method === "POST") {
+      if (provider === "disabled") {
+        return err("No inference backend configured. Add HF_ARCFACE_EMBED_URL + HF_API_TOKEN.", 503);
+      }
+
+      const { image } = await req.json();
+      if (!image) return err("image (base64 JPEG) required");
+
+      if (provider === "huggingface") {
+        const imageBytes = base64ToBytes(image);
+        // Try binary first (most HF endpoints accept octet-stream)
+        let res = await callHFEndpoint(HF_ARCFACE_EMBED_URL!, imageBytes, HF_API_TOKEN!);
+        
+        // If binary fails, try JSON with base64
+        if (!res.ok && res.status === 415) {
+          await res.text(); // consume body
+          res = await callHFEndpointJson(HF_ARCFACE_EMBED_URL!, { 
+            inputs: image.includes(",") ? image.split(",")[1] : image 
+          }, HF_API_TOKEN!);
+        }
+
+        if (!res.ok) {
+          const text = await res.text();
+          console.error("[extract-embedding] HF error:", res.status, text);
+          return err(`HuggingFace embedding error (${res.status}): ${text}`, 502);
+        }
+
+        const hfResult = await res.json();
+        // HF feature-extraction pipeline returns: [[float, float, ...]] or [float, float, ...]
+        let embedding: number[] | null = null;
+        if (Array.isArray(hfResult)) {
+          if (Array.isArray(hfResult[0])) {
+            embedding = hfResult[0]; // [[...]]
+          } else if (typeof hfResult[0] === "number") {
+            embedding = hfResult; // [...]
+          }
+        } else if (hfResult?.embedding) {
+          embedding = hfResult.embedding;
+        } else if (hfResult?.embeddings?.[0]) {
+          embedding = hfResult.embeddings[0];
+        }
+
+        if (!embedding || !Array.isArray(embedding)) {
+          console.error("[extract-embedding] Unexpected HF response shape:", JSON.stringify(hfResult).slice(0, 500));
+          return err("Unexpected embedding response format from HuggingFace", 502);
+        }
+
+        console.log(`[extract-embedding] HF embedding: ${embedding.length} dims`);
+        return json({ provider: "huggingface", embedding });
+      }
+
+      if (provider === "fastapi") {
+        const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image }),
+        });
+        if (!res.ok) {
+          const text = await res.text();
+          return err(`FastAPI embedding error: ${text}`, 502);
+        }
+        const result = await res.json();
+        return json({ provider: "fastapi", ...result });
+      }
+
+      return err("Embedding extraction not available", 503);
     }
 
     // ========================
@@ -103,7 +265,6 @@ Deno.serve(async (req) => {
 
       const result = data?.[0] || { matched: false, confidence: 0, display_name: "" };
 
-      // Log the verification attempt
       await sb.from("verification_logs").insert({
         tenant_id,
         person_id,
@@ -135,7 +296,6 @@ Deno.serve(async (req) => {
       const matches = data || [];
       const topMatch = matches[0] || null;
 
-      // Log the identification
       await sb.from("verification_logs").insert({
         tenant_id,
         camera_id: camera_id || null,
