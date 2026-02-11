@@ -11,6 +11,32 @@
     <span class="titlebar-text">Ayonix Camera Gateway</span>
   </div>
 
+  <!-- DMG Warning Overlay -->
+  <div class="overlay" id="dmg-warning-overlay" style="display:none;">
+    <div class="dialog">
+      <h3>⚠️ Running from Disk Image</h3>
+      <p>Please drag <strong>Ayonix Camera Gateway</strong> to your <strong>Applications</strong> folder before running it.</p>
+      <p style="font-size:11px;color:#6b7280;margin-top:8px;">Running from the mounted DMG can cause instability, permission issues, and data loss.</p>
+      <div class="button-row">
+        <button class="btn btn-primary" id="dmg-continue">Continue Anyway</button>
+        <button class="btn btn-ghost" id="dmg-quit">Quit</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Startup Error Overlay -->
+  <div class="overlay" id="startup-error-overlay" style="display:none;">
+    <div class="dialog" style="max-width:420px;">
+      <h3>⚠️ Startup Problem</h3>
+      <p id="startup-error-msg" style="color:#f87171;"></p>
+      <p id="startup-error-suggestion" style="font-size:11px;color:#6b7280;margin-top:8px;"></p>
+      <div class="button-row">
+        <button class="btn btn-primary" id="startup-error-diag">Show Diagnostics</button>
+        <button class="btn btn-ghost" id="startup-error-close">Dismiss</button>
+      </div>
+    </div>
+  </div>
+
   <div class="container" id="app">
     <!-- Status Section -->
     <div class="status-card" id="status-card">
@@ -61,7 +87,12 @@
 
       <button class="btn btn-action" id="btn-logs">
         <span class="btn-icon">📋</span>
-        <span>Diagnostics</span>
+        <span>Gateway Logs</span>
+      </button>
+
+      <button class="btn btn-action" id="btn-diagnostics">
+        <span class="btn-icon">🔬</span>
+        <span>Startup Diagnostics</span>
       </button>
     </div>
 
@@ -76,13 +107,31 @@
     <!-- Logs Panel (hidden by default) -->
     <div class="section logs-panel" id="logs-panel" style="display:none;">
       <div class="logs-header">
-        <span class="logs-title">Logs</span>
+        <span class="logs-title">Gateway Logs</span>
         <div>
           <button class="btn btn-small" id="btn-copy-logs">Copy Path</button>
           <button class="btn btn-small" id="btn-close-logs">Close</button>
         </div>
       </div>
       <pre class="logs-content" id="logs-content">Loading...</pre>
+    </div>
+
+    <!-- Diagnostics Panel (hidden by default) -->
+    <div class="section diag-panel" id="diag-panel" style="display:none;">
+      <div class="logs-header">
+        <span class="logs-title">Startup Diagnostics</span>
+        <div>
+          <button class="btn btn-small" id="btn-copy-diag">Copy All</button>
+          <button class="btn btn-small" id="btn-open-log-folder">Open Logs</button>
+          <button class="btn btn-small" id="btn-refresh-diag">Refresh</button>
+          <button class="btn btn-small" id="btn-close-diag">Close</button>
+        </div>
+      </div>
+      <div class="diag-grid" id="diag-grid"></div>
+      <details class="diag-details">
+        <summary class="diag-summary">Startup Log</summary>
+        <pre class="logs-content" id="diag-startup-logs">Loading...</pre>
+      </details>
     </div>
   </div>
 

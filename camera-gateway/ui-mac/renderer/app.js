@@ -27,13 +27,34 @@ const firstRunOverlay = document.getElementById("first-run-overlay");
 const firstRunYes = document.getElementById("first-run-yes");
 const firstRunNo = document.getElementById("first-run-no");
 
+// Diagnostics refs
+const btnDiagnostics = document.getElementById("btn-diagnostics");
+const diagPanel = document.getElementById("diag-panel");
+const diagGrid = document.getElementById("diag-grid");
+const diagStartupLogs = document.getElementById("diag-startup-logs");
+const btnCopyDiag = document.getElementById("btn-copy-diag");
+const btnOpenLogFolder = document.getElementById("btn-open-log-folder");
+const btnRefreshDiag = document.getElementById("btn-refresh-diag");
+const btnCloseDiag = document.getElementById("btn-close-diag");
+
+// DMG warning refs
+const dmgWarningOverlay = document.getElementById("dmg-warning-overlay");
+const dmgContinue = document.getElementById("dmg-continue");
+const dmgQuit = document.getElementById("dmg-quit");
+
+// Startup error refs
+const startupErrorOverlay = document.getElementById("startup-error-overlay");
+const startupErrorMsg = document.getElementById("startup-error-msg");
+const startupErrorSuggestion = document.getElementById("startup-error-suggestion");
+const startupErrorDiag = document.getElementById("startup-error-diag");
+const startupErrorClose = document.getElementById("startup-error-close");
+
 // ── State ──────────────────────────────────────────────────
 let currentStatus = {};
 
 function updateUI(status) {
   currentStatus = status;
 
-  // Status indicator
   statusDot.className = "status-indicator";
   if (status.running && status.online) {
     statusDot.classList.add("online");
@@ -51,7 +72,6 @@ function updateUI(status) {
 
   versionLabel.textContent = `v${status.version || "1.0.0"}`;
 
-  // Pair status
   if (status.paired) {
     pairStatus.classList.add("paired");
     pairIcon.textContent = "✅";
@@ -64,13 +84,64 @@ function updateUI(status) {
     pairActionLabel.textContent = "Pair Gateway";
   }
 
-  // Toggle button
   if (status.running) {
     toggleIcon.textContent = "⏹";
     toggleLabel.textContent = "Stop Gateway";
   } else {
     toggleIcon.textContent = "▶";
     toggleLabel.textContent = "Start Gateway";
+  }
+}
+
+// ── Diagnostics rendering ──────────────────────────────────
+function renderDiagnostics(diag) {
+  const rows = [
+    { label: "App Version", value: diag.app?.version || "—", status: "ok" },
+    { label: "Packaged", value: diag.app?.isPackaged ? "Yes" : "No (dev)", status: diag.app?.isPackaged ? "ok" : "warn" },
+    { label: "macOS Version", value: diag.system?.macosVersion || "—", status: "ok" },
+    { label: "CPU Architecture", value: diag.system?.arch || "—", status: "ok" },
+    { label: "CPU Model", value: diag.system?.cpuModel || "—", status: "ok" },
+    {
+      label: "App Location",
+      value: diag.location?.isRunningFromDMG ? "⚠️ Running from DMG" :
+             diag.location?.isRunningFromApplications ? "✅ Applications" :
+             diag.location?.appPath || "—",
+      status: diag.location?.isRunningFromDMG ? "error" : "ok"
+    },
+    {
+      label: "Code Signing",
+      value: diag.signing?.status === "valid" ? "✅ Valid" :
+             diag.signing?.status === "dev-mode" ? "⚠️ Dev mode" :
+             "❌ Invalid",
+      status: diag.signing?.status === "valid" ? "ok" : diag.signing?.status === "dev-mode" ? "warn" : "error"
+    },
+    {
+      label: "Gateway Binary",
+      value: diag.gatewayBinary?.exists ? "✅ Found" : "❌ Missing",
+      status: diag.gatewayBinary?.exists ? "ok" : "error"
+    },
+    { label: "Binary Arch", value: diag.gatewayBinary?.arch || "—", status: "ok" },
+    { label: "App Path", value: diag.app?.path || "—", status: "ok" },
+  ];
+
+  diagGrid.innerHTML = rows.map(r => `
+    <div class="diag-row ${r.status}">
+      <span class="diag-label">${r.label}</span>
+      <span class="diag-value">${r.value}</span>
+    </div>
+  `).join("");
+}
+
+async function loadDiagnostics() {
+  try {
+    const [diag, logs] = await Promise.all([
+      window.gateway.getDiagnostics(),
+      window.gateway.getStartupLogs(),
+    ]);
+    renderDiagnostics(diag);
+    diagStartupLogs.textContent = logs;
+  } catch (e) {
+    diagGrid.innerHTML = `<div class="diag-row error"><span class="diag-label">Error</span><span class="diag-value">${e.message}</span></div>`;
   }
 }
 
@@ -126,6 +197,7 @@ btnPortal.addEventListener("click", () => window.gateway.openPortal());
 
 btnLogs.addEventListener("click", async () => {
   logsPanel.style.display = "block";
+  diagPanel.style.display = "none";
   logsContent.textContent = "Loading...";
   const logs = await window.gateway.getLogs();
   logsContent.textContent = logs;
@@ -140,6 +212,49 @@ btnCopyLogs.addEventListener("click", async () => {
   const path = await window.gateway.copyLogPath();
   btnCopyLogs.textContent = "Copied!";
   setTimeout(() => { btnCopyLogs.textContent = "Copy Path"; }, 2000);
+});
+
+// Diagnostics buttons
+btnDiagnostics.addEventListener("click", async () => {
+  diagPanel.style.display = "block";
+  logsPanel.style.display = "none";
+  await loadDiagnostics();
+});
+
+btnCloseDiag.addEventListener("click", () => {
+  diagPanel.style.display = "none";
+});
+
+btnCopyDiag.addEventListener("click", async () => {
+  await window.gateway.copyDiagnostics();
+  btnCopyDiag.textContent = "Copied!";
+  setTimeout(() => { btnCopyDiag.textContent = "Copy All"; }, 2000);
+});
+
+btnOpenLogFolder.addEventListener("click", () => {
+  window.gateway.openLogFolder();
+});
+
+btnRefreshDiag.addEventListener("click", () => {
+  loadDiagnostics();
+});
+
+// DMG warning handlers
+dmgContinue.addEventListener("click", () => {
+  dmgWarningOverlay.style.display = "none";
+});
+dmgQuit.addEventListener("click", () => {
+  window.close();
+});
+
+// Startup error handlers
+startupErrorDiag.addEventListener("click", async () => {
+  startupErrorOverlay.style.display = "none";
+  diagPanel.style.display = "block";
+  await loadDiagnostics();
+});
+startupErrorClose.addEventListener("click", () => {
+  startupErrorOverlay.style.display = "none";
 });
 
 // Autostart
@@ -172,6 +287,21 @@ window.gateway.onShowLogs(async () => {
 });
 window.gateway.onFirstRun(() => {
   firstRunOverlay.style.display = "flex";
+});
+window.gateway.onShowDiagnostics(async () => {
+  diagPanel.style.display = "block";
+  await loadDiagnostics();
+});
+window.gateway.onDiagnosticsData((data) => {
+  renderDiagnostics(data);
+});
+window.gateway.onDmgWarning(() => {
+  dmgWarningOverlay.style.display = "flex";
+});
+window.gateway.onStartupError((data) => {
+  startupErrorMsg.textContent = data.error || "Unknown error";
+  startupErrorSuggestion.textContent = data.suggestion || "";
+  startupErrorOverlay.style.display = "flex";
 });
 
 // ── Init ───────────────────────────────────────────────────
