@@ -1,7 +1,8 @@
 import { useState, useCallback, useMemo } from "react";
 import type { GridPreset, PersonCategory, LiveDetection } from "@/types/verification";
+import type { SidebarCamera } from "@/components/verification/CameraSidebar";
 import { useAnalyticsPipeline } from "@/hooks/useAnalyticsPipeline";
-import { MOCK_CAMERAS } from "@/lib/mockAnalytics";
+import { useCameras } from "@/hooks/useCameras";
 import VerificationTopBar from "@/components/verification/VerificationTopBar";
 import CameraSidebar from "@/components/verification/CameraSidebar";
 import CameraGrid from "@/components/verification/CameraGrid";
@@ -9,16 +10,32 @@ import LiveDetectionsPanel from "@/components/verification/LiveDetectionsPanel";
 import { toast } from "sonner";
 
 const Verification = () => {
-  const [selectedCameraIds, setSelectedCameraIds] = useState<string[]>(["cam_001", "cam_002"]);
+  const [selectedCameraIds, setSelectedCameraIds] = useState<string[]>([]);
   const [gridPreset, setGridPreset] = useState<GridPreset>("2x1");
   const [categoryFilter, setCategoryFilter] = useState<PersonCategory | null>(null);
   const [alertCount, setAlertCount] = useState(0);
 
+  const { data: dbCameras = [], isLoading: camerasLoading } = useCameras();
+
+  // Map DB cameras to sidebar format
+  const sidebarCameras: SidebarCamera[] = useMemo(
+    () =>
+      dbCameras.map((c) => ({
+        id: c.id,
+        name: c.name,
+        status: (c.status === "ONLINE" || c.status === "OFFLINE" ? c.status : "OFFLINE") as "ONLINE" | "OFFLINE",
+        location: c.ip || c.type,
+        fps: c.fps ?? 30,
+        resolution: c.resolution ?? "1080p",
+      })),
+    [dbCameras]
+  );
+
   const cameraNames = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const cam of MOCK_CAMERAS) map[cam.id] = cam.name;
+    const map: Record<string, string> = { webcam: "Local Webcam" };
+    for (const cam of sidebarCameras) map[cam.id] = cam.name;
     return map;
-  }, []);
+  }, [sidebarCameras]);
 
   const handleBlacklistDetection = useCallback((det: LiveDetection) => {
     if (det.face.recognition?.category === "Blacklist") {
@@ -30,8 +47,14 @@ const Verification = () => {
     }
   }, []);
 
+  // Only feed non-webcam IDs into the mock analytics pipeline
+  const analyticsCameraIds = useMemo(
+    () => selectedCameraIds.filter((id) => id !== "webcam"),
+    [selectedCameraIds]
+  );
+
   const { framesRef, detectionsRef } = useAnalyticsPipeline({
-    activeCameraIds: selectedCameraIds,
+    activeCameraIds: analyticsCameraIds,
     cameraNames,
     onDetection: handleBlacklistDetection,
   });
@@ -54,7 +77,6 @@ const Verification = () => {
   }, []);
 
   const handleDetectionClick = useCallback((det: LiveDetection) => {
-    // Jump to camera if not already selected
     if (!selectedCameraIds.includes(det.cameraId)) {
       setSelectedCameraIds((prev) => {
         const next = prev.length >= 4 ? [...prev.slice(1), det.cameraId] : [...prev, det.cameraId];
@@ -65,7 +87,6 @@ const Verification = () => {
 
   return (
     <div className="fixed inset-0 ml-[240px] mt-14 flex flex-col bg-[hsl(0,0%,5%)]">
-      {/* Verification-specific top bar */}
       <VerificationTopBar
         gridPreset={gridPreset}
         onGridPresetChange={handlePresetChange}
@@ -73,27 +94,26 @@ const Verification = () => {
         alertCount={alertCount}
       />
 
-      {/* Main content area */}
       <div className="flex-1 flex min-h-0">
-        {/* Left: Camera list sidebar */}
         <CameraSidebar
+          cameras={sidebarCameras}
+          loading={camerasLoading}
           selectedIds={selectedCameraIds}
           onToggle={handleToggleCamera}
           categoryFilter={categoryFilter}
           onCategoryFilter={setCategoryFilter}
         />
 
-        {/* Center: Camera grid */}
         <div className="flex-1 flex min-h-0">
           <CameraGrid
             selectedCameraIds={selectedCameraIds}
+            cameras={sidebarCameras}
             preset={gridPreset}
             framesRef={framesRef}
             onFullscreen={handleFullscreen}
           />
         </div>
 
-        {/* Right: Live detections */}
         <LiveDetectionsPanel
           detectionsRef={detectionsRef}
           onClickDetection={handleDetectionClick}
