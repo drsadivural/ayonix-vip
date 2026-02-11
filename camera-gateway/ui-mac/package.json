@@ -22,9 +22,6 @@
       "entitlementsInherit": "entitlements.mac.plist",
       "gatekeeperAssess": false
     },
-    "x64ArchFiles": [
-      "Contents/Resources/gateway-bin/**"
-    ],
     "extraResources": [
       {
         "from": "../dist/gateway-staging",
