@@ -436,12 +436,96 @@ export type Database = {
         }
         Relationships: []
       }
+      verification_logs: {
+        Row: {
+          camera_id: string | null
+          confidence: number
+          created_at: string
+          embedding: number[] | null
+          id: string
+          matched: boolean
+          metadata: Json | null
+          mode: string
+          person_id: string | null
+          tenant_id: string
+          thumbnail_url: string | null
+        }
+        Insert: {
+          camera_id?: string | null
+          confidence?: number
+          created_at?: string
+          embedding?: number[] | null
+          id?: string
+          matched?: boolean
+          metadata?: Json | null
+          mode?: string
+          person_id?: string | null
+          tenant_id: string
+          thumbnail_url?: string | null
+        }
+        Update: {
+          camera_id?: string | null
+          confidence?: number
+          created_at?: string
+          embedding?: number[] | null
+          id?: string
+          matched?: boolean
+          metadata?: Json | null
+          mode?: string
+          person_id?: string | null
+          tenant_id?: string
+          thumbnail_url?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "verification_logs_camera_id_fkey"
+            columns: ["camera_id"]
+            isOneToOne: false
+            referencedRelation: "cameras"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "verification_logs_person_id_fkey"
+            columns: ["person_id"]
+            isOneToOne: false
+            referencedRelation: "persons"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      cosine_similarity: { Args: { a: number[]; b: number[] }; Returns: number }
+      identify_face: {
+        Args: {
+          p_embedding: number[]
+          p_limit?: number
+          p_tenant_id: string
+          p_threshold?: number
+        }
+        Returns: {
+          confidence: number
+          display_name: string
+          person_id: string
+          tags: string[]
+        }[]
+      }
+      verify_face: {
+        Args: {
+          p_embedding: number[]
+          p_person_id: string
+          p_tenant_id: string
+          p_threshold?: number
+        }
+        Returns: {
+          confidence: number
+          display_name: string
+          matched: boolean
+        }[]
+      }
     }
     Enums: {
       camera_status: "ONLINE" | "OFFLINE" | "ERROR" | "UNKNOWN"

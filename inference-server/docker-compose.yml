@@ -1,0 +1,23 @@
+version: "3.9"
+
+services:
+  inference:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8100:8100"
+    environment:
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY}
+      - MODEL_NAME=buffalo_l
+      - GPU_ENABLED=false
+      - DETECTION_THRESHOLD=0.5
+      - RECOGNITION_THRESHOLD=0.6
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    restart: unless-stopped

@@ -1,6 +1,7 @@
 import { memo } from "react";
 import type { GridPreset, AnalyticsFrame } from "@/types/verification";
 import CameraTile from "./CameraTile";
+import WebcamTile from "./WebcamTile";
 import { MOCK_CAMERAS } from "@/lib/mockAnalytics";
 
 interface CameraGridProps {
@@ -24,11 +25,7 @@ const CameraGrid = memo(function CameraGrid({
   framesRef,
   onFullscreen,
 }: CameraGridProps) {
-  const cameras = selectedCameraIds
-    .map((id) => MOCK_CAMERAS.find((c) => c.id === id))
-    .filter(Boolean) as typeof MOCK_CAMERAS;
-
-  if (cameras.length === 0) {
+  if (selectedCameraIds.length === 0) {
     return (
       <div className="flex-1 flex items-center justify-center">
         <div className="text-center space-y-3">
@@ -36,7 +33,7 @@ const CameraGrid = memo(function CameraGrid({
             <span className="text-2xl text-muted-foreground/30">◉</span>
           </div>
           <p className="text-sm text-muted-foreground">Select cameras from the sidebar</p>
-          <p className="text-xs text-muted-foreground/60">Choose up to 4 camera streams</p>
+          <p className="text-xs text-muted-foreground/60">Choose up to 4 camera streams or a webcam</p>
         </div>
       </div>
     );
@@ -44,14 +41,29 @@ const CameraGrid = memo(function CameraGrid({
 
   return (
     <div className={`flex-1 grid gap-1 p-1 ${GRID_CLASSES[preset]}`}>
-      {cameras.map((cam, i) => {
-        // For "1+2" preset, first camera spans full left column
+      {selectedCameraIds.map((camId, i) => {
+        const isWebcam = camId === "webcam";
         const spanClass =
           preset === "1+2" && i === 0
             ? "row-span-2"
             : preset === "1+3" && i === 0
             ? "row-span-2 col-span-2"
             : "";
+
+        if (isWebcam) {
+          return (
+            <div key={camId} className={`min-h-0 ${spanClass}`}>
+              <WebcamTile
+                tileId="webcam"
+                label="Local Webcam"
+                onFullscreen={() => onFullscreen?.(camId)}
+              />
+            </div>
+          );
+        }
+
+        const cam = MOCK_CAMERAS.find((c) => c.id === camId);
+        if (!cam) return null;
 
         return (
           <div key={cam.id} className={`min-h-0 ${spanClass}`}>
