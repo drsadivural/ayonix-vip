@@ -1,10 +1,12 @@
 import { useState, useRef, useCallback, useEffect } from "react";
-import { Upload, Camera, User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, CheckCircle, ChevronDown } from "lucide-react";
+import { Upload, Camera, User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, CheckCircle, ChevronDown, LayoutGrid, List } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { usePersons, useCreatePerson, useUploadEnrollmentImage, usePersonImages, useDeleteEnrollmentImage, useFinalizePerson, useDeletePerson, type PersonRow } from "@/hooks/useEnrollment";
 import { useCameras } from "@/hooks/useCameras";
 import { useOnlineGateways, useCreateCommand, usePollCommand } from "@/hooks/useGateways";
+import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
+import WebcamCapturePanel from "@/components/enrollment/WebcamCapturePanel";
 
 const tagStyles: Record<string, string> = {
   VIP: "bg-primary/20 text-primary",
@@ -36,9 +38,10 @@ const Enrollment = () => {
   const [formName, setFormName] = useState("");
   const [formExternalId, setFormExternalId] = useState("");
   const [formTag, setFormTag] = useState<string>("Employee");
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Capture state
+  // Capture state (gateway-based)
   const [captureCamera, setCaptureCamera] = useState<string>("");
   const [captureCommandId, setCaptureCommandId] = useState<string | null>(null);
   const { data: captureCmd } = usePollCommand(captureCommandId);
@@ -46,12 +49,33 @@ const Enrollment = () => {
   const { data: personImages = [], isLoading: imagesLoading } = usePersonImages(selectedPerson?.id ?? null);
   const deleteImage = useDeleteEnrollmentImage();
 
-  // Handle capture result
+  // Fetch first image for each person for thumbnail display
+  const [personThumbnails, setPersonThumbnails] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (persons.length === 0) return;
+    const fetchThumbnails = async () => {
+      const ids = persons.map(p => p.id);
+      const { data } = await supabase
+        .from("enrollment_images")
+        .select("person_id, image_url")
+        .in("person_id", ids)
+        .order("created_at", { ascending: true });
+      if (data) {
+        const map: Record<string, string> = {};
+        for (const row of data) {
+          if (!map[row.person_id]) map[row.person_id] = row.image_url;
+        }
+        setPersonThumbnails(map);
+      }
+    };
+    fetchThumbnails();
+  }, [persons]);
+
+  // Handle capture result (gateway-based)
   useEffect(() => {
     if (captureCmd?.status === "DONE" && captureCmd.result && selectedPerson) {
       const result = captureCmd.result as any;
       if (result.imageBase64) {
-        // Convert base64 to File and upload
         fetch(result.imageBase64)
           .then(r => r.blob())
           .then(blob => {
@@ -94,7 +118,13 @@ const Enrollment = () => {
     handleFileUpload(e.dataTransfer.files);
   }, [handleFileUpload]);
 
-  const handleCapture = async () => {
+  const handleWebcamCapture = useCallback((blob: Blob) => {
+    if (!selectedPerson) return;
+    const file = new File([blob], `webcam-${Date.now()}.jpg`, { type: "image/jpeg" });
+    uploadImage.mutate({ personId: selectedPerson.id, file });
+  }, [selectedPerson, uploadImage]);
+
+  const handleGatewayCapture = async () => {
     if (!captureCamera || !selectedPerson) {
       toast.error("Select a camera first");
       return;
@@ -126,10 +156,23 @@ const Enrollment = () => {
           <h1 className="text-4xl font-display tracking-wide text-foreground">{t("enrollment.title")}</h1>
           <p className="text-muted-foreground text-sm mt-2 tracking-wide">{persons.length} {t("enrollment.registeredIdentities")}</p>
         </div>
-        <button onClick={() => setShowForm(!showForm)}
-          className="flex items-center gap-2 px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity">
-          <Plus className="w-4 h-4" strokeWidth={1.5} />{t("enrollment.enrollPerson")}
-        </button>
+        <div className="flex items-center gap-3">
+          {/* View mode toggle */}
+          <div className="flex items-center border border-border rounded overflow-hidden">
+            <button onClick={() => setViewMode("grid")}
+              className={`p-2 transition-colors ${viewMode === "grid" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}>
+              <LayoutGrid className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+            <button onClick={() => setViewMode("list")}
+              className={`p-2 transition-colors ${viewMode === "list" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}>
+              <List className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+          </div>
+          <button onClick={() => setShowForm(!showForm)}
+            className="flex items-center gap-2 px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity">
+            <Plus className="w-4 h-4" strokeWidth={1.5} />{t("enrollment.enrollPerson")}
+          </button>
+        </div>
       </div>
 
       {/* Create Person Form */}
@@ -226,35 +269,43 @@ const Enrollment = () => {
               <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden"
                 onChange={e => handleFileUpload(e.target.files)} />
 
-              {/* Capture from camera */}
-              <div className="border border-border/30 rounded p-4 space-y-3">
-                <p className="text-xs text-muted-foreground tracking-widest uppercase">{t("enrollment.captureFromCamera")}</p>
-                <div className="flex gap-2 items-center">
-                  <div className="relative flex-1">
-                    <select value={captureCamera} onChange={e => setCaptureCamera(e.target.value)}
-                      className="appearance-none w-full bg-background border border-border rounded px-3 py-2 pr-8 text-xs text-foreground">
-                      <option value="">Select camera…</option>
-                      {cameras.filter(c => c.rtsp_url).map(c => (
-                        <option key={c.id} value={c.id}>{c.name}</option>
-                      ))}
-                    </select>
-                    <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
+              {/* Browser webcam capture */}
+              <WebcamCapturePanel
+                onCapture={handleWebcamCapture}
+                disabled={uploadImage.isPending}
+              />
+
+              {/* Gateway-based capture (RTSP cameras) */}
+              {cameras.filter(c => c.rtsp_url).length > 0 && (
+                <div className="border border-border/30 rounded p-4 space-y-3">
+                  <p className="text-xs text-muted-foreground tracking-widest uppercase">Capture from network camera</p>
+                  <div className="flex gap-2 items-center">
+                    <div className="relative flex-1">
+                      <select value={captureCamera} onChange={e => setCaptureCamera(e.target.value)}
+                        className="appearance-none w-full bg-background border border-border rounded px-3 py-2 pr-8 text-xs text-foreground">
+                        <option value="">Select camera…</option>
+                        {cameras.filter(c => c.rtsp_url).map(c => (
+                          <option key={c.id} value={c.id}>{c.name}</option>
+                        ))}
+                      </select>
+                      <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
+                    </div>
+                    <button onClick={handleGatewayCapture}
+                      disabled={!captureCamera || captureCmd?.status === "IN_PROGRESS" || captureCmd?.status === "PENDING"}
+                      className="flex items-center gap-2 px-3 py-2 text-xs bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50">
+                      {captureCmd?.status === "IN_PROGRESS" || captureCmd?.status === "PENDING" ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Camera className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      )}
+                      Capture
+                    </button>
                   </div>
-                  <button onClick={handleCapture}
-                    disabled={!captureCamera || captureCmd?.status === "IN_PROGRESS" || captureCmd?.status === "PENDING"}
-                    className="flex items-center gap-2 px-3 py-2 text-xs bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50">
-                    {captureCmd?.status === "IN_PROGRESS" || captureCmd?.status === "PENDING" ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Camera className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    )}
-                    Capture
-                  </button>
+                  {onlineGateways.length === 0 && (
+                    <p className="text-[10px] text-muted-foreground">No gateway online. Install one from Settings → Gateways.</p>
+                  )}
                 </div>
-                {onlineGateways.length === 0 && (
-                  <p className="text-[10px] text-muted-foreground">No gateway online. Install one from Settings → Gateways.</p>
-                )}
-              </div>
+              )}
             </div>
 
             {/* Uploaded images grid */}
@@ -299,33 +350,74 @@ const Enrollment = () => {
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {persons.map((person, i) => {
-          const mainTag = person.tags?.[0] || "Employee";
-          const TagIcon = tagIcons[mainTag] || User;
-          return (
-            <div key={person.id} onClick={() => setSelectedPerson(person)}
-              className="glass-card rounded p-5 flex gap-4 hover:border-primary/20 transition-all duration-500 cursor-pointer opacity-0 animate-fade-in"
-              style={{ animationDelay: `${i * 80}ms` }}>
-              <div className="w-16 h-16 rounded bg-background border border-border flex items-center justify-center flex-shrink-0">
-                <User className="w-7 h-7 text-muted-foreground/30" strokeWidth={1} />
-              </div>
-              <div className="flex-1 min-w-0 space-y-1.5">
-                <p className="text-sm text-foreground truncate">{person.display_name}</p>
-                <div className="flex items-center gap-2">
-                  <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
-                    <TagIcon className="w-3 h-3" strokeWidth={1.5} />{mainTag}
-                  </span>
-                  <span className={`text-[10px] px-2 py-0.5 rounded ${person.status === "enrolled" ? "bg-success/20 text-success" : "bg-muted text-muted-foreground"}`}>
-                    {person.status}
-                  </span>
+      {/* Person list — Grid view */}
+      {viewMode === "grid" && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {persons.map((person, i) => {
+            const mainTag = person.tags?.[0] || "Employee";
+            const TagIcon = tagIcons[mainTag] || User;
+            const thumb = personThumbnails[person.id];
+            return (
+              <div key={person.id} onClick={() => setSelectedPerson(person)}
+                className="glass-card rounded p-5 flex gap-4 hover:border-primary/20 transition-all duration-500 cursor-pointer opacity-0 animate-fade-in"
+                style={{ animationDelay: `${i * 80}ms` }}>
+                <div className="w-16 h-16 rounded bg-background border border-border flex items-center justify-center flex-shrink-0 overflow-hidden">
+                  {thumb ? (
+                    <img src={thumb} alt={person.display_name} className="w-full h-full object-cover" />
+                  ) : (
+                    <User className="w-7 h-7 text-muted-foreground/30" strokeWidth={1} />
+                  )}
                 </div>
-                <p className="text-[10px] text-muted-foreground">{t("enrollment.enrolled")} {new Date(person.created_at).toLocaleDateString()}</p>
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <p className="text-sm text-foreground truncate">{person.display_name}</p>
+                  <div className="flex items-center gap-2">
+                    <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
+                      <TagIcon className="w-3 h-3" strokeWidth={1.5} />{mainTag}
+                    </span>
+                    <span className={`text-[10px] px-2 py-0.5 rounded ${person.status === "enrolled" ? "bg-success/20 text-success" : "bg-muted text-muted-foreground"}`}>
+                      {person.status}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-muted-foreground">{t("enrollment.enrolled")} {new Date(person.created_at).toLocaleDateString()}</p>
+                </div>
               </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Person list — List view */}
+      {viewMode === "list" && persons.length > 0 && (
+        <div className="glass-card rounded divide-y divide-border/20">
+          {persons.map((person) => {
+            const mainTag = person.tags?.[0] || "Employee";
+            const TagIcon = tagIcons[mainTag] || User;
+            const thumb = personThumbnails[person.id];
+            return (
+              <div key={person.id} onClick={() => setSelectedPerson(person)}
+                className="flex items-center gap-4 px-5 py-3 hover:bg-accent/10 transition-colors cursor-pointer">
+                <div className="w-10 h-10 rounded bg-background border border-border flex items-center justify-center flex-shrink-0 overflow-hidden">
+                  {thumb ? (
+                    <img src={thumb} alt={person.display_name} className="w-full h-full object-cover" />
+                  ) : (
+                    <User className="w-5 h-5 text-muted-foreground/30" strokeWidth={1} />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm text-foreground truncate">{person.display_name}</p>
+                </div>
+                <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
+                  <TagIcon className="w-3 h-3" strokeWidth={1.5} />{mainTag}
+                </span>
+                <span className={`text-[10px] px-2 py-0.5 rounded ${person.status === "enrolled" ? "bg-success/20 text-success" : "bg-muted text-muted-foreground"}`}>
+                  {person.status}
+                </span>
+                <p className="text-[10px] text-muted-foreground w-24 text-right">{new Date(person.created_at).toLocaleDateString()}</p>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

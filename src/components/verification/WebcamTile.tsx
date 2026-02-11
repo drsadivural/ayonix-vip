@@ -3,7 +3,7 @@
  * Renders live video with canvas overlay using proper coordinate mapping.
  */
 import { useRef, useEffect, useCallback, useState, memo } from "react";
-import { Video, VideoOff, Circle, Maximize2, Camera as CameraIcon, Bug } from "lucide-react";
+import { Video, VideoOff, Circle, Maximize2, Camera as CameraIcon, Bug, Loader2 } from "lucide-react";
 import { useWebcamStream } from "@/hooks/useWebcamStream";
 import { useMediaPipeFaceDetection } from "@/hooks/useMediaPipeFaceDetection";
 import { drawFaceOverlays, type OverlayDebugInfo } from "@/lib/drawOverlay";
@@ -27,6 +27,14 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
   const [faceCount, setFaceCount] = useState(0);
   const [debugMode, setDebugMode] = useState(false);
   const frameCounter = useRef(0);
+
+  // Auto-start webcam on mount
+  useEffect(() => {
+    if (!active) {
+      start();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Flash toggle for blacklist alerts
   useEffect(() => {
@@ -203,7 +211,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
         </div>
       </div>
 
-      {/* Start / Stop overlay */}
+      {/* Error / Loading overlay (no Start button — auto-starts) */}
       {!active && (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/50">
           {error ? (
@@ -219,13 +227,8 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
             </>
           ) : (
             <>
-              <Video className="w-8 h-8 text-muted-foreground/30" strokeWidth={1} />
-              <button
-                onClick={start}
-                className="px-4 py-2 text-[11px] bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity tracking-wider uppercase"
-              >
-                Start Webcam
-              </button>
+              <Loader2 className="w-6 h-6 text-muted-foreground/50 animate-spin" />
+              <span className="text-[10px] text-muted-foreground/60">Starting camera…</span>
             </>
           )}
         </div>
