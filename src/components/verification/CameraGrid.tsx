@@ -1,5 +1,6 @@
 import { memo } from "react";
-import type { GridPreset, AnalyticsFrame } from "@/types/verification";
+import type { GridPreset, AnalyticsFrame, LiveDetection } from "@/types/verification";
+import type { RecognitionState } from "@/hooks/useWebcamRecognition";
 import type { SidebarCamera } from "./CameraSidebar";
 import CameraTile from "./CameraTile";
 import WebcamTile from "./WebcamTile";
@@ -10,6 +11,8 @@ interface CameraGridProps {
   preset: GridPreset;
   framesRef: React.MutableRefObject<Map<string, AnalyticsFrame>>;
   onFullscreen?: (cameraId: string) => void;
+  onRecognitionUpdate?: (state: RecognitionState) => void;
+  webcamDetectionsRef?: React.MutableRefObject<LiveDetection[]>;
 }
 
 const GRID_CLASSES: Record<GridPreset, string> = {
@@ -26,6 +29,8 @@ const CameraGrid = memo(function CameraGrid({
   preset,
   framesRef,
   onFullscreen,
+  onRecognitionUpdate,
+  webcamDetectionsRef,
 }: CameraGridProps) {
   if (selectedCameraIds.length === 0) {
     return (
@@ -59,6 +64,8 @@ const CameraGrid = memo(function CameraGrid({
                 tileId="webcam"
                 label="Local Webcam"
                 onFullscreen={() => onFullscreen?.(camId)}
+                onRecognitionUpdate={onRecognitionUpdate}
+                webcamDetectionsRef={webcamDetectionsRef}
               />
             </div>
           );

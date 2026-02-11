@@ -1,24 +1,30 @@
 /**
- * Real webcam tile with browser-side MediaPipe face detection.
- * Renders live video with canvas overlay using proper coordinate mapping.
+ * Real webcam tile with browser-side MediaPipe face detection
+ * and live recognition overlay.
  */
 import { useRef, useEffect, useCallback, useState, memo } from "react";
 import { Video, VideoOff, Circle, Maximize2, Camera as CameraIcon, Bug, Loader2 } from "lucide-react";
 import { useWebcamStream } from "@/hooks/useWebcamStream";
 import { useMediaPipeFaceDetection } from "@/hooks/useMediaPipeFaceDetection";
+import { useWebcamRecognition, type RecognitionState } from "@/hooks/useWebcamRecognition";
 import { drawFaceOverlays, type OverlayDebugInfo } from "@/lib/drawOverlay";
+import { CATEGORY_COLORS } from "@/types/verification";
+import type { LiveDetection } from "@/types/verification";
 
 interface WebcamTileProps {
   tileId: string;
   label?: string;
   onFullscreen?: () => void;
   onSnapshot?: (canvas: HTMLCanvasElement) => void;
+  onRecognitionUpdate?: (state: RecognitionState) => void;
+  webcamDetectionsRef?: React.MutableRefObject<LiveDetection[]>;
 }
 
-const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot }: WebcamTileProps) {
+const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot, onRecognitionUpdate, webcamDetectionsRef }: WebcamTileProps) {
   const { videoRef, active, error, start, stop, captureFrame } = useWebcamStream();
   const { facesRef, rawFacesRef, ready: mpReady, error: mpError, inferenceTimeRef, fpsRef } =
     useMediaPipeFaceDetection(videoRef, { enabled: active });
+  const { recognitionState, detectionsRef: recDetectionsRef } = useWebcamRecognition(videoRef, facesRef, { enabled: active });
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -27,6 +33,21 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
   const [faceCount, setFaceCount] = useState(0);
   const [debugMode, setDebugMode] = useState(false);
   const frameCounter = useRef(0);
+
+  // Sync recognition detections to parent
+  useEffect(() => {
+    if (webcamDetectionsRef) {
+      const iv = setInterval(() => {
+        webcamDetectionsRef.current = recDetectionsRef.current;
+      }, 300);
+      return () => clearInterval(iv);
+    }
+  }, [webcamDetectionsRef, recDetectionsRef]);
+
+  // Report recognition state to parent
+  useEffect(() => {
+    onRecognitionUpdate?.(recognitionState);
+  }, [recognitionState, onRecognitionUpdate]);
 
   // Auto-start webcam on mount
   useEffect(() => {
@@ -70,7 +91,6 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
     const videoW = video?.videoWidth || 0;
     const videoH = video?.videoHeight || 0;
 
-    // Build debug info if enabled
     let debugInfo: OverlayDebugInfo | null = null;
     if (debugMode) {
       debugInfo = {
@@ -86,12 +106,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
 
     if (faces.length > 0) {
       drawFaceOverlays(
-        ctx,
-        faces,
-        rect.width,
-        rect.height,
-        videoW,
-        videoH,
+        ctx, faces, rect.width, rect.height, videoW, videoH,
         flashRef.current,
         debugMode ? rawFacesRef.current : undefined,
         debugInfo
@@ -99,7 +114,6 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
       frameCounter.current++;
       if (frameCounter.current % 15 === 0) setFaceCount(faces.length);
     } else {
-      // Still draw debug info even with no faces
       if (debugInfo) {
         drawFaceOverlays(ctx, [], rect.width, rect.height, videoW, videoH, false, undefined, debugInfo);
       } else {
@@ -124,12 +138,14 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
     if (canvas) onSnapshot?.(canvas);
   }, [captureFrame, onSnapshot]);
 
+  const match = recognitionState.currentMatch;
+  const matchColor = match ? CATEGORY_COLORS[match.category] : undefined;
+
   return (
     <div
       ref={containerRef}
       className="relative w-full h-full bg-[hsl(0,0%,6%)] rounded overflow-hidden group border border-border/30"
     >
-      {/* Video element */}
       <video
         ref={videoRef}
         className="absolute inset-0 w-full h-full object-cover"
@@ -138,13 +154,32 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
         style={{ transform: "scaleX(-1)" }}
       />
 
-      {/* Canvas overlay — mirrored to match video */}
       {active && (
         <canvas
           ref={canvasRef}
           className="absolute inset-0 z-10 pointer-events-none"
           style={{ transform: "scaleX(-1)" }}
         />
+      )}
+
+      {/* Recognition banner at top */}
+      {active && match && (
+        <div
+          className="absolute top-11 left-0 right-0 z-20 flex items-center justify-center px-3 py-1.5"
+          style={{ background: `linear-gradient(to right, ${matchColor}30, ${matchColor}10, ${matchColor}30)` }}
+        >
+          <span className="text-[12px] font-semibold tracking-wide" style={{ color: matchColor }}>
+            {match.name} — {match.category}
+          </span>
+          <span className="text-[10px] text-white/50 ml-3">
+            {(match.confidence * 100).toFixed(1)}%
+          </span>
+        </div>
+      )}
+      {active && !match && recognitionState.status === "unknown" && (
+        <div className="absolute top-11 left-0 right-0 z-20 flex items-center justify-center px-3 py-1.5 bg-white/5">
+          <span className="text-[11px] text-muted-foreground/60 tracking-wide">Unknown</span>
+        </div>
       )}
 
       {/* Top info bar */}
@@ -194,34 +229,23 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
           )}
         </div>
         <div className="flex items-center gap-1">
-          <button
-            onClick={handleSnapshot}
-            className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white"
-            title="Snapshot"
-          >
+          <button onClick={handleSnapshot} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Snapshot">
             <CameraIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
           </button>
-          <button
-            onClick={onFullscreen}
-            className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white"
-            title="Fullscreen"
-          >
+          <button onClick={onFullscreen} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Fullscreen">
             <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.5} />
           </button>
         </div>
       </div>
 
-      {/* Error / Loading overlay (no Start button — auto-starts) */}
+      {/* Error / Loading overlay */}
       {!active && (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/50">
           {error ? (
             <>
               <VideoOff className="w-8 h-8 text-destructive/50" strokeWidth={1} />
               <span className="text-[11px] text-destructive/70 max-w-[200px] text-center">{error}</span>
-              <button
-                onClick={start}
-                className="px-4 py-2 text-[11px] bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity tracking-wider uppercase"
-              >
+              <button onClick={start} className="px-4 py-2 text-[11px] bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity tracking-wider uppercase">
                 Retry
               </button>
             </>
@@ -234,7 +258,6 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
         </div>
       )}
 
-      {/* Stop button when active */}
       {active && (
         <button
           onClick={stop}
