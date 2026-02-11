@@ -366,8 +366,17 @@ Deno.serve(async (req) => {
 
     // ========================
     // ADMIN: UPSERT RELEASE (POST /gateway-releases)
+    // Requires: Authorization: Bearer <GATEWAY_RELEASE_PUBLISH_TOKEN>
     // ========================
     if (path === "/gateway-releases" && method === "POST") {
+      const publishToken = Deno.env.get("GATEWAY_RELEASE_PUBLISH_TOKEN");
+      if (!publishToken) return err("Server misconfigured: publish token not set", 500);
+
+      const auth = req.headers.get("authorization");
+      if (!auth || auth !== `Bearer ${publishToken}`) {
+        return err("Unauthorized", 401);
+      }
+
       const body = await req.json();
       if (!body.version) return err("version required");
 
@@ -379,16 +388,16 @@ Deno.serve(async (req) => {
         .upsert(
           {
             version: body.version,
-            release_notes_url: body.release_notes_url || null,
-            windows_url: body.windows_url || null,
-            windows_sha256: body.windows_sha256 || null,
-            windows_filename: body.windows_filename || `AyonixCameraGateway-Setup-${body.version}.exe`,
-            macos_url: body.macos_url || null,
-            macos_sha256: body.macos_sha256 || null,
-            macos_filename: body.macos_filename || `AyonixCameraGateway-${body.version}.dmg`,
-            linux_url: body.linux_url || null,
-            linux_sha256: body.linux_sha256 || null,
-            linux_filename: body.linux_filename || `ayonix-camera-gateway-${body.version}.tar.gz`,
+            release_notes_url: body.release_notes_url || body.releaseNotesUrl || null,
+            windows_url: body.windows_url || body.windowsUrl || null,
+            windows_sha256: body.windows_sha256 || body.windowsSha256 || null,
+            windows_filename: body.windows_filename || body.windowsFilename || `AyonixCameraGateway-Setup-${body.version}.exe`,
+            macos_url: body.macos_url || body.macosUrl || null,
+            macos_sha256: body.macos_sha256 || body.macosSha256 || null,
+            macos_filename: body.macos_filename || body.macosFilename || `AyonixCameraGateway-${body.version}.dmg`,
+            linux_url: body.linux_url || body.linuxUrl || null,
+            linux_sha256: body.linux_sha256 || body.linuxSha256 || null,
+            linux_filename: body.linux_filename || body.linuxFilename || `ayonix-camera-gateway-${body.version}.tar.gz`,
             is_latest: true,
           },
           { onConflict: "version" }
