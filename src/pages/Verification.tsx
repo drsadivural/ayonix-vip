@@ -11,7 +11,7 @@ import { toast } from "sonner";
 
 const Verification = () => {
   const [selectedCameraIds, setSelectedCameraIds] = useState<string[]>([]);
-  const [gridPreset, setGridPreset] = useState<GridPreset>("2x1");
+  const [gridPreset, setGridPreset] = useState<GridPreset>("1x1");
   const [categoryFilter, setCategoryFilter] = useState<PersonCategory | null>(null);
   const [alertCount, setAlertCount] = useState(0);
 
