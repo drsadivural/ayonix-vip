@@ -32,6 +32,33 @@ Deno.serve(async (req) => {
 
   try {
     // ========================
+    // POST /extract-embedding - Proxy to inference server for embedding extraction
+    // ========================
+    if (path === "/extract-embedding" && method === "POST") {
+      const inferenceUrl = Deno.env.get("INFERENCE_SERVER_URL");
+      if (!inferenceUrl) {
+        return err("INFERENCE_SERVER_URL not configured. Set it in backend secrets.", 503);
+      }
+
+      const { image } = await req.json();
+      if (!image) return err("image (base64 JPEG) required");
+
+      const res = await fetch(`${inferenceUrl}/extract`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image }),
+      });
+
+      if (!res.ok) {
+        const text = await res.text();
+        return err(`Inference server error: ${text}`, 502);
+      }
+
+      const result = await res.json();
+      return json(result);
+    }
+
+    // ========================
     // POST /register - Register embedding for a person
     // ========================
     if (path === "/register" && method === "POST") {

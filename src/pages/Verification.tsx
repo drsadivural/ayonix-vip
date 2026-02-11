@@ -1,12 +1,13 @@
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, useRef, useEffect } from "react";
 import type { GridPreset, PersonCategory, LiveDetection } from "@/types/verification";
+import type { RecognitionState } from "@/hooks/useWebcamRecognition";
 import type { SidebarCamera } from "@/components/verification/CameraSidebar";
 import { useAnalyticsPipeline } from "@/hooks/useAnalyticsPipeline";
 import { useCameras } from "@/hooks/useCameras";
 import VerificationTopBar from "@/components/verification/VerificationTopBar";
 import CameraSidebar from "@/components/verification/CameraSidebar";
 import CameraGrid from "@/components/verification/CameraGrid";
-import LiveDetectionsPanel from "@/components/verification/LiveDetectionsPanel";
+import LiveMatchesPanel from "@/components/verification/LiveMatchesPanel";
 import { toast } from "sonner";
 
 const Verification = () => {
@@ -14,6 +15,9 @@ const Verification = () => {
   const [gridPreset, setGridPreset] = useState<GridPreset>("1x1");
   const [categoryFilter, setCategoryFilter] = useState<PersonCategory | null>(null);
   const [alertCount, setAlertCount] = useState(0);
+  const [webcamRecState, setWebcamRecState] = useState<RecognitionState | undefined>();
+
+  const webcamDetectionsRef = useRef<LiveDetection[]>([]);
 
   const { data: dbCameras = [], isLoading: camerasLoading } = useCameras();
 
@@ -53,11 +57,23 @@ const Verification = () => {
     [selectedCameraIds]
   );
 
-  const { framesRef, detectionsRef } = useAnalyticsPipeline({
+  const { framesRef, detectionsRef: pipelineDetectionsRef } = useAnalyticsPipeline({
     activeCameraIds: analyticsCameraIds,
     cameraNames,
     onDetection: handleBlacklistDetection,
   });
+
+  // Merge pipeline detections + webcam detections
+  const mergedDetectionsRef = useRef<LiveDetection[]>([]);
+  // Keep merged ref updated
+  useEffect(() => {
+    const iv = setInterval(() => {
+      const pipeline = pipelineDetectionsRef.current || [];
+      const webcam = webcamDetectionsRef.current || [];
+      mergedDetectionsRef.current = [...webcam, ...pipeline].slice(0, 50);
+    }, 400);
+    return () => clearInterval(iv);
+  }, [pipelineDetectionsRef]);
 
   const handleToggleCamera = useCallback((camId: string) => {
     setSelectedCameraIds((prev) => {
@@ -85,6 +101,8 @@ const Verification = () => {
     }
   }, [selectedCameraIds]);
 
+  const hasWebcam = selectedCameraIds.includes("webcam");
+
   return (
     <div className="fixed inset-0 ml-[240px] mt-14 flex flex-col bg-[hsl(0,0%,5%)]">
       <VerificationTopBar
@@ -111,11 +129,14 @@ const Verification = () => {
             preset={gridPreset}
             framesRef={framesRef}
             onFullscreen={handleFullscreen}
+            onRecognitionUpdate={hasWebcam ? setWebcamRecState : undefined}
+            webcamDetectionsRef={hasWebcam ? webcamDetectionsRef : undefined}
           />
         </div>
 
-        <LiveDetectionsPanel
-          detectionsRef={detectionsRef}
+        <LiveMatchesPanel
+          detectionsRef={mergedDetectionsRef}
+          recognitionState={hasWebcam ? webcamRecState : undefined}
           onClickDetection={handleDetectionClick}
         />
       </div>
