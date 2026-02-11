@@ -1,0 +1,169 @@
+import { useState } from "react";
+import { Download, Copy, Check, Loader2, Wifi, WifiOff, MoreHorizontal, RefreshCw, X } from "lucide-react";
+import { useGateways, useGeneratePairingCode, usePairingCodes, useRenameGateway, useRevokeGateway, type Gateway } from "@/hooks/useGateways";
+import { useI18n } from "@/contexts/I18nContext";
+import { useTenant } from "@/contexts/TenantContext";
+
+const GATEWAY_VERSION = "1.0.0";
+
+const downloads = [
+  { os: "Windows", file: `AyonixCameraGateway-Setup-${GATEWAY_VERSION}.exe`, icon: "🪟", sha: "e3b0c44298fc1c149afb..." },
+  { os: "macOS", file: `AyonixCameraGateway-${GATEWAY_VERSION}.dmg`, icon: "🍎", sha: "a7ffc6f8bf1ed76651c1..." },
+  { os: "Linux", file: `ayonix-camera-gateway-${GATEWAY_VERSION}.tar.gz`, icon: "🐧", sha: "d7a8fbb307d7809469ca..." },
+];
+
+const GatewaysSettings = () => {
+  const { t } = useI18n();
+  const { currentTenant } = useTenant();
+  const { data: gateways = [], isLoading } = useGateways();
+  const { data: pairingCodes = [] } = usePairingCodes();
+  const generateCode = useGeneratePairingCode();
+  const renameGw = useRenameGateway();
+  const revokeGw = useRevokeGateway();
+
+  const [copied, setCopied] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+
+  const copyToClipboard = (text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopied(text);
+    setTimeout(() => setCopied(null), 2000);
+  };
+
+  const activeCodes = pairingCodes.filter(
+    (c: any) => !c.claimed_at && new Date(c.expires_at) > new Date()
+  );
+
+  return (
+    <div className="space-y-10">
+      <div>
+        <h1 className="text-4xl font-display tracking-wide text-foreground">Gateways</h1>
+        <p className="text-muted-foreground text-sm mt-2 tracking-wide">{currentTenant?.name} · Camera gateway management</p>
+      </div>
+
+      {/* Downloads */}
+      <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl">
+        <div className="px-6 py-5 border-b border-border/30">
+          <p className="text-sm text-foreground">Download Gateway</p>
+          <p className="text-xs text-muted-foreground mt-0.5">Install on a machine with network access to your cameras</p>
+        </div>
+        <div className="px-6 py-5 space-y-3">
+          {downloads.map(d => (
+            <div key={d.os} className="flex items-center justify-between p-4 border border-border/30 rounded hover:bg-accent/20 transition-colors">
+              <div className="flex items-center gap-3">
+                <span className="text-xl">{d.icon}</span>
+                <div>
+                  <p className="text-sm text-foreground">{d.os}</p>
+                  <p className="text-xs text-muted-foreground font-mono">{d.file}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="text-[10px] text-muted-foreground font-mono hidden md:block">SHA256: {d.sha}</span>
+                <button className="flex items-center gap-2 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">
+                  <Download className="w-3.5 h-3.5" strokeWidth={1.5} />Download
+                </button>
+              </div>
+            </div>
+          ))}
+          <p className="text-[10px] text-muted-foreground">Version {GATEWAY_VERSION} · Release notes</p>
+        </div>
+      </div>
+
+      {/* Pairing */}
+      <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl" style={{ animationDelay: "100ms" }}>
+        <div className="px-6 py-5 border-b border-border/30">
+          <p className="text-sm text-foreground">Pair New Gateway</p>
+          <p className="text-xs text-muted-foreground mt-0.5">Generate a code, then enter it in the gateway app</p>
+        </div>
+        <div className="px-6 py-5 space-y-4">
+          <button onClick={() => generateCode.mutate()} disabled={generateCode.isPending}
+            className="flex items-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
+            {generateCode.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" strokeWidth={1.5} />}
+            Generate Pairing Code
+          </button>
+
+          {activeCodes.length > 0 && (
+            <div className="space-y-2">
+              {activeCodes.map((c: any) => (
+                <div key={c.id} className="flex items-center gap-4 p-4 bg-primary/5 border border-primary/10 rounded">
+                  <code className="text-2xl font-mono tracking-[0.3em] text-foreground">{c.code}</code>
+                  <button onClick={() => copyToClipboard(c.code)}
+                    className="p-2 hover:bg-accent rounded transition-colors">
+                    {copied === c.code ? <Check className="w-4 h-4 text-success" /> : <Copy className="w-4 h-4 text-muted-foreground" />}
+                  </button>
+                  <span className="text-xs text-muted-foreground">
+                    Expires {new Date(c.expires_at).toLocaleTimeString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="space-y-2 text-xs text-muted-foreground">
+            <p>1. Download and install the Gateway app on a machine with camera network access</p>
+            <p>2. Open the Gateway app (system tray / menu bar)</p>
+            <p>3. Enter the pairing code above</p>
+            <p>4. The gateway will appear below once paired</p>
+          </div>
+        </div>
+      </div>
+
+      {/* Installed Gateways */}
+      <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl" style={{ animationDelay: "200ms" }}>
+        <div className="px-6 py-5 border-b border-border/30">
+          <p className="text-sm text-foreground">Installed Gateways</p>
+          <p className="text-xs text-muted-foreground mt-0.5">{gateways.length} gateways registered</p>
+        </div>
+        <div className="px-6 py-5">
+          {isLoading && <Loader2 className="w-5 h-5 text-muted-foreground animate-spin mx-auto" />}
+          {!isLoading && gateways.length === 0 && (
+            <p className="text-sm text-muted-foreground text-center py-8">No gateways installed yet. Generate a pairing code above.</p>
+          )}
+          <div className="space-y-3">
+            {gateways.map((gw: Gateway) => (
+              <div key={gw.id} className="flex items-center justify-between p-4 border border-border/30 rounded hover:bg-accent/20 transition-colors">
+                <div className="flex items-center gap-3">
+                  {gw.status === "ONLINE" ? (
+                    <Wifi className="w-4 h-4 text-success" strokeWidth={1.5} />
+                  ) : (
+                    <WifiOff className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
+                  )}
+                  <div>
+                    {renaming === gw.id ? (
+                      <div className="flex items-center gap-2">
+                        <input value={renameValue} onChange={e => setRenameValue(e.target.value)}
+                          className="bg-background border border-border rounded px-2 py-1 text-sm text-foreground w-40"
+                          autoFocus onKeyDown={e => {
+                            if (e.key === "Enter") { renameGw.mutate({ id: gw.id, name: renameValue }); setRenaming(null); }
+                            if (e.key === "Escape") setRenaming(null);
+                          }} />
+                        <button onClick={() => setRenaming(null)}><X className="w-3.5 h-3.5 text-muted-foreground" /></button>
+                      </div>
+                    ) : (
+                      <p className="text-sm text-foreground">{gw.name}</p>
+                    )}
+                    <p className="text-xs text-muted-foreground">
+                      {gw.os} · v{gw.version} · {gw.status === "ONLINE" ? "Online" : gw.status}
+                      {gw.last_seen_at && ` · Last seen ${new Date(gw.last_seen_at).toLocaleString()}`}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => { setRenaming(gw.id); setRenameValue(gw.name); }}
+                    className="px-2 py-1 text-xs text-muted-foreground hover:text-foreground transition-colors">Rename</button>
+                  {gw.status !== "REVOKED" && (
+                    <button onClick={() => { if (confirm("Revoke this gateway? It will no longer be able to connect.")) revokeGw.mutate(gw.id); }}
+                      className="px-2 py-1 text-xs text-destructive hover:text-destructive/80 transition-colors">Revoke</button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default GatewaysSettings;

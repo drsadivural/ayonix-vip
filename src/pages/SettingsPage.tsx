@@ -1,13 +1,15 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Download, Shield, Lock, Globe } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { ChevronDown, ChevronRight, Download, Shield, Lock, Globe, Radio } from "lucide-react";
 import { useTenant } from "@/contexts/TenantContext";
 import { useI18n, type Locale } from "@/contexts/I18nContext";
 
-type Section = "language" | "system" | "camera" | "recognition" | "privacy" | "security" | "roles";
+type Section = "language" | "system" | "camera" | "recognition" | "privacy" | "security" | "roles" | "gateways";
 
 const SettingsPage = () => {
   const [openSection, setOpenSection] = useState<Section | null>("language");
   const { currentTenant } = useTenant();
+  const navigate = useNavigate();
   const { t, locale, setLocale } = useI18n();
   const isEnterprise = currentTenant?.plan === "enterprise";
 
@@ -50,6 +52,14 @@ const SettingsPage = () => {
       </div>
 
       <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl">
+        {/* Gateways */}
+        <button onClick={() => navigate("/settings/gateways")} className="w-full flex items-center justify-between px-6 py-5 border-b border-border/30 hover:bg-accent/20 transition-colors">
+          <div className="text-left flex items-center gap-3">
+            <div><p className="text-sm text-foreground">Camera Gateways</p><p className="text-xs text-muted-foreground mt-0.5">Install, pair, and manage camera gateways</p></div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
+        </button>
+
         {/* Language */}
         <SectionHeader id="language" title={t("settings.language")} subtitle={t("settings.languageSub")} />
         {openSection === "language" && (

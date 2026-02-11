@@ -1,0 +1,14 @@
+{
+  "name": "ayonix-camera-gateway",
+  "version": "1.0.0",
+  "description": "Ayonix Camera Gateway - ONVIF discovery and RTSP snapshot service",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "pair": "node pair.js"
+  },
+  "dependencies": {
+    "onvif": "^0.6.0",
+    "node-fetch": "^3.3.2"
+  }
+}

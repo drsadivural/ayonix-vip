@@ -17,17 +17,10 @@ export interface CameraRow {
   resolution: string | null;
   fps: number | null;
   last_seen_at: string | null;
+  gateway_id: string | null;
+  xaddr: string | null;
   created_at: string;
   updated_at: string;
-}
-
-export interface ScanResult {
-  ip: string;
-  port: number;
-  manufacturer: string;
-  model: string;
-  profiles: string[];
-  auth_required: boolean;
 }
 
 export function useCameras() {
@@ -65,6 +58,8 @@ export function useAddCamera() {
       rtsp_url?: string;
       resolution?: string;
       fps?: number;
+      gateway_id?: string;
+      xaddr?: string;
     }) => {
       const { data, error } = await supabase
         .from("cameras")
@@ -80,6 +75,8 @@ export function useAddCamera() {
           status: "UNKNOWN",
           resolution: cam.resolution || "1080p",
           fps: cam.fps || 30,
+          gateway_id: cam.gateway_id || null,
+          xaddr: cam.xaddr || null,
         })
         .select()
         .single();
@@ -116,46 +113,6 @@ export function useDeleteCamera() {
     },
     onError: (err: Error) => {
       toast.error(`Failed to delete camera: ${err.message}`);
-    },
-  });
-}
-
-export function useTestCamera() {
-  return useMutation({
-    mutationFn: async (params: { rtsp_url?: string; ip?: string; port?: number }) => {
-      // Simulated connection test — in production this would hit an edge function
-      await new Promise((r) => setTimeout(r, 1500));
-      if (!params.rtsp_url && !params.ip) {
-        throw new Error("No connection parameters provided");
-      }
-      return { success: true, message: "Connection successful" };
-    },
-    onSuccess: () => {
-      toast.success("Connection test passed");
-    },
-    onError: (err: Error) => {
-      toast.error(`Connection test failed: ${err.message}`);
-    },
-  });
-}
-
-export function useScanCameras() {
-  return useMutation({
-    mutationFn: async (): Promise<ScanResult[]> => {
-      // Simulated ONVIF discovery — in production this would require a network-level agent
-      const results: ScanResult[] = [];
-      await new Promise((r) => setTimeout(r, 800));
-      const mockDiscovered: ScanResult[] = [
-        { ip: "192.168.1.201", port: 80, manufacturer: "Hikvision", model: "DS-2CD2143G2-I", profiles: ["Main", "Sub"], auth_required: true },
-        { ip: "192.168.1.202", port: 80, manufacturer: "Dahua", model: "IPC-HDBW5442E-ZE", profiles: ["Main", "Sub", "Third"], auth_required: true },
-        { ip: "192.168.1.203", port: 8080, manufacturer: "Axis", model: "P3245-V", profiles: ["Quality", "Balanced", "Bandwidth"], auth_required: false },
-        { ip: "192.168.1.204", port: 80, manufacturer: "Hanwha", model: "XNV-8080R", profiles: ["Main", "Sub"], auth_required: true },
-      ];
-      for (const dev of mockDiscovered) {
-        await new Promise((r) => setTimeout(r, 400 + Math.random() * 600));
-        results.push(dev);
-      }
-      return results;
     },
   });
 }

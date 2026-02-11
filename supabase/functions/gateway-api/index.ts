@@ -1,0 +1,328 @@
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
+};
+
+const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
+const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+function err(message: string, status = 400) {
+  return json({ error: message }, status);
+}
+
+// Simple hash for gateway tokens (production should use bcrypt)
+async function hashToken(token: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const data = encoder.encode(token);
+  const hash = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(hash))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function generateCode(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 8; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return code;
+}
+
+function generateToken(): string {
+  const arr = new Uint8Array(32);
+  crypto.getRandomValues(arr);
+  return Array.from(arr)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") {
+    return new Response(null, { headers: corsHeaders });
+  }
+
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/^\/gateway-api/, "");
+  const method = req.method;
+
+  const sb = createClient(supabaseUrl, serviceKey);
+
+  try {
+    // ========================
+    // PAIRING CODES (UI calls)
+    // ========================
+    if (path === "/pairing-codes" && method === "POST") {
+      const { tenant_id } = await req.json();
+      if (!tenant_id) return err("tenant_id required");
+
+      const code = generateCode();
+      const expires_at = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+      const { data, error } = await sb
+        .from("pairing_codes")
+        .insert({ tenant_id, code, expires_at })
+        .select()
+        .single();
+      if (error) return err(error.message, 500);
+      return json(data);
+    }
+
+    if (path === "/pairing-codes" && method === "GET") {
+      const tenant_id = url.searchParams.get("tenant_id");
+      if (!tenant_id) return err("tenant_id required");
+      const { data, error } = await sb
+        .from("pairing_codes")
+        .select("*")
+        .eq("tenant_id", tenant_id)
+        .order("created_at", { ascending: false })
+        .limit(10);
+      if (error) return err(error.message, 500);
+      return json(data);
+    }
+
+    // ========================
+    // GATEWAY PAIRING (called by gateway app)
+    // ========================
+    if (path === "/gateways/pair" && method === "POST") {
+      const { code, name, os, version } = await req.json();
+      if (!code) return err("code required");
+
+      // Find valid pairing code
+      const { data: pc, error: pcErr } = await sb
+        .from("pairing_codes")
+        .select("*")
+        .eq("code", code.toUpperCase())
+        .is("claimed_at", null)
+        .gt("expires_at", new Date().toISOString())
+        .single();
+
+      if (pcErr || !pc) return err("Invalid or expired pairing code", 401);
+
+      // Create gateway
+      const { data: gw, error: gwErr } = await sb
+        .from("gateways")
+        .insert({
+          tenant_id: pc.tenant_id,
+          name: name || "Gateway",
+          os: os || "unknown",
+          version: version || "0.0.0",
+          status: "ONLINE",
+          last_seen_at: new Date().toISOString(),
+        })
+        .select()
+        .single();
+      if (gwErr) return err(gwErr.message, 500);
+
+      // Generate token
+      const token = generateToken();
+      const token_hash = await hashToken(token);
+
+      const { error: tkErr } = await sb
+        .from("gateway_tokens")
+        .insert({ gateway_id: gw.id, token_hash });
+      if (tkErr) return err(tkErr.message, 500);
+
+      // Mark pairing code as claimed
+      await sb
+        .from("pairing_codes")
+        .update({ claimed_at: new Date().toISOString() })
+        .eq("id", pc.id);
+
+      return json({
+        gateway_id: gw.id,
+        gateway_token: token,
+        tenant_id: pc.tenant_id,
+        cloud_api_base: supabaseUrl + "/functions/v1/gateway-api",
+      });
+    }
+
+    // ========================
+    // GATEWAY AUTH HELPER
+    // ========================
+    async function authenticateGateway(): Promise<{ gateway_id: string; tenant_id: string } | null> {
+      const auth = req.headers.get("authorization");
+      if (!auth?.startsWith("Bearer ")) return null;
+      const token = auth.slice(7);
+      const hashed = await hashToken(token);
+
+      const { data: tk } = await sb
+        .from("gateway_tokens")
+        .select("gateway_id, revoked_at")
+        .eq("token_hash", hashed)
+        .single();
+
+      if (!tk || tk.revoked_at) return null;
+
+      const { data: gw } = await sb
+        .from("gateways")
+        .select("id, tenant_id")
+        .eq("id", tk.gateway_id)
+        .single();
+
+      return gw ? { gateway_id: gw.id, tenant_id: gw.tenant_id } : null;
+    }
+
+    // ========================
+    // GATEWAY HEARTBEAT
+    // ========================
+    const heartbeatMatch = path.match(/^\/gateways\/([^/]+)\/heartbeat$/);
+    if (heartbeatMatch && method === "POST") {
+      const gwAuth = await authenticateGateway();
+      if (!gwAuth) return err("Unauthorized", 401);
+
+      const body = await req.json().catch(() => ({}));
+      await sb
+        .from("gateways")
+        .update({
+          status: "ONLINE",
+          last_seen_at: new Date().toISOString(),
+          version: body.version || undefined,
+        })
+        .eq("id", gwAuth.gateway_id);
+
+      return json({ ok: true });
+    }
+
+    // ========================
+    // GATEWAY COMMAND PULL (gateway polls this)
+    // ========================
+    const pullMatch = path.match(/^\/gateways\/([^/]+)\/commands\/pull$/);
+    if (pullMatch && method === "GET") {
+      const gwAuth = await authenticateGateway();
+      if (!gwAuth) return err("Unauthorized", 401);
+
+      const { data } = await sb
+        .from("gateway_commands")
+        .select("*")
+        .eq("gateway_id", gwAuth.gateway_id)
+        .eq("status", "PENDING")
+        .order("created_at", { ascending: true })
+        .limit(10);
+
+      // Mark as IN_PROGRESS
+      if (data && data.length > 0) {
+        const ids = data.map((c: any) => c.id);
+        await sb
+          .from("gateway_commands")
+          .update({ status: "IN_PROGRESS" })
+          .in("id", ids);
+      }
+
+      return json({ commands: data || [] });
+    }
+
+    // ========================
+    // GATEWAY COMMAND RESULT (gateway posts result)
+    // ========================
+    const resultMatch = path.match(/^\/gateways\/([^/]+)\/commands\/([^/]+)\/result$/);
+    if (resultMatch && method === "POST") {
+      const gwAuth = await authenticateGateway();
+      if (!gwAuth) return err("Unauthorized", 401);
+
+      const commandId = resultMatch[2];
+      const body = await req.json();
+
+      await sb
+        .from("gateway_commands")
+        .update({
+          status: body.error ? "ERROR" : "DONE",
+          result: body.result || null,
+          error: body.error || null,
+        })
+        .eq("id", commandId)
+        .eq("gateway_id", gwAuth.gateway_id);
+
+      return json({ ok: true });
+    }
+
+    // ========================
+    // COMMANDS (UI creates commands, polls status)
+    // ========================
+    if (path === "/commands" && method === "POST") {
+      const { tenant_id, gateway_id, command_type, params } = await req.json();
+      if (!tenant_id || !gateway_id || !command_type)
+        return err("tenant_id, gateway_id, command_type required");
+
+      const { data, error } = await sb
+        .from("gateway_commands")
+        .insert({ tenant_id, gateway_id, command_type, params: params || {} })
+        .select()
+        .single();
+      if (error) return err(error.message, 500);
+      return json(data);
+    }
+
+    const cmdPollMatch = path.match(/^\/commands\/([^/]+)$/);
+    if (cmdPollMatch && method === "GET") {
+      const commandId = cmdPollMatch[1];
+      const { data, error } = await sb
+        .from("gateway_commands")
+        .select("*")
+        .eq("id", commandId)
+        .single();
+      if (error) return err(error.message, 404);
+      return json(data);
+    }
+
+    // ========================
+    // GATEWAYS CRUD (UI)
+    // ========================
+    if (path === "/gateways" && method === "GET") {
+      const tenant_id = url.searchParams.get("tenant_id");
+      if (!tenant_id) return err("tenant_id required");
+      const { data, error } = await sb
+        .from("gateways")
+        .select("*")
+        .eq("tenant_id", tenant_id)
+        .order("created_at", { ascending: false });
+      if (error) return err(error.message, 500);
+      return json(data);
+    }
+
+    if (path.match(/^\/gateways\/([^/]+)$/) && method === "PATCH") {
+      const gwId = path.split("/")[2];
+      const body = await req.json();
+      const { data, error } = await sb
+        .from("gateways")
+        .update({ name: body.name })
+        .eq("id", gwId)
+        .select()
+        .single();
+      if (error) return err(error.message, 500);
+      return json(data);
+    }
+
+    if (path.match(/^\/gateways\/([^/]+)\/revoke$/) && method === "POST") {
+      const gwId = path.split("/")[2];
+      // Revoke all tokens
+      const { error: tkErr } = await sb
+        .from("gateway_tokens")
+        .update({ revoked_at: new Date().toISOString() })
+        .eq("gateway_id", gwId);
+      if (tkErr) return err(tkErr.message, 500);
+
+      // Set gateway offline
+      await sb
+        .from("gateways")
+        .update({ status: "REVOKED" })
+        .eq("id", gwId);
+
+      return json({ ok: true });
+    }
+
+    return err("Not found", 404);
+  } catch (e) {
+    return err(e.message || "Internal error", 500);
+  }
+});

@@ -1,7 +1,10 @@
-import { useState, useRef, useCallback } from "react";
-import { Upload, Camera, User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, CheckCircle } from "lucide-react";
+import { useState, useRef, useCallback, useEffect } from "react";
+import { Upload, Camera, User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, CheckCircle, ChevronDown } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { usePersons, useCreatePerson, useUploadEnrollmentImage, usePersonImages, useDeleteEnrollmentImage, useFinalizePerson, type PersonRow } from "@/hooks/useEnrollment";
+import { useCameras } from "@/hooks/useCameras";
+import { useOnlineGateways, useCreateCommand, usePollCommand } from "@/hooks/useGateways";
+import { toast } from "sonner";
 
 const tagStyles: Record<string, string> = {
   VIP: "bg-primary/20 text-primary",
@@ -23,6 +26,9 @@ const Enrollment = () => {
   const createPerson = useCreatePerson();
   const uploadImage = useUploadEnrollmentImage();
   const finalize = useFinalizePerson();
+  const { data: cameras = [] } = useCameras();
+  const onlineGateways = useOnlineGateways();
+  const createCommand = useCreateCommand();
 
   const [showForm, setShowForm] = useState(false);
   const [selectedPerson, setSelectedPerson] = useState<PersonRow | null>(null);
@@ -31,9 +37,35 @@ const Enrollment = () => {
   const [formTag, setFormTag] = useState<string>("Employee");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // For the selected person, load images
+  // Capture state
+  const [captureCamera, setCaptureCamera] = useState<string>("");
+  const [captureCommandId, setCaptureCommandId] = useState<string | null>(null);
+  const { data: captureCmd } = usePollCommand(captureCommandId);
+
   const { data: personImages = [], isLoading: imagesLoading } = usePersonImages(selectedPerson?.id ?? null);
   const deleteImage = useDeleteEnrollmentImage();
+
+  // Handle capture result
+  useEffect(() => {
+    if (captureCmd?.status === "DONE" && captureCmd.result && selectedPerson) {
+      const result = captureCmd.result as any;
+      if (result.imageBase64) {
+        // Convert base64 to File and upload
+        fetch(result.imageBase64)
+          .then(r => r.blob())
+          .then(blob => {
+            const file = new File([blob], `capture-${Date.now()}.jpg`, { type: "image/jpeg" });
+            uploadImage.mutate({ personId: selectedPerson.id, file });
+          });
+      }
+      setCaptureCommandId(null);
+      toast.success("Snapshot captured");
+    }
+    if (captureCmd?.status === "ERROR") {
+      toast.error(`Capture failed: ${captureCmd.error}`);
+      setCaptureCommandId(null);
+    }
+  }, [captureCmd?.status]);
 
   const handleCreatePerson = async () => {
     if (!formName.trim()) return;
@@ -60,6 +92,31 @@ const Enrollment = () => {
     e.preventDefault();
     handleFileUpload(e.dataTransfer.files);
   }, [handleFileUpload]);
+
+  const handleCapture = async () => {
+    if (!captureCamera || !selectedPerson) {
+      toast.error("Select a camera first");
+      return;
+    }
+    const cam = cameras.find(c => c.id === captureCamera);
+    if (!cam?.rtsp_url) {
+      toast.error("Camera has no RTSP URL");
+      return;
+    }
+    const gw = onlineGateways[0];
+    if (!gw) {
+      toast.error("No online gateway available");
+      return;
+    }
+    try {
+      const cmd = await createCommand.mutateAsync({
+        gateway_id: gw.id,
+        command_type: "SNAPSHOT",
+        params: { rtspUrl: cam.rtsp_url, width: 1280 },
+      });
+      setCaptureCommandId(cmd.id);
+    } catch {}
+  };
 
   return (
     <div className="space-y-10">
@@ -141,7 +198,7 @@ const Enrollment = () => {
             </div>
           </div>
 
-          {/* Upload zone */}
+          {/* Upload + Capture zone */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
             <div className="space-y-4">
               <div onDrop={handleDrop} onDragOver={e => e.preventDefault()}
@@ -159,6 +216,36 @@ const Enrollment = () => {
               </div>
               <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden"
                 onChange={e => handleFileUpload(e.target.files)} />
+
+              {/* Capture from camera */}
+              <div className="border border-border/30 rounded p-4 space-y-3">
+                <p className="text-xs text-muted-foreground tracking-widest uppercase">{t("enrollment.captureFromCamera")}</p>
+                <div className="flex gap-2 items-center">
+                  <div className="relative flex-1">
+                    <select value={captureCamera} onChange={e => setCaptureCamera(e.target.value)}
+                      className="appearance-none w-full bg-background border border-border rounded px-3 py-2 pr-8 text-xs text-foreground">
+                      <option value="">Select camera…</option>
+                      {cameras.filter(c => c.rtsp_url).map(c => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                    </select>
+                    <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
+                  </div>
+                  <button onClick={handleCapture}
+                    disabled={!captureCamera || captureCmd?.status === "IN_PROGRESS" || captureCmd?.status === "PENDING"}
+                    className="flex items-center gap-2 px-3 py-2 text-xs bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50">
+                    {captureCmd?.status === "IN_PROGRESS" || captureCmd?.status === "PENDING" ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Camera className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    )}
+                    Capture
+                  </button>
+                </div>
+                {onlineGateways.length === 0 && (
+                  <p className="text-[10px] text-muted-foreground">No gateway online. Install one from Settings → Gateways.</p>
+                )}
+              </div>
             </div>
 
             {/* Uploaded images grid */}
@@ -189,14 +276,12 @@ const Enrollment = () => {
         </div>
       )}
 
-      {/* Loading */}
       {isLoading && (
         <div className="flex items-center justify-center py-20">
           <Loader2 className="w-6 h-6 text-muted-foreground animate-spin" />
         </div>
       )}
 
-      {/* Empty state */}
       {!isLoading && persons.length === 0 && !showForm && (
         <div className="glass-card rounded p-12 text-center opacity-0 animate-fade-in">
           <User className="w-12 h-12 text-muted-foreground/30 mx-auto mb-4" strokeWidth={1} />
@@ -205,7 +290,6 @@ const Enrollment = () => {
         </div>
       )}
 
-      {/* Person grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {persons.map((person, i) => {
           const mainTag = person.tags?.[0] || "Employee";

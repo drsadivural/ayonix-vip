@@ -18,6 +18,7 @@ export type Database = {
         Row: {
           created_at: string
           fps: number | null
+          gateway_id: string | null
           id: string
           ip: string | null
           last_seen_at: string | null
@@ -36,6 +37,7 @@ export type Database = {
         Insert: {
           created_at?: string
           fps?: number | null
+          gateway_id?: string | null
           id?: string
           ip?: string | null
           last_seen_at?: string | null
@@ -54,6 +56,7 @@ export type Database = {
         Update: {
           created_at?: string
           fps?: number | null
+          gateway_id?: string | null
           id?: string
           ip?: string | null
           last_seen_at?: string | null
@@ -69,7 +72,15 @@ export type Database = {
           updated_at?: string
           xaddr?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "cameras_gateway_id_fkey"
+            columns: ["gateway_id"]
+            isOneToOne: false
+            referencedRelation: "gateways"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       enrollment_images: {
         Row: {
@@ -198,6 +209,148 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      gateway_commands: {
+        Row: {
+          command_type: string
+          created_at: string
+          error: string | null
+          gateway_id: string
+          id: string
+          params: Json
+          result: Json | null
+          status: string
+          tenant_id: string
+          updated_at: string
+        }
+        Insert: {
+          command_type: string
+          created_at?: string
+          error?: string | null
+          gateway_id: string
+          id?: string
+          params?: Json
+          result?: Json | null
+          status?: string
+          tenant_id: string
+          updated_at?: string
+        }
+        Update: {
+          command_type?: string
+          created_at?: string
+          error?: string | null
+          gateway_id?: string
+          id?: string
+          params?: Json
+          result?: Json | null
+          status?: string
+          tenant_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "gateway_commands_gateway_id_fkey"
+            columns: ["gateway_id"]
+            isOneToOne: false
+            referencedRelation: "gateways"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      gateway_tokens: {
+        Row: {
+          created_at: string
+          gateway_id: string
+          id: string
+          revoked_at: string | null
+          token_hash: string
+        }
+        Insert: {
+          created_at?: string
+          gateway_id: string
+          id?: string
+          revoked_at?: string | null
+          token_hash: string
+        }
+        Update: {
+          created_at?: string
+          gateway_id?: string
+          id?: string
+          revoked_at?: string | null
+          token_hash?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "gateway_tokens_gateway_id_fkey"
+            columns: ["gateway_id"]
+            isOneToOne: false
+            referencedRelation: "gateways"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      gateways: {
+        Row: {
+          created_at: string
+          id: string
+          last_seen_at: string | null
+          name: string
+          os: string | null
+          status: string
+          tenant_id: string
+          updated_at: string
+          version: string | null
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          last_seen_at?: string | null
+          name?: string
+          os?: string | null
+          status?: string
+          tenant_id: string
+          updated_at?: string
+          version?: string | null
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          last_seen_at?: string | null
+          name?: string
+          os?: string | null
+          status?: string
+          tenant_id?: string
+          updated_at?: string
+          version?: string | null
+        }
+        Relationships: []
+      }
+      pairing_codes: {
+        Row: {
+          claimed_at: string | null
+          code: string
+          created_at: string
+          expires_at: string
+          id: string
+          tenant_id: string
+        }
+        Insert: {
+          claimed_at?: string | null
+          code: string
+          created_at?: string
+          expires_at: string
+          id?: string
+          tenant_id: string
+        }
+        Update: {
+          claimed_at?: string | null
+          code?: string
+          created_at?: string
+          expires_at?: string
+          id?: string
+          tenant_id?: string
+        }
+        Relationships: []
       }
       persons: {
         Row: {
