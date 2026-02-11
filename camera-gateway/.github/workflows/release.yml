@@ -52,7 +52,7 @@ jobs:
 
       - name: Install Electron dependencies
         working-directory: camera-gateway/ui-mac
-        run: npm ci
+        run: npm install
 
       - name: Set Electron app version
         working-directory: camera-gateway/ui-mac
