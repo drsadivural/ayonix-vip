@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ayonix Camera Gateway</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="titlebar" id="titlebar">
+    <span class="titlebar-text">Ayonix Camera Gateway</span>
+  </div>
+
+  <div class="container" id="app">
+    <!-- Status Section -->
+    <div class="status-card" id="status-card">
+      <div class="status-indicator" id="status-dot"></div>
+      <div class="status-info">
+        <div class="status-label" id="status-label">Checking...</div>
+        <div class="status-detail" id="status-detail"></div>
+      </div>
+      <div class="version" id="version-label">v1.0.0</div>
+    </div>
+
+    <!-- Pair Section -->
+    <div class="section" id="pair-section">
+      <div class="pair-status" id="pair-status">
+        <span class="pair-icon" id="pair-icon">🔗</span>
+        <span id="pair-text">Not paired</span>
+      </div>
+    </div>
+
+    <!-- Pair Form (hidden by default) -->
+    <div class="section pair-form" id="pair-form" style="display:none;">
+      <label class="input-label">Enter Pairing Code</label>
+      <p class="input-hint">Get this code from Settings → Gateways in the Ayonix portal</p>
+      <input type="text" id="pair-input" class="input" placeholder="ABCD1234" maxlength="8" autocomplete="off" spellcheck="false" />
+      <div class="button-row">
+        <button class="btn btn-primary" id="pair-submit">Pair</button>
+        <button class="btn btn-ghost" id="pair-cancel">Cancel</button>
+      </div>
+      <div class="error-msg" id="pair-error" style="display:none;"></div>
+    </div>
+
+    <!-- Actions -->
+    <div class="section actions">
+      <button class="btn btn-action" id="btn-toggle-gateway">
+        <span class="btn-icon" id="toggle-icon">▶</span>
+        <span id="toggle-label">Start Gateway</span>
+      </button>
+
+      <button class="btn btn-action" id="btn-pair-action">
+        <span class="btn-icon">🔑</span>
+        <span id="pair-action-label">Pair Gateway</span>
+      </button>
+
+      <button class="btn btn-action" id="btn-portal">
+        <span class="btn-icon">🌐</span>
+        <span>Open Cloud Portal</span>
+      </button>
+
+      <button class="btn btn-action" id="btn-logs">
+        <span class="btn-icon">📋</span>
+        <span>Diagnostics</span>
+      </button>
+    </div>
+
+    <!-- Auto-start -->
+    <div class="section autostart">
+      <label class="toggle-row">
+        <input type="checkbox" id="autostart-check" />
+        <span>Start gateway on login</span>
+      </label>
+    </div>
+
+    <!-- Logs Panel (hidden by default) -->
+    <div class="section logs-panel" id="logs-panel" style="display:none;">
+      <div class="logs-header">
+        <span class="logs-title">Logs</span>
+        <div>
+          <button class="btn btn-small" id="btn-copy-logs">Copy Path</button>
+          <button class="btn btn-small" id="btn-close-logs">Close</button>
+        </div>
+      </div>
+      <pre class="logs-content" id="logs-content">Loading...</pre>
+    </div>
+  </div>
+
+  <!-- First-run dialog -->
+  <div class="overlay" id="first-run-overlay" style="display:none;">
+    <div class="dialog">
+      <h3>Welcome to Ayonix Camera Gateway</h3>
+      <p>Would you like the gateway to start automatically when you log in?</p>
+      <div class="button-row">
+        <button class="btn btn-primary" id="first-run-yes">Yes, enable auto-start</button>
+        <button class="btn btn-ghost" id="first-run-no">Not now</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
