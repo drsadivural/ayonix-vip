@@ -104,14 +104,14 @@ const GatewaysSettings = () => {
                 </div>
               </div>
               <div className="flex items-center gap-3">
-                <span className="text-[10px] text-muted-foreground font-mono hidden md:block">SHA256: {d.sha}</span>
+                {d.sha && <span className="text-[10px] text-muted-foreground font-mono hidden md:block">SHA256: {d.sha}</span>}
                 {d.url ? (
                   <a href={d.url} download className="flex items-center gap-2 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">
                     <Download className="w-3.5 h-3.5" strokeWidth={1.5} />Download
                   </a>
                 ) : (
                   <span className="flex items-center gap-2 px-3 py-1.5 text-xs border border-border/30 rounded text-muted-foreground cursor-not-allowed">
-                    <Download className="w-3.5 h-3.5" strokeWidth={1.5} />Coming Soon
+                    <Download className="w-3.5 h-3.5" strokeWidth={1.5} />Not available
                   </span>
                 )}
               </div>
@@ -128,8 +128,8 @@ const GatewaysSettings = () => {
               )}
             </div>
           )}
-          {!manifestLoading && !manifest && (
-            <p className="text-xs text-muted-foreground text-center py-4">No releases available yet. Check back soon.</p>
+          {!manifestLoading && (!manifest || !manifest.version) && (
+            <p className="text-xs text-muted-foreground text-center py-4">No releases published yet. Use the admin API to publish a release.</p>
           )}
         </div>
       </div>
