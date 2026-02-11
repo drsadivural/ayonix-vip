@@ -177,6 +177,38 @@ export function useDeleteEnrollmentImage() {
   });
 }
 
+export function useDeletePerson() {
+  const qc = useQueryClient();
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+
+  return useMutation({
+    mutationFn: async (personId: string) => {
+      // Delete all enrollment images for this person first
+      const { error: imgError } = await supabase
+        .from("enrollment_images")
+        .delete()
+        .eq("person_id", personId)
+        .eq("tenant_id", tenantId);
+      if (imgError) throw imgError;
+
+      const { error } = await supabase
+        .from("persons")
+        .delete()
+        .eq("id", personId)
+        .eq("tenant_id", tenantId);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["persons", tenantId] });
+      toast.success("Person deleted");
+    },
+    onError: (err: Error) => {
+      toast.error(`Failed to delete: ${err.message}`);
+    },
+  });
+}
+
 export function useFinalizePerson() {
   const qc = useQueryClient();
   const { currentTenant } = useTenant();
