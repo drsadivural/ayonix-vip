@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { Upload, Camera, User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, CheckCircle, ChevronDown } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
-import { usePersons, useCreatePerson, useUploadEnrollmentImage, usePersonImages, useDeleteEnrollmentImage, useFinalizePerson, type PersonRow } from "@/hooks/useEnrollment";
+import { usePersons, useCreatePerson, useUploadEnrollmentImage, usePersonImages, useDeleteEnrollmentImage, useFinalizePerson, useDeletePerson, type PersonRow } from "@/hooks/useEnrollment";
 import { useCameras } from "@/hooks/useCameras";
 import { useOnlineGateways, useCreateCommand, usePollCommand } from "@/hooks/useGateways";
 import { toast } from "sonner";
@@ -26,6 +26,7 @@ const Enrollment = () => {
   const createPerson = useCreatePerson();
   const uploadImage = useUploadEnrollmentImage();
   const finalize = useFinalizePerson();
+  const deletePerson = useDeletePerson();
   const { data: cameras = [] } = useCameras();
   const onlineGateways = useOnlineGateways();
   const createCommand = useCreateCommand();
@@ -194,6 +195,14 @@ const Enrollment = () => {
                   Finalize
                 </button>
               )}
+              <button onClick={() => {
+                if (confirm("Delete this person and all their images?")) {
+                  deletePerson.mutate(selectedPerson.id, { onSuccess: () => setSelectedPerson(null) });
+                }
+              }} disabled={deletePerson.isPending}
+                className="flex items-center gap-2 px-3 py-2 text-sm bg-destructive/10 text-destructive rounded hover:bg-destructive/20 transition-colors disabled:opacity-50">
+                {deletePerson.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+              </button>
               <button onClick={() => setSelectedPerson(null)} className="text-muted-foreground hover:text-foreground"><X className="w-5 h-5" strokeWidth={1.5} /></button>
             </div>
           </div>

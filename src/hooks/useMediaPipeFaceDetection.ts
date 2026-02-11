@@ -78,14 +78,18 @@ function toDetectedFace(
     h: bb.height / videoH,
   };
 
-  // MediaPipe keypoints are already normalised (0..1)
+  // MediaPipe Face Detector keypoints (normalised 0..1):
+  // 0=right_eye, 1=left_eye, 2=nose_tip, 3=mouth_center, 4=right_ear, 5=left_ear
   const kp = det.keypoints || [];
+  const mouthCenter = kp[3] ? { x: kp[3].x, y: kp[3].y } : { x: bbox.x + bbox.w * 0.5, y: bbox.y + bbox.h * 0.75 };
+  // Approximate mouth corners from mouth center using ~8% of bbox width
+  const mouthHalfW = bbox.w * 0.08;
   const landmarks: FaceLandmarks = {
     rightEye:  kp[0] ? { x: kp[0].x, y: kp[0].y } : { x: bbox.x + bbox.w * 0.3, y: bbox.y + bbox.h * 0.35 },
     leftEye:   kp[1] ? { x: kp[1].x, y: kp[1].y } : { x: bbox.x + bbox.w * 0.7, y: bbox.y + bbox.h * 0.35 },
     noseTip:   kp[2] ? { x: kp[2].x, y: kp[2].y } : { x: bbox.x + bbox.w * 0.5, y: bbox.y + bbox.h * 0.55 },
-    mouthLeft: kp[3] ? { x: kp[3].x, y: kp[3].y } : { x: bbox.x + bbox.w * 0.35, y: bbox.y + bbox.h * 0.75 },
-    mouthRight:kp[3] ? { x: kp[3].x + 0.02, y: kp[3].y } : { x: bbox.x + bbox.w * 0.65, y: bbox.y + bbox.h * 0.75 },
+    mouthLeft: { x: mouthCenter.x - mouthHalfW, y: mouthCenter.y },
+    mouthRight:{ x: mouthCenter.x + mouthHalfW, y: mouthCenter.y },
   };
 
   return {
