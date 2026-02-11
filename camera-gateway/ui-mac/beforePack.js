@@ -13,15 +13,19 @@ exports.default = async function (context) {
   fs.rmSync(stagingDir, { recursive: true, force: true });
   fs.mkdirSync(stagingDir, { recursive: true });
 
-  const src = path.join(distDir, `gateway-macos-${archName}`);
-  const dest = path.join(stagingDir, `gateway-macos-${archName}`);
+  // Copy BOTH binaries so the file list is identical across x64 and arm64 builds.
+  // This prevents the universal merge "mismatch" error.
+  for (const arch of ['x64', 'arm64']) {
+    const src = path.join(distDir, `gateway-macos-${arch}`);
+    const dest = path.join(stagingDir, `gateway-macos-${arch}`);
 
-  if (!fs.existsSync(src)) {
-    throw new Error(`Gateway binary not found: ${src}`);
+    if (!fs.existsSync(src)) {
+      throw new Error(`Gateway binary not found: ${src}`);
+    }
+
+    fs.copyFileSync(src, dest);
+    fs.chmodSync(dest, 0o755);
   }
 
-  fs.copyFileSync(src, dest);
-  fs.chmodSync(dest, 0o755);
-
-  console.log(`[beforePack] Staged gateway-macos-${archName} for ${archName} build`);
+  console.log(`[beforePack] Staged both gateway binaries for ${archName} build`);
 };
