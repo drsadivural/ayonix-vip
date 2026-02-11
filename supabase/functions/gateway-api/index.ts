@@ -321,6 +321,36 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
 
+    // ========================
+    // RELEASE MANIFEST (public, used by download UI)
+    // ========================
+    if (path === "/gateway-releases/latest" && method === "GET") {
+      // Static manifest — updated by CI/CD pipeline via storage upload
+      // In production, this would read from storage bucket or DB
+      const manifest = {
+        version: "1.0.0",
+        releaseNotesUrl: "https://docs.ayonix.com/gateway/releases/v1.0.0",
+        artifacts: {
+          windows: {
+            url: "",
+            sha256: "e3b0c44298fc1c149afb...",
+            filename: "AyonixCameraGateway-Setup-1.0.0.exe",
+          },
+          macos: {
+            url: "",
+            sha256: "a7ffc6f8bf1ed76651c1...",
+            filename: "AyonixCameraGateway-1.0.0.dmg",
+          },
+          linux: {
+            url: "",
+            sha256: "d7a8fbb307d7809469ca...",
+            filename: "ayonix-camera-gateway-1.0.0.tar.gz",
+          },
+        },
+      };
+      return json(manifest);
+    }
+
     return err("Not found", 404);
   } catch (e) {
     return err(e.message || "Internal error", 500);

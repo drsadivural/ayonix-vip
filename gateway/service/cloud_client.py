@@ -1,0 +1,113 @@
+"""
+Outbound HTTPS client for communicating with Ayonix SaaS.
+All communication is outbound-only — no inbound firewall rules needed.
+"""
+
+import asyncio
+import logging
+import platform
+from typing import Any, Dict, List, Optional
+
+import httpx
+
+from .config import GatewayConfig, VERSION, HEARTBEAT_INTERVAL_SEC, POLL_INTERVAL_SEC
+
+logger = logging.getLogger("ayonix.cloud")
+
+
+class CloudClient:
+    def __init__(self, config: GatewayConfig):
+        self.config = config
+        self._client = httpx.AsyncClient(timeout=15.0)
+        self._running = False
+
+    @property
+    def _headers(self) -> Dict[str, str]:
+        return {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.config.gateway_token}",
+        }
+
+    async def pair(self, code: str) -> Dict[str, Any]:
+        """Exchange pairing code for gateway credentials."""
+        url = self.config.cloud_api_base or ""
+        if not url:
+            raise ValueError("cloud_api_base not configured for pairing")
+
+        resp = await self._client.post(
+            f"{url}/gateways/pair",
+            json={
+                "code": code.upper().strip(),
+                "name": f"Gateway-{platform.node()[:20]}",
+                "os": platform.system(),
+                "version": VERSION,
+            },
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    async def heartbeat(self):
+        """Send heartbeat to SaaS."""
+        if not self.config.is_paired:
+            return
+        try:
+            url = f"{self.config.cloud_api_base}/gateways/{self.config.gateway_id}/heartbeat"
+            await self._client.post(url, json={"version": VERSION}, headers=self._headers)
+        except Exception as e:
+            logger.warning(f"Heartbeat failed: {e}")
+
+    async def pull_commands(self) -> List[Dict[str, Any]]:
+        """Pull pending commands from SaaS."""
+        if not self.config.is_paired:
+            return []
+        try:
+            url = f"{self.config.cloud_api_base}/gateways/{self.config.gateway_id}/commands/pull"
+            resp = await self._client.get(url, headers=self._headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                return data.get("commands", [])
+        except Exception as e:
+            logger.warning(f"Command pull failed: {e}")
+        return []
+
+    async def post_result(self, command_id: str, result: Optional[Dict] = None, error: Optional[str] = None):
+        """Post command execution result back to SaaS."""
+        if not self.config.is_paired:
+            return
+        try:
+            url = f"{self.config.cloud_api_base}/gateways/{self.config.gateway_id}/commands/{command_id}/result"
+            await self._client.post(url, json={"result": result, "error": error}, headers=self._headers)
+        except Exception as e:
+            logger.warning(f"Result post failed: {e}")
+
+    async def start_background_loops(self, command_handler):
+        """Start heartbeat and command polling loops."""
+        self._running = True
+        asyncio.create_task(self._heartbeat_loop())
+        asyncio.create_task(self._poll_loop(command_handler))
+
+    def stop(self):
+        self._running = False
+
+    async def _heartbeat_loop(self):
+        while self._running:
+            await self.heartbeat()
+            await asyncio.sleep(HEARTBEAT_INTERVAL_SEC)
+
+    async def _poll_loop(self, handler):
+        while self._running:
+            commands = await self.pull_commands()
+            for cmd in commands:
+                try:
+                    result = await handler(cmd["command_type"], cmd.get("params", {}))
+                    error_msg = result.pop("error", None) if isinstance(result, dict) else None
+                    await self.post_result(cmd["id"], result=result if not error_msg else None, error=error_msg)
+                    logger.info(f"Command {cmd['id']} ({cmd['command_type']}): {'ERROR' if error_msg else 'OK'}")
+                except Exception as e:
+                    await self.post_result(cmd["id"], error=str(e))
+                    logger.error(f"Command {cmd['id']} failed: {e}")
+            await asyncio.sleep(POLL_INTERVAL_SEC)
+
+    async def close(self):
+        self.stop()
+        await self._client.aclose()

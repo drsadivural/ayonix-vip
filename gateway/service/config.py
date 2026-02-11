@@ -1,0 +1,54 @@
+"""
+Gateway configuration — persisted to ~/.ayonix-gateway/config.json
+"""
+
+import json
+import os
+from pathlib import Path
+from dataclasses import dataclass, asdict
+from typing import Optional
+
+CONFIG_DIR = Path.home() / ".ayonix-gateway"
+CONFIG_FILE = CONFIG_DIR / "config.json"
+LOG_FILE = CONFIG_DIR / "gateway.log"
+
+SERVICE_HOST = "127.0.0.1"
+SERVICE_PORT = 17610
+POLL_INTERVAL_SEC = 2
+HEARTBEAT_INTERVAL_SEC = 30
+VERSION = "1.0.0"
+
+
+@dataclass
+class GatewayConfig:
+    gateway_id: Optional[str] = None
+    gateway_token: Optional[str] = None
+    cloud_api_base: Optional[str] = None
+    tenant_name: Optional[str] = None
+
+    @property
+    def is_paired(self) -> bool:
+        return bool(self.gateway_id and self.gateway_token and self.cloud_api_base)
+
+    def save(self):
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        with open(CONFIG_FILE, "w") as f:
+            json.dump(asdict(self), f, indent=2)
+
+    @classmethod
+    def load(cls) -> "GatewayConfig":
+        if CONFIG_FILE.exists():
+            try:
+                with open(CONFIG_FILE) as f:
+                    data = json.load(f)
+                return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
+            except Exception:
+                pass
+        return cls()
+
+    def clear(self):
+        self.gateway_id = None
+        self.gateway_token = None
+        self.cloud_api_base = None
+        self.tenant_name = None
+        self.save()

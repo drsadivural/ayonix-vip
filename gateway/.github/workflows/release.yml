@@ -1,0 +1,224 @@
+# GitHub Actions workflow: Build and release Ayonix Camera Gateway installers
+# Triggers on version tags (v1.0.0, v1.2.3, etc.)
+
+name: Release Gateway
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (e.g. 1.0.0)'
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  VERSION: ${{ github.event.inputs.version || github.ref_name }}
+
+jobs:
+  # ── Windows Build ────────────────────────────────────────
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Download FFmpeg
+        run: |
+          mkdir -p dist/ffmpeg
+          curl -L -o ffmpeg.zip https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip
+          unzip -j ffmpeg.zip "*/bin/ffmpeg.exe" -d dist/ffmpeg/
+          unzip -j ffmpeg.zip "*/bin/ffprobe.exe" -d dist/ffmpeg/
+
+      - name: Build executables
+        run: |
+          pyinstaller packaging/pyinstaller/service.spec --distpath dist/pyinstaller -y
+          pyinstaller packaging/pyinstaller/tray.spec --distpath dist/pyinstaller -y
+
+      - name: Build installer (Inno Setup)
+        run: |
+          # Inno Setup is pre-installed on windows-latest
+          iscc packaging/windows/installer.iss
+
+      - name: Compute SHA256
+        shell: bash
+        run: |
+          cd dist/windows
+          sha256sum *.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/windows/
+
+  # ── macOS Build ──────────────────────────────────────────
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install pyinstaller
+          brew install create-dmg
+
+      - name: Download FFmpeg
+        run: |
+          mkdir -p dist/ffmpeg
+          curl -L -o ffmpeg.zip https://evermeet.cx/ffmpeg/getrelease/zip
+          unzip ffmpeg.zip -d dist/ffmpeg/
+          curl -L -o ffprobe.zip https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip
+          unzip ffprobe.zip -d dist/ffmpeg/
+
+      - name: Build DMG
+        env:
+          CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          chmod +x packaging/macos/build_dmg.sh
+          bash packaging/macos/build_dmg.sh "${{ env.VERSION }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/macos/*.dmg*
+
+  # ── Linux Build ──────────────────────────────────────────
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install pyinstaller
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Build tarball
+        run: |
+          chmod +x packaging/linux/build_tarball.sh
+          bash packaging/linux/build_tarball.sh "${{ env.VERSION }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-tarball
+          path: dist/linux/*.tar.gz*
+
+  # ── Publish Release Manifest ─────────────────────────────
+  publish:
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts/
+
+      - name: Upload to storage & create manifest
+        env:
+          STORAGE_BUCKET: ${{ secrets.STORAGE_BUCKET }}
+          STORAGE_ENDPOINT: ${{ secrets.STORAGE_ENDPOINT }}
+          STORAGE_ACCESS_KEY: ${{ secrets.STORAGE_ACCESS_KEY }}
+          STORAGE_SECRET_KEY: ${{ secrets.STORAGE_SECRET_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          VERSION_CLEAN="${VERSION#v}"
+
+          # Collect SHA256 values
+          WIN_SHA=$(cat artifacts/windows-installer/SHA256SUMS.txt | head -1 | awk '{print $1}')
+          MAC_SHA=$(cat artifacts/macos-dmg/*.sha256 | head -1)
+          LIN_SHA=$(cat artifacts/linux-tarball/*.sha256 | head -1)
+
+          # Upload artifacts using aws s3 cp (works with S3 and R2)
+          pip install awscli
+          export AWS_ACCESS_KEY_ID="$STORAGE_ACCESS_KEY"
+          export AWS_SECRET_ACCESS_KEY="$STORAGE_SECRET_KEY"
+
+          aws s3 cp "artifacts/windows-installer/AyonixCameraGateway-Setup-${VERSION_CLEAN}.exe" \
+            "s3://${STORAGE_BUCKET}/gateway/v${VERSION_CLEAN}/AyonixCameraGateway-Setup-${VERSION_CLEAN}.exe" \
+            --endpoint-url "$STORAGE_ENDPOINT" --no-sign-request 2>/dev/null || \
+          aws s3 cp "artifacts/windows-installer/AyonixCameraGateway-Setup-${VERSION_CLEAN}.exe" \
+            "s3://${STORAGE_BUCKET}/gateway/v${VERSION_CLEAN}/AyonixCameraGateway-Setup-${VERSION_CLEAN}.exe" \
+            --endpoint-url "$STORAGE_ENDPOINT"
+
+          aws s3 cp "artifacts/macos-dmg/AyonixCameraGateway-${VERSION_CLEAN}.dmg" \
+            "s3://${STORAGE_BUCKET}/gateway/v${VERSION_CLEAN}/AyonixCameraGateway-${VERSION_CLEAN}.dmg" \
+            --endpoint-url "$STORAGE_ENDPOINT"
+
+          aws s3 cp "artifacts/linux-tarball/ayonix-camera-gateway-${VERSION_CLEAN}.tar.gz" \
+            "s3://${STORAGE_BUCKET}/gateway/v${VERSION_CLEAN}/ayonix-camera-gateway-${VERSION_CLEAN}.tar.gz" \
+            --endpoint-url "$STORAGE_ENDPOINT"
+
+          # Build manifest JSON
+          BASE_URL="${STORAGE_ENDPOINT}/${STORAGE_BUCKET}/gateway/v${VERSION_CLEAN}"
+          cat > manifest.json <<EOF
+          {
+            "version": "${VERSION_CLEAN}",
+            "releaseNotesUrl": "https://docs.ayonix.com/gateway/releases/v${VERSION_CLEAN}",
+            "artifacts": {
+              "windows": {
+                "url": "${BASE_URL}/AyonixCameraGateway-Setup-${VERSION_CLEAN}.exe",
+                "sha256": "${WIN_SHA}",
+                "filename": "AyonixCameraGateway-Setup-${VERSION_CLEAN}.exe"
+              },
+              "macos": {
+                "url": "${BASE_URL}/AyonixCameraGateway-${VERSION_CLEAN}.dmg",
+                "sha256": "${MAC_SHA}",
+                "filename": "AyonixCameraGateway-${VERSION_CLEAN}.dmg"
+              },
+              "linux": {
+                "url": "${BASE_URL}/ayonix-camera-gateway-${VERSION_CLEAN}.tar.gz",
+                "sha256": "${LIN_SHA}",
+                "filename": "ayonix-camera-gateway-${VERSION_CLEAN}.tar.gz"
+              }
+            }
+          }
+          EOF
+
+          # Upload manifest
+          aws s3 cp manifest.json "s3://${STORAGE_BUCKET}/gateway/latest/manifest.json" \
+            --endpoint-url "$STORAGE_ENDPOINT" \
+            --content-type "application/json"
+
+          echo "✅ Manifest published"
+          cat manifest.json
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VERSION }}
+          name: "Gateway ${{ env.VERSION }}"
+          files: |
+            artifacts/windows-installer/*.exe
+            artifacts/macos-dmg/*.dmg
+            artifacts/linux-tarball/*.tar.gz

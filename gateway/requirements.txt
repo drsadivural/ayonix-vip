@@ -1,0 +1,7 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+httpx==0.28.1
+wsdiscovery==2.1.0
+onvif-zeep==0.2.12
+pystray==0.19.5
+Pillow==11.1.0
