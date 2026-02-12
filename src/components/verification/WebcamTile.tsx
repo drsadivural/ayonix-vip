@@ -8,6 +8,7 @@ import { useWebcamStream } from "@/hooks/useWebcamStream";
 import { useMediaPipeFaceDetection } from "@/hooks/useMediaPipeFaceDetection";
 import { useWebcamRecognition, type RecognitionState } from "@/hooks/useWebcamRecognition";
 import { drawFaceOverlays, type OverlayDebugInfo } from "@/lib/drawOverlay";
+import { getSettings } from "@/stores/settingsStore";
 import { CATEGORY_COLORS } from "@/types/verification";
 import type { LiveDetection } from "@/types/verification";
 
@@ -104,18 +105,21 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
       };
     }
 
+    const overlayOpts = { showLandmarks: getSettings().showLandmarks, showBbox: getSettings().showBbox };
+
     if (faces.length > 0) {
       drawFaceOverlays(
         ctx, faces, rect.width, rect.height, videoW, videoH,
         flashRef.current,
         debugMode ? rawFacesRef.current : undefined,
-        debugInfo
+        debugInfo,
+        overlayOpts
       );
       frameCounter.current++;
       if (frameCounter.current % 15 === 0) setFaceCount(faces.length);
     } else {
       if (debugInfo) {
-        drawFaceOverlays(ctx, [], rect.width, rect.height, videoW, videoH, false, undefined, debugInfo);
+        drawFaceOverlays(ctx, [], rect.width, rect.height, videoW, videoH, false, undefined, debugInfo, overlayOpts);
       } else {
         ctx.clearRect(0, 0, rect.width, rect.height);
       }
