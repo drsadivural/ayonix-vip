@@ -3,10 +3,11 @@
  * Handles EXIF orientation, adaptive thresholds, debug overlay, and self-test.
  */
 import { useState, useRef, useCallback, useEffect } from "react";
-import { Upload, Loader2, AlertCircle, CheckSquare, Square, Bug, FlaskConical, ChevronDown, ChevronUp, CheckCircle, XCircle } from "lucide-react";
+import { Upload, Loader2, AlertCircle, Bug, FlaskConical, ChevronDown, ChevronUp, CheckCircle, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
 import type { EnrollmentFace } from "./CreatePersonDialog";
+import FaceTileGrid, { type FaceTileItem } from "./FaceTileGrid";
 
 // ─── Detector singleton ───
 
@@ -454,12 +455,9 @@ export default function ImageMethodPanel({ onAddFaces }: Props) {
     }
   }, []);
 
-  const toggleFace = useCallback((id: string) => {
-    setDetectedFaces(prev => prev.map(f => f.id === id ? { ...f, selected: !f.selected } : f));
-  }, []);
-
-  const addSelected = useCallback(() => {
-    const selected = detectedFaces.filter(f => f.selected);
+  const handleAddSelected = useCallback((selectedIds: string[]) => {
+    const idSet = new Set(selectedIds);
+    const selected = detectedFaces.filter(f => idSet.has(f.id));
     if (selected.length === 0) return;
     onAddFaces(selected.map(f => ({
       id: f.id,
@@ -469,10 +467,13 @@ export default function ImageMethodPanel({ onAddFaces }: Props) {
       confidence: f.confidence,
       source: "image" as const,
     })));
-    setDetectedFaces(prev => prev.map(f => ({ ...f, selected: false })));
   }, [detectedFaces, onAddFaces]);
 
-  const selectedCount = detectedFaces.filter(f => f.selected).length;
+  const faceTileItems: FaceTileItem[] = detectedFaces.map(f => ({
+    id: f.id,
+    thumbnail: f.thumbnail,
+    confidence: f.confidence,
+  }));
 
   return (
     <div className="space-y-4 border border-border rounded p-4 mt-2">
@@ -606,34 +607,10 @@ export default function ImageMethodPanel({ onAddFaces }: Props) {
       )}
 
       {/* Detected faces grid */}
-      {detectedFaces.length > 0 && (
-        <div className="space-y-3">
-          <p className="text-xs text-muted-foreground">
-            {detectedFaces.length} face{detectedFaces.length !== 1 ? "s" : ""} detected — select to add to enrollment set
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {detectedFaces.map(face => (
-              <button key={face.id} onClick={() => toggleFace(face.id)}
-                className={`relative w-20 h-20 rounded overflow-hidden border-2 transition-colors ${
-                  face.selected ? "border-primary" : "border-border/30 hover:border-border"
-                }`}>
-                <img src={face.thumbnail} alt="" className="w-full h-full object-cover" />
-                <div className="absolute top-0.5 right-0.5">
-                  {face.selected
-                    ? <CheckSquare className="w-4 h-4 text-primary bg-background/80 rounded-sm" />
-                    : <Square className="w-4 h-4 text-muted-foreground bg-background/80 rounded-sm" />}
-                </div>
-                <div className="absolute bottom-0.5 left-0.5 text-[8px] bg-background/80 px-1 rounded text-muted-foreground">
-                  {(face.confidence * 100).toFixed(0)}%
-                </div>
-              </button>
-            ))}
-          </div>
-          <Button size="sm" disabled={selectedCount === 0} onClick={addSelected} className="text-xs h-8">
-            Add {selectedCount} Face{selectedCount !== 1 ? "s" : ""} to Enrollment Set
-          </Button>
-        </div>
-      )}
+      <FaceTileGrid
+        faces={faceTileItems}
+        onAddSelected={handleAddSelected}
+      />
     </div>
   );
 }
