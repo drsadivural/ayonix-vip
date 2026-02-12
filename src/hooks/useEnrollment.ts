@@ -3,6 +3,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
 
+const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
+const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
 export interface PersonRow {
   id: string;
   tenant_id: string;
@@ -184,7 +187,14 @@ export function useDeletePerson() {
 
   return useMutation({
     mutationFn: async (personId: string) => {
-      // Delete all enrollment images for this person first
+      // Delete face embeddings
+      await supabase
+        .from("face_embeddings")
+        .delete()
+        .eq("person_id", personId)
+        .eq("tenant_id", tenantId);
+
+      // Delete all enrollment images for this person
       const { error: imgError } = await supabase
         .from("enrollment_images")
         .delete()
@@ -201,7 +211,7 @@ export function useDeletePerson() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["persons", tenantId] });
-      toast.success("Person deleted");
+      toast.success("Person and embeddings deleted");
     },
     onError: (err: Error) => {
       toast.error(`Failed to delete: ${err.message}`);
@@ -216,6 +226,65 @@ export function useFinalizePerson() {
 
   return useMutation({
     mutationFn: async (personId: string) => {
+      // 1. Get first enrollment image for this person
+      const { data: images, error: imgErr } = await supabase
+        .from("enrollment_images")
+        .select("image_url")
+        .eq("person_id", personId)
+        .eq("tenant_id", tenantId)
+        .order("created_at", { ascending: true })
+        .limit(1);
+      if (imgErr) throw imgErr;
+      if (!images || images.length === 0) throw new Error("No enrollment image found. Upload or capture a face image first.");
+
+      // 2. Fetch the image as base64
+      const imageUrl = images[0].image_url;
+      const imgResponse = await fetch(imageUrl);
+      const imgBlob = await imgResponse.blob();
+      const base64 = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(reader.result as string);
+        reader.readAsDataURL(imgBlob);
+      });
+
+      // 3. Extract ArcFace embedding via edge function
+      const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+        body: JSON.stringify({ image: base64 }),
+      });
+
+      if (!embedRes.ok) {
+        const errText = await embedRes.text();
+        throw new Error(`Embedding extraction failed: ${errText}`);
+      }
+
+      const embedData = await embedRes.json();
+      if (!embedData.embedding || !Array.isArray(embedData.embedding)) {
+        if (embedData.no_face) {
+          throw new Error("No face detected in the enrollment image. Please upload a clear face photo.");
+        }
+        throw new Error("Failed to extract face embedding from the image.");
+      }
+
+      // 4. Register embedding via edge function
+      const regRes = await fetch(`${FUNC_URL}/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+        body: JSON.stringify({
+          tenant_id: tenantId,
+          person_id: personId,
+          embedding: embedData.embedding,
+          model_version: "arcface-v1.0",
+        }),
+      });
+
+      if (!regRes.ok) {
+        const errText = await regRes.text();
+        throw new Error(`Embedding registration failed: ${errText}`);
+      }
+
+      // 5. Set status to enrolled
       const { error } = await supabase
         .from("persons")
         .update({ status: "enrolled" })
@@ -225,7 +294,7 @@ export function useFinalizePerson() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["persons", tenantId] });
-      toast.success("Enrollment finalized");
+      toast.success("Enrollment finalized — face embedding stored");
     },
     onError: (err: Error) => {
       toast.error(`Failed to finalize: ${err.message}`);
