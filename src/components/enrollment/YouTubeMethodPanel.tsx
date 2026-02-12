@@ -156,7 +156,7 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
         const result = detector.detect(canvas);
         for (const det of result.detections) {
           const bb = det.boundingBox!;
-          const pad = Math.max(bb.width, bb.height) * 0.3;
+          const pad = Math.max(bb.width, bb.height) * 0.5;
           const x = Math.max(0, bb.originX - pad);
           const y = Math.max(0, bb.originY - pad);
           const w = Math.min(canvas.width - x, bb.width + pad * 2);
@@ -240,7 +240,7 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
       const faces: DetectedFace[] = [];
       for (const det of result.detections) {
         const bb = det.boundingBox!;
-        const pad = Math.max(bb.width, bb.height) * 0.3;
+        const pad = Math.max(bb.width, bb.height) * 0.5;
         const x = Math.max(0, bb.originX - pad);
         const y = Math.max(0, bb.originY - pad);
         const w = Math.min(canvas.width - x, bb.width + pad * 2);

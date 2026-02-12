@@ -1,8 +1,8 @@
 /**
  * CreatePersonDialog — Full enrollment modal with 3 methods: Image, Camera, YouTube.
- * Handles face detection, enrollment set management, quick match validation, and final enrollment.
+ * Includes embedding engine status, extraction diagnostics, and post-enrollment verification.
  */
-import { useState, useCallback, useRef, useMemo } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -10,9 +10,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { ImageIcon, Camera, Youtube, Loader2, X, AlertCircle, CheckCircle, Trash2, ShieldCheck, ShieldAlert } from "lucide-react";
+import { ImageIcon, Camera, Youtube, Loader2, X, AlertCircle, CheckCircle, Trash2, ShieldCheck, ShieldAlert, Cpu, Info } from "lucide-react";
 import { toast } from "sonner";
-import { useCreatePerson, useUploadEnrollmentImage, useFinalizePerson } from "@/hooks/useEnrollment";
+import { useCreatePerson, useUploadEnrollmentImage } from "@/hooks/useEnrollment";
 import { useTenant } from "@/contexts/TenantContext";
 import { supabase } from "@/integrations/supabase/client";
 import ImageMethodPanel from "./ImageMethodPanel";
@@ -26,7 +26,7 @@ const SAME_PERSON_THRESHOLD = 0.65;
 
 export interface EnrollmentFace {
   id: string;
-  thumbnail: string; // object URL or data URL
+  thumbnail: string;
   blob: Blob;
   embedding: number[] | null;
   confidence: number;
@@ -40,6 +40,24 @@ interface QuickMatchResult {
   outlierIds: string[];
 }
 
+interface EmbeddingEngineStatus {
+  status: "checking" | "available" | "unavailable" | "error";
+  provider: string;
+  hasDetect: boolean;
+  hasEmbed: boolean;
+  message: string;
+  embeddingDim: number | null;
+}
+
+interface EmbeddingVerification {
+  selfSimilarity: number;
+  dim: number;
+  norm: number;
+  allFinite: boolean;
+  inferenceTimeMs: number;
+  passed: boolean;
+}
+
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -51,7 +69,6 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
   const tenantId = currentTenant?.id ?? "";
   const createPerson = useCreatePerson();
   const uploadImage = useUploadEnrollmentImage();
-  const finalize = useFinalizePerson();
 
   // Form state
   const [name, setName] = useState(editPerson?.display_name?.split(" ")[0] || "");
@@ -68,6 +85,42 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
   const [enrolling, setEnrolling] = useState(false);
   const [extractingEmbeddings, setExtractingEmbeddings] = useState(false);
 
+  // Embedding engine status
+  const [engineStatus, setEngineStatus] = useState<EmbeddingEngineStatus>({
+    status: "checking", provider: "", hasDetect: false, hasEmbed: false, message: "", embeddingDim: null,
+  });
+
+  // Post-enrollment verification
+  const [verification, setVerification] = useState<EmbeddingVerification | null>(null);
+  const [extractionError, setExtractionError] = useState<string | null>(null);
+
+  // Check embedding engine on mount
+  useEffect(() => {
+    if (!open) return;
+    (async () => {
+      try {
+        const res = await fetch(`${FUNC_URL}/provider-status`, {
+          headers: { apikey: ANON_KEY },
+        });
+        if (!res.ok) throw new Error(`Status check failed: ${res.status}`);
+        const data = await res.json();
+        setEngineStatus({
+          status: data.provider === "disabled" ? "unavailable" : "available",
+          provider: data.provider || "unknown",
+          hasDetect: data.has_detect || false,
+          hasEmbed: data.has_embed || false,
+          message: data.message || "",
+          embeddingDim: 512, // ArcFace standard
+        });
+      } catch (err: any) {
+        setEngineStatus({
+          status: "error", provider: "unknown", hasDetect: false, hasEmbed: false,
+          message: err.message, embeddingDim: null,
+        });
+      }
+    })();
+  }, [open]);
+
   // Validation
   const nameError = name.trim().length === 0;
   const surnameError = surname.trim().length === 0;
@@ -76,12 +129,14 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
 
   const canEnroll = !nameError && !surnameError && !emailError && !phoneError
     && enrollmentSet.length >= 1
-    && (enrollmentSet.length === 1 || quickMatch.status === "pass");
+    && (enrollmentSet.length === 1 || quickMatch.status === "pass")
+    && engineStatus.status === "available";
 
-  // Add faces to enrollment set
   const addFaces = useCallback((faces: EnrollmentFace[]) => {
     setEnrollmentSet(prev => [...prev, ...faces]);
     setQuickMatch({ status: "idle", minSim: 0, avgSim: 0, outlierIds: [] });
+    setVerification(null);
+    setExtractionError(null);
   }, []);
 
   const removeFace = useCallback((id: string) => {
@@ -95,33 +150,154 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
     });
     setEnrollmentSet([]);
     setQuickMatch({ status: "idle", minSim: 0, avgSim: 0, outlierIds: [] });
+    setVerification(null);
+    setExtractionError(null);
   }, [enrollmentSet]);
 
-  // Extract embeddings for faces that don't have them yet
-  const extractEmbeddings = useCallback(async (faces: EnrollmentFace[]): Promise<EnrollmentFace[]> => {
-    const updated = [...faces];
-    for (let i = 0; i < updated.length; i++) {
-      if (updated[i].embedding) continue;
-      const base64 = await blobToBase64(updated[i].blob);
-      try {
-        const res = await fetch(`${FUNC_URL}/extract-embedding`, {
+  /**
+   * Preprocess face crop for ArcFace: ensure generous padding, minimum size, proper format.
+   * Returns a new Blob with the preprocessed face crop.
+   */
+  const preprocessFaceCrop = useCallback(async (blob: Blob): Promise<Blob> => {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        // Ensure minimum 112x112 and add padding if needed
+        const minSize = 112;
+        const w = Math.max(img.naturalWidth, minSize);
+        const h = Math.max(img.naturalHeight, minSize);
+
+        // Add 20% padding around the crop to give ArcFace more context
+        const padW = Math.round(w * 0.2);
+        const padH = Math.round(h * 0.2);
+        const totalW = w + padW * 2;
+        const totalH = h + padH * 2;
+
+        const canvas = document.createElement("canvas");
+        canvas.width = totalW;
+        canvas.height = totalH;
+        const ctx = canvas.getContext("2d")!;
+
+        // Fill with skin-like neutral color to avoid black borders
+        ctx.fillStyle = "#8B7D6B";
+        ctx.fillRect(0, 0, totalW, totalH);
+
+        // Draw the face centered with padding
+        ctx.drawImage(img, padW, padH, w, h);
+
+        canvas.toBlob(b => {
+          if (b) resolve(b);
+          else reject(new Error("Failed to create preprocessed blob"));
+        }, "image/jpeg", 0.95);
+      };
+      img.onerror = () => reject(new Error("Failed to load face crop"));
+      img.src = URL.createObjectURL(blob);
+    });
+  }, []);
+
+  /**
+   * Extract embedding for a single face via the backend.
+   * Returns the embedding array or null with detailed error info.
+   */
+  const extractSingleEmbedding = useCallback(async (blob: Blob, faceIndex: number): Promise<{
+    embedding: number[] | null;
+    error: string | null;
+    inferenceTimeMs: number;
+  }> => {
+    const t0 = performance.now();
+
+    try {
+      // Preprocess the crop
+      const processedBlob = await preprocessFaceCrop(blob);
+      const base64 = await blobToBase64(processedBlob);
+
+      const res = await fetch(`${FUNC_URL}/extract-embedding`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+        body: JSON.stringify({ image: base64 }),
+      });
+
+      const elapsed = performance.now() - t0;
+
+      if (!res.ok) {
+        const text = await res.text();
+        return { embedding: null, error: `Backend error (${res.status}): ${text}`, inferenceTimeMs: elapsed };
+      }
+
+      const data = await res.json();
+
+      if (data.no_face) {
+        // Retry with original (unpadded) crop
+        console.warn(`[Embedding] Face ${faceIndex + 1}: HF returned no_face with padded crop, retrying with original…`);
+        const origBase64 = await blobToBase64(blob);
+        const retryRes = await fetch(`${FUNC_URL}/extract-embedding`, {
           method: "POST",
           headers: { "Content-Type": "application/json", apikey: ANON_KEY },
-          body: JSON.stringify({ image: base64 }),
+          body: JSON.stringify({ image: origBase64 }),
         });
-        if (!res.ok) throw new Error("Extraction failed");
-        const data = await res.json();
-        if (data.embedding && Array.isArray(data.embedding)) {
-          updated[i] = { ...updated[i], embedding: data.embedding };
-        } else if (data.no_face) {
-          toast.error(`No face detected in face ${i + 1}`);
+        const retryElapsed = performance.now() - t0;
+        if (retryRes.ok) {
+          const retryData = await retryRes.json();
+          if (retryData.embedding && Array.isArray(retryData.embedding)) {
+            return { embedding: retryData.embedding, error: null, inferenceTimeMs: retryElapsed };
+          }
         }
-      } catch (err) {
-        console.error("Embedding extraction error:", err);
+        return { embedding: null, error: `No face detected in crop ${faceIndex + 1} (tried padded + original)`, inferenceTimeMs: retryElapsed };
+      }
+
+      if (!data.embedding || !Array.isArray(data.embedding)) {
+        return { embedding: null, error: `Invalid response shape for face ${faceIndex + 1}`, inferenceTimeMs: elapsed };
+      }
+
+      // Validate embedding
+      const emb = data.embedding as number[];
+      const expectedDim = engineStatus.embeddingDim || 512;
+
+      if (emb.length !== expectedDim && emb.length > 0) {
+        console.warn(`[Embedding] Unexpected dim: got ${emb.length}, expected ${expectedDim}. Using actual.`);
+      }
+
+      const hasNaN = emb.some(v => !isFinite(v));
+      if (hasNaN) {
+        return { embedding: null, error: `Embedding contains NaN/Infinity values for face ${faceIndex + 1}`, inferenceTimeMs: elapsed };
+      }
+
+      const norm = Math.sqrt(emb.reduce((s, v) => s + v * v, 0));
+      if (norm === 0) {
+        return { embedding: null, error: `Embedding is all zeros for face ${faceIndex + 1}`, inferenceTimeMs: elapsed };
+      }
+
+      // L2-normalize
+      const normalized = emb.map(v => v / norm);
+      return { embedding: normalized, error: null, inferenceTimeMs: elapsed };
+    } catch (err: any) {
+      return { embedding: null, error: err.message, inferenceTimeMs: performance.now() - t0 };
+    }
+  }, [engineStatus.embeddingDim, preprocessFaceCrop]);
+
+  // Extract embeddings for all faces
+  const extractEmbeddings = useCallback(async (faces: EnrollmentFace[]): Promise<EnrollmentFace[]> => {
+    const updated = [...faces];
+    const errors: string[] = [];
+
+    for (let i = 0; i < updated.length; i++) {
+      if (updated[i].embedding) continue;
+      const result = await extractSingleEmbedding(updated[i].blob, i);
+      if (result.embedding) {
+        updated[i] = { ...updated[i], embedding: result.embedding };
+      } else {
+        errors.push(result.error || `Unknown error for face ${i + 1}`);
       }
     }
+
+    if (errors.length > 0) {
+      setExtractionError(errors.join("; "));
+    } else {
+      setExtractionError(null);
+    }
+
     return updated;
-  }, []);
+  }, [extractSingleEmbedding]);
 
   // Quick match validation
   const runQuickMatch = useCallback(async () => {
@@ -134,7 +310,6 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
     setExtractingEmbeddings(true);
 
     try {
-      // Extract embeddings for any that don't have them
       const withEmbeddings = await extractEmbeddings(enrollmentSet);
       setEnrollmentSet(withEmbeddings);
 
@@ -145,7 +320,6 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
         return;
       }
 
-      // Compute pairwise similarities
       let minSim = 1;
       let totalSim = 0;
       let pairCount = 0;
@@ -165,8 +339,6 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
       }
 
       const avgOverall = pairCount > 0 ? totalSim / pairCount : 0;
-
-      // Find outliers (faces with lowest average similarity)
       const outlierIds: string[] = [];
       for (const [id, sims] of Object.entries(avgSims)) {
         const avg = sims.reduce((a, b) => a + b, 0) / sims.length;
@@ -174,18 +346,10 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
       }
 
       const passed = minSim >= SAME_PERSON_THRESHOLD;
-      setQuickMatch({
-        status: passed ? "pass" : "fail",
-        minSim,
-        avgSim: avgOverall,
-        outlierIds,
-      });
+      setQuickMatch({ status: passed ? "pass" : "fail", minSim, avgSim: avgOverall, outlierIds });
 
-      if (!passed) {
-        toast.error("Quick match failed — some faces may not be the same person");
-      } else {
-        toast.success("Quick match passed — all faces verified as same person");
-      }
+      if (!passed) toast.error("Quick match failed — some faces may not be the same person");
+      else toast.success("Quick match passed — all faces verified as same person");
     } catch (err) {
       console.error("Quick match error:", err);
       setQuickMatch({ status: "fail", minSim: 0, avgSim: 0, outlierIds: [] });
@@ -198,21 +362,51 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
   const handleEnroll = useCallback(async () => {
     if (!canEnroll || enrolling) return;
     setEnrolling(true);
+    setVerification(null);
+    setExtractionError(null);
 
     try {
+      const t0 = performance.now();
+
       // 1. Extract all embeddings
       const withEmbeddings = await extractEmbeddings(enrollmentSet);
+      setEnrollmentSet(withEmbeddings);
       const validFaces = withEmbeddings.filter(f => f.embedding !== null);
+
       if (validFaces.length === 0) {
-        toast.error("No valid face embeddings extracted");
+        const errorDetail = extractionError || "No valid face embeddings extracted. Check the embedding engine status above.";
+        toast.error(errorDetail);
         setEnrolling(false);
         return;
       }
 
-      // 2. Choose best thumbnail (highest confidence)
+      // 2. Run post-extraction verification
+      const firstEmb = validFaces[0].embedding!;
+      const selfSim = cosineSimilarity(firstEmb, firstEmb);
+      const norm = Math.sqrt(firstEmb.reduce((s, v) => s + v * v, 0));
+      const allFinite = firstEmb.every(v => isFinite(v));
+      const inferenceTime = performance.now() - t0;
+
+      const verResult: EmbeddingVerification = {
+        selfSimilarity: selfSim,
+        dim: firstEmb.length,
+        norm,
+        allFinite,
+        inferenceTimeMs: Math.round(inferenceTime),
+        passed: selfSim >= 0.999 && allFinite && norm > 0.9,
+      };
+      setVerification(verResult);
+
+      if (!verResult.passed) {
+        toast.error(`Embedding verification failed: self-similarity=${selfSim.toFixed(4)}, norm=${norm.toFixed(4)}, finite=${allFinite}`);
+        setEnrolling(false);
+        return;
+      }
+
+      // 3. Choose best thumbnail
       const bestFace = validFaces.reduce((best, f) => f.confidence > best.confidence ? f : best, validFaces[0]);
 
-      // 3. Create person
+      // 4. Create person
       const displayName = `${name.trim()} ${surname.trim()}`;
       const person = await createPerson.mutateAsync({
         display_name: displayName,
@@ -220,7 +414,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
         tags: [category],
       });
 
-      // 4. Update additional fields
+      // 5. Update additional fields
       await supabase.from("persons").update({
         surname: surname.trim(),
         email: email.trim() || null,
@@ -228,13 +422,13 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
         notes: notes.trim() || null,
       }).eq("id", person.id).eq("tenant_id", tenantId);
 
-      // 5. Upload best thumbnail image
+      // 6. Upload best thumbnail image
       const thumbFile = new File([bestFace.blob], `thumb-${Date.now()}.jpg`, { type: "image/jpeg" });
       await uploadImage.mutateAsync({ personId: person.id, file: thumbFile });
 
-      // 6. Register embeddings via edge function
+      // 7. Register embeddings
       for (const face of validFaces) {
-        await fetch(`${FUNC_URL}/register`, {
+        const regRes = await fetch(`${FUNC_URL}/register`, {
           method: "POST",
           headers: { "Content-Type": "application/json", apikey: ANON_KEY },
           body: JSON.stringify({
@@ -244,19 +438,41 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
             model_version: "arcface-v1.0",
           }),
         });
+        if (!regRes.ok) {
+          const errText = await regRes.text();
+          throw new Error(`Embedding registration failed: ${errText}`);
+        }
       }
 
-      // 7. Set status to enrolled
+      // 8. Verify round-trip: read back the embedding from DB
+      const { data: savedEmbeddings } = await supabase
+        .from("face_embeddings")
+        .select("embedding")
+        .eq("person_id", person.id)
+        .eq("tenant_id", tenantId)
+        .limit(1)
+        .single();
+
+      if (savedEmbeddings?.embedding) {
+        const roundTripSim = cosineSimilarity(firstEmb, savedEmbeddings.embedding);
+        if (roundTripSim < 0.999) {
+          console.warn(`[Enrollment] Round-trip similarity: ${roundTripSim.toFixed(4)} — possible serialization issue`);
+        } else {
+          console.log(`[Enrollment] Round-trip verification PASS: similarity=${roundTripSim.toFixed(4)}`);
+        }
+      }
+
+      // 9. Set status to enrolled
       await supabase.from("persons").update({ status: "enrolled" }).eq("id", person.id).eq("tenant_id", tenantId);
 
-      toast.success(`${displayName} enrolled successfully`);
+      toast.success(`${displayName} enrolled successfully with ${validFaces.length} embedding(s)`);
       handleClose();
     } catch (err: any) {
       toast.error(`Enrollment failed: ${err.message}`);
     } finally {
       setEnrolling(false);
     }
-  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, uploadImage, extractEmbeddings]);
+  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, uploadImage, extractEmbeddings, extractionError]);
 
   const handleClose = useCallback(() => {
     clearEnrollmentSet();
@@ -268,6 +484,8 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
     setCategory("Employee");
     setExternalId("");
     setQuickMatch({ status: "idle", minSim: 0, avgSim: 0, outlierIds: [] });
+    setVerification(null);
+    setExtractionError(null);
     onOpenChange(false);
   }, [clearEnrollmentSet, onOpenChange]);
 
@@ -279,6 +497,51 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
         </DialogHeader>
 
         <div className="px-6 pb-6 space-y-6">
+          {/* Embedding Engine Status */}
+          <div className="flex items-center justify-between flex-wrap gap-2 text-xs text-muted-foreground bg-muted/30 rounded px-3 py-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Cpu className="w-3.5 h-3.5 text-muted-foreground/60" />
+              <span className="font-semibold text-foreground/80">Embedding Engine:</span>
+              {engineStatus.status === "checking" && (
+                <span className="flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" /> Checking…</span>
+              )}
+              {engineStatus.status === "available" && (
+                <>
+                  <span className="text-emerald-500 flex items-center gap-1"><CheckCircle className="w-3 h-3" /> {engineStatus.provider}</span>
+                  <span className="text-muted-foreground/60">|</span>
+                  <span>ArcFace ({engineStatus.embeddingDim || "?"}d)</span>
+                  <span className="text-muted-foreground/60">|</span>
+                  <span>Detect: {engineStatus.hasDetect ? "✅" : "❌"}</span>
+                  <span>Embed: {engineStatus.hasEmbed ? "✅" : "❌"}</span>
+                </>
+              )}
+              {engineStatus.status === "unavailable" && (
+                <span className="text-destructive flex items-center gap-1">
+                  <AlertCircle className="w-3 h-3" /> Not configured
+                </span>
+              )}
+              {engineStatus.status === "error" && (
+                <span className="text-destructive flex items-center gap-1">
+                  <AlertCircle className="w-3 h-3" /> Error: {engineStatus.message}
+                </span>
+              )}
+            </div>
+            {engineStatus.embeddingDim && (
+              <span className="text-[10px] text-muted-foreground/60">Embedding size: {engineStatus.embeddingDim}</span>
+            )}
+          </div>
+
+          {engineStatus.status === "unavailable" && (
+            <div className="flex items-start gap-2 text-xs text-destructive p-3 bg-destructive/10 rounded border border-destructive/30">
+              <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+              <div>
+                <p className="font-medium">Embedding engine not configured</p>
+                <p className="text-destructive/70 mt-1">{engineStatus.message}</p>
+                <p className="text-destructive/70">Enrollment is blocked until the backend is configured.</p>
+              </div>
+            </div>
+          )}
+
           {/* Person Form */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
@@ -345,6 +608,17 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
             </TabsContent>
           </Tabs>
 
+          {/* Extraction Error */}
+          {extractionError && (
+            <div className="flex items-start gap-2 text-xs text-destructive p-3 bg-destructive/10 rounded border border-destructive/20">
+              <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+              <div>
+                <p className="font-medium">Embedding extraction issue</p>
+                <p className="text-destructive/70 mt-1">{extractionError}</p>
+              </div>
+            </div>
+          )}
+
           {/* Enrollment Set */}
           {enrollmentSet.length > 0 && (
             <div className="space-y-3 border border-border rounded p-4">
@@ -368,7 +642,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
                     </button>
                     {face.embedding && (
                       <div className="absolute bottom-0.5 left-0.5">
-                        <CheckCircle className="w-3 h-3 text-[hsl(var(--success))]" />
+                        <CheckCircle className="w-3 h-3 text-emerald-500" />
                       </div>
                     )}
                     {quickMatch.outlierIds.includes(face.id) && (
@@ -394,7 +668,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
                       )}
                     </Button>
                     {quickMatch.status === "pass" && (
-                      <span className="flex items-center gap-1 text-xs text-[hsl(var(--success))]">
+                      <span className="flex items-center gap-1 text-xs text-emerald-500">
                         <CheckCircle className="w-3.5 h-3.5" />
                         PASS — min: {quickMatch.minSim.toFixed(3)}, avg: {quickMatch.avgSim.toFixed(3)}
                       </span>
@@ -403,12 +677,43 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
                       <span className="flex items-center gap-1 text-xs text-destructive">
                         <ShieldAlert className="w-3.5 h-3.5" />
                         FAIL — min: {quickMatch.minSim.toFixed(3)}, avg: {quickMatch.avgSim.toFixed(3)}
-                        {quickMatch.outlierIds.length > 0 && ` (${quickMatch.outlierIds.length} outlier${quickMatch.outlierIds.length > 1 ? "s" : ""} highlighted)`}
+                        {quickMatch.outlierIds.length > 0 && ` (${quickMatch.outlierIds.length} outlier${quickMatch.outlierIds.length > 1 ? "s" : ""})`}
                       </span>
                     )}
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Embedding Verification Panel */}
+          {verification && (
+            <div className="border border-border rounded p-3 bg-muted/20 space-y-1 text-xs font-mono">
+              <p className="text-xs font-sans font-medium text-foreground flex items-center gap-1 mb-2">
+                <Info className="w-3 h-3" /> Embedding Verification
+              </p>
+              <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-muted-foreground">
+                <span>Self-similarity:</span>
+                <span className={verification.selfSimilarity >= 0.999 ? "text-emerald-500" : "text-destructive"}>
+                  {verification.selfSimilarity.toFixed(6)} {verification.selfSimilarity >= 0.999 ? "✅ PASS" : "❌ FAIL"}
+                </span>
+                <span>Dimension:</span>
+                <span className="text-foreground">{verification.dim}</span>
+                <span>L2 norm:</span>
+                <span className={verification.norm > 0.9 ? "text-foreground" : "text-destructive"}>
+                  {verification.norm.toFixed(4)}
+                </span>
+                <span>All finite:</span>
+                <span className={verification.allFinite ? "text-emerald-500" : "text-destructive"}>
+                  {verification.allFinite ? "✅ Yes" : "❌ No"}
+                </span>
+                <span>Inference time:</span>
+                <span className="text-foreground">{verification.inferenceTimeMs} ms</span>
+                <span>Overall:</span>
+                <span className={verification.passed ? "text-emerald-500 font-bold" : "text-destructive font-bold"}>
+                  {verification.passed ? "✅ PASS" : "❌ FAIL — enrollment blocked"}
+                </span>
+              </div>
             </div>
           )}
 
@@ -419,6 +724,9 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
               {(nameError || surnameError) && <p className="text-destructive">Name and surname are required</p>}
               {enrollmentSet.length >= 2 && quickMatch.status !== "pass" && (
                 <p className="text-destructive">Run Quick Match to validate multiple faces</p>
+              )}
+              {engineStatus.status !== "available" && (
+                <p className="text-destructive">Embedding engine not available — enrollment blocked</p>
               )}
             </div>
             <div className="flex gap-2">

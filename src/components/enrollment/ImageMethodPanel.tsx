@@ -359,7 +359,8 @@ export default function ImageMethodPanel({ onAddFaces }: Props) {
 
         for (const det of validDetections) {
           const bb = det.boundingBox!;
-          const pad = Math.max(bb.width, bb.height) * 0.3;
+          // Use generous padding (50%) so ArcFace's internal detector can find the face
+          const pad = Math.max(bb.width, bb.height) * 0.5;
           const x = Math.max(0, bb.originX - pad);
           const y = Math.max(0, bb.originY - pad);
           const w = Math.min(processedCanvas.width - x, bb.width + pad * 2);
