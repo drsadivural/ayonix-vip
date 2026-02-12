@@ -1,10 +1,11 @@
-import { useState, useRef, useCallback, useEffect } from "react";
-import { Upload, Camera, User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, CheckCircle, ChevronDown, LayoutGrid, List, FolderOpen } from "lucide-react";
+import { useState, useRef, useCallback, useEffect, useMemo } from "react";
+import { Upload, Camera, User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, CheckCircle, ChevronDown, LayoutGrid, List, FolderOpen, Search, ImageIcon } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { usePersons, useCreatePerson, useUploadEnrollmentImage, usePersonImages, useDeleteEnrollmentImage, useFinalizePerson, useDeletePerson, type PersonRow } from "@/hooks/useEnrollment";
 import { useCameras } from "@/hooks/useCameras";
 import { useOnlineGateways, useCreateCommand, usePollCommand } from "@/hooks/useGateways";
 import { supabase } from "@/integrations/supabase/client";
+import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
 import WebcamCapturePanel from "@/components/enrollment/WebcamCapturePanel";
 import BatchEnrollDialog from "@/components/enrollment/BatchEnrollDialog";
@@ -26,6 +27,7 @@ const tagIcons: Record<string, React.ElementType> = {
 const Enrollment = () => {
   const { t } = useI18n();
   const { data: persons = [], isLoading } = usePersons();
+  const { currentTenant } = useTenant();
   const createPerson = useCreatePerson();
   const uploadImage = useUploadEnrollmentImage();
   const finalize = useFinalizePerson();
@@ -41,7 +43,11 @@ const Enrollment = () => {
   const [formTag, setFormTag] = useState<string>("Employee");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [batchOpen, setBatchOpen] = useState(false);
+  const [searchText, setSearchText] = useState("");
+  const [photoSearching, setPhotoSearching] = useState(false);
+  const [photoMatchIds, setPhotoMatchIds] = useState<string[] | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const photoSearchRef = useRef<HTMLInputElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
   const savedScrollRef = useRef(0);
 
@@ -157,7 +163,6 @@ const Enrollment = () => {
   const handleSelectPerson = useCallback((person: PersonRow) => {
     savedScrollRef.current = window.scrollY;
     setSelectedPerson(person);
-    // Scroll to top where the edit panel is
     requestAnimationFrame(() => {
       window.scrollTo({ top: 0, behavior: "smooth" });
     });
@@ -165,10 +170,79 @@ const Enrollment = () => {
 
   const handleClosePerson = useCallback(() => {
     setSelectedPerson(null);
-    // Restore scroll position
     requestAnimationFrame(() => {
       window.scrollTo({ top: savedScrollRef.current, behavior: "smooth" });
     });
+  }, []);
+
+  // --- Search: text filter ---
+  const filteredPersons = useMemo(() => {
+    let list = persons;
+    // Photo search narrows to matched IDs
+    if (photoMatchIds) {
+      const idSet = new Set(photoMatchIds);
+      list = list.filter(p => idSet.has(p.id));
+    }
+    if (!searchText.trim()) return list;
+    const q = searchText.toLowerCase();
+    return list.filter(p =>
+      p.display_name.toLowerCase().includes(q) ||
+      (p.external_id && p.external_id.toLowerCase().includes(q)) ||
+      (p.tags && p.tags.some(t => t.toLowerCase().includes(q))) ||
+      p.status.toLowerCase().includes(q)
+    );
+  }, [persons, searchText, photoMatchIds]);
+
+  // --- Search: photo-based ---
+  const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
+  const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+  const handlePhotoSearch = useCallback(async (file: File) => {
+    setPhotoSearching(true);
+    setPhotoMatchIds(null);
+    try {
+      // Convert to base64
+      const base64 = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(reader.result as string);
+        reader.readAsDataURL(file);
+      });
+
+      // Extract embedding
+      const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+        body: JSON.stringify({ image: base64 }),
+      });
+      if (!embedRes.ok) throw new Error("Embedding extraction failed");
+      const embedData = await embedRes.json();
+      if (!embedData.embedding || embedData.no_face) {
+        toast.error("No face detected in the search photo");
+        setPhotoSearching(false);
+        return;
+      }
+
+      // Identify against enrolled faces
+      const { data, error } = await supabase.rpc("identify_face", {
+        p_embedding: embedData.embedding,
+        p_tenant_id: currentTenant?.id ?? "",
+        p_threshold: 0.3,
+        p_limit: 20,
+      });
+      if (error) throw error;
+      const matchedIds = (data ?? []).map((r: any) => r.person_id as string);
+      setPhotoMatchIds(matchedIds.length > 0 ? matchedIds : []);
+      if (matchedIds.length === 0) toast.info("No matching persons found for this photo");
+    } catch (err: any) {
+      toast.error(`Photo search failed: ${err.message}`);
+    } finally {
+      setPhotoSearching(false);
+    }
+  }, [FUNC_URL, ANON_KEY, currentTenant?.id]);
+
+  const clearPhotoSearch = useCallback(() => {
+    setPhotoMatchIds(null);
+    if (photoSearchRef.current) photoSearchRef.current.value = "";
   }, []);
 
   return (
@@ -198,6 +272,50 @@ const Enrollment = () => {
             className="flex items-center gap-2 px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity">
             <Plus className="w-4 h-4" strokeWidth={1.5} />{t("enrollment.enrollPerson")}
           </button>
+        </div>
+      </div>
+
+      {/* Search bar */}
+      <div className="flex items-center gap-3">
+        <div className="relative flex-1 max-w-md">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
+          <input
+            value={searchText}
+            onChange={e => setSearchText(e.target.value)}
+            placeholder="Search by name, ID, tag, status…"
+            className="w-full bg-background border border-border rounded pl-10 pr-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/50 focus:outline-none transition-colors"
+          />
+          {searchText && (
+            <button onClick={() => setSearchText("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => photoSearchRef.current?.click()}
+            disabled={photoSearching}
+            className="flex items-center gap-2 px-3 py-2.5 text-xs border border-border rounded hover:bg-accent/20 transition-colors disabled:opacity-50"
+          >
+            {photoSearching ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" strokeWidth={1.5} />}
+            Search by Photo
+          </button>
+          <input
+            ref={photoSearchRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={e => {
+              const f = e.target.files?.[0];
+              if (f) handlePhotoSearch(f);
+              e.target.value = "";
+            }}
+          />
+          {photoMatchIds !== null && (
+            <button onClick={clearPhotoSearch} className="flex items-center gap-1 px-2 py-1 text-xs bg-primary/10 text-primary rounded hover:bg-primary/20 transition-colors">
+              <X className="w-3 h-3" /> Clear photo filter ({photoMatchIds.length} match{photoMatchIds.length !== 1 ? "es" : ""})
+            </button>
+          )}
         </div>
       </div>
 
@@ -379,7 +497,7 @@ const Enrollment = () => {
       {/* Person list — Grid view */}
       {viewMode === "grid" && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {persons.map((person, i) => {
+          {filteredPersons.map((person, i) => {
             const mainTag = person.tags?.[0] || "Employee";
             const TagIcon = tagIcons[mainTag] || User;
             const thumb = personThumbnails[person.id];
@@ -413,9 +531,9 @@ const Enrollment = () => {
       )}
 
       {/* Person list — List view */}
-      {viewMode === "list" && persons.length > 0 && (
+      {viewMode === "list" && filteredPersons.length > 0 && (
         <div className="glass-card rounded divide-y divide-border/20">
-          {persons.map((person) => {
+          {filteredPersons.map((person) => {
             const mainTag = person.tags?.[0] || "Employee";
             const TagIcon = tagIcons[mainTag] || User;
             const thumb = personThumbnails[person.id];
