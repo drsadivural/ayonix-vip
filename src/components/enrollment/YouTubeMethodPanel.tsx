@@ -5,8 +5,8 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import {
   Youtube, Upload, AlertCircle, Loader2, Camera, Play, Pause,
-  SkipForward, SkipBack, CheckSquare, Square, ShieldAlert,
-  ExternalLink, Video, Zap, ZapOff, Trash2, Info,
+  SkipForward, SkipBack, ShieldAlert,
+  ExternalLink, Video, Zap, ZapOff, Info,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Checkbox } from "@/components/ui/checkbox";
 import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
 import type { EnrollmentFace } from "./CreatePersonDialog";
+import FaceTileGrid, { type FaceTileItem } from "./FaceTileGrid";
 
 let detectorPromise: Promise<FaceDetector> | null = null;
 function getDetector(): Promise<FaceDetector> {
@@ -366,27 +367,29 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
     else videoRef.current.pause();
   }, []);
 
-  const toggleFace = useCallback((id: string) => {
-    setDetectedFaces(prev => prev.map(f => f.id === id ? { ...f, selected: !f.selected } : f));
-  }, []);
-
   const clearFaces = useCallback(() => {
     detectedFaces.forEach(f => URL.revokeObjectURL(f.thumbnail));
     setDetectedFaces([]);
     setStats({ framesProcessed: 0, facesDetected: 0, lastCaptureTime: 0 });
   }, [detectedFaces]);
 
-  const addSelected = useCallback(() => {
-    const selected = detectedFaces.filter(f => f.selected);
+  const handleAddSelected = useCallback((selectedIds: string[]) => {
+    const idSet = new Set(selectedIds);
+    const selected = detectedFaces.filter(f => idSet.has(f.id));
     if (selected.length === 0) return;
     onAddFaces(selected.map(f => ({
       id: f.id, thumbnail: f.thumbnail, blob: f.blob,
       embedding: null, confidence: f.confidence, source: "youtube" as const,
     })));
-    setDetectedFaces(prev => prev.map(f => ({ ...f, selected: false })));
   }, [detectedFaces, onAddFaces]);
 
-  const selectedCount = detectedFaces.filter(f => f.selected).length;
+  const faceTileItems: FaceTileItem[] = detectedFaces.map(f => ({
+    id: f.id,
+    thumbnail: f.thumbnail,
+    confidence: f.confidence,
+    frameTimestamp: f.frameTimestamp,
+    seenCount: f.seenCount,
+  }));
 
   return (
     <div className="space-y-4 border border-border rounded p-4 mt-2">
@@ -548,44 +551,13 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
       )}
 
       {/* Detected faces */}
-      {detectedFaces.length > 0 && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-muted-foreground">
-              {detectedFaces.length} unique face{detectedFaces.length !== 1 ? "s" : ""} detected — click to select
-            </p>
-            <Button variant="ghost" size="sm" onClick={clearFaces} className="h-6 text-[9px] text-muted-foreground hover:text-destructive gap-1">
-              <Trash2 className="w-3 h-3" /> Clear all
-            </Button>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {detectedFaces.map(face => (
-              <button key={face.id} onClick={() => toggleFace(face.id)}
-                className={`relative w-20 h-20 rounded overflow-hidden border-2 transition-colors ${
-                  face.selected ? "border-primary ring-1 ring-primary/30" : "border-border/30 hover:border-border"
-                }`}>
-                <img src={face.thumbnail} alt="" className="w-full h-full object-cover" />
-                <div className="absolute top-0.5 right-0.5">
-                  {face.selected ? <CheckSquare className="w-4 h-4 text-primary bg-background/80 rounded-sm" /> : <Square className="w-4 h-4 text-muted-foreground/50 bg-background/80 rounded-sm" />}
-                </div>
-                {face.frameTimestamp !== undefined && (
-                  <div className="absolute bottom-0.5 left-0.5 text-[7px] bg-background/80 px-1 rounded text-muted-foreground">
-                    {face.frameTimestamp.toFixed(1)}s
-                  </div>
-                )}
-                {face.seenCount > 1 && (
-                  <div className="absolute top-0.5 left-0.5 text-[7px] bg-primary/80 text-primary-foreground px-1 rounded">
-                    ×{face.seenCount}
-                  </div>
-                )}
-              </button>
-            ))}
-          </div>
-          <Button size="sm" disabled={selectedCount === 0} onClick={addSelected} className="text-xs h-8">
-            Add {selectedCount} Face{selectedCount !== 1 ? "s" : ""} to Enrollment Set
-          </Button>
-        </div>
-      )}
+      <FaceTileGrid
+        faces={faceTileItems}
+        onAddSelected={handleAddSelected}
+        onClearAll={clearFaces}
+        showTimestamp
+        showSeenCount
+      />
     </div>
   );
 }
