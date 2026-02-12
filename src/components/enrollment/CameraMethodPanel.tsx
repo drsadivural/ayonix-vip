@@ -1,9 +1,9 @@
 /**
- * Camera method: live webcam preview, capture frames, detect faces, select for enrollment.
- * Includes robust stream attachment, frame verification, and diagnostics.
+ * Camera method: live webcam preview, capture frames, detect faces.
+ * Single <video> element (never conditionally unmounted) to prevent black preview.
  */
 import { useState, useRef, useEffect, useCallback } from "react";
-import { Camera, RefreshCw, ChevronDown, Loader2, AlertCircle, CheckSquare, Square, X, Info } from "lucide-react";
+import { Camera, RefreshCw, ChevronDown, Loader2, AlertCircle, CheckSquare, Square, X, Info, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
 import type { EnrollmentFace } from "./CreatePersonDialog";
@@ -21,7 +21,7 @@ function getDetector(): Promise<FaceDetector> {
           delegate: "GPU",
         },
         runningMode: "IMAGE",
-        minDetectionConfidence: 0.5,
+        minDetectionConfidence: 0.3,
       });
     })();
   }
@@ -37,6 +37,7 @@ interface DetectedFace {
 }
 
 interface CameraDiagnostics {
+  isSecureContext: boolean;
   readyState: number;
   paused: boolean;
   videoWidth: number;
@@ -48,6 +49,7 @@ interface CameraDiagnostics {
   trackSettings: string;
   deviceLabel: string;
   lastError: string;
+  lastPlayError: string;
 }
 
 interface Props {
@@ -59,55 +61,67 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
   const [selectedDevice, setSelectedDevice] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [streamReady, setStreamReady] = useState(false);
+  const [status, setStatus] = useState<"idle" | "starting" | "live" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [detectedFaces, setDetectedFaces] = useState<DetectedFace[]>([]);
   const [diagnostics, setDiagnostics] = useState<CameraDiagnostics | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [liveRes, setLiveRes] = useState("");
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const startingRef = useRef(false); // prevent concurrent starts
-  const diagnosticsIntervalRef = useRef<number | null>(null);
+  const startAbortRef = useRef<AbortController | null>(null);
+  const lastPlayErrorRef = useRef("");
+  const diagIntervalRef = useRef<number>(0);
 
+  // ─── Enumerate devices ───
   const enumerateDevices = useCallback(async () => {
     try {
+      // Need a temp stream to get labels on first call
+      let tempStream: MediaStream | null = null;
+      const existing = await navigator.mediaDevices.enumerateDevices();
+      const hasLabels = existing.some(d => d.kind === "videoinput" && d.label);
+      if (!hasLabels) {
+        try {
+          tempStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        } catch {
+          // permission denied — we'll still try to list
+        }
+      }
+
       const all = await navigator.mediaDevices.enumerateDevices();
       const vids = all.filter(d => d.kind === "videoinput").map((d, i) => ({
         deviceId: d.deviceId,
         label: d.label || `Camera ${i + 1}`,
       }));
+
+      if (tempStream) tempStream.getTracks().forEach(t => t.stop());
+
       setDevices(vids);
       if (vids.length > 0 && !selectedDevice) setSelectedDevice(vids[0].deviceId);
-      setError(null);
+      return vids;
     } catch {
       setError("Cannot enumerate camera devices");
+      return [];
     }
   }, [selectedDevice]);
 
-  useEffect(() => { enumerateDevices(); }, [enumerateDevices]);
+  useEffect(() => { enumerateDevices(); }, []);
 
-  // Cleanup on unmount
+  // ─── Cleanup on unmount ───
   useEffect(() => {
     return () => {
-      stopStreamInternal();
-      if (diagnosticsIntervalRef.current) {
-        clearInterval(diagnosticsIntervalRef.current);
-        diagnosticsIntervalRef.current = null;
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach(t => t.stop());
+        streamRef.current = null;
       }
+      if (startAbortRef.current) startAbortRef.current.abort();
+      if (diagIntervalRef.current) clearInterval(diagIntervalRef.current);
     };
   }, []);
 
-  const stopStreamInternal = useCallback(() => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach(t => t.stop());
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-  }, []);
-
+  // ─── Collect diagnostics ───
   const collectDiagnostics = useCallback((): CameraDiagnostics => {
     const video = videoRef.current;
     const stream = streamRef.current;
@@ -118,11 +132,12 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
     if (track) {
       try {
         const s = track.getSettings();
-        settingsSummary = `${s.width ?? "?"}x${s.height ?? "?"} @${s.frameRate ?? "?"}fps device=${s.deviceId?.slice(0, 8) ?? "?"}…`;
+        settingsSummary = `${s.width ?? "?"}×${s.height ?? "?"} @${s.frameRate ?? "?"}fps device=${s.deviceId?.slice(0, 8) ?? "?"}…`;
       } catch { settingsSummary = "Error reading settings"; }
     }
 
     return {
+      isSecureContext: window.isSecureContext,
       readyState: video?.readyState ?? -1,
       paused: video?.paused ?? true,
       videoWidth: video?.videoWidth ?? 0,
@@ -134,209 +149,199 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
       trackSettings: settingsSummary,
       deviceLabel: device?.label ?? "Unknown",
       lastError: error ?? "None",
+      lastPlayError: lastPlayErrorRef.current || "None",
     };
   }, [devices, selectedDevice, error]);
 
-  const startDiagnosticsPolling = useCallback(() => {
-    if (diagnosticsIntervalRef.current) clearInterval(diagnosticsIntervalRef.current);
-    diagnosticsIntervalRef.current = window.setInterval(() => {
-      setDiagnostics(collectDiagnostics());
-    }, 500);
-  }, [collectDiagnostics]);
-
-  const stopDiagnosticsPolling = useCallback(() => {
-    if (diagnosticsIntervalRef.current) {
-      clearInterval(diagnosticsIntervalRef.current);
-      diagnosticsIntervalRef.current = null;
+  // ─── Stop stream ───
+  const stopStream = useCallback(() => {
+    if (startAbortRef.current) startAbortRef.current.abort();
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
     }
+    if (videoRef.current) videoRef.current.srcObject = null;
+    if (diagIntervalRef.current) { clearInterval(diagIntervalRef.current); diagIntervalRef.current = 0; }
+    setStreaming(false);
+    setStreamReady(false);
+    setStatus("idle");
+    setLiveRes("");
+    setDiagnostics(null);
   }, []);
 
-  /**
-   * Robust stream start: attach stream, play, verify real frames arrive.
-   */
+  // ─── Start stream (single source of truth) ───
   const startStream = useCallback(async (deviceId: string) => {
-    if (startingRef.current) return; // prevent concurrent
-    startingRef.current = true;
+    // Abort any in-flight start
+    if (startAbortRef.current) startAbortRef.current.abort();
+    const abort = new AbortController();
+    startAbortRef.current = abort;
 
-    // Stop existing
-    stopStreamInternal();
-    setStreaming(false);
+    // Check secure context
+    if (!window.isSecureContext && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+      setError("Camera requires HTTPS. Please access this page over HTTPS.");
+      setStatus("error");
+      return;
+    }
+
+    // A) Cleanup existing
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
+    }
+    const video = videoRef.current;
+    if (!video) { setError("Video element not mounted"); setStatus("error"); return; }
+    video.srcObject = null;
+
+    // Wait a frame for DOM to settle
+    await new Promise(r => requestAnimationFrame(r));
+    if (abort.signal.aborted) return;
+
+    setStatus("starting");
+    setStreaming(true);
     setStreamReady(false);
     setError(null);
-    setDetectedFaces([]);
-    setDiagnostics(null);
+    setLiveRes("");
+    lastPlayErrorRef.current = "";
 
-    if (!deviceId) { startingRef.current = false; return; }
-
-    const video = videoRef.current;
-    if (!video) { startingRef.current = false; setError("Video element not found"); return; }
-
+    // B) Request stream with fallback chain
+    let stream: MediaStream;
     try {
-      console.log(`[CameraMethod] Starting stream for device: ${deviceId}`);
-
-      // Try exact device first, then fallback
-      let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          video: { deviceId: { exact: deviceId } },
           audio: false,
         });
-      } catch (e1) {
-        console.warn("[CameraMethod] Exact device failed, trying fallback constraints:", e1);
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { deviceId: { exact: deviceId } },
-            audio: false,
-          });
-        } catch (e2) {
-          console.warn("[CameraMethod] Exact device basic failed, trying any camera:", e2);
-          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-        }
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       }
-
-      // Check if we got stale (component unmounted or new start triggered)
-      streamRef.current = stream;
-
-      // Log track info
-      const track = stream.getVideoTracks()[0];
-      if (track) {
-        console.log(`[CameraMethod] Track: readyState=${track.readyState}, enabled=${track.enabled}, muted=${track.muted}`);
-        try {
-          console.log(`[CameraMethod] Settings:`, track.getSettings());
-        } catch {}
-      }
-
-      // Re-enumerate to get labels
-      enumerateDevices();
-
-      // Attach stream
-      video.srcObject = stream;
-      video.muted = true;
-      video.playsInline = true;
-      video.autoplay = true;
-
-      // Start playback
-      try {
-        await video.play();
-      } catch (playErr) {
-        console.error("[CameraMethod] play() failed:", playErr);
-        // Don't bail — autoplay might still work
-      }
-
-      setStreaming(true);
-
-      // Start diagnostics polling
-      startDiagnosticsPolling();
-
-      // Wait for real frames (up to 3 seconds)
-      const startTime = Date.now();
-      const waitForFrame = (): Promise<boolean> => {
-        return new Promise((resolve) => {
-          const check = () => {
-            if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
-              resolve(true);
-              return;
-            }
-            if (Date.now() - startTime > 3000) {
-              resolve(false);
-              return;
-            }
-            requestAnimationFrame(check);
-          };
-          check();
-        });
-      };
-
-      const gotFrames = await waitForFrame();
-
-      if (gotFrames) {
-        console.log(`[CameraMethod] Stream ready: ${video.videoWidth}x${video.videoHeight}, readyState=${video.readyState}`);
-        setStreamReady(true);
-        setError(null);
-      } else {
-        console.warn(`[CameraMethod] No frames after 3s. videoWidth=${video.videoWidth}, readyState=${video.readyState}, paused=${video.paused}`);
-        setError("Camera stream started but no frames are rendering. Check diagnostics below.");
-        setShowDiagnostics(true);
-        setDiagnostics(collectDiagnostics());
-
-        // Try lower resolution retry
-        console.log("[CameraMethod] Attempting lower resolution retry...");
-        stopStreamInternal();
-        try {
-          const retryStream = await navigator.mediaDevices.getUserMedia({
-            video: { deviceId: { exact: deviceId }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15 } },
-            audio: false,
-          });
-          streamRef.current = retryStream;
-          video.srcObject = retryStream;
-          video.muted = true;
-          video.playsInline = true;
-          video.autoplay = true;
-          try { await video.play(); } catch {}
-
-          const retryStartTime = Date.now();
-          const retryGotFrames = await new Promise<boolean>((resolve) => {
-            const check = () => {
-              if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) { resolve(true); return; }
-              if (Date.now() - retryStartTime > 3000) { resolve(false); return; }
-              requestAnimationFrame(check);
-            };
-            check();
-          });
-
-          if (retryGotFrames) {
-            console.log(`[CameraMethod] Low-res retry succeeded: ${video.videoWidth}x${video.videoHeight}`);
-            setStreamReady(true);
-            setError(null);
-          } else {
-            setError("Camera LED is on but no frames are rendering even at low resolution. The camera may be in use by another application.");
-            setDiagnostics(collectDiagnostics());
-          }
-        } catch (retryErr) {
-          console.error("[CameraMethod] Low-res retry failed:", retryErr);
-          setDiagnostics(collectDiagnostics());
-        }
-      }
-    } catch (e) {
-      const err = e instanceof Error ? e : new Error("Camera failed");
-      console.error("[CameraMethod] getUserMedia failed:", err);
-      if (err.name === "NotAllowedError") {
-        setError("Camera access denied. Allow camera in browser settings.");
-      } else if (err.name === "NotFoundError") {
-        setError("Camera device not found. It may be disconnected.");
-      } else if (err.name === "NotReadableError") {
-        setError("Camera is in use by another application.");
-      } else {
-        setError(err.message);
-      }
-      setDiagnostics(collectDiagnostics());
-      setShowDiagnostics(true);
-    } finally {
-      startingRef.current = false;
-    }
-  }, [enumerateDevices, stopStreamInternal, collectDiagnostics, startDiagnosticsPolling]);
-
-  const stopStream = useCallback(() => {
-    stopStreamInternal();
-    setStreaming(false);
-    setStreamReady(false);
-    stopDiagnosticsPolling();
-    setDiagnostics(null);
-  }, [stopStreamInternal, stopDiagnosticsPolling]);
-
-  const handleCapture = useCallback(async () => {
-    const video = videoRef.current;
-    if (!video || !streaming) return;
-
-    if (video.videoWidth === 0 || video.videoHeight === 0) {
-      setError("Cannot capture: video has zero dimensions. Check diagnostics.");
+    } catch (e: any) {
+      if (abort.signal.aborted) return;
+      if (e.name === "NotAllowedError") setError("Camera access denied. Allow camera in browser settings and retry.");
+      else if (e.name === "NotFoundError") setError("No camera found. Check connection and click Refresh.");
+      else if (e.name === "NotReadableError" || e.name === "TrackStartError") setError("Camera in use by another app (Zoom, Teams, OBS). Close it and retry.");
+      else if (e.name === "SecurityError") setError("Camera requires HTTPS.");
+      else setError(`Camera error: ${e.message}`);
+      setStatus("error");
       setShowDiagnostics(true);
       setDiagnostics(collectDiagnostics());
       return;
     }
 
-    if (video.readyState < 2) {
-      setError("Cannot capture: video not ready yet.");
+    if (abort.signal.aborted) { stream.getTracks().forEach(t => t.stop()); return; }
+    streamRef.current = stream;
+
+    // C) Bind stream
+    video.muted = true;
+    video.playsInline = true;
+    video.autoplay = true;
+    video.setAttribute("playsinline", "true");
+    video.srcObject = stream;
+
+    // D) Start playback
+    try {
+      await video.play();
+    } catch (playErr: any) {
+      lastPlayErrorRef.current = playErr?.message || String(playErr);
+      console.warn("[Camera] play() error (may still work via autoplay):", playErr);
+    }
+
+    if (abort.signal.aborted) return;
+
+    // E) Wait for real frames
+    const gotFrames = await new Promise<boolean>((resolve) => {
+      const deadline = Date.now() + 2500;
+      const check = () => {
+        if (abort.signal.aborted) { resolve(false); return; }
+        if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) { resolve(true); return; }
+        if (Date.now() > deadline) { resolve(false); return; }
+        requestAnimationFrame(check);
+      };
+      check();
+    });
+
+    if (abort.signal.aborted) return;
+
+    if (gotFrames) {
+      setStreamReady(true);
+      setStatus("live");
+      setLiveRes(`${video.videoWidth}×${video.videoHeight}`);
+      setError(null);
+    } else {
+      // Low-res retry
+      console.warn("[Camera] No frames, trying low-res retry…");
+      stream.getTracks().forEach(t => t.stop());
+      try {
+        const retryStream = await navigator.mediaDevices.getUserMedia({
+          video: { deviceId: { exact: deviceId }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15 } },
+          audio: false,
+        });
+        if (abort.signal.aborted) { retryStream.getTracks().forEach(t => t.stop()); return; }
+        streamRef.current = retryStream;
+        video.srcObject = retryStream;
+        try { await video.play(); } catch {}
+
+        const retryOk = await new Promise<boolean>((resolve) => {
+          const deadline = Date.now() + 2500;
+          const check = () => {
+            if (abort.signal.aborted) { resolve(false); return; }
+            if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) { resolve(true); return; }
+            if (Date.now() > deadline) { resolve(false); return; }
+            requestAnimationFrame(check);
+          };
+          check();
+        });
+
+        if (abort.signal.aborted) return;
+
+        if (retryOk) {
+          setStreamReady(true);
+          setStatus("live");
+          setLiveRes(`${video.videoWidth}×${video.videoHeight}`);
+          setError(null);
+        } else {
+          setError("Camera LED is on but no frames are rendering. The camera may be in use by another app.");
+          setStatus("error");
+          setShowDiagnostics(true);
+          setDiagnostics(collectDiagnostics());
+        }
+      } catch {
+        setError("Camera LED is on but low-res retry also failed.");
+        setStatus("error");
+        setShowDiagnostics(true);
+        setDiagnostics(collectDiagnostics());
+      }
+    }
+
+    // Start diagnostics polling while streaming
+    if (diagIntervalRef.current) clearInterval(diagIntervalRef.current);
+    diagIntervalRef.current = window.setInterval(() => {
+      if (videoRef.current) {
+        const w = videoRef.current.videoWidth;
+        const h = videoRef.current.videoHeight;
+        if (w > 0 && h > 0) setLiveRes(`${w}×${h}`);
+      }
+      if (showDiagnostics) setDiagnostics(collectDiagnostics());
+    }, 1000);
+  }, [collectDiagnostics, showDiagnostics]);
+
+  // Auto-start when device is selected
+  const handleDeviceChange = useCallback((newDeviceId: string) => {
+    setSelectedDevice(newDeviceId);
+    if (streaming) {
+      startStream(newDeviceId);
+    }
+  }, [streaming, startStream]);
+
+  const handleCapture = useCallback(async () => {
+    const video = videoRef.current;
+    if (!video || !streamReady) {
+      setError("Camera not ready — waiting for frames.");
+      return;
+    }
+    if (video.videoWidth === 0 || video.videoHeight === 0) {
+      setError("Cannot capture: video has zero dimensions.");
+      setShowDiagnostics(true);
+      setDiagnostics(collectDiagnostics());
       return;
     }
 
@@ -346,16 +351,14 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
     const ctx = canvas.getContext("2d")!;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-    // Check if captured frame is black
-    const sampleData = ctx.getImageData(0, 0, Math.min(100, canvas.width), Math.min(100, canvas.height)).data;
-    let nonBlackPixels = 0;
-    for (let i = 0; i < sampleData.length; i += 4) {
-      if (sampleData[i] > 5 || sampleData[i + 1] > 5 || sampleData[i + 2] > 5) nonBlackPixels++;
+    // Verify not black
+    const sample = ctx.getImageData(0, 0, Math.min(100, canvas.width), Math.min(100, canvas.height)).data;
+    let nonBlack = 0;
+    for (let i = 0; i < sample.length; i += 4) {
+      if (sample[i] > 5 || sample[i + 1] > 5 || sample[i + 2] > 5) nonBlack++;
     }
-    if (nonBlackPixels < 10) {
-      setError("Captured frame is black — video may be paused or not rendering frames. Check diagnostics.");
-      setShowDiagnostics(true);
-      setDiagnostics(collectDiagnostics());
+    if (nonBlack < 10) {
+      setError("Captured frame is black — video may not be rendering.");
       return;
     }
 
@@ -381,8 +384,9 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
         const h = Math.min(canvas.height - y, bb.height + pad * 2);
 
         const fc = document.createElement("canvas");
-        fc.width = w; fc.height = h;
-        fc.getContext("2d")!.drawImage(canvas, x, y, w, h, 0, 0, w, h);
+        fc.width = Math.max(1, Math.round(w));
+        fc.height = Math.max(1, Math.round(h));
+        fc.getContext("2d")!.drawImage(canvas, x, y, w, h, 0, 0, fc.width, fc.height);
 
         const blob = await new Promise<Blob>(r => fc.toBlob(b => r(b!), "image/jpeg", 0.92));
         faces.push({
@@ -395,14 +399,13 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
       }
 
       setDetectedFaces(prev => [...prev, ...faces]);
-      setError(null);
     } catch (err) {
       console.error("Camera detection error:", err);
       setError("Face detection failed");
     } finally {
       setDetecting(false);
     }
-  }, [streaming, collectDiagnostics]);
+  }, [streamReady, collectDiagnostics]);
 
   const toggleFace = useCallback((id: string) => {
     setDetectedFaces(prev => prev.map(f => f.id === id ? { ...f, selected: !f.selected } : f));
@@ -425,14 +428,14 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
       {/* Device selector */}
       <div className="flex gap-2 items-center">
         <div className="relative flex-1">
-          <select value={selectedDevice} onChange={e => { setSelectedDevice(e.target.value); if (streaming) stopStream(); }}
+          <select value={selectedDevice} onChange={e => handleDeviceChange(e.target.value)}
             className="appearance-none w-full bg-background border border-border rounded px-3 py-2 pr-8 text-xs text-foreground">
             <option value="">Select camera…</option>
             {devices.map(d => <option key={d.deviceId} value={d.deviceId}>{d.label}</option>)}
           </select>
           <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
         </div>
-        <button onClick={enumerateDevices} className="p-2 rounded border border-border hover:bg-accent/20 transition-colors" title="Refresh">
+        <button onClick={enumerateDevices} className="p-2 rounded border border-border hover:bg-accent/20 transition-colors" title="Refresh camera list">
           <RefreshCw className="w-3.5 h-3.5 text-muted-foreground" strokeWidth={1.5} />
         </button>
       </div>
@@ -442,9 +445,9 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
           <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
           <div>
             <p className="font-medium">{error}</p>
-            {!showDiagnostics && streaming && (
+            {!showDiagnostics && (
               <button onClick={() => { setShowDiagnostics(true); setDiagnostics(collectDiagnostics()); }}
-                className="mt-1 underline text-destructive/70 hover:text-destructive">
+                className="mt-1 underline text-destructive/70 hover:text-destructive text-[10px]">
                 Show diagnostics
               </button>
             )}
@@ -452,91 +455,106 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
         </div>
       )}
 
-      {/* Start camera button */}
-      {!streaming && selectedDevice && !error && (
-        <Button onClick={() => startStream(selectedDevice)} className="w-full gap-2 text-xs">
-          <Camera className="w-4 h-4" /> Start Camera
-        </Button>
-      )}
-      {!streaming && selectedDevice && error && (
-        <Button onClick={() => startStream(selectedDevice)} variant="outline" className="w-full gap-2 text-xs">
-          <Camera className="w-4 h-4" /> Retry Camera
+      {/* Start / Retry buttons */}
+      {!streaming && selectedDevice && (
+        <Button onClick={() => startStream(selectedDevice)} variant={error ? "outline" : "default"} className="w-full gap-2 text-xs">
+          <Camera className="w-4 h-4" /> {error ? "Retry Camera" : "Start Camera"}
         </Button>
       )}
 
-      {/* Live preview — explicit sizing, no overlapping elements */}
-      {streaming && (
-        <div className="space-y-2">
-          <div
-            className="relative bg-black rounded overflow-hidden"
-            style={{ minHeight: "320px", aspectRatio: "16/9" }}
-          >
-            <video
-              ref={videoRef}
-              playsInline
-              muted
-              autoPlay
-              style={{
-                width: "100%",
-                height: "100%",
-                objectFit: "cover",
-                display: "block",
-                transform: "scaleX(-1)",
-              }}
-            />
-            {/* Stream ready indicator */}
-            {streamReady && (
-              <div className="absolute top-2 left-2 flex items-center gap-1 px-2 py-0.5 rounded bg-background/70 text-[10px] text-[hsl(var(--success))]">
-                <span className="w-1.5 h-1.5 rounded-full bg-[hsl(var(--success))] animate-pulse" />
-                LIVE {diagnostics ? `${diagnostics.videoWidth}×${diagnostics.videoHeight}` : ""}
-              </div>
-            )}
-            {!streamReady && streaming && (
-              <div className="absolute inset-0 flex items-center justify-center bg-black/50">
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="w-4 h-4 animate-spin" /> Waiting for camera frames…
-                </div>
-              </div>
-            )}
-            {/* Controls — pointer-events only on buttons */}
-            <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex gap-2" style={{ pointerEvents: "auto" }}>
-              <Button size="sm" onClick={handleCapture} disabled={detecting || !streamReady} className="text-xs h-8 gap-1">
-                {detecting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
-                Capture
-              </Button>
-              <Button size="sm" variant="outline" onClick={stopStream} className="text-xs h-8 gap-1 bg-background/80">
-                <X className="w-3 h-3" /> Stop
-              </Button>
+      {/* 
+        CRITICAL: Single <video> element — NEVER conditionally unmount.
+        Hidden via CSS when not streaming to prevent 0-size/missing ref bugs.
+      */}
+      <div
+        className={`relative rounded overflow-hidden ${streaming ? "block" : "hidden"}`}
+        style={{ minHeight: streaming ? "320px" : 0, background: "#000" }}
+      >
+        <video
+          ref={videoRef}
+          playsInline
+          muted
+          autoPlay
+          style={{
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            display: "block",
+            minHeight: "320px",
+            transform: "scaleX(-1)",
+          }}
+        />
+
+        {/* Live indicator */}
+        {streamReady && (
+          <div className="absolute top-2 left-2 flex items-center gap-1 px-2 py-0.5 rounded bg-background/70 text-[10px] font-mono">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="text-emerald-500">LIVE</span>
+            <span className="text-muted-foreground">{liveRes}</span>
+          </div>
+        )}
+
+        {/* Starting overlay — pointer-events:none so video is not hidden */}
+        {streaming && !streamReady && status === "starting" && (
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none" style={{ background: "rgba(0,0,0,0.4)" }}>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="w-4 h-4 animate-spin" /> Waiting for camera frames…
             </div>
           </div>
+        )}
 
-          {/* Diagnostics toggle */}
+        {/* Controls */}
+        {streaming && (
+          <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex gap-2">
+            <Button size="sm" onClick={handleCapture} disabled={detecting || !streamReady} className="text-xs h-8 gap-1">
+              {detecting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
+              {streamReady ? "Capture" : "Not Ready"}
+            </Button>
+            <Button size="sm" variant="outline" onClick={stopStream} className="text-xs h-8 gap-1 bg-background/80">
+              <X className="w-3 h-3" /> Stop
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {/* Diagnostics toggle */}
+      {streaming && (
+        <div className="flex items-center gap-2">
           <button onClick={() => { setShowDiagnostics(!showDiagnostics); if (!showDiagnostics) setDiagnostics(collectDiagnostics()); }}
             className="flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground transition-colors">
             <Info className="w-3 h-3" /> {showDiagnostics ? "Hide" : "Show"} Camera Diagnostics
           </button>
+          {status === "error" && (
+            <Button variant="ghost" size="sm" className="h-5 text-[10px] gap-1 px-2" onClick={() => startStream(selectedDevice)}>
+              <RotateCcw className="w-3 h-3" /> Force Restart
+            </Button>
+          )}
         </div>
       )}
 
-      {/* Hidden video ref when not streaming */}
-      {!streaming && <video ref={videoRef} className="hidden" playsInline muted />}
-
       {/* Diagnostics Panel */}
       {showDiagnostics && diagnostics && (
-        <div className="border border-border/30 rounded p-3 bg-background space-y-1 text-[10px] font-mono text-muted-foreground">
+        <div className="border border-border/30 rounded p-3 bg-muted/20 space-y-1 text-[10px] font-mono text-muted-foreground">
           <p className="text-xs font-sans font-medium text-foreground mb-2 flex items-center gap-1">
             <Info className="w-3 h-3" /> Camera Diagnostics
           </p>
+          <p>isSecureContext: <span className="text-foreground">{String(diagnostics.isSecureContext)}</span> {diagnostics.isSecureContext ? "✓" : "⚠ HTTPS required"}</p>
           <p>readyState: <span className="text-foreground">{diagnostics.readyState}</span> {diagnostics.readyState >= 2 ? "✓" : "⚠"}</p>
           <p>paused: <span className="text-foreground">{String(diagnostics.paused)}</span> {diagnostics.paused ? "⚠" : "✓"}</p>
-          <p>size: <span className="text-foreground">{diagnostics.videoWidth}×{diagnostics.videoHeight}</span> {diagnostics.videoWidth > 0 ? "✓" : "⚠ zero"}</p>
+          <p>size: <span className="text-foreground">{diagnostics.videoWidth}×{diagnostics.videoHeight}</span> {diagnostics.videoWidth > 0 ? "✓" : "⚠ zero — no frames rendering"}</p>
           <p>tracks: <span className="text-foreground">{diagnostics.trackCount} video track(s)</span></p>
           <p>track.readyState: <span className="text-foreground">{diagnostics.trackReadyState}</span> {diagnostics.trackReadyState === "live" ? "✓" : "⚠"}</p>
           <p>track.enabled: <span className="text-foreground">{String(diagnostics.trackEnabled)}</span> {diagnostics.trackEnabled ? "✓" : "⚠"}</p>
           <p>track.muted: <span className="text-foreground">{String(diagnostics.trackMuted)}</span> {!diagnostics.trackMuted ? "✓" : "⚠"}</p>
           <p>settings: <span className="text-foreground">{diagnostics.trackSettings}</span></p>
           <p>device: <span className="text-foreground">{diagnostics.deviceLabel}</span></p>
-          <p>lastError: <span className="text-foreground">{diagnostics.lastError}</span></p>
+          <p>getUserMedia error: <span className="text-foreground">{diagnostics.lastError}</span></p>
+          <p>play() error: <span className="text-foreground">{diagnostics.lastPlayError}</span></p>
+          <div className="mt-2 pt-2 border-t border-border/30">
+            <Button variant="outline" size="sm" className="h-6 text-[10px] gap-1" onClick={() => startStream(selectedDevice)}>
+              <RotateCcw className="w-3 h-3" /> Force Restart Camera
+            </Button>
+          </div>
         </div>
       )}
 
