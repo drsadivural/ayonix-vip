@@ -164,9 +164,9 @@ Deno.serve(async (req) => {
         const imageBytes = base64ToBytes(image);
 
         // Build multipart/form-data with a "file" field (what the HF endpoint expects)
-        const blob = new Blob([imageBytes], { type: "image/jpeg" });
+        const file = new File([imageBytes], "image.jpg", { type: "image/jpeg" });
         const formData = new FormData();
-        formData.append("file", blob, "image.jpg");
+        formData.append("file", file);
 
         let res = await fetch(HF_ARCFACE_EMBED_URL!, {
           method: "POST",
