@@ -443,7 +443,7 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
 
       {/* Backend error (structured) */}
       {backendError && (
-        <div className="space-y-2 p-3 bg-destructive/5 border border-destructive/20 rounded">
+        <div className="space-y-3 p-4 bg-destructive/5 border border-destructive/20 rounded-xl">
           <div className="flex items-start gap-2">
             <AlertCircle className="w-4 h-4 text-destructive flex-shrink-0 mt-0.5" />
             <div className="space-y-1 min-w-0">
@@ -454,17 +454,23 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
               {backendError.detail && (
                 <p className="text-[10px] text-muted-foreground">{backendError.detail}</p>
               )}
-              {backendError.guidance && (
-                <div className="mt-2 space-y-1">
-                  <p className="text-[9px] text-muted-foreground/70 uppercase tracking-widest font-medium">How to proceed:</p>
-                  {backendError.guidance.map((g, i) => (
-                    <p key={i} className="text-[10px] text-muted-foreground flex items-start gap-1.5">
-                      <span className="text-muted-foreground/40">{i + 1}.</span> {g}
-                    </p>
-                  ))}
-                </div>
-              )}
             </div>
+          </div>
+
+          {/* Prominent local upload CTA when backend fails */}
+          <div className="p-3 bg-primary/5 border border-primary/15 rounded-lg space-y-2">
+            <p className="text-xs text-foreground font-medium">Use Local Video Upload instead</p>
+            <p className="text-[10px] text-muted-foreground leading-relaxed">
+              Download the video from YouTube (e.g. using <a href="https://yt1s.com" target="_blank" rel="noopener noreferrer" className="text-primary underline">yt1s.com</a> or any YouTube downloader), then upload the file here for face detection.
+            </p>
+            <Button
+              variant="default"
+              size="sm"
+              onClick={() => { setBackendError(null); fileRef.current?.click(); }}
+              className="gap-2 text-xs w-full"
+            >
+              <Upload className="w-4 h-4" /> Upload Local Video File
+            </Button>
           </div>
         </div>
       )}
