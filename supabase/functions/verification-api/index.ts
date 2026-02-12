@@ -162,14 +162,29 @@ Deno.serve(async (req) => {
 
       if (provider === "huggingface") {
         const imageBytes = base64ToBytes(image);
-        // Try binary first (most HF endpoints accept octet-stream)
-        let res = await callHFEndpoint(HF_ARCFACE_EMBED_URL!, imageBytes, HF_API_TOKEN!);
-        
-        // If binary fails, try JSON with base64
-        if (!res.ok && res.status === 415) {
-          await res.text(); // consume body
-          res = await callHFEndpointJson(HF_ARCFACE_EMBED_URL!, { 
-            inputs: image.includes(",") ? image.split(",")[1] : image 
+
+        // Build multipart/form-data with a "file" field (what the HF endpoint expects)
+        const blob = new Blob([imageBytes], { type: "image/jpeg" });
+        const formData = new FormData();
+        formData.append("file", blob, "image.jpg");
+
+        let res = await fetch(HF_ARCFACE_EMBED_URL!, {
+          method: "POST",
+          headers: { "Authorization": `Bearer ${HF_API_TOKEN}` },
+          body: formData,
+        });
+
+        // Fallback: try octet-stream if form-data fails
+        if (!res.ok && (res.status === 422 || res.status === 415)) {
+          await res.text();
+          res = await callHFEndpoint(HF_ARCFACE_EMBED_URL!, imageBytes, HF_API_TOKEN!);
+        }
+
+        // Fallback: try JSON
+        if (!res.ok && (res.status === 422 || res.status === 415)) {
+          await res.text();
+          res = await callHFEndpointJson(HF_ARCFACE_EMBED_URL!, {
+            inputs: image.includes(",") ? image.split(",")[1] : image,
           }, HF_API_TOKEN!);
         }
 
