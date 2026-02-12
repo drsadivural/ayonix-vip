@@ -4,8 +4,7 @@ import type { LiveDetection, PersonCategory } from "@/types/verification";
 import { CATEGORY_COLORS } from "@/types/verification";
 import type { RecognitionState, InferenceProvider } from "@/hooks/useWebcamRecognition";
 import type { UnknownRecord } from "@/lib/faceProcessing";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import MatchDetailPanel from "./MatchDetailPanel";
+import MatchInspectorModal, { type DetailTarget } from "./MatchInspectorModal";
 
 interface LiveMatchesPanelProps {
   detectionsRef: React.MutableRefObject<LiveDetection[]>;
@@ -34,11 +33,7 @@ interface AggregatedMatchRow {
   recentEvents: LiveDetection[];
 }
 
-/** Detail popup can show either a matched person or an unknown event */
-type DetailTarget =
-  | { type: "aggregated-match"; row: AggregatedMatchRow }
-  | { type: "unknown"; detection: LiveDetection; unknownRecord: UnknownRecord };
-
+// DetailTarget is imported from MatchInspectorModal
 const CATEGORY_BADGE_CLASSES: Record<PersonCategory, string> = {
   VIP: "bg-[rgba(201,168,76,0.15)] text-[#C9A84C]",
   Employee: "bg-[rgba(74,158,191,0.15)] text-[#4A9EBF]",
@@ -286,234 +281,15 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
         )}
       </div>
 
-      {/* Inspection Modal — rendered outside list, does NOT block live updates */}
-      <InspectionModal
+      {/* Inspection Modal — premium inspector, does NOT block live updates */}
+      <MatchInspectorModal
         target={detailTarget}
         onClose={() => setDetailTarget(null)}
-        detections={detections}
+        eventsPerSec={eventsPerSec}
       />
     </div>
   );
 });
-
-// ─── Inspection Modal (Dialog — does NOT block recognition) ───
-
-function InspectionModal({
-  target,
-  onClose,
-  detections,
-}: {
-  target: DetailTarget | null;
-  onClose: () => void;
-  detections: LiveDetection[];
-}) {
-  if (!target) return null;
-
-  return (
-    <Dialog open={!!target} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-2xl bg-[hsl(0,0%,7%)] border-border/30 text-foreground p-0 gap-0">
-        <DialogTitle className="sr-only">Event Inspection</DialogTitle>
-        {target.type === "aggregated-match" && (
-          <AggregatedMatchDetail row={target.row} />
-        )}
-        {target.type === "unknown" && (
-          <UnknownDetail detection={target.detection} unknownRecord={target.unknownRecord} />
-        )}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-// ─── Aggregated Match Detail (inside modal) ───
-
-function AggregatedMatchDetail({ row }: { row: AggregatedMatchRow }) {
-  const color = CATEGORY_COLORS[row.category];
-  const isBlacklist = row.category === "Blacklist";
-
-  return (
-    <div className="flex flex-col max-h-[80vh]">
-      {/* Header with side-by-side large images */}
-      <div className={`p-5 border-b border-border/20 ${isBlacklist ? "bg-destructive/5" : ""}`}>
-        <div className="flex items-center gap-1.5 mb-3">
-          <span className="text-[10px] text-green-500/70 tracking-wider uppercase font-semibold">Match</span>
-          <span className={`text-[8px] px-1.5 py-0.5 rounded tracking-wider uppercase font-semibold ${CATEGORY_BADGE_CLASSES[row.category]}`}>
-            {row.category}
-          </span>
-        </div>
-
-        <div className="flex gap-4 items-start">
-          {/* Enrolled thumbnail */}
-          <div className="flex flex-col items-center gap-1.5">
-            <div
-              className="w-[120px] h-[120px] rounded-lg overflow-hidden border border-border/20 flex items-center justify-center"
-              style={{ backgroundColor: `${color}15` }}
-            >
-              {row.enrolledThumbnail ? (
-                <img src={row.enrolledThumbnail} alt={row.personName} className="w-full h-full object-cover" />
-              ) : (
-                <User className="w-10 h-10" strokeWidth={1} style={{ color }} />
-              )}
-            </div>
-            <span className="text-[8px] text-muted-foreground/50 uppercase tracking-wider">Enrolled</span>
-          </div>
-
-          {/* Detected face thumbnail */}
-          <div className="flex flex-col items-center gap-1.5">
-            <div className="w-[120px] h-[120px] rounded-lg overflow-hidden border border-border/20 bg-muted/10 flex items-center justify-center">
-              {row.lastDetectedFaceThumbnail ? (
-                <img src={row.lastDetectedFaceThumbnail} alt="Detected face" className="w-full h-full object-cover" />
-              ) : (
-                <User className="w-10 h-10 text-muted-foreground/20" strokeWidth={1} />
-              )}
-            </div>
-            <span className="text-[8px] text-muted-foreground/50 uppercase tracking-wider">Detected</span>
-          </div>
-
-          {/* Details */}
-          <div className="flex-1 min-w-0 space-y-2 pt-1">
-            <h3 className="text-base text-foreground font-semibold truncate">{row.personName}</h3>
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2 text-[10px]">
-                <span className="text-muted-foreground/60">Matches:</span>
-                <span className="text-foreground font-bold text-sm">{row.matchCount}</span>
-              </div>
-              <div className="flex items-center gap-2 text-[10px]">
-                <span className="text-muted-foreground/60">Best score:</span>
-                <span className="text-foreground/80 font-medium">{Math.round(row.bestSimilarity * 100)}%</span>
-              </div>
-              <div className="flex items-center gap-2 text-[10px]">
-                <span className="text-muted-foreground/60">Last score:</span>
-                <span className="text-foreground/80">{Math.round(row.lastSimilarity * 100)}%</span>
-              </div>
-              <div className="flex items-center gap-2 text-[10px]">
-                <Camera className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
-                <span className="text-foreground/80">{row.cameraName}</span>
-              </div>
-              <div className="flex items-center gap-2 text-[10px]">
-                <Clock className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
-                <span className="text-muted-foreground/70">
-                  {new Date(row.lastMatchedAt).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-                </span>
-              </div>
-            </div>
-            <div className="text-[8px] text-muted-foreground/30 font-mono truncate pt-1">{row.personId}</div>
-          </div>
-        </div>
-      </div>
-
-      {/* Recent events list */}
-      <div className="px-4 py-2 border-b border-border/10">
-        <span className="text-[8px] text-muted-foreground/40 tracking-wider uppercase">
-          Recent Events ({row.recentEvents.length})
-        </span>
-      </div>
-      <div className="flex-1 overflow-y-auto max-h-[300px]">
-        {row.recentEvents.map((ev, i) => (
-          <div key={ev.id + i} className="flex items-center gap-3 px-4 py-2 border-b border-border/10 hover:bg-accent/10">
-            <div className="w-8 h-8 rounded overflow-hidden border border-border/20 bg-muted/10 flex-shrink-0">
-              {ev.detectedFaceThumbnail ? (
-                <img src={ev.detectedFaceThumbnail} alt="" className="w-full h-full object-cover" />
-              ) : (
-                <User className="w-4 h-4 text-muted-foreground/20 m-auto" strokeWidth={1.5} />
-              )}
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 text-[9px]">
-                <Clock className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
-                <span className="text-muted-foreground/70">
-                  {new Date(ev.timestamp).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-                </span>
-              </div>
-              <div className="flex items-center gap-2 text-[9px]">
-                <Camera className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
-                <span className="text-muted-foreground/60">{ev.cameraName}</span>
-                <span className="text-muted-foreground/40">·</span>
-                <span className="text-muted-foreground/50">{Math.round((ev.face.recognition?.confidence ?? 0) * 100)}%</span>
-              </div>
-            </div>
-          </div>
-        ))}
-        {row.recentEvents.length === 0 && (
-          <div className="text-[10px] text-muted-foreground/40 text-center py-6">No events recorded</div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// ─── Unknown Detail (inside modal) ───
-
-function UnknownDetail({ detection, unknownRecord }: { detection: LiveDetection; unknownRecord: UnknownRecord }) {
-  const fmtDateTime = (ts: number) =>
-    new Date(ts).toLocaleString("en-US", { month: "short", day: "numeric", hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
-
-  const durationMs = unknownRecord.lastSeenAt - unknownRecord.firstSeenAt;
-  const durationSec = Math.round(durationMs / 1000);
-  const durationStr = durationSec < 60 ? `${durationSec}s` : `${Math.floor(durationSec / 60)}m ${durationSec % 60}s`;
-
-  return (
-    <div className="flex flex-col">
-      <div className="p-5 border-b border-border/20">
-        <div className="flex items-center gap-1.5 mb-3">
-          <span className="text-[10px] text-muted-foreground/50 tracking-wider uppercase font-semibold">No Match</span>
-        </div>
-
-        <div className="flex gap-4 items-start">
-          {/* No enrolled face */}
-          <div className="flex flex-col items-center gap-1.5">
-            <div className="w-[120px] h-[120px] rounded-lg overflow-hidden border border-border/20 bg-muted/10 flex items-center justify-center">
-              <UserX className="w-10 h-10 text-muted-foreground/20" strokeWidth={1} />
-            </div>
-            <span className="text-[8px] text-muted-foreground/50 uppercase tracking-wider">No match</span>
-          </div>
-
-          {/* Detected face */}
-          <div className="flex flex-col items-center gap-1.5">
-            <div className="w-[120px] h-[120px] rounded-lg overflow-hidden border border-border/20 bg-muted/10 flex items-center justify-center">
-              {unknownRecord.lastDetectedFaceThumbnail ? (
-                <img src={unknownRecord.lastDetectedFaceThumbnail} alt="Unknown face" className="w-full h-full object-cover" />
-              ) : (
-                <User className="w-10 h-10 text-muted-foreground/20" strokeWidth={1} />
-              )}
-            </div>
-            <span className="text-[8px] text-muted-foreground/50 uppercase tracking-wider">Detected</span>
-          </div>
-
-          {/* Stats */}
-          <div className="flex-1 min-w-0 space-y-2 pt-1">
-            <h3 className="text-base text-foreground font-semibold">Unknown Person</h3>
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2 text-[10px]">
-                <Eye className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
-                <span className="text-foreground/80">Seen <span className="font-bold">{unknownRecord.count}×</span></span>
-              </div>
-              <div className="flex items-center gap-2 text-[10px]">
-                <Clock className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
-                <span className="text-muted-foreground/70">First: {fmtDateTime(unknownRecord.firstSeenAt)}</span>
-              </div>
-              <div className="flex items-center gap-2 text-[10px]">
-                <Clock className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
-                <span className="text-muted-foreground/70">Last: {fmtDateTime(unknownRecord.lastSeenAt)}</span>
-              </div>
-              {unknownRecord.count > 1 && (
-                <div className="flex items-center gap-2 text-[10px]">
-                  <span className="text-muted-foreground/50">Duration: <span className="text-foreground/70">{durationStr}</span></span>
-                </div>
-              )}
-              <div className="flex items-center gap-2 text-[10px]">
-                <Camera className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
-                <span className="text-foreground/80">{unknownRecord.cameraName}</span>
-              </div>
-            </div>
-            <div className="text-[8px] text-muted-foreground/30 font-mono truncate pt-1">
-              Track: {unknownRecord.key}
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 // ─── Sub-components ───
 
