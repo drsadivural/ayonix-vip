@@ -52,13 +52,9 @@ export default function WebcamCapturePanel({ onCapture, disabled }: WebcamCaptur
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // Enumerate video devices
+  // Enumerate video devices — do NOT call getUserMedia here (consumes gesture budget)
   const enumerateDevices = useCallback(async () => {
     try {
-      // Request permission first to get labels
-      const tempStream = await navigator.mediaDevices.getUserMedia({ video: true });
-      tempStream.getTracks().forEach(t => t.stop());
-
       const allDevices = await navigator.mediaDevices.enumerateDevices();
       const videoDevices = allDevices
         .filter(d => d.kind === "videoinput")
@@ -83,7 +79,7 @@ export default function WebcamCapturePanel({ onCapture, disabled }: WebcamCaptur
     enumerateDevices();
   }, [enumerateDevices]);
 
-  // Start stream for selected device
+  // Start stream for selected device — called directly from user click (gesture required)
   const startStream = useCallback(async (deviceId: string) => {
     // Stop existing
     if (streamRef.current) {
@@ -98,7 +94,6 @@ export default function WebcamCapturePanel({ onCapture, disabled }: WebcamCaptur
 
     if (!deviceId) return;
 
-    // Check for secure context
     if (!window.isSecureContext) {
       setError("Camera requires HTTPS. Please access this page via a secure connection.");
       return;
@@ -111,9 +106,12 @@ export default function WebcamCapturePanel({ onCapture, disabled }: WebcamCaptur
         audio: false,
       });
       streamRef.current = stream;
+
+      // After first successful getUserMedia, re-enumerate to get device labels
+      enumerateDevices();
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        // Wait for video to be actually playing
         await new Promise<void>((resolve, reject) => {
           const v = videoRef.current!;
           const onPlaying = () => { v.removeEventListener("playing", onPlaying); resolve(); };
@@ -130,7 +128,6 @@ export default function WebcamCapturePanel({ onCapture, disabled }: WebcamCaptur
       console.error("[WebcamCapture] Stream start failed:", err);
       if (err.name === "NotFoundError" || err.name === "DeviceNotFoundError") {
         setError("Camera device not found. Click refresh to update the device list.");
-        // Re-enumerate devices
         enumerateDevices();
       } else if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
         setError("Camera access denied. Please allow camera access in your browser settings and try again.");
