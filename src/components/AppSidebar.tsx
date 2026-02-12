@@ -6,9 +6,9 @@ import {
   LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
   ChevronLeft, ChevronRight, Scan, CreditCard, Key, Server,
   Building2, Activity, FileText, Sliders, Workflow, Box, FlaskConical,
-  Database, ClipboardCheck,
+  Database, ClipboardCheck, Users,
 } from "lucide-react";
-import type { Permission } from "@/types/tenant";
+import type { Permission } from "@/contexts/AuthContext";
 
 interface NavItem {
   titleKey: string;
@@ -23,6 +23,7 @@ const mainNav: NavItem[] = [
   { titleKey: "nav.enrollment", path: "/enrollment", icon: UserPlus, permission: "view_enrollment" },
   { titleKey: "nav.verification", path: "/verification", icon: ShieldCheck, permission: "run_verification" },
   { titleKey: "nav.eventHistory", path: "/events", icon: Clock, permission: "view_events" },
+  { titleKey: "nav.userManagement", path: "/users", icon: Users, permission: "manage_users" },
   { titleKey: "nav.billing", path: "/billing", icon: CreditCard, permission: "manage_billing" },
   { titleKey: "nav.integrations", path: "/integrations", icon: Key, permission: "manage_integrations" },
   { titleKey: "nav.settings", path: "/settings", icon: Settings, permission: "manage_settings" },

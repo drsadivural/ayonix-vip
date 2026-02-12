@@ -2,11 +2,12 @@ import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
-import { AuthProvider } from "@/contexts/AuthContext";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { TenantProvider } from "@/contexts/TenantContext";
 import { I18nProvider } from "@/contexts/I18nContext";
 import { AppLayout } from "@/components/AppLayout";
+import LoginPage from "./pages/LoginPage";
 import Dashboard from "./pages/Dashboard";
 import Cameras from "./pages/Cameras";
 import Enrollment from "./pages/Enrollment";
@@ -26,12 +27,36 @@ import AdminTenants from "./pages/admin/AdminTenants";
 import PlatformHealth from "./pages/admin/PlatformHealth";
 import AdminAuditLogs from "./pages/admin/AdminAuditLogs";
 import SystemDesign from "./pages/admin/SystemDesign";
+import UserManagement from "./pages/UserManagement";
 import NotFound from "./pages/NotFound";
+import { Skeleton } from "@/components/ui/skeleton";
 
 const queryClient = new QueryClient();
 
+function RequireAuth({ children }: { children: React.ReactNode }) {
+  const { session, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <div className="space-y-4 w-64">
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-4 w-3/4" />
+        </div>
+      </div>
+    );
+  }
+  if (!session) return <Navigate to="/login" replace />;
+  return <>{children}</>;
+}
+
 const MainLayout = ({ children }: { children: React.ReactNode }) => (
   <AppLayout>{children}</AppLayout>
+);
+
+const ProtectedRoute = ({ children }: { children: React.ReactNode }) => (
+  <RequireAuth>
+    <MainLayout>{children}</MainLayout>
+  </RequireAuth>
 );
 
 const App = () => (
@@ -44,26 +69,28 @@ const App = () => (
           <I18nProvider>
           <BrowserRouter>
             <Routes>
+              <Route path="/login" element={<LoginPage />} />
               <Route path="/onboarding" element={<Onboarding />} />
-              <Route path="/" element={<MainLayout><Dashboard /></MainLayout>} />
-              <Route path="/cameras" element={<MainLayout><Cameras /></MainLayout>} />
-              <Route path="/enrollment" element={<MainLayout><Enrollment /></MainLayout>} />
-              <Route path="/verification" element={<MainLayout><Verification /></MainLayout>} />
-              <Route path="/events" element={<MainLayout><EventHistory /></MainLayout>} />
-              <Route path="/billing" element={<MainLayout><Billing /></MainLayout>} />
-              <Route path="/integrations" element={<MainLayout><Integrations /></MainLayout>} />
-              <Route path="/settings" element={<MainLayout><SettingsPage /></MainLayout>} />
-              <Route path="/settings/gateways" element={<MainLayout><GatewaysSettings /></MainLayout>} />
-              <Route path="/pipeline" element={<MainLayout><PipelineSettings /></MainLayout>} />
-              <Route path="/models" element={<MainLayout><ModelManagement /></MainLayout>} />
-              <Route path="/evaluation" element={<MainLayout><Evaluation /></MainLayout>} />
-              <Route path="/index" element={<MainLayout><IndexManagement /></MainLayout>} />
-              <Route path="/pipeline-audit" element={<MainLayout><PipelineAudit /></MainLayout>} />
-              <Route path="/admin/tenants" element={<MainLayout><AdminTenants /></MainLayout>} />
-              <Route path="/admin/health" element={<MainLayout><PlatformHealth /></MainLayout>} />
-              <Route path="/admin/audit" element={<MainLayout><AdminAuditLogs /></MainLayout>} />
-              <Route path="/admin/system" element={<MainLayout><SystemDesign /></MainLayout>} />
-              <Route path="*" element={<MainLayout><NotFound /></MainLayout>} />
+              <Route path="/" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+              <Route path="/cameras" element={<ProtectedRoute><Cameras /></ProtectedRoute>} />
+              <Route path="/enrollment" element={<ProtectedRoute><Enrollment /></ProtectedRoute>} />
+              <Route path="/verification" element={<ProtectedRoute><Verification /></ProtectedRoute>} />
+              <Route path="/events" element={<ProtectedRoute><EventHistory /></ProtectedRoute>} />
+              <Route path="/billing" element={<ProtectedRoute><Billing /></ProtectedRoute>} />
+              <Route path="/integrations" element={<ProtectedRoute><Integrations /></ProtectedRoute>} />
+              <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+              <Route path="/settings/gateways" element={<ProtectedRoute><GatewaysSettings /></ProtectedRoute>} />
+              <Route path="/pipeline" element={<ProtectedRoute><PipelineSettings /></ProtectedRoute>} />
+              <Route path="/models" element={<ProtectedRoute><ModelManagement /></ProtectedRoute>} />
+              <Route path="/evaluation" element={<ProtectedRoute><Evaluation /></ProtectedRoute>} />
+              <Route path="/index" element={<ProtectedRoute><IndexManagement /></ProtectedRoute>} />
+              <Route path="/pipeline-audit" element={<ProtectedRoute><PipelineAudit /></ProtectedRoute>} />
+              <Route path="/users" element={<ProtectedRoute><UserManagement /></ProtectedRoute>} />
+              <Route path="/admin/tenants" element={<ProtectedRoute><AdminTenants /></ProtectedRoute>} />
+              <Route path="/admin/health" element={<ProtectedRoute><PlatformHealth /></ProtectedRoute>} />
+              <Route path="/admin/audit" element={<ProtectedRoute><AdminAuditLogs /></ProtectedRoute>} />
+              <Route path="/admin/system" element={<ProtectedRoute><SystemDesign /></ProtectedRoute>} />
+              <Route path="*" element={<ProtectedRoute><NotFound /></ProtectedRoute>} />
             </Routes>
           </BrowserRouter>
           </I18nProvider>

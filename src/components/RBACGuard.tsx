@@ -1,5 +1,5 @@
 import { useAuth } from "@/contexts/AuthContext";
-import type { Permission } from "@/types/tenant";
+import type { Permission } from "@/contexts/AuthContext";
 
 interface RBACGuardProps {
   permission: Permission;
