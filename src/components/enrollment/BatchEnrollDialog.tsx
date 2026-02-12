@@ -34,6 +34,7 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
   const [tag, setTag] = useState<string>("Employee");
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
+  const stopRef = useRef(false);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const createPerson = useCreatePerson();
   const uploadImage = useUploadEnrollmentImage();
@@ -60,28 +61,34 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
     if (files.length === 0) return;
     setProcessing(true);
     setProgress(0);
+    stopRef.current = false;
 
     const updated = [...files];
     let successCount = 0;
 
     for (let i = 0; i < updated.length; i++) {
+      if (stopRef.current) {
+        // Mark remaining as pending
+        for (let j = i; j < updated.length; j++) {
+          if (updated[j].status === "pending") updated[j].status = "pending";
+        }
+        setFiles([...updated]);
+        break;
+      }
+
       const entry = updated[i];
       entry.status = "uploading";
       setFiles([...updated]);
 
       try {
-        // Create person
         const person = await createPerson.mutateAsync({
           display_name: entry.personName,
           tags: [tag],
         });
-
-        // Upload the image
         await uploadImage.mutateAsync({
           personId: person.id,
           file: entry.file,
         });
-
         entry.status = "done";
         successCount++;
       } catch (err: any) {
@@ -94,7 +101,13 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
     }
 
     setProcessing(false);
-    toast.success(`Batch complete: ${successCount}/${updated.length} enrolled`);
+    const stopped = stopRef.current;
+    stopRef.current = false;
+    toast.success(`Batch ${stopped ? "stopped" : "complete"}: ${successCount}/${updated.length} enrolled`);
+  };
+
+  const handleStop = () => {
+    stopRef.current = true;
   };
 
   const handleClose = () => {
@@ -167,9 +180,14 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
           {processing && (
             <div className="space-y-2">
               <Progress value={progress} className="h-2" />
-              <p className="text-xs text-muted-foreground">
-                Processing {Math.round(progress)}% — {doneCount} done, {errorCount} errors
-              </p>
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-muted-foreground">
+                  Processing {Math.round(progress)}% — {doneCount} done, {errorCount} errors
+                </p>
+                <Button variant="destructive" size="sm" onClick={handleStop} className="h-7 text-xs px-3">
+                  <X className="w-3 h-3 mr-1" /> Stop
+                </Button>
+              </div>
             </div>
           )}
 
