@@ -200,11 +200,13 @@ export function useWebcamRecognition(
 
     const trackId = face.trackId;
 
-    // Extract embedding
+    // Extract embedding — send RAW crop (with generous padding) to backend.
+    // The HF ArcFace endpoint runs its own InsightFace detection + alignment internally,
+    // so pre-aligning/normalizing often produces crops it can't re-detect faces in.
     const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
       method: "POST",
       headers: { "Content-Type": "application/json", apikey: ANON_KEY },
-      body: JSON.stringify({ image: processedImage }),
+      body: JSON.stringify({ image: rawImage }),
     });
 
     if (!embedRes.ok) {
