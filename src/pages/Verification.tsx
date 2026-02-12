@@ -16,8 +16,8 @@ const Verification = () => {
   const [categoryFilter, setCategoryFilter] = useState<PersonCategory | null>(null);
   const [alertCount, setAlertCount] = useState(0);
   const [webcamRecState, setWebcamRecState] = useState<RecognitionState | undefined>();
-
   const webcamDetectionsRef = useRef<LiveDetection[]>([]);
+  const webcamUnknownRecordsRef = useRef<import("@/lib/faceProcessing").UnknownRecord[]>([]);
 
   const { data: dbCameras = [], isLoading: camerasLoading } = useCameras();
 
@@ -131,12 +131,14 @@ const Verification = () => {
             onFullscreen={handleFullscreen}
             onRecognitionUpdate={hasWebcam ? setWebcamRecState : undefined}
             webcamDetectionsRef={hasWebcam ? webcamDetectionsRef : undefined}
+            webcamUnknownRecordsRef={hasWebcam ? webcamUnknownRecordsRef : undefined}
           />
         </div>
 
         <LiveMatchesPanel
           detectionsRef={mergedDetectionsRef}
           recognitionState={hasWebcam ? webcamRecState : undefined}
+          unknownRecordsRef={hasWebcam ? webcamUnknownRecordsRef : undefined}
           onClickDetection={handleDetectionClick}
         />
       </div>

@@ -42,6 +42,8 @@ const Enrollment = () => {
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [batchOpen, setBatchOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const topRef = useRef<HTMLDivElement>(null);
+  const savedScrollRef = useRef(0);
 
   // Capture state (gateway-based)
   const [captureCamera, setCaptureCamera] = useState<string>("");
@@ -151,8 +153,26 @@ const Enrollment = () => {
     } catch {}
   };
 
+  // Handle selecting a person for editing — scroll to top
+  const handleSelectPerson = useCallback((person: PersonRow) => {
+    savedScrollRef.current = window.scrollY;
+    setSelectedPerson(person);
+    // Scroll to top where the edit panel is
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  }, []);
+
+  const handleClosePerson = useCallback(() => {
+    setSelectedPerson(null);
+    // Restore scroll position
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: savedScrollRef.current, behavior: "smooth" });
+    });
+  }, []);
+
   return (
-    <div className="space-y-10">
+    <div className="space-y-10" ref={topRef}>
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-4xl font-display tracking-wide text-foreground">{t("enrollment.title")}</h1>
@@ -246,13 +266,13 @@ const Enrollment = () => {
               )}
               <button onClick={() => {
                 if (confirm("Delete this person and all their images?")) {
-                  deletePerson.mutate(selectedPerson.id, { onSuccess: () => setSelectedPerson(null) });
+                  deletePerson.mutate(selectedPerson.id, { onSuccess: handleClosePerson });
                 }
               }} disabled={deletePerson.isPending}
                 className="flex items-center gap-2 px-3 py-2 text-sm bg-destructive/10 text-destructive rounded hover:bg-destructive/20 transition-colors disabled:opacity-50">
                 {deletePerson.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
               </button>
-              <button onClick={() => setSelectedPerson(null)} className="text-muted-foreground hover:text-foreground"><X className="w-5 h-5" strokeWidth={1.5} /></button>
+              <button onClick={handleClosePerson} className="text-muted-foreground hover:text-foreground"><X className="w-5 h-5" strokeWidth={1.5} /></button>
             </div>
           </div>
 
@@ -364,7 +384,7 @@ const Enrollment = () => {
             const TagIcon = tagIcons[mainTag] || User;
             const thumb = personThumbnails[person.id];
             return (
-              <div key={person.id} onClick={() => setSelectedPerson(person)}
+              <div key={person.id} onClick={() => handleSelectPerson(person)}
                 className="glass-card rounded p-5 flex gap-4 hover:border-primary/20 transition-all duration-500 cursor-pointer opacity-0 animate-fade-in"
                 style={{ animationDelay: `${i * 80}ms` }}>
                 <div className="w-16 h-16 rounded bg-background border border-border flex items-center justify-center flex-shrink-0 overflow-hidden">
@@ -400,7 +420,7 @@ const Enrollment = () => {
             const TagIcon = tagIcons[mainTag] || User;
             const thumb = personThumbnails[person.id];
             return (
-              <div key={person.id} onClick={() => setSelectedPerson(person)}
+              <div key={person.id} onClick={() => handleSelectPerson(person)}
                 className="flex items-center gap-4 px-5 py-3 hover:bg-accent/10 transition-colors cursor-pointer">
                 <div className="w-10 h-10 rounded bg-background border border-border flex items-center justify-center flex-shrink-0 overflow-hidden">
                   {thumb ? (
