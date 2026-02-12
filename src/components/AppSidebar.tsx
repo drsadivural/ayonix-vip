@@ -26,6 +26,7 @@ const mainNav: NavItem[] = [
   { titleKey: "nav.userManagement", path: "/users", icon: Users, permission: "manage_users" },
   { titleKey: "nav.billing", path: "/billing", icon: CreditCard, permission: "manage_billing" },
   { titleKey: "nav.integrations", path: "/integrations", icon: Key, permission: "manage_integrations" },
+  { titleKey: "nav.gateways", path: "/settings/gateways", icon: Server, permission: "manage_settings" },
   { titleKey: "nav.settings", path: "/settings", icon: Settings, permission: "manage_settings" },
 ];
 
