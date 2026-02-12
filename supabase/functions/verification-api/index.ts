@@ -190,6 +190,11 @@ Deno.serve(async (req) => {
 
         if (!res.ok) {
           const text = await res.text();
+          // 404 = "No face detected" — normal for bad crops, return gracefully
+          if (res.status === 404) {
+            console.log("[extract-embedding] HF: no face in crop");
+            return json({ provider: "huggingface", embedding: null, no_face: true });
+          }
           console.error("[extract-embedding] HF error:", res.status, text);
           return err(`HuggingFace embedding error (${res.status}): ${text}`, 502);
         }
