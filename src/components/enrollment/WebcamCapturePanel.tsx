@@ -141,18 +141,15 @@ export default function WebcamCapturePanel({ onCapture, disabled }: WebcamCaptur
     }
   }, [enumerateDevices]);
 
-  // Auto-start when device selected
+  // Cleanup on unmount only — do NOT auto-start (browsers block non-gesture getUserMedia)
   useEffect(() => {
-    if (selectedDevice) {
-      startStream(selectedDevice);
-    }
     return () => {
       if (streamRef.current) {
         streamRef.current.getTracks().forEach(t => t.stop());
         streamRef.current = null;
       }
     };
-  }, [selectedDevice, startStream]);
+  }, []);
 
   // Capture frame and validate face
   const handleCapture = useCallback(async () => {
@@ -291,6 +288,17 @@ export default function WebcamCapturePanel({ onCapture, disabled }: WebcamCaptur
       {/* No devices */}
       {!error && devices.length === 0 && (
         <p className="text-[10px] text-muted-foreground/60">No video devices found. Connect a camera and click refresh.</p>
+      )}
+
+      {/* Start camera button — must be user gesture to satisfy browser policy */}
+      {!streaming && !capturedUrl && selectedDevice && !error && (
+        <button
+          onClick={() => startStream(selectedDevice)}
+          className="w-full flex items-center justify-center gap-2 px-4 py-3 text-xs bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity"
+        >
+          <Camera className="w-4 h-4" strokeWidth={1.5} />
+          Start Camera
+        </button>
       )}
 
       {/* Live preview */}
