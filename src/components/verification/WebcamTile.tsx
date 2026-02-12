@@ -11,6 +11,7 @@ import { drawFaceOverlays, type OverlayDebugInfo } from "@/lib/drawOverlay";
 import { getSettings } from "@/stores/settingsStore";
 import { CATEGORY_COLORS } from "@/types/verification";
 import type { LiveDetection } from "@/types/verification";
+import type { UnknownRecord } from "@/lib/faceProcessing";
 
 interface WebcamTileProps {
   tileId: string;
@@ -19,13 +20,14 @@ interface WebcamTileProps {
   onSnapshot?: (canvas: HTMLCanvasElement) => void;
   onRecognitionUpdate?: (state: RecognitionState) => void;
   webcamDetectionsRef?: React.MutableRefObject<LiveDetection[]>;
+  webcamUnknownRecordsRef?: React.MutableRefObject<UnknownRecord[]>;
 }
 
-const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot, onRecognitionUpdate, webcamDetectionsRef }: WebcamTileProps) {
+const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot, onRecognitionUpdate, webcamDetectionsRef, webcamUnknownRecordsRef }: WebcamTileProps) {
   const { videoRef, active, error, start, stop, captureFrame } = useWebcamStream();
   const { facesRef, rawFacesRef, ready: mpReady, error: mpError, inferenceTimeRef, fpsRef } =
     useMediaPipeFaceDetection(videoRef, { enabled: active });
-  const { recognitionState, detectionsRef: recDetectionsRef } = useWebcamRecognition(videoRef, facesRef, { enabled: active });
+  const { recognitionState, detectionsRef: recDetectionsRef, unknownRecordsRef } = useWebcamRecognition(videoRef, facesRef, { enabled: active });
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -35,15 +37,16 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
   const [debugMode, setDebugMode] = useState(false);
   const frameCounter = useRef(0);
 
-  // Sync recognition detections to parent
+  // Sync recognition detections + unknown records to parent
   useEffect(() => {
-    if (webcamDetectionsRef) {
+    if (webcamDetectionsRef || webcamUnknownRecordsRef) {
       const iv = setInterval(() => {
-        webcamDetectionsRef.current = recDetectionsRef.current;
+        if (webcamDetectionsRef) webcamDetectionsRef.current = recDetectionsRef.current;
+        if (webcamUnknownRecordsRef) webcamUnknownRecordsRef.current = unknownRecordsRef.current;
       }, 300);
       return () => clearInterval(iv);
     }
-  }, [webcamDetectionsRef, recDetectionsRef]);
+  }, [webcamDetectionsRef, webcamUnknownRecordsRef, recDetectionsRef, unknownRecordsRef]);
 
   // Report recognition state to parent
   useEffect(() => {

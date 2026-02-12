@@ -3,11 +3,13 @@ import { User, AlertTriangle, Loader2, UserX, Search, Server, ServerOff } from "
 import type { LiveDetection, PersonCategory } from "@/types/verification";
 import { CATEGORY_COLORS } from "@/types/verification";
 import type { RecognitionState, InferenceProvider } from "@/hooks/useWebcamRecognition";
+import type { UnknownRecord } from "@/lib/faceProcessing";
 import MatchDetailPanel from "./MatchDetailPanel";
 
 interface LiveMatchesPanelProps {
   detectionsRef: React.MutableRefObject<LiveDetection[]>;
   recognitionState?: RecognitionState;
+  unknownRecordsRef?: React.MutableRefObject<UnknownRecord[]>;
   onClickDetection?: (detection: LiveDetection) => void;
 }
 
@@ -30,18 +32,23 @@ const PROVIDER_LABELS: Record<InferenceProvider, { label: string; color: string 
 const LiveMatchesPanel = memo(function LiveMatchesPanel({
   detectionsRef,
   recognitionState,
+  unknownRecordsRef,
   onClickDetection,
 }: LiveMatchesPanelProps) {
   const [detections, setDetections] = useState<LiveDetection[]>([]);
   const [selectedDetection, setSelectedDetection] = useState<LiveDetection | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("matches");
+  const [unknownRecords, setUnknownRecords] = useState<UnknownRecord[]>([]);
 
   useEffect(() => {
     const iv = setInterval(() => {
       setDetections([...detectionsRef.current].slice(0, 30));
+      if (unknownRecordsRef) {
+        setUnknownRecords([...unknownRecordsRef.current]);
+      }
     }, 500);
     return () => clearInterval(iv);
-  }, [detectionsRef]);
+  }, [detectionsRef, unknownRecordsRef]);
 
   const rs = recognitionState;
   const providerInfo = rs ? PROVIDER_LABELS[rs.provider] : null;
@@ -129,16 +136,23 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
         {filteredDetections.length === 0 ? (
           <EmptyState rs={rs} viewMode={viewMode} />
         ) : (
-          filteredDetections.map((det) => (
-            <DetectionRow
-              key={det.id}
-              detection={det}
-              viewMode={viewMode}
-              onDoubleClick={() => {
-                if (det.face.recognition) setSelectedDetection(det);
-              }}
-            />
-          ))
+          filteredDetections.map((det) => {
+            // Find unknown record for this detection
+            const unkRec = !det.face.recognition
+              ? unknownRecords.find((u) => det.id === `unknown_${u.key}`)
+              : undefined;
+            return (
+              <DetectionRow
+                key={det.id}
+                detection={det}
+                viewMode={viewMode}
+                unknownRecord={unkRec}
+                onDoubleClick={() => {
+                  if (det.face.recognition) setSelectedDetection(det);
+                }}
+              />
+            );
+          })
         )}
       </div>
     </div>
@@ -261,15 +275,18 @@ function EmptyState({ rs, viewMode }: { rs?: RecognitionState; viewMode: ViewMod
 function DetectionRow({
   detection,
   viewMode,
+  unknownRecord,
   onDoubleClick,
 }: {
   detection: LiveDetection;
   viewMode: ViewMode;
+  unknownRecord?: UnknownRecord;
   onDoubleClick: () => void;
 }) {
   const rec = detection.face.recognition;
   const isMatch = rec !== null;
   const isBlacklist = rec?.category === "Blacklist";
+  const isUnknown = !isMatch && unknownRecord;
 
   const time = new Date(detection.timestamp).toLocaleTimeString("en-US", {
     hour12: false,
@@ -303,11 +320,7 @@ function DetectionRow({
             }}
           >
             {isMatch && rec!.photoUrl ? (
-              <img
-                src={rec!.photoUrl}
-                alt={rec!.name}
-                className="w-full h-full object-cover"
-              />
+              <img src={rec!.photoUrl} alt={rec!.name} className="w-full h-full object-cover" />
             ) : isMatch ? (
               <User className="w-3 h-3" strokeWidth={1.5} style={{ color: CATEGORY_COLORS[rec!.category] }} />
             ) : (
@@ -319,9 +332,9 @@ function DetectionRow({
 
           {/* Detected face thumbnail (camera crop) */}
           <div className="w-[30px] h-[30px] rounded flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10">
-            {detection.detectedFaceThumbnail ? (
+            {(isUnknown ? unknownRecord!.lastDetectedFaceThumbnail : detection.detectedFaceThumbnail) ? (
               <img
-                src={detection.detectedFaceThumbnail}
+                src={isUnknown ? unknownRecord!.lastDetectedFaceThumbnail : detection.detectedFaceThumbnail}
                 alt="Detected face"
                 className="w-full h-full object-cover"
               />
@@ -363,9 +376,16 @@ function DetectionRow({
               </>
             )}
           </div>
-          <span className="text-[9px] text-muted-foreground/30 group-hover:text-muted-foreground/50 transition-colors">
-            {time}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[9px] text-muted-foreground/30 group-hover:text-muted-foreground/50 transition-colors">
+              {time}
+            </span>
+            {isUnknown && unknownRecord!.count > 1 && (
+              <span className="text-[8px] text-muted-foreground/40">
+                Seen {unknownRecord!.count}× · Last {new Date(unknownRecord!.lastSeenAt).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+              </span>
+            )}
+          </div>
         </div>
       </div>
     </div>

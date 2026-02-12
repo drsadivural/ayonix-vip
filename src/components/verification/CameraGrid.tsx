@@ -13,6 +13,7 @@ interface CameraGridProps {
   onFullscreen?: (cameraId: string) => void;
   onRecognitionUpdate?: (state: RecognitionState) => void;
   webcamDetectionsRef?: React.MutableRefObject<LiveDetection[]>;
+  webcamUnknownRecordsRef?: React.MutableRefObject<import("@/lib/faceProcessing").UnknownRecord[]>;
 }
 
 const GRID_CLASSES: Record<GridPreset, string> = {
@@ -31,6 +32,7 @@ const CameraGrid = memo(function CameraGrid({
   onFullscreen,
   onRecognitionUpdate,
   webcamDetectionsRef,
+  webcamUnknownRecordsRef,
 }: CameraGridProps) {
   if (selectedCameraIds.length === 0) {
     return (
@@ -66,6 +68,7 @@ const CameraGrid = memo(function CameraGrid({
                 onFullscreen={() => onFullscreen?.(camId)}
                 onRecognitionUpdate={onRecognitionUpdate}
                 webcamDetectionsRef={webcamDetectionsRef}
+                webcamUnknownRecordsRef={webcamUnknownRecordsRef}
               />
             </div>
           );

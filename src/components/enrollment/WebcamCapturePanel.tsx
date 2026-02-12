@@ -88,13 +88,24 @@ export default function WebcamCapturePanel({ onCapture, disabled }: WebcamCaptur
     // Stop existing
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
     }
     setCapturedBlob(null);
     setCapturedUrl(null);
     setFaceStatus("idle");
     setError(null);
+    setStreaming(false);
+
+    if (!deviceId) return;
+
+    // Check for secure context
+    if (!window.isSecureContext) {
+      setError("Camera requires HTTPS. Please access this page via a secure connection.");
+      return;
+    }
 
     try {
+      console.log(`[WebcamCapture] Starting stream for device: ${deviceId}`);
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
@@ -102,15 +113,33 @@ export default function WebcamCapturePanel({ onCapture, disabled }: WebcamCaptur
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+        // Wait for video to be actually playing
+        await new Promise<void>((resolve, reject) => {
+          const v = videoRef.current!;
+          const onPlaying = () => { v.removeEventListener("playing", onPlaying); resolve(); };
+          const onError = () => { v.removeEventListener("error", onError); reject(new Error("Video playback error")); };
+          v.addEventListener("playing", onPlaying);
+          v.addEventListener("error", onError);
+          v.play().catch(reject);
+        });
+        console.log(`[WebcamCapture] Stream started, readyState=${videoRef.current.readyState}`);
       }
       setStreaming(true);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "Failed to start camera";
-      setError(msg);
+      const err = e instanceof Error ? e : new Error("Failed to start camera");
+      console.error("[WebcamCapture] Stream start failed:", err);
+      if (err.name === "NotFoundError" || err.name === "DeviceNotFoundError") {
+        setError("Camera device not found. Click refresh to update the device list.");
+        // Re-enumerate devices
+        enumerateDevices();
+      } else if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+        setError("Camera access denied. Please allow camera access in your browser settings and try again.");
+      } else {
+        setError(err.message);
+      }
       setStreaming(false);
     }
-  }, []);
+  }, [enumerateDevices]);
 
   // Auto-start when device selected
   useEffect(() => {
@@ -128,7 +157,10 @@ export default function WebcamCapturePanel({ onCapture, disabled }: WebcamCaptur
   // Capture frame and validate face
   const handleCapture = useCallback(async () => {
     const video = videoRef.current;
-    if (!video || !streaming) return;
+    if (!video || !streaming || video.readyState < 2 || video.videoWidth === 0) {
+      setError("Camera not ready. Please wait for the preview to start.");
+      return;
+    }
 
     const canvas = document.createElement("canvas");
     canvas.width = video.videoWidth;

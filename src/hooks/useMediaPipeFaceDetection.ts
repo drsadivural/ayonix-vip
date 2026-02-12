@@ -6,6 +6,7 @@
 import { useRef, useCallback, useEffect, useState } from "react";
 import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
 import type { DetectedFace, NormalizedBBox, FaceLandmarks } from "@/types/verification";
+import { FaceTracker } from "@/lib/faceProcessing";
 
 interface UseMediaPipeFaceDetectionOptions {
   enabled?: boolean;
@@ -112,6 +113,7 @@ export function useMediaPipeFaceDetection(
   const rawFacesRef = useRef<DetectedFace[]>([]);      // un-smoothed (for debug)
   const prevFacesRef = useRef<DetectedFace[]>([]);     // previous smoothed frame
   const detectorRef = useRef<FaceDetector | null>(null);
+  const trackerRef = useRef(new FaceTracker());
   const animFrameRef = useRef<number>(0);
   const lastDetectRef = useRef<number>(0);
   const inferenceTimeRef = useRef<number>(0);
@@ -147,6 +149,12 @@ export function useMediaPipeFaceDetection(
       const raw = (results.detections || [])
         .slice(0, maxFaces)
         .map((d, i) => toDetectedFace(d as any, i, video.videoWidth, video.videoHeight));
+
+      // Assign stable trackIds via IoU tracker
+      const trackIds = trackerRef.current.update(raw);
+      for (let i = 0; i < raw.length; i++) {
+        raw[i].trackId = trackIds[i];
+      }
 
       rawFacesRef.current = raw;
 
