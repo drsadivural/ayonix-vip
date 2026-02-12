@@ -5,8 +5,10 @@ import { usePersons, useDeletePerson, type PersonRow } from "@/hooks/useEnrollme
 import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
+import { Checkbox } from "@/components/ui/checkbox";
 import BatchEnrollDialog from "@/components/enrollment/BatchEnrollDialog";
 import CreatePersonDialog from "@/components/enrollment/CreatePersonDialog";
+import BulkActionToolbar from "@/components/enrollment/BulkActionToolbar";
 
 const tagStyles: Record<string, string> = {
   VIP: "bg-primary/20 text-primary",
@@ -39,6 +41,10 @@ const Enrollment = () => {
   const [photoSearching, setPhotoSearching] = useState(false);
   const [photoMatchIds, setPhotoMatchIds] = useState<string[] | null>(null);
   const photoSearchRef = useRef<HTMLInputElement>(null);
+
+  // Selection state
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const lastClickedRef = useRef<string | null>(null);
 
   const handleDoubleClick = useCallback((person: PersonRow) => {
     setEditPerson(person);
@@ -89,6 +95,46 @@ const Enrollment = () => {
     );
   }, [persons, searchText, photoMatchIds]);
 
+  const allFilteredIds = useMemo(() => filteredPersons.map(p => p.id), [filteredPersons]);
+
+  // Clean selection when filtered list changes
+  useEffect(() => {
+    setSelectedIds(prev => {
+      const validIds = new Set(allFilteredIds);
+      const next = new Set<string>();
+      prev.forEach(id => { if (validIds.has(id)) next.add(id); });
+      return next.size === prev.size ? prev : next;
+    });
+  }, [allFilteredIds]);
+
+  // Selection handlers
+  const toggleOne = useCallback((id: string, shiftKey?: boolean) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (shiftKey && lastClickedRef.current) {
+        const lastIdx = allFilteredIds.indexOf(lastClickedRef.current);
+        const curIdx = allFilteredIds.indexOf(id);
+        if (lastIdx >= 0 && curIdx >= 0) {
+          const [from, to] = lastIdx < curIdx ? [lastIdx, curIdx] : [curIdx, lastIdx];
+          for (let i = from; i <= to; i++) next.add(allFilteredIds[i]);
+          return next;
+        }
+      }
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+    lastClickedRef.current = id;
+  }, [allFilteredIds]);
+
+  const toggleAll = useCallback(() => {
+    setSelectedIds(prev => {
+      if (prev.size === allFilteredIds.length) return new Set();
+      return new Set(allFilteredIds);
+    });
+  }, [allFilteredIds]);
+
+  const clearSelection = useCallback(() => setSelectedIds(new Set()), []);
+
   // Photo search
   const handlePhotoSearch = useCallback(async (file: File) => {
     setPhotoSearching(true);
@@ -132,6 +178,8 @@ const Enrollment = () => {
     setPhotoMatchIds(null);
     if (photoSearchRef.current) photoSearchRef.current.value = "";
   }, []);
+
+  const hasSelection = selectedIds.size > 0;
 
   return (
     <div className="space-y-10">
@@ -191,6 +239,17 @@ const Enrollment = () => {
         </div>
       </div>
 
+      {/* Bulk Action Toolbar */}
+      {hasSelection && (
+        <BulkActionToolbar
+          selectedIds={selectedIds}
+          filteredPersons={filteredPersons}
+          allFilteredIds={allFilteredIds}
+          onToggleAll={toggleAll}
+          onClear={clearSelection}
+        />
+      )}
+
       {isLoading && (
         <div className="flex items-center justify-center py-20">
           <Loader2 className="w-6 h-6 text-muted-foreground animate-spin" />
@@ -212,17 +271,26 @@ const Enrollment = () => {
             const mainTag = person.tags?.[0] || "Employee";
             const TagIcon = tagIcons[mainTag] || User;
             const thumb = personThumbnails[person.id];
+            const isSelected = selectedIds.has(person.id);
             return (
               <div key={person.id}
                 onDoubleClick={() => handleDoubleClick(person)}
-                className="glass-card rounded p-5 flex gap-4 hover:border-primary/20 transition-all duration-500 cursor-pointer opacity-0 animate-fade-in group"
+                className={`glass-card rounded p-5 flex gap-4 hover:border-primary/20 transition-all duration-500 cursor-pointer opacity-0 animate-fade-in group ${isSelected ? "border-primary/40 bg-primary/5" : ""}`}
                 style={{ animationDelay: `${i * 80}ms` }}>
-                <div className="w-16 h-16 rounded bg-background border border-border flex items-center justify-center flex-shrink-0 overflow-hidden">
-                  {thumb ? (
-                    <img src={thumb} alt={person.display_name} className="w-full h-full object-cover" />
-                  ) : (
-                    <User className="w-7 h-7 text-muted-foreground/30" strokeWidth={1} />
-                  )}
+                <div className="flex flex-col items-center gap-2 flex-shrink-0">
+                  <Checkbox
+                    checked={isSelected}
+                    onCheckedChange={() => toggleOne(person.id)}
+                    onClick={(e) => { e.stopPropagation(); toggleOne(person.id, (e as any).shiftKey); }}
+                    className="mt-0.5"
+                  />
+                  <div className="w-14 h-14 rounded bg-background border border-border flex items-center justify-center overflow-hidden">
+                    {thumb ? (
+                      <img src={thumb} alt={person.display_name} className="w-full h-full object-cover" />
+                    ) : (
+                      <User className="w-6 h-6 text-muted-foreground/30" strokeWidth={1} />
+                    )}
+                  </div>
                 </div>
                 <div className="flex-1 min-w-0 space-y-1.5">
                   <p className="text-sm text-foreground truncate">{person.display_name}</p>
@@ -257,12 +325,33 @@ const Enrollment = () => {
       {/* Person list — List view */}
       {viewMode === "list" && filteredPersons.length > 0 && (
         <div className="glass-card rounded divide-y divide-border/20">
+          {/* List header with select-all */}
+          <div className="flex items-center gap-4 px-5 py-2.5 bg-muted/30">
+            <Checkbox
+              checked={selectedIds.size === allFilteredIds.length && allFilteredIds.length > 0 ? true : selectedIds.size > 0 ? "indeterminate" : false}
+              onCheckedChange={toggleAll}
+              className="data-[state=indeterminate]:bg-primary data-[state=indeterminate]:text-primary-foreground"
+            />
+            <span className="text-[10px] text-muted-foreground uppercase tracking-wider flex-1">Name</span>
+            <span className="text-[10px] text-muted-foreground uppercase tracking-wider w-24">Category</span>
+            <span className="text-[10px] text-muted-foreground uppercase tracking-wider w-20">Status</span>
+            <span className="text-[10px] text-muted-foreground uppercase tracking-wider w-24 text-right">Date</span>
+            <span className="w-8" />
+          </div>
           {filteredPersons.map((person) => {
             const mainTag = person.tags?.[0] || "Employee";
             const TagIcon = tagIcons[mainTag] || User;
             const thumb = personThumbnails[person.id];
+            const isSelected = selectedIds.has(person.id);
             return (
-              <div key={person.id} onDoubleClick={() => handleDoubleClick(person)} className="flex items-center gap-4 px-5 py-3 hover:bg-accent/10 transition-colors group cursor-pointer">
+              <div key={person.id}
+                onDoubleClick={() => handleDoubleClick(person)}
+                className={`flex items-center gap-4 px-5 py-3 hover:bg-accent/10 transition-colors group cursor-pointer ${isSelected ? "bg-primary/5" : ""}`}>
+                <Checkbox
+                  checked={isSelected}
+                  onCheckedChange={() => toggleOne(person.id)}
+                  onClick={(e) => { e.stopPropagation(); toggleOne(person.id, (e as any).shiftKey); }}
+                />
                 <div className="w-10 h-10 rounded bg-background border border-border flex items-center justify-center flex-shrink-0 overflow-hidden">
                   {thumb ? (
                     <img src={thumb} alt={person.display_name} className="w-full h-full object-cover" />
@@ -273,10 +362,10 @@ const Enrollment = () => {
                 <div className="flex-1 min-w-0">
                   <p className="text-sm text-foreground truncate">{person.display_name}</p>
                 </div>
-                <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
+                <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded w-24 ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
                   <TagIcon className="w-3 h-3" strokeWidth={1.5} />{mainTag}
                 </span>
-                <span className={`text-[10px] px-2 py-0.5 rounded ${
+                <span className={`text-[10px] px-2 py-0.5 rounded w-20 text-center ${
                   person.status === "enrolled" ? "bg-success/20 text-success" : 
                   person.status === "failed" ? "bg-destructive/20 text-destructive" : 
                   "bg-warning/20 text-warning"
