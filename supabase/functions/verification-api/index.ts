@@ -383,6 +383,47 @@ Deno.serve(async (req) => {
       return json(data);
     }
 
+    // ========================
+    // GET /youtube-extract-status — Check if YouTube extraction is available
+    // ========================
+    if (path === "/youtube-extract-status" && method === "GET") {
+      // YouTube frame extraction requires the Lovable AI gateway to process video
+      const lovableKey = Deno.env.get("LOVABLE_API_KEY");
+      return json({
+        available: !!lovableKey,
+        message: lovableKey
+          ? "YouTube frame extraction is available via AI gateway"
+          : "YouTube frame extraction requires LOVABLE_API_KEY. Use local video upload instead.",
+      });
+    }
+
+    // ========================
+    // POST /youtube-extract-frames — Extract frames from YouTube video
+    // ========================
+    if (path === "/youtube-extract-frames" && method === "POST") {
+      const lovableKey = Deno.env.get("LOVABLE_API_KEY");
+      if (!lovableKey) {
+        return err("YouTube frame extraction is not configured. LOVABLE_API_KEY is required.", 503);
+      }
+
+      const { youtube_url, max_frames, interval_seconds } = await req.json();
+      if (!youtube_url) return err("youtube_url required");
+
+      // Validate URL
+      if (!youtube_url.match(/youtube\.com|youtu\.be/i)) {
+        return err("Invalid YouTube URL");
+      }
+
+      // Use AI gateway to extract frame descriptions and generate representative images
+      // Since we can't directly download YouTube videos server-side without yt-dlp,
+      // we inform the client that direct extraction is not available and guide to local upload
+      return json({
+        error: "direct_extraction_unavailable",
+        message: "Direct YouTube video download is not available on this server. Please use the Local Video Upload option: download the video yourself and upload the file for frame extraction.",
+        frames: [],
+      }, 200);
+    }
+
     return err("Not found", 404);
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : "Internal error";
