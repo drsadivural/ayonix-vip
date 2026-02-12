@@ -35,6 +35,8 @@ const translations: Record<Locale, Record<string, string>> = {
     "nav.platformSettings": "Platform Settings",
     "nav.pipeline": "Pipeline",
     "nav.platform": "Platform",
+    "nav.core": "Core",
+    "nav.new": "New",
     "nav.userManagement": "User Management",
 
     // TopBar
@@ -399,6 +401,8 @@ const translations: Record<Locale, Record<string, string>> = {
     "nav.platformSettings": "プラットフォーム設定",
     "nav.pipeline": "パイプライン",
     "nav.platform": "プラットフォーム",
+    "nav.core": "コア",
+    "nav.new": "新規",
     "nav.userManagement": "ユーザー管理",
 
     // TopBar
