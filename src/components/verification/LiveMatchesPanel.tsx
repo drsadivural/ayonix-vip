@@ -1,5 +1,5 @@
 import { memo, useState, useEffect } from "react";
-import { User, AlertTriangle, Loader2, UserX, Search, Server, ServerOff } from "lucide-react";
+import { User, AlertTriangle, Loader2, UserX, Search, Server, ServerOff, Clock, Camera, Eye } from "lucide-react";
 import type { LiveDetection, PersonCategory } from "@/types/verification";
 import { CATEGORY_COLORS } from "@/types/verification";
 import type { RecognitionState, InferenceProvider } from "@/hooks/useWebcamRecognition";
@@ -14,6 +14,11 @@ interface LiveMatchesPanelProps {
 }
 
 type ViewMode = "matches" | "events";
+
+/** Detail popup can show either a matched person or an unknown event */
+type DetailTarget =
+  | { type: "match"; detection: LiveDetection }
+  | { type: "unknown"; detection: LiveDetection; unknownRecord: UnknownRecord };
 
 const CATEGORY_BADGE_CLASSES: Record<PersonCategory, string> = {
   VIP: "bg-[rgba(201,168,76,0.15)] text-[#C9A84C]",
@@ -36,13 +41,13 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
   onClickDetection,
 }: LiveMatchesPanelProps) {
   const [detections, setDetections] = useState<LiveDetection[]>([]);
-  const [selectedDetection, setSelectedDetection] = useState<LiveDetection | null>(null);
+  const [detailTarget, setDetailTarget] = useState<DetailTarget | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("matches");
   const [unknownRecords, setUnknownRecords] = useState<UnknownRecord[]>([]);
 
   useEffect(() => {
     const iv = setInterval(() => {
-      setDetections([...detectionsRef.current].slice(0, 30));
+      setDetections([...detectionsRef.current].slice(0, 50));
       if (unknownRecordsRef) {
         setUnknownRecords([...unknownRecordsRef.current]);
       }
@@ -59,13 +64,25 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
       : detections;
 
   // Detail view
-  if (selectedDetection) {
+  if (detailTarget) {
+    if (detailTarget.type === "match") {
+      return (
+        <div className="w-[280px] bg-[hsl(0,0%,6%)] border-l border-border/30 flex flex-col h-full">
+          <MatchDetailPanel
+            detection={detailTarget.detection}
+            allDetections={detections}
+            onBack={() => setDetailTarget(null)}
+          />
+        </div>
+      );
+    }
+    // Unknown event detail
     return (
       <div className="w-[280px] bg-[hsl(0,0%,6%)] border-l border-border/30 flex flex-col h-full">
-        <MatchDetailPanel
-          detection={selectedDetection}
-          allDetections={detections}
-          onBack={() => setSelectedDetection(null)}
+        <UnknownDetailPanel
+          detection={detailTarget.detection}
+          unknownRecord={detailTarget.unknownRecord}
+          onBack={() => setDetailTarget(null)}
         />
       </div>
     );
@@ -93,6 +110,11 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
             <span className={`text-[9px] ${providerInfo.color}`}>
               Backend: {providerInfo.label}
             </span>
+            {rs && "facesProcessed" in rs && (rs as any).facesProcessed > 0 && (
+              <span className="text-[9px] text-muted-foreground/40 ml-auto">
+                {(rs as any).facesProcessed} face(s)
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -122,14 +144,10 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
       </div>
 
       {/* Disabled backend banner */}
-      {rs?.status === "disabled" && (
-        <DisabledBanner />
-      )}
+      {rs?.status === "disabled" && <DisabledBanner />}
 
       {/* Recognition status card */}
-      {rs && rs.status !== "disabled" && (
-        <RecognitionStatusCard rs={rs} />
-      )}
+      {rs && rs.status !== "disabled" && <RecognitionStatusCard rs={rs} />}
 
       {/* Detections list */}
       <div className="flex-1 overflow-y-auto">
@@ -137,7 +155,6 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
           <EmptyState rs={rs} viewMode={viewMode} />
         ) : (
           filteredDetections.map((det) => {
-            // Find unknown record for this detection
             const unkRec = !det.face.recognition
               ? unknownRecords.find((u) => det.id === `unknown_${u.key}`)
               : undefined;
@@ -148,7 +165,11 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
                 viewMode={viewMode}
                 unknownRecord={unkRec}
                 onDoubleClick={() => {
-                  if (det.face.recognition) setSelectedDetection(det);
+                  if (det.face.recognition) {
+                    setDetailTarget({ type: "match", detection: det });
+                  } else if (unkRec) {
+                    setDetailTarget({ type: "unknown", detection: det, unknownRecord: unkRec });
+                  }
                 }}
               />
             );
@@ -224,7 +245,7 @@ function RecognitionStatusCard({ rs }: { rs: RecognitionState }) {
       {rs.topMatches.length > 1 && (
         <div className="mt-2 space-y-1">
           <span className="text-[8px] text-muted-foreground/40 tracking-wider uppercase">Top matches</span>
-          {rs.topMatches.slice(0, 3).map((m, i) => (
+          {rs.topMatches.slice(0, 5).map((m, i) => (
             <div key={m.personId} className="flex items-center justify-between text-[9px]">
               <span className="text-muted-foreground/70 truncate">{i + 1}. {m.name}</span>
               <span className="text-muted-foreground/50">{(m.confidence * 100).toFixed(1)}%</span>
@@ -298,16 +319,14 @@ function DetectionRow({
   return (
     <div
       onDoubleClick={onDoubleClick}
-      className={`group w-full px-3 py-2.5 text-left border-b border-border/10 transition-all duration-150 select-none ${
-        isMatch ? "cursor-pointer" : "cursor-default"
-      } ${
+      className={`group w-full px-3 py-2.5 text-left border-b border-border/10 transition-all duration-150 select-none cursor-pointer ${
         isBlacklist
           ? "bg-destructive/5 hover:bg-destructive/15 hover:border-destructive/20"
           : isMatch
           ? "hover:bg-accent/25 hover:border-border/25"
           : "hover:bg-accent/10"
       }`}
-      title={isMatch ? "Double-click for details" : "Unmatched detection"}
+      title="Double-click for details"
     >
       <div className="flex items-start gap-2">
         {/* Two thumbnails side by side */}
@@ -385,6 +404,120 @@ function DetectionRow({
                 Seen {unknownRecord!.count}× · Last {new Date(unknownRecord!.lastSeenAt).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}
               </span>
             )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Unknown Event Detail Panel ───
+
+function UnknownDetailPanel({
+  detection,
+  unknownRecord,
+  onBack,
+}: {
+  detection: LiveDetection;
+  unknownRecord: UnknownRecord;
+  onBack: () => void;
+}) {
+  const fmtTime = (ts: number) =>
+    new Date(ts).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const fmtDateTime = (ts: number) =>
+    new Date(ts).toLocaleString("en-US", { month: "short", day: "numeric", hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+  const durationMs = unknownRecord.lastSeenAt - unknownRecord.firstSeenAt;
+  const durationSec = Math.round(durationMs / 1000);
+  const durationStr = durationSec < 60 ? `${durationSec}s` : `${Math.floor(durationSec / 60)}m ${durationSec % 60}s`;
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Back button */}
+      <button
+        onClick={onBack}
+        className="flex items-center gap-1.5 px-4 py-2.5 text-[10px] text-muted-foreground hover:text-foreground transition-colors border-b border-border/20"
+      >
+        <span className="text-sm">←</span>
+        Back to events
+      </button>
+
+      {/* Header with detected face */}
+      <div className="px-4 py-4 border-b border-border/20">
+        <div className="flex items-center gap-3">
+          <div className="w-14 h-14 rounded-lg flex-shrink-0 overflow-hidden border border-border/20 bg-muted/10">
+            {unknownRecord.lastDetectedFaceThumbnail ? (
+              <img
+                src={unknownRecord.lastDetectedFaceThumbnail}
+                alt="Unknown face"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center">
+                <UserX className="w-6 h-6 text-muted-foreground/30" strokeWidth={1.5} />
+              </div>
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm text-foreground font-semibold">Unknown Person</h3>
+            <span className="inline-block text-[8px] px-1.5 py-0.5 rounded tracking-wider uppercase font-semibold mt-1 bg-muted/20 text-muted-foreground/50">
+              No match
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Aggregated stats */}
+      <div className="px-4 py-3 border-b border-border/20 space-y-2">
+        <div className="text-[8px] text-muted-foreground/40 tracking-wider uppercase">Detection Summary</div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 text-[9px]">
+            <Eye className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
+            <span className="text-foreground/80">Seen <span className="font-semibold">{unknownRecord.count}×</span></span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[9px]">
+            <Clock className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
+            <span className="text-muted-foreground/70">First: {fmtDateTime(unknownRecord.firstSeenAt)}</span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[9px]">
+            <Clock className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
+            <span className="text-muted-foreground/70">Last: {fmtDateTime(unknownRecord.lastSeenAt)}</span>
+          </div>
+          {unknownRecord.count > 1 && (
+            <div className="flex items-center gap-1.5 text-[9px]">
+              <span className="text-muted-foreground/50">Duration: <span className="text-foreground/70">{durationStr}</span></span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Camera info */}
+      <div className="px-4 py-3 border-b border-border/20 space-y-2">
+        <div className="text-[8px] text-muted-foreground/40 tracking-wider uppercase">Camera Info</div>
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 text-[9px]">
+            <Camera className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
+            <span className="text-foreground/80">{unknownRecord.cameraName}</span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[9px]">
+            <span className="text-muted-foreground/50">ID:</span>
+            <span className="text-foreground/60 font-mono text-[8px]">{unknownRecord.cameraId}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Track info */}
+      <div className="px-4 py-3 space-y-2">
+        <div className="text-[8px] text-muted-foreground/40 tracking-wider uppercase">Track Info</div>
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 text-[9px]">
+            <span className="text-muted-foreground/50">Track ID:</span>
+            <span className="text-foreground/60 font-mono text-[8px]">{detection.trackId}</span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[9px]">
+            <span className="text-muted-foreground/50">Cache key:</span>
+            <span className="text-foreground/60 font-mono text-[8px] truncate">{unknownRecord.key}</span>
           </div>
         </div>
       </div>
