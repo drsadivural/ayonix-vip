@@ -12,7 +12,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { ImageIcon, Camera, Youtube, Loader2, X, AlertCircle, CheckCircle, Trash2, ShieldCheck, ShieldAlert, Cpu, Info } from "lucide-react";
 import { toast } from "sonner";
-import { useCreatePerson, useUploadEnrollmentImage } from "@/hooks/useEnrollment";
+import { useCreatePerson, useUploadEnrollmentImage, useUpdatePerson, usePersonImages, useDeleteEnrollmentImage } from "@/hooks/useEnrollment";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTenant } from "@/contexts/TenantContext";
 import { supabase } from "@/integrations/supabase/client";
 import ImageMethodPanel from "./ImageMethodPanel";
@@ -67,8 +68,15 @@ interface Props {
 export default function CreatePersonDialog({ open, onOpenChange, editPerson }: Props) {
   const { currentTenant } = useTenant();
   const tenantId = currentTenant?.id ?? "";
+  const queryClient = useQueryClient();
   const createPerson = useCreatePerson();
+  const updatePerson = useUpdatePerson();
   const uploadImage = useUploadEnrollmentImage();
+  const deleteEnrollmentImage = useDeleteEnrollmentImage();
+  const isEditMode = !!editPerson?.id;
+
+  // Load existing images for edit mode
+  const { data: existingImages = [] } = usePersonImages(isEditMode ? editPerson!.id : null);
 
   // Form state
   const [name, setName] = useState(editPerson?.display_name?.split(" ")[0] || "");
@@ -406,25 +414,43 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
       // 3. Choose best thumbnail
       const bestFace = validFaces.reduce((best, f) => f.confidence > best.confidence ? f : best, validFaces[0]);
 
-      // 4. Create person
       const displayName = `${name.trim()} ${surname.trim()}`;
-      const person = await createPerson.mutateAsync({
-        display_name: displayName,
-        external_id: externalId.trim() || undefined,
-        tags: [category],
-      });
+      let personId: string;
 
-      // 5. Update additional fields
-      await supabase.from("persons").update({
-        surname: surname.trim(),
-        email: email.trim() || null,
-        phone: phone.trim() || null,
-        notes: notes.trim() || null,
-      }).eq("id", person.id).eq("tenant_id", tenantId);
+      if (isEditMode) {
+        // Edit mode: update existing person
+        personId = editPerson!.id;
+        await updatePerson.mutateAsync({
+          id: personId,
+          display_name: displayName,
+          surname: surname.trim(),
+          email: email.trim() || null,
+          phone: phone.trim() || null,
+          notes: notes.trim() || null,
+          external_id: externalId.trim() || null,
+          tags: [category as "Employee" | "VIP" | "Visitor" | "Blacklist"],
+        });
+      } else {
+        // Create mode
+        const person = await createPerson.mutateAsync({
+          display_name: displayName,
+          external_id: externalId.trim() || undefined,
+          tags: [category],
+        });
+        personId = person.id;
+
+        // Update additional fields
+        await supabase.from("persons").update({
+          surname: surname.trim(),
+          email: email.trim() || null,
+          phone: phone.trim() || null,
+          notes: notes.trim() || null,
+        }).eq("id", personId).eq("tenant_id", tenantId);
+      }
 
       // 6. Upload best thumbnail image
       const thumbFile = new File([bestFace.blob], `thumb-${Date.now()}.jpg`, { type: "image/jpeg" });
-      await uploadImage.mutateAsync({ personId: person.id, file: thumbFile });
+      await uploadImage.mutateAsync({ personId, file: thumbFile });
 
       // 7. Register embeddings
       for (const face of validFaces) {
@@ -433,7 +459,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
           headers: { "Content-Type": "application/json", apikey: ANON_KEY },
           body: JSON.stringify({
             tenant_id: tenantId,
-            person_id: person.id,
+            person_id: personId,
             embedding: face.embedding,
             model_version: "arcface-v1.0",
           }),
@@ -448,7 +474,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
       const { data: savedEmbeddings } = await supabase
         .from("face_embeddings")
         .select("embedding")
-        .eq("person_id", person.id)
+        .eq("person_id", personId)
         .eq("tenant_id", tenantId)
         .limit(1)
         .single();
@@ -462,8 +488,9 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
         }
       }
 
-      // 9. Set status to enrolled
-      await supabase.from("persons").update({ status: "enrolled" }).eq("id", person.id).eq("tenant_id", tenantId);
+      // 9. Set status to enrolled and invalidate cache
+      await supabase.from("persons").update({ status: "enrolled" }).eq("id", personId).eq("tenant_id", tenantId);
+      queryClient.invalidateQueries({ queryKey: ["persons", tenantId] });
 
       toast.success(`${displayName} enrolled successfully with ${validFaces.length} embedding(s)`);
       handleClose();
@@ -472,7 +499,28 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
     } finally {
       setEnrolling(false);
     }
-  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, uploadImage, extractEmbeddings, extractionError]);
+  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, updatePerson, uploadImage, extractEmbeddings, extractionError, isEditMode, editPerson, queryClient]);
+
+  // Handle edit-mode profile-only save (no new faces)
+  const handleSaveProfile = useCallback(async () => {
+    if (!isEditMode || !editPerson) return;
+    try {
+      const displayName = `${name.trim()} ${surname.trim()}`;
+      await updatePerson.mutateAsync({
+        id: editPerson.id,
+        display_name: displayName,
+        surname: surname.trim(),
+        email: email.trim() || null,
+        phone: phone.trim() || null,
+        notes: notes.trim() || null,
+        external_id: externalId.trim() || null,
+        tags: [category as "Employee" | "VIP" | "Visitor" | "Blacklist"],
+      });
+      handleClose();
+    } catch (err: any) {
+      toast.error(`Update failed: ${err.message}`);
+    }
+  }, [isEditMode, editPerson, name, surname, email, phone, notes, category, externalId, updatePerson]);
 
   const handleClose = useCallback(() => {
     clearEnrollmentSet();
@@ -493,7 +541,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="bg-card border-border max-w-4xl max-h-[90vh] overflow-y-auto p-0">
         <DialogHeader className="px-6 pt-6 pb-0">
-          <DialogTitle className="font-display text-2xl">Create Person</DialogTitle>
+          <DialogTitle className="font-display text-2xl">{isEditMode ? "Edit Person" : "Create Person"}</DialogTitle>
         </DialogHeader>
 
         <div className="px-6 pb-6 space-y-6">
@@ -608,6 +656,25 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
             </TabsContent>
           </Tabs>
 
+          {/* Existing Enrollment Images (edit mode) */}
+          {isEditMode && existingImages.length > 0 && (
+            <div className="space-y-2 border border-border rounded p-4">
+              <p className="text-xs tracking-widest uppercase text-muted-foreground">Existing Enrollment Media ({existingImages.length})</p>
+              <div className="flex flex-wrap gap-2">
+                {existingImages.map(img => (
+                  <div key={img.id} className="relative group w-20 h-20 rounded overflow-hidden border border-border/30">
+                    <img src={img.image_url} alt="" className="w-full h-full object-cover" />
+                    <button onClick={() => deleteEnrollmentImage.mutate({ id: img.id, personId: editPerson!.id, imageUrl: img.image_url })}
+                      className="absolute top-0.5 right-0.5 p-0.5 rounded bg-background/80 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <X className="w-3 h-3 text-destructive" />
+                    </button>
+                    <span className="absolute bottom-0 left-0 right-0 text-[8px] text-center bg-background/70 text-muted-foreground">{img.source}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Extraction Error */}
           {extractionError && (
             <div className="flex items-start gap-2 text-xs text-destructive p-3 bg-destructive/10 rounded border border-destructive/20">
@@ -717,23 +784,30 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
             </div>
           )}
 
-          {/* Enroll Button */}
+          {/* Action Buttons */}
           <div className="flex items-center justify-between border-t border-border pt-4">
             <div className="text-xs text-muted-foreground space-y-0.5">
-              {enrollmentSet.length === 0 && <p>Add at least 1 face to the enrollment set</p>}
+              {!isEditMode && enrollmentSet.length === 0 && <p>Add at least 1 face to the enrollment set</p>}
               {(nameError || surnameError) && <p className="text-destructive">Name and surname are required</p>}
               {enrollmentSet.length >= 2 && quickMatch.status !== "pass" && (
                 <p className="text-destructive">Run Quick Match to validate multiple faces</p>
               )}
-              {engineStatus.status !== "available" && (
+              {enrollmentSet.length > 0 && engineStatus.status !== "available" && (
                 <p className="text-destructive">Embedding engine not available — enrollment blocked</p>
               )}
             </div>
             <div className="flex gap-2">
               <Button variant="outline" onClick={handleClose}>Cancel</Button>
-              <Button onClick={handleEnroll} disabled={!canEnroll || enrolling}>
-                {enrolling ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" /> Enrolling…</> : "Enroll Person"}
-              </Button>
+              {isEditMode && enrollmentSet.length === 0 && (
+                <Button onClick={handleSaveProfile} disabled={nameError || surnameError}>
+                  Save Profile
+                </Button>
+              )}
+              {(enrollmentSet.length > 0 || !isEditMode) && (
+                <Button onClick={handleEnroll} disabled={!canEnroll || enrolling}>
+                  {enrolling ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" /> Enrolling…</> : isEditMode ? "Update & Re-enroll" : "Enroll Person"}
+                </Button>
+              )}
             </div>
           </div>
         </div>

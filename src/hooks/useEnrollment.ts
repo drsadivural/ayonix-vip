@@ -180,6 +180,44 @@ export function useDeleteEnrollmentImage() {
   });
 }
 
+export function useUpdatePerson() {
+  const qc = useQueryClient();
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+
+  return useMutation({
+    mutationFn: async (params: {
+      id: string;
+      display_name?: string;
+      surname?: string;
+      email?: string | null;
+      phone?: string | null;
+      notes?: string | null;
+      external_id?: string | null;
+      tags?: ("Employee" | "VIP" | "Visitor" | "Blacklist")[];
+      status?: string;
+    }) => {
+      const { id, ...updates } = params;
+      const { data, error } = await supabase
+        .from("persons")
+        .update(updates)
+        .eq("id", id)
+        .eq("tenant_id", tenantId)
+        .select()
+        .single();
+      if (error) throw error;
+      return data as PersonRow;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["persons", tenantId] });
+      toast.success("Person updated");
+    },
+    onError: (err: Error) => {
+      toast.error(`Failed to update person: ${err.message}`);
+    },
+  });
+}
+
 export function useDeletePerson() {
   const qc = useQueryClient();
   const { currentTenant } = useTenant();

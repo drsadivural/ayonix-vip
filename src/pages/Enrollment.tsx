@@ -34,10 +34,21 @@ const Enrollment = () => {
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [batchOpen, setBatchOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [editPerson, setEditPerson] = useState<PersonRow | null>(null);
   const [searchText, setSearchText] = useState("");
   const [photoSearching, setPhotoSearching] = useState(false);
   const [photoMatchIds, setPhotoMatchIds] = useState<string[] | null>(null);
   const photoSearchRef = useRef<HTMLInputElement>(null);
+
+  const handleDoubleClick = useCallback((person: PersonRow) => {
+    setEditPerson(person);
+    setCreateOpen(true);
+  }, []);
+
+  const handleDialogClose = useCallback((open: boolean) => {
+    setCreateOpen(open);
+    if (!open) setEditPerson(null);
+  }, []);
 
   // Thumbnails
   const [personThumbnails, setPersonThumbnails] = useState<Record<string, string>>({});
@@ -203,6 +214,7 @@ const Enrollment = () => {
             const thumb = personThumbnails[person.id];
             return (
               <div key={person.id}
+                onDoubleClick={() => handleDoubleClick(person)}
                 className="glass-card rounded p-5 flex gap-4 hover:border-primary/20 transition-all duration-500 cursor-pointer opacity-0 animate-fade-in group"
                 style={{ animationDelay: `${i * 80}ms` }}>
                 <div className="w-16 h-16 rounded bg-background border border-border flex items-center justify-center flex-shrink-0 overflow-hidden">
@@ -218,8 +230,12 @@ const Enrollment = () => {
                     <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
                       <TagIcon className="w-3 h-3" strokeWidth={1.5} />{mainTag}
                     </span>
-                    <span className={`text-[10px] px-2 py-0.5 rounded ${person.status === "enrolled" ? "bg-success/20 text-success" : "bg-muted text-muted-foreground"}`}>
-                      {person.status}
+                    <span className={`text-[10px] px-2 py-0.5 rounded ${
+                      person.status === "enrolled" ? "bg-success/20 text-success" : 
+                      person.status === "failed" ? "bg-destructive/20 text-destructive" : 
+                      "bg-warning/20 text-warning"
+                    }`}>
+                      {person.status === "enrolled" ? "completed" : person.status}
                     </span>
                   </div>
                   <p className="text-[10px] text-muted-foreground">{t("enrollment.enrolled")} {new Date(person.created_at).toLocaleDateString()}</p>
@@ -246,7 +262,7 @@ const Enrollment = () => {
             const TagIcon = tagIcons[mainTag] || User;
             const thumb = personThumbnails[person.id];
             return (
-              <div key={person.id} className="flex items-center gap-4 px-5 py-3 hover:bg-accent/10 transition-colors group">
+              <div key={person.id} onDoubleClick={() => handleDoubleClick(person)} className="flex items-center gap-4 px-5 py-3 hover:bg-accent/10 transition-colors group cursor-pointer">
                 <div className="w-10 h-10 rounded bg-background border border-border flex items-center justify-center flex-shrink-0 overflow-hidden">
                   {thumb ? (
                     <img src={thumb} alt={person.display_name} className="w-full h-full object-cover" />
@@ -260,8 +276,12 @@ const Enrollment = () => {
                 <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
                   <TagIcon className="w-3 h-3" strokeWidth={1.5} />{mainTag}
                 </span>
-                <span className={`text-[10px] px-2 py-0.5 rounded ${person.status === "enrolled" ? "bg-success/20 text-success" : "bg-muted text-muted-foreground"}`}>
-                  {person.status}
+                <span className={`text-[10px] px-2 py-0.5 rounded ${
+                  person.status === "enrolled" ? "bg-success/20 text-success" : 
+                  person.status === "failed" ? "bg-destructive/20 text-destructive" : 
+                  "bg-warning/20 text-warning"
+                }`}>
+                  {person.status === "enrolled" ? "completed" : person.status}
                 </span>
                 <p className="text-[10px] text-muted-foreground w-24 text-right">{new Date(person.created_at).toLocaleDateString()}</p>
                 <button onClick={(e) => {
@@ -279,7 +299,20 @@ const Enrollment = () => {
       )}
 
       <BatchEnrollDialog open={batchOpen} onOpenChange={setBatchOpen} />
-      <CreatePersonDialog open={createOpen} onOpenChange={setCreateOpen} />
+      <CreatePersonDialog 
+        open={createOpen} 
+        onOpenChange={handleDialogClose} 
+        editPerson={editPerson ? {
+          id: editPerson.id,
+          display_name: editPerson.display_name,
+          surname: (editPerson as any).surname || "",
+          email: (editPerson as any).email || "",
+          phone: (editPerson as any).phone || "",
+          notes: (editPerson as any).notes || "",
+          tags: editPerson.tags || [],
+          external_id: editPerson.external_id || "",
+        } : undefined}
+      />
     </div>
   );
 };
