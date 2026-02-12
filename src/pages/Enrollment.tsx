@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from "react";
-import { Upload, Camera, User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, CheckCircle, ChevronDown, LayoutGrid, List } from "lucide-react";
+import { Upload, Camera, User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, CheckCircle, ChevronDown, LayoutGrid, List, FolderOpen } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { usePersons, useCreatePerson, useUploadEnrollmentImage, usePersonImages, useDeleteEnrollmentImage, useFinalizePerson, useDeletePerson, type PersonRow } from "@/hooks/useEnrollment";
 import { useCameras } from "@/hooks/useCameras";
@@ -7,6 +7,7 @@ import { useOnlineGateways, useCreateCommand, usePollCommand } from "@/hooks/use
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import WebcamCapturePanel from "@/components/enrollment/WebcamCapturePanel";
+import BatchEnrollDialog from "@/components/enrollment/BatchEnrollDialog";
 
 const tagStyles: Record<string, string> = {
   VIP: "bg-primary/20 text-primary",
@@ -39,6 +40,7 @@ const Enrollment = () => {
   const [formExternalId, setFormExternalId] = useState("");
   const [formTag, setFormTag] = useState<string>("Employee");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+  const [batchOpen, setBatchOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Capture state (gateway-based)
@@ -168,6 +170,10 @@ const Enrollment = () => {
               <List className="w-4 h-4" strokeWidth={1.5} />
             </button>
           </div>
+          <button onClick={() => setBatchOpen(true)}
+            className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent/20 transition-colors">
+            <FolderOpen className="w-4 h-4" strokeWidth={1.5} />Batch Enroll
+          </button>
           <button onClick={() => setShowForm(!showForm)}
             className="flex items-center gap-2 px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity">
             <Plus className="w-4 h-4" strokeWidth={1.5} />{t("enrollment.enrollPerson")}
@@ -418,6 +424,7 @@ const Enrollment = () => {
           })}
         </div>
       )}
+      <BatchEnrollDialog open={batchOpen} onOpenChange={setBatchOpen} />
     </div>
   );
 };
