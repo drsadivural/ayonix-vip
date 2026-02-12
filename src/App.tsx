@@ -90,6 +90,7 @@ const App = () => (
               <Route path="/admin/health" element={<ProtectedRoute><PlatformHealth /></ProtectedRoute>} />
               <Route path="/admin/audit" element={<ProtectedRoute><AdminAuditLogs /></ProtectedRoute>} />
               <Route path="/admin/system" element={<ProtectedRoute><SystemDesign /></ProtectedRoute>} />
+              <Route path="/admin/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
               <Route path="*" element={<ProtectedRoute><NotFound /></ProtectedRoute>} />
             </Routes>
           </BrowserRouter>
