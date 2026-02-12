@@ -1,54 +1,149 @@
-import React, { createContext, useContext, useState, useCallback } from "react";
-import type { AppUser, AppRole, Permission, TenantRole } from "@/types/tenant";
-import { ROLE_PERMISSIONS } from "@/types/tenant";
+import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
+import { supabase } from "@/integrations/supabase/client";
+import type { User, Session } from "@supabase/supabase-js";
 
-interface AuthContextValue {
-  user: AppUser | null;
-  currentRole: AppRole;
-  login: (email: string, password: string) => void;
-  logout: () => void;
-  hasPermission: (p: Permission) => boolean;
-  switchRole: (role: AppRole) => void;
-}
+export type AppRole = "admin" | "operator" | "viewer";
 
-const mockUser: AppUser = {
-  id: "u1",
-  email: "admin@ayonix.com",
-  name: "Alexandra Noir",
-  platformRole: "super_admin",
-  tenants: [
-    { tenantId: "t1", tenantName: "Noir Industries", role: "tenant_admin", plan: "business" },
-    { tenantId: "t2", tenantName: "Apex Security", role: "operator", plan: "pro" },
-    { tenantId: "t3", tenantName: "Meridian Corp", role: "viewer", plan: "starter" },
+export type Permission =
+  | "view_dashboard"
+  | "manage_cameras"
+  | "view_cameras"
+  | "manage_enrollment"
+  | "view_enrollment"
+  | "run_verification"
+  | "view_events"
+  | "manage_settings"
+  | "manage_users"
+  | "manage_billing"
+  | "manage_integrations"
+  | "view_audit"
+  | "admin_tenants"
+  | "admin_platform";
+
+const ROLE_PERMISSIONS: Record<AppRole, Permission[]> = {
+  admin: [
+    "view_dashboard", "manage_cameras", "view_cameras", "manage_enrollment",
+    "view_enrollment", "run_verification", "view_events", "manage_settings",
+    "manage_users", "manage_billing", "manage_integrations", "view_audit",
+    "admin_tenants", "admin_platform",
+  ],
+  operator: [
+    "view_dashboard", "view_cameras", "manage_cameras", "view_enrollment",
+    "manage_enrollment", "run_verification", "view_events",
+  ],
+  viewer: [
+    "view_dashboard", "view_events", "view_cameras", "view_enrollment",
   ],
 };
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  fullName: string;
+  avatarUrl?: string;
+  status: string;
+  role: AppRole;
+}
+
+interface AuthContextValue {
+  user: UserProfile | null;
+  session: Session | null;
+  currentRole: AppRole;
+  loading: boolean;
+  login: (email: string, password: string) => Promise<{ error?: string }>;
+  signup: (email: string, password: string, fullName: string) => Promise<{ error?: string }>;
+  logout: () => Promise<void>;
+  hasPermission: (p: Permission) => boolean;
+}
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<AppUser | null>(mockUser);
-  const [currentRole, setCurrentRole] = useState<AppRole>("super_admin");
+  const [session, setSession] = useState<Session | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const fetchProfile = useCallback(async (userId: string) => {
+    try {
+      const [profileRes, roleRes] = await Promise.all([
+        supabase.from("profiles").select("*").eq("id", userId).single(),
+        supabase.from("user_roles").select("role").eq("user_id", userId).single(),
+      ]);
+
+      if (profileRes.data) {
+        setUserProfile({
+          id: profileRes.data.id,
+          email: profileRes.data.email,
+          fullName: profileRes.data.full_name,
+          avatarUrl: profileRes.data.avatar_url ?? undefined,
+          status: profileRes.data.status,
+          role: (roleRes.data?.role as AppRole) ?? "viewer",
+        });
+      }
+    } catch {
+      console.error("Failed to fetch profile");
+    }
+  }, []);
+
+  useEffect(() => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(
+      async (_event, sess) => {
+        setSession(sess);
+        if (sess?.user) {
+          // Defer profile fetch to avoid Supabase client deadlock
+          setTimeout(() => fetchProfile(sess.user.id), 0);
+        } else {
+          setUserProfile(null);
+        }
+        setLoading(false);
+      }
+    );
+
+    supabase.auth.getSession().then(({ data: { session: s } }) => {
+      setSession(s);
+      if (s?.user) {
+        fetchProfile(s.user.id);
+      }
+      setLoading(false);
+    });
+
+    return () => subscription.unsubscribe();
+  }, [fetchProfile]);
+
+  const currentRole = userProfile?.role ?? "viewer";
 
   const hasPermission = useCallback(
     (p: Permission) => ROLE_PERMISSIONS[currentRole]?.includes(p) ?? false,
     [currentRole]
   );
 
-  const login = useCallback((_email: string, _password: string) => {
-    setUser(mockUser);
-    setCurrentRole("super_admin");
+  const login = useCallback(async (email: string, password: string) => {
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) return { error: error.message };
+    return {};
   }, []);
 
-  const logout = useCallback(() => {
-    setUser(null);
+  const signup = useCallback(async (email: string, password: string, fullName: string) => {
+    const { error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: {
+        emailRedirectTo: window.location.origin,
+        data: { full_name: fullName },
+      },
+    });
+    if (error) return { error: error.message };
+    return {};
   }, []);
 
-  const switchRole = useCallback((role: AppRole) => {
-    setCurrentRole(role);
+  const logout = useCallback(async () => {
+    await supabase.auth.signOut();
+    setUserProfile(null);
+    setSession(null);
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, currentRole, login, logout, hasPermission, switchRole }}>
+    <AuthContext.Provider value={{ user: userProfile, session, currentRole, loading, login, signup, logout, hasPermission }}>
       {children}
     </AuthContext.Provider>
   );

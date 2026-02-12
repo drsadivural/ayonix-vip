@@ -436,6 +436,57 @@ export type Database = {
         }
         Relationships: []
       }
+      profiles: {
+        Row: {
+          avatar_url: string | null
+          created_at: string
+          email: string
+          full_name: string
+          id: string
+          last_login_at: string | null
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          avatar_url?: string | null
+          created_at?: string
+          email?: string
+          full_name?: string
+          id: string
+          last_login_at?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          avatar_url?: string | null
+          created_at?: string
+          email?: string
+          full_name?: string
+          id?: string
+          last_login_at?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      user_roles: {
+        Row: {
+          id: string
+          role: Database["public"]["Enums"]["app_role"]
+          user_id: string
+        }
+        Insert: {
+          id?: string
+          role?: Database["public"]["Enums"]["app_role"]
+          user_id: string
+        }
+        Update: {
+          id?: string
+          role?: Database["public"]["Enums"]["app_role"]
+          user_id?: string
+        }
+        Relationships: []
+      }
       verification_logs: {
         Row: {
           camera_id: string | null
@@ -499,6 +550,17 @@ export type Database = {
     }
     Functions: {
       cosine_similarity: { Args: { a: number[]; b: number[] }; Returns: number }
+      get_user_role: {
+        Args: { _user_id: string }
+        Returns: Database["public"]["Enums"]["app_role"]
+      }
+      has_role: {
+        Args: {
+          _role: Database["public"]["Enums"]["app_role"]
+          _user_id: string
+        }
+        Returns: boolean
+      }
       identify_face: {
         Args: {
           p_embedding: number[]
@@ -528,6 +590,7 @@ export type Database = {
       }
     }
     Enums: {
+      app_role: "admin" | "operator" | "viewer"
       camera_status: "ONLINE" | "OFFLINE" | "ERROR" | "UNKNOWN"
       camera_type: "ONVIF" | "RTSP" | "WEBCAM"
       enrollment_source: "UPLOAD" | "CAMERA_CAPTURE"
@@ -659,6 +722,7 @@ export type CompositeTypes<
 export const Constants = {
   public: {
     Enums: {
+      app_role: ["admin", "operator", "viewer"],
       camera_status: ["ONLINE", "OFFLINE", "ERROR", "UNKNOWN"],
       camera_type: ["ONVIF", "RTSP", "WEBCAM"],
       enrollment_source: ["UPLOAD", "CAMERA_CAPTURE"],
