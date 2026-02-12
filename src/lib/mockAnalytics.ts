@@ -14,14 +14,15 @@ const MOCK_PERSONS: Array<{
   personId: string;
   name: string;
   category: PersonCategory;
+  photoUrl?: string;
 }> = [
-  { personId: "p_001", name: "Dr. Sarah Chen", category: "VIP" },
-  { personId: "p_002", name: "James Okoro", category: "Employee" },
-  { personId: "p_003", name: "Elena Vasquez", category: "Guest" },
-  { personId: "p_004", name: "Director Li Wei", category: "VIP" },
-  { personId: "p_005", name: "Marcus Reed", category: "Blacklist" },
-  { personId: "p_006", name: "Yuki Tanaka", category: "Employee" },
-  { personId: "p_007", name: "Alex Petrov", category: "Guest" },
+  { personId: "p_001", name: "Dr. Sarah Chen", category: "VIP", photoUrl: "https://i.pravatar.cc/80?u=sarah_chen" },
+  { personId: "p_002", name: "James Okoro", category: "Employee", photoUrl: "https://i.pravatar.cc/80?u=james_okoro" },
+  { personId: "p_003", name: "Elena Vasquez", category: "Guest", photoUrl: "https://i.pravatar.cc/80?u=elena_vasquez" },
+  { personId: "p_004", name: "Director Li Wei", category: "VIP", photoUrl: "https://i.pravatar.cc/80?u=li_wei" },
+  { personId: "p_005", name: "Marcus Reed", category: "Blacklist", photoUrl: "https://i.pravatar.cc/80?u=marcus_reed" },
+  { personId: "p_006", name: "Yuki Tanaka", category: "Employee", photoUrl: "https://i.pravatar.cc/80?u=yuki_tanaka" },
+  { personId: "p_007", name: "Alex Petrov", category: "Guest", photoUrl: "https://i.pravatar.cc/80?u=alex_petrov" },
 ];
 
 // Persistent track states per camera for continuity
@@ -125,6 +126,7 @@ export function generateMockFrame(cameraId: string): AnalyticsFrame {
         name: person.name,
         category: person.category,
         confidence: 0.78 + Math.random() * 0.2,
+        photoUrl: person.photoUrl,
       },
     };
   });
