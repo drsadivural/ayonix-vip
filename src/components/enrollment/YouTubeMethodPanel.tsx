@@ -126,8 +126,13 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
     if (!trimmed.match(/youtube\.com|youtu\.be/i)) { setError("Invalid YouTube URL"); return; }
     setError(null);
     setBackendError(null);
-    setConsentChecked(false);
-    setShowAuthPopup(true);
+    // Server-side extraction is not available (no yt-dlp/ffmpeg in edge runtime).
+    // Guide user directly to download & upload locally.
+    setBackendError({
+      code: "USE_LOCAL_UPLOAD",
+      message: "YouTube videos must be downloaded first",
+      detail: "Direct YouTube extraction is not supported. Download the video and upload it here for face detection.",
+    });
   }, [youtubeUrl]);
 
   const handleApproveBackendExtraction = useCallback(async () => {
