@@ -407,9 +407,13 @@ export type Database = {
         Row: {
           created_at: string
           display_name: string
+          email: string | null
           external_id: string | null
           id: string
+          notes: string | null
+          phone: string | null
           status: string
+          surname: string
           tags: Database["public"]["Enums"]["person_tag"][] | null
           tenant_id: string
           updated_at: string
@@ -417,9 +421,13 @@ export type Database = {
         Insert: {
           created_at?: string
           display_name: string
+          email?: string | null
           external_id?: string | null
           id?: string
+          notes?: string | null
+          phone?: string | null
           status?: string
+          surname?: string
           tags?: Database["public"]["Enums"]["person_tag"][] | null
           tenant_id: string
           updated_at?: string
@@ -427,9 +435,13 @@ export type Database = {
         Update: {
           created_at?: string
           display_name?: string
+          email?: string | null
           external_id?: string | null
           id?: string
+          notes?: string | null
+          phone?: string | null
           status?: string
+          surname?: string
           tags?: Database["public"]["Enums"]["person_tag"][] | null
           tenant_id?: string
           updated_at?: string
