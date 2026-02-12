@@ -68,6 +68,8 @@ export interface LiveDetection {
   cameraName: string;
   face: DetectedFace;
   timestamp: number;
+  /** Base64 face crop from camera frame at detection time */
+  detectedFaceThumbnail?: string;
 }
 
 // ─── Config ───

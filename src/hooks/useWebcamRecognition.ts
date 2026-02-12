@@ -67,6 +67,26 @@ function cropFaceFromVideo(video: HTMLVideoElement, face: DetectedFace): string 
   return canvas.toDataURL("image/jpeg", 0.92);
 }
 
+/** Upload detected face crop to storage, return public URL */
+async function uploadDetectedFace(tenantId: string, faceDataUrl: string): Promise<string | null> {
+  try {
+    const res = await fetch(faceDataUrl);
+    const blob = await res.blob();
+    const path = `match-captures/${tenantId}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`;
+    const { error } = await supabase.storage.from("enrollment-images").upload(path, blob, {
+      contentType: "image/jpeg",
+    });
+    if (error) {
+      console.warn("[Recognition] Thumbnail upload failed:", error.message);
+      return null;
+    }
+    const { data } = supabase.storage.from("enrollment-images").getPublicUrl(path);
+    return data.publicUrl;
+  } catch {
+    return null;
+  }
+}
+
 export function useWebcamRecognition(
   videoRef: React.RefObject<HTMLVideoElement | null>,
   facesRef: React.MutableRefObject<DetectedFace[]>,
@@ -248,6 +268,17 @@ export function useWebcamRecognition(
           }
         : null;
 
+      // Always create a detection event (matched or not)
+      const det: LiveDetection = {
+        id: `webcam_${Date.now()}_${bestFace.trackId}`,
+        trackId: bestFace.trackId,
+        cameraId: "webcam",
+        cameraName: "Local Webcam",
+        face: { ...bestFace },
+        timestamp: Date.now(),
+        detectedFaceThumbnail: faceImage ?? undefined,
+      };
+
       if (currentMatch) {
         // Fetch enrolled thumbnail for this person
         const photoUrl = await fetchPersonThumbnailUrl(tenantId, currentMatch.personId);
@@ -258,34 +289,32 @@ export function useWebcamRecognition(
           confidence: currentMatch.confidence,
           photoUrl: photoUrl ?? undefined,
         };
-        const det: LiveDetection = {
-          id: `webcam_${Date.now()}_${bestFace.trackId}`,
-          trackId: bestFace.trackId,
-          cameraId: "webcam",
-          cameraName: "Local Webcam",
-          face: { ...bestFace },
-          timestamp: Date.now(),
-        };
-        detectionsRef.current = [det, ...detectionsRef.current].slice(0, 50);
+        det.face = { ...bestFace };
 
-        // Persist match event to verification_logs (fire-and-forget)
-        supabase
-          .from("verification_logs")
-          .insert({
-            tenant_id: tenantId,
-            person_id: currentMatch.personId,
-            camera_id: null, // webcam has no DB camera ID
-            confidence: currentMatch.confidence,
-            matched: true,
-            mode: "identify",
-            metadata: { camera_name: "Local Webcam", source: "webcam" },
-          })
-          .then(({ error: logErr }) => {
-            if (logErr) console.warn("[Recognition] Failed to persist match event:", logErr.message);
-          });
+        // Upload detected face to storage and persist match event (fire-and-forget)
+        uploadDetectedFace(tenantId, faceImage!).then((thumbUrl) => {
+          supabase
+            .from("verification_logs")
+            .insert({
+              tenant_id: tenantId,
+              person_id: currentMatch.personId,
+              camera_id: null,
+              confidence: currentMatch.confidence,
+              matched: true,
+              mode: "identify",
+              thumbnail_url: thumbUrl,
+              metadata: { camera_name: "Local Webcam", source: "webcam" },
+            })
+            .then(({ error: logErr }) => {
+              if (logErr) console.warn("[Recognition] Failed to persist match event:", logErr.message);
+            });
+        });
       } else {
         bestFace.recognition = null;
+        det.face = { ...bestFace };
       }
+
+      detectionsRef.current = [det, ...detectionsRef.current].slice(0, 50);
 
       setState((s) => ({
         status: currentMatch ? "matched" : "unknown",
