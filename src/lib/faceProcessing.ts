@@ -26,12 +26,23 @@ export function alignFaceCrop(
   out.height = outputSize;
   const ctx = out.getContext("2d")!;
 
+  // CRITICAL FIX: Ensure eyes are in IMAGE-SPACE order (left = smaller x).
+  // MediaPipe returns anatomical labels (person's left/right), which are
+  // reversed in image space. Without this swap, atan2 produces ~±180° rotation,
+  // flipping the face upside-down and causing "no face detected" on the backend.
+  let imgLeftEye = leftEye;
+  let imgRightEye = rightEye;
+  if (leftEye.x > rightEye.x) {
+    imgLeftEye = rightEye;
+    imgRightEye = leftEye;
+  }
+
   // Canonical eye positions (normalized to output size)
   const canonLeft = { x: outputSize * 0.3, y: outputSize * 0.35 };
   const canonRight = { x: outputSize * 0.7, y: outputSize * 0.35 };
 
-  const dx = rightEye.x - leftEye.x;
-  const dy = rightEye.y - leftEye.y;
+  const dx = imgRightEye.x - imgLeftEye.x;
+  const dy = imgRightEye.y - imgLeftEye.y;
   const cdx = canonRight.x - canonLeft.x;
   const cdy = canonRight.y - canonLeft.y;
   const srcDist = Math.sqrt(dx * dx + dy * dy);
@@ -50,8 +61,8 @@ export function alignFaceCrop(
   ctx.save();
   ctx.setTransform(
     cos, sin, -sin, cos,
-    canonLeft.x - cos * leftEye.x + sin * leftEye.y,
-    canonLeft.y - sin * leftEye.x - cos * leftEye.y,
+    canonLeft.x - cos * imgLeftEye.x + sin * imgLeftEye.y,
+    canonLeft.y - sin * imgLeftEye.x - cos * imgLeftEye.y,
   );
   ctx.drawImage(sourceCanvas, 0, 0);
   ctx.restore();
