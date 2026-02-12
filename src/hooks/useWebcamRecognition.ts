@@ -67,7 +67,7 @@ function cropAndProcessFace(
   const vh = video.videoHeight;
   if (!vw || !vh) return { raw: null, processed: null };
 
-  const pad = 0.35;
+  const pad = 0.50; // 50% padding for ArcFace compatibility
   const x = Math.max(0, (face.bbox.x - pad * face.bbox.w)) * vw;
   const y = Math.max(0, (face.bbox.y - pad * face.bbox.h)) * vh;
   const w = Math.min(vw - x, face.bbox.w * (1 + 2 * pad) * vw);
