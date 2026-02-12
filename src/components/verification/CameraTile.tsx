@@ -4,6 +4,7 @@ import {
 } from "lucide-react";
 import type { AnalyticsFrame } from "@/types/verification";
 import { drawFaceOverlays } from "@/lib/drawOverlay";
+import { getSettings } from "@/stores/settingsStore";
 
 interface CameraTileProps {
   cameraId: string;
@@ -69,7 +70,8 @@ const CameraTile = memo(function CameraTile({
     if (frame) {
       // CameraTile uses mock/simulated data — pass container dims as video dims
       // so the 1:1 mapping produces the same result as before.
-      drawFaceOverlays(ctx, frame.faces, rect.width, rect.height, rect.width, rect.height, flashRef.current);
+      const s = getSettings();
+      drawFaceOverlays(ctx, frame.faces, rect.width, rect.height, rect.width, rect.height, flashRef.current, undefined, null, { showLandmarks: s.showLandmarks, showBbox: s.showBbox });
       // Update face count sparingly (every ~30 frames)
       if (frame.frameId % 30 === 0) {
         setFaceCount(frame.faces.length);

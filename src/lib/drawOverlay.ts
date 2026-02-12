@@ -44,7 +44,8 @@ export function drawFaceOverlays(
   videoHeight: number,
   flashBlacklist: boolean,
   rawFaces?: DetectedFace[],
-  debug?: OverlayDebugInfo | null
+  debug?: OverlayDebugInfo | null,
+  options?: { showLandmarks?: boolean; showBbox?: boolean }
 ) {
   ctx.clearRect(0, 0, containerW, containerH);
 
@@ -63,8 +64,9 @@ export function drawFaceOverlays(
     }
   }
 
+  const drawOpts = { showLandmarks: options?.showLandmarks ?? true, showBbox: options?.showBbox ?? true };
   for (const face of faces) {
-    drawSingleFace(ctx, face, videoWidth, videoHeight, mapping, flashBlacklist);
+    drawSingleFace(ctx, face, videoWidth, videoHeight, mapping, flashBlacklist, drawOpts);
   }
 }
 
@@ -80,7 +82,8 @@ function drawSingleFace(
   vw: number,
   vh: number,
   m: VideoDisplayMapping,
-  flashBlacklist: boolean
+  flashBlacklist: boolean,
+  opts: { showLandmarks: boolean; showBbox: boolean }
 ) {
   const { bbox, landmarks, recognition } = face;
   const category = recognition?.category ?? "Guest";
@@ -105,26 +108,30 @@ function drawSingleFace(
   }
 
   // ─── Bounding box corners ───
-  ctx.strokeStyle = color;
-  ctx.lineWidth = BBOX_LINE_WIDTH;
-  ctx.setLineDash([]);
-  const cornerLen = Math.min(bw, bh) * 0.2;
-  drawCorners(ctx, bx, by, bw, bh, cornerLen);
+  if (opts.showBbox) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = BBOX_LINE_WIDTH;
+    ctx.setLineDash([]);
+    const cornerLen = Math.min(bw, bh) * 0.2;
+    drawCorners(ctx, bx, by, bw, bh, cornerLen);
+  }
 
   // ─── Landmarks ───
-  ctx.fillStyle = "rgba(255,255,255,0.9)";
-  const pts = [
-    landmarks.leftEye,
-    landmarks.rightEye,
-    landmarks.noseTip,
-    landmarks.mouthLeft,
-    landmarks.mouthRight,
-  ];
-  for (const p of pts) {
-    const cp = mapPt(p.x, p.y, vw, vh, m);
-    ctx.beginPath();
-    ctx.arc(cp.x, cp.y, LANDMARK_RADIUS, 0, Math.PI * 2);
-    ctx.fill();
+  if (opts.showLandmarks) {
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    const pts = [
+      landmarks.leftEye,
+      landmarks.rightEye,
+      landmarks.noseTip,
+      landmarks.mouthLeft,
+      landmarks.mouthRight,
+    ];
+    for (const p of pts) {
+      const cp = mapPt(p.x, p.y, vw, vh, m);
+      ctx.beginPath();
+      ctx.arc(cp.x, cp.y, LANDMARK_RADIUS, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   // ─── Label ───
