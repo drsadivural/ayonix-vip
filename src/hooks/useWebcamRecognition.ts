@@ -48,20 +48,20 @@ function cropFaceFromVideo(video: HTMLVideoElement, face: DetectedFace): string 
   const vh = video.videoHeight;
   if (!vw || !vh) return null;
 
-  const pad = 0.15;
-  const x = Math.max(0, face.bbox.x - pad * face.bbox.w) * vw;
-  const y = Math.max(0, face.bbox.y - pad * face.bbox.h) * vh;
+  const pad = 0.35;
+  const x = Math.max(0, (face.bbox.x - pad * face.bbox.w)) * vw;
+  const y = Math.max(0, (face.bbox.y - pad * face.bbox.h)) * vh;
   const w = Math.min(vw - x, face.bbox.w * (1 + 2 * pad) * vw);
   const h = Math.min(vh - y, face.bbox.h * (1 + 2 * pad) * vh);
 
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(w);
-  canvas.height = Math.round(h);
+  canvas.width = Math.max(112, Math.round(w));
+  canvas.height = Math.max(112, Math.round(h));
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
 
   ctx.drawImage(video, Math.round(x), Math.round(y), Math.round(w), Math.round(h), 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", 0.85);
+  return canvas.toDataURL("image/jpeg", 0.92);
 }
 
 export function useWebcamRecognition(
@@ -197,7 +197,12 @@ export function useWebcamRecognition(
       const embedData = await embedRes.json();
       const embedding = embedData.embedding;
       if (!embedding || !Array.isArray(embedding)) {
-        console.warn("[Recognition] Invalid embedding response");
+        // no_face from HF is normal — just skip this frame
+        if (embedData.no_face) {
+          setState((s) => (s.status !== "no_face" ? { ...s, status: "no_face", currentMatch: null, topMatches: [] } : s));
+        } else {
+          console.warn("[Recognition] Invalid embedding response");
+        }
         busyRef.current = false;
         return;
       }
