@@ -401,26 +401,48 @@ Deno.serve(async (req) => {
     // POST /youtube-extract-frames — Extract frames from YouTube video
     // ========================
     if (path === "/youtube-extract-frames" && method === "POST") {
-      const lovableKey = Deno.env.get("LOVABLE_API_KEY");
-      if (!lovableKey) {
-        return err("YouTube frame extraction is not configured. LOVABLE_API_KEY is required.", 503);
-      }
-
-      const { youtube_url, max_frames, interval_seconds } = await req.json();
+      const { youtube_url } = await req.json();
       if (!youtube_url) return err("youtube_url required");
 
-      // Validate URL
-      if (!youtube_url.match(/youtube\.com|youtu\.be/i)) {
-        return err("Invalid YouTube URL");
+      // Parse video ID
+      const ytMatch = youtube_url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([\w-]{11})/);
+      if (!ytMatch) {
+        return json({
+          code: "INVALID_URL",
+          message: "Could not parse YouTube video ID. Ensure it's a single video URL (not a playlist or channel).",
+          detail: `Input: ${youtube_url.slice(0, 100)}`,
+          frames: [],
+        }, 200);
       }
 
-      // Use AI gateway to extract frame descriptions and generate representative images
-      // Since we can't directly download YouTube videos server-side without yt-dlp,
-      // we inform the client that direct extraction is not available and guide to local upload
+      const videoId = ytMatch[1];
+
+      // Check video availability via oEmbed
+      try {
+        const oembedRes = await fetch(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`);
+        if (!oembedRes.ok) {
+          const status = oembedRes.status;
+          if (status === 401 || status === 403) {
+            return json({ code: "AGE_RESTRICTED", message: "This video is age-restricted or requires authentication. Download it locally and use Local Video Upload.", detail: `oEmbed returned ${status}`, frames: [] }, 200);
+          }
+          if (status === 404) {
+            return json({ code: "VIDEO_UNAVAILABLE", message: "Video not found or is private/deleted.", detail: `Video ID: ${videoId}`, frames: [] }, 200);
+          }
+        }
+      } catch { /* best-effort */ }
+
+      // Server-side extraction requires yt-dlp + ffmpeg (not available in Deno runtime)
       return json({
-        error: "direct_extraction_unavailable",
-        message: "Direct YouTube video download is not available on this server. Please use the Local Video Upload option: download the video yourself and upload the file for frame extraction.",
+        code: "EXTRACTION_UNAVAILABLE",
+        message: "Server-side YouTube frame extraction requires yt-dlp + ffmpeg which are not available in this environment. Use Local Video Upload instead.",
+        detail: "Download the video first, then upload it for real-time face detection with auto-capture.",
+        video_id: videoId,
         frames: [],
+        guidance: [
+          "Download the video using a browser extension or yt-dlp",
+          "Then upload the file using 'Upload Video File' below",
+          "Faces will be detected automatically in real-time during playback",
+        ],
       }, 200);
     }
 
