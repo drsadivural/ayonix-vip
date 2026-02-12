@@ -7,11 +7,12 @@
 import { useRef, useCallback, useEffect, useState } from "react";
 import type { DetectedFace, PersonCategory, LiveDetection } from "@/types/verification";
 import { useTenant } from "@/contexts/TenantContext";
+import { useSettings } from "@/stores/settingsStore";
 
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
-const MIN_RECOGNITION_INTERVAL_MS = 800;
+// Interval is now driven by settings.recognitionFps
 
 export type InferenceProvider = "huggingface" | "fastapi" | "disabled" | "checking";
 
@@ -69,7 +70,10 @@ export function useWebcamRecognition(
   facesRef: React.MutableRefObject<DetectedFace[]>,
   options: { enabled?: boolean; threshold?: number } = {}
 ) {
-  const { enabled = true, threshold = 0.6 } = options;
+  const { settings } = useSettings();
+  const enabled = settings.recognitionEnabled && (options.enabled !== false);
+  const threshold = settings.matchThreshold;
+  const intervalMs = Math.max(100, Math.round(1000 / settings.recognitionFps));
   const { currentTenant } = useTenant();
   const tenantId = currentTenant?.id ?? "";
 
@@ -145,7 +149,7 @@ export function useWebcamRecognition(
     if (providerRef.current === "disabled" || providerRef.current === "checking") return;
 
     const now = performance.now();
-    if (now - lastCallRef.current < MIN_RECOGNITION_INTERVAL_MS) return;
+    if (now - lastCallRef.current < intervalMs) return;
 
     const faces = facesRef.current;
     const video = videoRef.current;
@@ -282,14 +286,14 @@ export function useWebcamRecognition(
     } finally {
       busyRef.current = false;
     }
-  }, [enabled, tenantId, facesRef, videoRef, threshold]);
+  }, [enabled, tenantId, facesRef, videoRef, threshold, intervalMs]);
 
   // Recognition loop
   useEffect(() => {
     if (!enabled) return;
-    const iv = setInterval(recognize, MIN_RECOGNITION_INTERVAL_MS);
+    const iv = setInterval(recognize, intervalMs);
     return () => clearInterval(iv);
-  }, [enabled, recognize]);
+  }, [enabled, recognize, intervalMs]);
 
   return { recognitionState: state, detectionsRef };
 }

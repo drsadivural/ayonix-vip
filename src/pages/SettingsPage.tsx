@@ -1,8 +1,12 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ChevronDown, ChevronRight, Download, Shield, Lock, Globe, Radio } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, Shield, Lock } from "lucide-react";
 import { useTenant } from "@/contexts/TenantContext";
 import { useI18n, type Locale } from "@/contexts/I18nContext";
+import { useSettings } from "@/stores/settingsStore";
+import { Switch } from "@/components/ui/switch";
+import { Slider } from "@/components/ui/slider";
+import { toast } from "@/components/ui/sonner";
 
 type Section = "language" | "system" | "camera" | "recognition" | "privacy" | "security" | "roles" | "gateways";
 
@@ -11,9 +15,15 @@ const SettingsPage = () => {
   const { currentTenant } = useTenant();
   const navigate = useNavigate();
   const { t, locale, setLocale } = useI18n();
+  const { settings, updateSettings } = useSettings();
   const isEnterprise = currentTenant?.plan === "enterprise";
 
   const toggle = (s: Section) => setOpenSection(openSection === s ? null : s);
+
+  const persist = (patch: Record<string, unknown>) => {
+    updateSettings(patch);
+    toast("Settings saved", { duration: 1200 });
+  };
 
   const SectionHeader = ({ id, title, subtitle, badge }: { id: Section; title: string; subtitle: string; badge?: string }) => (
     <button onClick={() => toggle(id)} className="w-full flex items-center justify-between px-6 py-5 border-b border-border/30 hover:bg-accent/20 transition-colors">
@@ -25,24 +35,39 @@ const SettingsPage = () => {
     </button>
   );
 
-  const Toggle = ({ label, defaultOn = false, disabled = false }: { label: string; defaultOn?: boolean; disabled?: boolean }) => {
-    const [on, setOn] = useState(defaultOn);
+  const SettingToggle = ({ label, settingKey, disabled = false }: { label: string; settingKey: keyof typeof settings; disabled?: boolean }) => (
+    <div className={`flex items-center justify-between py-3 ${disabled ? "opacity-40" : ""}`}>
+      <span className="text-sm text-foreground">{label}</span>
+      <Switch
+        checked={!!settings[settingKey]}
+        onCheckedChange={(checked) => !disabled && persist({ [settingKey]: checked })}
+        disabled={disabled}
+      />
+    </div>
+  );
+
+  const SettingSlider = ({ label, settingKey, min, max, step, unit, displayMultiplier = 1 }: {
+    label: string; settingKey: keyof typeof settings; min: number; max: number; step: number; unit: string; displayMultiplier?: number;
+  }) => {
+    const raw = settings[settingKey] as number;
+    const display = Math.round(raw * displayMultiplier * 100) / 100;
     return (
-      <div className={`flex items-center justify-between py-3 ${disabled ? "opacity-40" : ""}`}>
-        <span className="text-sm text-foreground">{label}</span>
-        <button onClick={() => !disabled && setOn(!on)} className={`w-10 h-5 rounded-full relative transition-colors ${on ? "bg-primary" : "bg-muted"}`} disabled={disabled}>
-          <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-foreground transition-transform ${on ? "left-5" : "left-0.5"}`} />
-        </button>
+      <div className="py-3 space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-sm text-foreground">{label}</span>
+          <span className="text-xs text-muted-foreground tabular-nums">{display}{unit}</span>
+        </div>
+        <Slider
+          value={[raw]}
+          min={min}
+          max={max}
+          step={step}
+          onValueChange={(v) => persist({ [settingKey]: v[0] })}
+          className="cursor-pointer"
+        />
       </div>
     );
   };
-
-  const Slider = ({ label, value, unit }: { label: string; value: number; unit: string }) => (
-    <div className="py-3 space-y-2">
-      <div className="flex items-center justify-between"><span className="text-sm text-foreground">{label}</span><span className="text-xs text-muted-foreground">{value}{unit}</span></div>
-      <div className="w-full h-1 bg-muted rounded-full"><div className="h-full bg-primary rounded-full" style={{ width: `${value}%` }} /></div>
-    </div>
-  );
 
   return (
     <div className="space-y-10">
@@ -82,52 +107,64 @@ const SettingsPage = () => {
           </div>
         )}
 
+        {/* System */}
         <SectionHeader id="system" title={t("settings.systemSettings")} subtitle={t("settings.generalConfig")} />
         {openSection === "system" && (
           <div className="px-6 py-4 border-b border-border/30 space-y-1">
-            <Toggle label={t("settings.autoStart")} defaultOn />
-            <Toggle label={t("settings.enableNotifications")} defaultOn />
-            <Toggle label={t("settings.systemLogging")} defaultOn />
-            <Toggle label={t("settings.diagnosticTelemetry")} />
+            <SettingToggle label={t("settings.autoStart")} settingKey="autoStart" />
+            <SettingToggle label={t("settings.enableNotifications")} settingKey="enableNotifications" />
+            <SettingToggle label={t("settings.systemLogging")} settingKey="systemLogging" />
+            <SettingToggle label={t("settings.diagnosticTelemetry")} settingKey="diagnosticTelemetry" />
           </div>
         )}
 
+        {/* Camera Defaults */}
         <SectionHeader id="camera" title={t("settings.cameraDefaults")} subtitle={t("settings.defaultCameraConfig")} />
         {openSection === "camera" && (
           <div className="px-6 py-4 border-b border-border/30 space-y-1">
-            <Slider label={t("settings.defaultFrameRate")} value={30} unit=" fps" />
-            <Slider label={t("settings.motionSensitivity")} value={65} unit="%" />
-            <Toggle label={t("settings.autoReconnect")} defaultOn />
-            <Toggle label={t("settings.onvifDiscovery")} defaultOn />
+            <SettingSlider label={t("settings.defaultFrameRate")} settingKey="defaultFrameRate" min={1} max={60} step={1} unit=" fps" />
+            <SettingSlider label={t("settings.motionSensitivity")} settingKey="motionSensitivity" min={0} max={100} step={1} unit="%" />
+            <SettingToggle label={t("settings.autoReconnect")} settingKey="autoReconnect" />
+            <SettingToggle label={t("settings.onvifDiscovery")} settingKey="onvifDiscovery" />
+            <SettingToggle label="Mirror Video" settingKey="mirrorVideo" />
           </div>
         )}
 
+        {/* Face Recognition */}
         <SectionHeader id="recognition" title={t("settings.faceRecognition")} subtitle={t("settings.detectionMatching")} />
         {openSection === "recognition" && (
           <div className="px-6 py-4 border-b border-border/30 space-y-1">
-            <Slider label={t("settings.detectionThreshold")} value={75} unit="%" />
-            <Slider label={t("settings.recognitionConfidence")} value={85} unit="%" />
-            <Slider label={t("settings.livenessDetection")} value={90} unit="%" />
-            <Toggle label={t("settings.antiSpoofing")} defaultOn />
+            <SettingToggle label="Recognition Enabled" settingKey="recognitionEnabled" />
+            <SettingSlider label="Recognition FPS" settingKey="recognitionFps" min={1} max={10} step={1} unit=" fps" />
+            <SettingSlider label="Match Threshold" settingKey="matchThreshold" min={0} max={1} step={0.01} unit="" />
+            <SettingSlider label="Max Faces" settingKey="maxFaces" min={1} max={5} step={1} unit="" />
+            <SettingSlider label={t("settings.detectionThreshold")} settingKey="detectionConfidence" min={0} max={1} step={0.01} unit="" />
+            <SettingSlider label="BBox Padding" settingKey="bboxPadding" min={0} max={0.5} step={0.01} unit="" />
+            <SettingSlider label={t("settings.livenessDetection")} settingKey="livenessDetection" min={0} max={100} step={1} unit="%" />
+            <SettingToggle label={t("settings.antiSpoofing")} settingKey="antiSpoofing" />
+            <SettingToggle label="Show Landmarks" settingKey="showLandmarks" />
+            <SettingToggle label="Show Bounding Box" settingKey="showBbox" />
           </div>
         )}
 
+        {/* Privacy */}
         <SectionHeader id="privacy" title={t("settings.privacyData")} subtitle={t("settings.complianceSettings")} />
         {openSection === "privacy" && (
           <div className="px-6 py-4 border-b border-border/30 space-y-1">
-            <Toggle label={t("settings.autoDelete")} defaultOn />
-            <Slider label={t("settings.retentionPeriod")} value={30} unit={` ${t("billing.days")}`} />
-            <Toggle label={t("settings.gdprCompliance")} defaultOn />
-            <Toggle label={t("settings.encryptFaces")} defaultOn />
+            <SettingToggle label={t("settings.autoDelete")} settingKey="autoDelete" />
+            <SettingSlider label={t("settings.retentionPeriod")} settingKey="retentionPeriod" min={1} max={365} step={1} unit={` ${t("billing.days")}`} />
+            <SettingToggle label={t("settings.gdprCompliance")} settingKey="gdprCompliance" />
+            <SettingToggle label={t("settings.encryptFaces")} settingKey="encryptFaces" />
           </div>
         )}
 
+        {/* Security */}
         <SectionHeader id="security" title={t("settings.security")} subtitle={t("settings.accessControl")} badge={isEnterprise ? "" : "Enterprise"} />
         {openSection === "security" && (
           <div className="px-6 py-4 border-b border-border/30 space-y-3">
-            <Toggle label={t("settings.ssoSaml")} defaultOn={isEnterprise} disabled={!isEnterprise} />
-            <Toggle label={t("settings.ipAllowlist")} disabled={!isEnterprise} />
-            <Toggle label={t("settings.mfaAll")} />
+            <SettingToggle label={t("settings.ssoSaml")} settingKey="ssoSaml" disabled={!isEnterprise} />
+            <SettingToggle label={t("settings.ipAllowlist")} settingKey="ipAllowlist" disabled={!isEnterprise} />
+            <SettingToggle label={t("settings.mfaAll")} settingKey="mfaAll" />
             <div className="border-t border-border/30 pt-3 mt-3 space-y-2">
               <button className="flex items-center gap-2 text-sm text-foreground hover:text-primary transition-colors"><Download className="w-4 h-4" strokeWidth={1.5} />{t("settings.exportEvents")}</button>
               <button className="flex items-center gap-2 text-sm text-foreground hover:text-primary transition-colors"><Shield className="w-4 h-4" strokeWidth={1.5} />{t("settings.viewAuditLogs")}</button>
@@ -141,6 +178,7 @@ const SettingsPage = () => {
           </div>
         )}
 
+        {/* Roles */}
         <SectionHeader id="roles" title={t("settings.userRoles")} subtitle={t("settings.adminOperatorViewer")} />
         {openSection === "roles" && (
           <div className="px-6 py-4 space-y-3">
