@@ -167,8 +167,18 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
                 onDoubleClick={() => {
                   if (det.face.recognition) {
                     setDetailTarget({ type: "match", detection: det });
-                  } else if (unkRec) {
-                    setDetailTarget({ type: "unknown", detection: det, unknownRecord: unkRec });
+                  } else {
+                    // Always open unknown detail — build a fallback record if no aggregated one exists
+                    const fallbackRecord: UnknownRecord = unkRec ?? {
+                      key: det.trackId ?? det.id,
+                      firstSeenAt: det.timestamp,
+                      lastSeenAt: det.timestamp,
+                      count: 1,
+                      cameraId: det.cameraId,
+                      cameraName: det.cameraName,
+                      lastDetectedFaceThumbnail: det.detectedFaceThumbnail,
+                    };
+                    setDetailTarget({ type: "unknown", detection: det, unknownRecord: fallbackRecord });
                   }
                 }}
               />
