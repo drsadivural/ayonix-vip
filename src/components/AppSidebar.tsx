@@ -17,17 +17,20 @@ interface NavItem {
   permission?: Permission;
 }
 
-const mainNav: NavItem[] = [
+const coreNav: NavItem[] = [
   { titleKey: "nav.dashboard", path: "/", icon: LayoutDashboard, permission: "view_dashboard" },
   { titleKey: "nav.cameras", path: "/cameras", icon: Camera, permission: "view_cameras" },
   { titleKey: "nav.enrollment", path: "/enrollment", icon: UserPlus, permission: "view_enrollment" },
   { titleKey: "nav.verification", path: "/verification", icon: ShieldCheck, permission: "run_verification" },
   { titleKey: "nav.eventHistory", path: "/events", icon: Clock, permission: "view_events" },
-  { titleKey: "nav.userManagement", path: "/users", icon: Users, permission: "manage_users" },
   { titleKey: "nav.billing", path: "/billing", icon: CreditCard, permission: "manage_billing" },
   { titleKey: "nav.integrations", path: "/integrations", icon: Key, permission: "manage_integrations" },
   { titleKey: "nav.gateways", path: "/settings/gateways", icon: Server, permission: "manage_settings" },
   { titleKey: "nav.settings", path: "/settings", icon: Settings, permission: "manage_settings" },
+];
+
+const newNav: NavItem[] = [
+  { titleKey: "nav.userManagement", path: "/users", icon: Users, permission: "manage_users" },
 ];
 
 const pipelineNav: NavItem[] = [
@@ -88,7 +91,8 @@ export function AppSidebar() {
         {!collapsed && <span className="font-display text-lg tracking-widest text-foreground uppercase">Ayonix</span>}
       </div>
       <nav className="flex-1 py-4 px-3 space-y-1 overflow-y-auto">
-        {renderNav(mainNav)}
+        {renderNav(coreNav, "nav.core")}
+        {renderNav(newNav, "nav.new")}
         {renderNav(pipelineNav, "nav.pipeline")}
         {renderNav(adminNav, "nav.platform")}
       </nav>
