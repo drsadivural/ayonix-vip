@@ -1,9 +1,13 @@
 /**
- * YouTube method: Authorization popup for backend extraction + local video upload fallback.
- * Never silently calls backend — requires explicit user consent.
+ * YouTube / Video enrollment: real-time face detection during local video playback.
+ * YouTube backend extraction returns structured errors guiding users to local upload.
  */
-import { useState, useRef, useCallback } from "react";
-import { Youtube, Upload, AlertCircle, Loader2, Camera, Play, Pause, SkipForward, SkipBack, CheckSquare, Square, ShieldAlert, ExternalLink, Video } from "lucide-react";
+import { useState, useRef, useCallback, useEffect } from "react";
+import {
+  Youtube, Upload, AlertCircle, Loader2, Camera, Play, Pause,
+  SkipForward, SkipBack, CheckSquare, Square, ShieldAlert,
+  ExternalLink, Video, Zap, ZapOff, Trash2, Info,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -38,14 +42,49 @@ interface DetectedFace {
   confidence: number;
   selected: boolean;
   frameTimestamp?: number;
+  /** Simple perceptual hash for deduplication */
+  hash?: string;
+  seenCount: number;
 }
 
 interface Props {
   onAddFaces: (faces: EnrollmentFace[]) => void;
 }
 
+interface BackendError {
+  code: string;
+  message: string;
+  detail?: string;
+  guidance?: string[];
+  video_id?: string;
+}
+
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+/** Simple perceptual hash: downsample face to 8x8, compare luminance */
+function computeFaceHash(canvas: HTMLCanvasElement): string {
+  const small = document.createElement("canvas");
+  small.width = 8;
+  small.height = 8;
+  const ctx = small.getContext("2d")!;
+  ctx.drawImage(canvas, 0, 0, 8, 8);
+  const d = ctx.getImageData(0, 0, 8, 8).data;
+  let avg = 0;
+  for (let i = 0; i < d.length; i += 4) avg += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+  avg /= 64;
+  let hash = "";
+  for (let i = 0; i < d.length; i += 4) {
+    hash += (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) >= avg ? "1" : "0";
+  }
+  return hash;
+}
+
+function hammingDistance(a: string, b: string): number {
+  let d = 0;
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) d++;
+  return d;
+}
 
 export default function YouTubeMethodPanel({ onAddFaces }: Props) {
   const [youtubeUrl, setYoutubeUrl] = useState("");
@@ -53,144 +92,114 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
   const [detecting, setDetecting] = useState(false);
   const [detectedFaces, setDetectedFaces] = useState<DetectedFace[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [backendError, setBackendError] = useState<BackendError | null>(null);
 
-  // Authorization popup state
+  // Authorization popup
   const [showAuthPopup, setShowAuthPopup] = useState(false);
   const [consentChecked, setConsentChecked] = useState(false);
-  const [backendAvailable, setBackendAvailable] = useState<boolean | null>(null);
   const [checkingBackend, setCheckingBackend] = useState(false);
 
-  // Backend extraction state
-  const [extracting, setExtracting] = useState(false);
-  const [extractProgress, setExtractProgress] = useState("");
-  const [extractedFrames, setExtractedFrames] = useState<{ dataUrl: string; timestamp: number }[]>([]);
+  // Auto-capture state
+  const [autoCapture, setAutoCapture] = useState(true);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+
+  // Debug stats
+  const [stats, setStats] = useState({ framesProcessed: 0, facesDetected: 0, lastCaptureTime: 0 });
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const autoCaptureRef = useRef(autoCapture);
+  const autoCaptureTimerRef = useRef<number>(0);
+  const facesRef = useRef<DetectedFace[]>([]);
 
-  // ─── Check if backend extraction is available ───
-  const checkBackendAvailability = useCallback(async () => {
-    setCheckingBackend(true);
-    try {
-      const res = await fetch(`${FUNC_URL}/youtube-extract-status`, {
-        headers: { apikey: ANON_KEY },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setBackendAvailable(data.available === true);
-      } else {
-        setBackendAvailable(false);
-      }
-    } catch {
-      setBackendAvailable(false);
-    } finally {
-      setCheckingBackend(false);
-    }
-  }, []);
+  // Keep ref in sync
+  useEffect(() => { autoCaptureRef.current = autoCapture; }, [autoCapture]);
+  useEffect(() => { facesRef.current = detectedFaces; }, [detectedFaces]);
 
-  // ─── Trigger authorization popup when YouTube URL is entered ───
+  // ─── YouTube URL handling ───
   const handleLoadYoutube = useCallback(() => {
     const trimmed = youtubeUrl.trim();
     if (!trimmed) { setError("Enter a YouTube URL"); return; }
     if (!trimmed.match(/youtube\.com|youtu\.be/i)) { setError("Invalid YouTube URL"); return; }
     setError(null);
+    setBackendError(null);
     setConsentChecked(false);
-    setBackendAvailable(null);
     setShowAuthPopup(true);
-    checkBackendAvailability();
-  }, [youtubeUrl, checkBackendAvailability]);
+  }, [youtubeUrl]);
 
-  // ─── Backend extraction (only after user consent) ───
   const handleApproveBackendExtraction = useCallback(async () => {
     if (!consentChecked) return;
     setShowAuthPopup(false);
-    setExtracting(true);
-    setExtractedFrames([]);
-    setDetectedFaces([]);
+    setCheckingBackend(true);
     setError(null);
+    setBackendError(null);
 
     try {
-      setExtractProgress("Sending request to backend…");
       const res = await fetch(`${FUNC_URL}/youtube-extract-frames`, {
         method: "POST",
         headers: { "Content-Type": "application/json", apikey: ANON_KEY },
-        body: JSON.stringify({
-          youtube_url: youtubeUrl.trim(),
-          max_frames: 10,
-          interval_seconds: 2,
-        }),
+        body: JSON.stringify({ youtube_url: youtubeUrl.trim() }),
       });
 
-      if (!res.ok) {
-        const text = await res.text();
-        throw new Error(`Backend extraction failed (${res.status}): ${text}`);
-      }
-
       const data = await res.json();
-      if (!data.frames || !Array.isArray(data.frames) || data.frames.length === 0) {
-        throw new Error("Backend returned no frames");
-      }
 
-      setExtractProgress(`Received ${data.frames.length} frames. Detecting faces…`);
-      setExtractedFrames(data.frames.map((f: any) => ({ dataUrl: f.image, timestamp: f.timestamp })));
-
-      // Run face detection on each frame
-      const detector = await getDetector();
-      const allFaces: DetectedFace[] = [];
-
-      for (let i = 0; i < data.frames.length; i++) {
-        setExtractProgress(`Detecting faces in frame ${i + 1}/${data.frames.length}…`);
-        const frame = data.frames[i];
-        const img = new Image();
-        await new Promise<void>((resolve, reject) => {
-          img.onload = () => resolve();
-          img.onerror = reject;
-          img.src = frame.image;
+      if (data.code) {
+        // Structured error from backend
+        setBackendError({
+          code: data.code,
+          message: data.message,
+          detail: data.detail,
+          guidance: data.guidance,
+          video_id: data.video_id,
         });
-
-        const canvas = document.createElement("canvas");
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        canvas.getContext("2d")!.drawImage(img, 0, 0);
-
-        const result = detector.detect(canvas);
-        for (const det of result.detections) {
-          const bb = det.boundingBox!;
-          const pad = Math.max(bb.width, bb.height) * 0.5;
-          const x = Math.max(0, bb.originX - pad);
-          const y = Math.max(0, bb.originY - pad);
-          const w = Math.min(canvas.width - x, bb.width + pad * 2);
-          const h = Math.min(canvas.height - y, bb.height + pad * 2);
-
-          const fc = document.createElement("canvas");
-          fc.width = Math.max(1, Math.round(w));
-          fc.height = Math.max(1, Math.round(h));
-          fc.getContext("2d")!.drawImage(canvas, x, y, w, h, 0, 0, fc.width, fc.height);
-
-          const blob = await new Promise<Blob>(r => fc.toBlob(b => r(b!), "image/jpeg", 0.92));
-          allFaces.push({
-            id: `yt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            thumbnail: URL.createObjectURL(blob),
-            blob,
-            confidence: det.categories?.[0]?.score ?? 0.9,
-            selected: false,
-            frameTimestamp: frame.timestamp,
-          });
-        }
+        return;
       }
 
-      if (allFaces.length === 0) {
-        setError("No faces detected in any extracted frames.");
-      } else {
-        setExtractProgress(`Found ${allFaces.length} face(s) across ${data.frames.length} frames.`);
+      if (!data.frames || data.frames.length === 0) {
+        setBackendError({
+          code: "NO_FRAMES",
+          message: data.message || "Backend returned no frames",
+          detail: data.error || "Unknown reason",
+        });
+        return;
       }
-      setDetectedFaces(allFaces);
+
+      // Process returned frames (if backend ever supports it)
+      await processExtractedFrames(data.frames);
     } catch (err: any) {
-      setError(err.message || "Backend extraction failed");
+      setError(err.message || "Backend request failed");
     } finally {
-      setExtracting(false);
+      setCheckingBackend(false);
     }
   }, [consentChecked, youtubeUrl]);
+
+  const processExtractedFrames = useCallback(async (frames: any[]) => {
+    const detector = await getDetector();
+    const allFaces: DetectedFace[] = [];
+
+    for (const frame of frames) {
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => { img.onload = () => resolve(); img.onerror = reject; img.src = frame.image; });
+
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      canvas.getContext("2d")!.drawImage(img, 0, 0);
+
+      const result = detector.detect(canvas);
+      for (const det of result.detections) {
+        const face = cropDetection(canvas, det, frame.timestamp);
+        if (face) allFaces.push(face);
+      }
+    }
+
+    if (allFaces.length === 0) {
+      setError("No faces detected in extracted frames.");
+    }
+    setDetectedFaces(allFaces);
+  }, []);
 
   // ─── Local video upload ───
   const handleFileUpload = useCallback((files: FileList | null) => {
@@ -203,8 +212,10 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
     const url = URL.createObjectURL(file);
     setVideoSrc(url);
     setError(null);
+    setBackendError(null);
     setDetectedFaces([]);
     setShowAuthPopup(false);
+    setStats({ framesProcessed: 0, facesDetected: 0, lastCaptureTime: 0 });
   }, []);
 
   const switchToLocalUpload = useCallback(() => {
@@ -212,7 +223,56 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
     fileRef.current?.click();
   }, []);
 
-  // ─── Frame capture from local video ───
+  // ─── Face cropping from detection ───
+  function cropDetection(canvas: HTMLCanvasElement, det: any, timestamp?: number): DetectedFace | null {
+    const bb = det.boundingBox;
+    if (!bb) return null;
+    const pad = Math.max(bb.width, bb.height) * 0.5;
+    const x = Math.max(0, bb.originX - pad);
+    const y = Math.max(0, bb.originY - pad);
+    const w = Math.min(canvas.width - x, bb.width + pad * 2);
+    const h = Math.min(canvas.height - y, bb.height + pad * 2);
+
+    const fc = document.createElement("canvas");
+    fc.width = Math.max(32, Math.round(w));
+    fc.height = Math.max(32, Math.round(h));
+    fc.getContext("2d")!.drawImage(canvas, x, y, w, h, 0, 0, fc.width, fc.height);
+
+    const hash = computeFaceHash(fc);
+
+    // Dedup: check if similar face already detected
+    const existing = facesRef.current.find(f => f.hash && hammingDistance(f.hash, hash) < 12);
+    if (existing) {
+      // Update existing with newer thumbnail + increment count
+      setDetectedFaces(prev => prev.map(f =>
+        f.id === existing.id
+          ? { ...f, seenCount: f.seenCount + 1, frameTimestamp: timestamp ?? f.frameTimestamp }
+          : f
+      ));
+      return null;
+    }
+
+    const blob = (() => {
+      const dataUrl = fc.toDataURL("image/jpeg", 0.92);
+      const binary = atob(dataUrl.split(",")[1]);
+      const arr = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) arr[i] = binary.charCodeAt(i);
+      return new Blob([arr], { type: "image/jpeg" });
+    })();
+
+    return {
+      id: `yt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      thumbnail: URL.createObjectURL(blob),
+      blob,
+      confidence: det.categories?.[0]?.score ?? 0.9,
+      selected: false,
+      frameTimestamp: timestamp,
+      hash,
+      seenCount: 1,
+    };
+  }
+
+  // ─── Single frame capture ───
   const captureFrame = useCallback(async () => {
     const video = videoRef.current;
     if (!video || video.readyState < 2) {
@@ -231,37 +291,25 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
       const detector = await getDetector();
       const result = detector.detect(canvas);
 
+      setStats(s => ({
+        framesProcessed: s.framesProcessed + 1,
+        facesDetected: s.facesDetected + result.detections.length,
+        lastCaptureTime: video.currentTime,
+      }));
+
       if (result.detections.length === 0) {
-        setError("No faces detected in this frame. Try a different timestamp.");
-        setDetecting(false);
+        if (!autoCaptureRef.current) {
+          setError("No faces detected in this frame. Try a different timestamp.");
+        }
         return;
       }
 
-      const faces: DetectedFace[] = [];
       for (const det of result.detections) {
-        const bb = det.boundingBox!;
-        const pad = Math.max(bb.width, bb.height) * 0.5;
-        const x = Math.max(0, bb.originX - pad);
-        const y = Math.max(0, bb.originY - pad);
-        const w = Math.min(canvas.width - x, bb.width + pad * 2);
-        const h = Math.min(canvas.height - y, bb.height + pad * 2);
-
-        const fc = document.createElement("canvas");
-        fc.width = Math.max(1, Math.round(w));
-        fc.height = Math.max(1, Math.round(h));
-        fc.getContext("2d")!.drawImage(canvas, x, y, w, h, 0, 0, fc.width, fc.height);
-
-        const blob = await new Promise<Blob>(r => fc.toBlob(b => r(b!), "image/jpeg", 0.92));
-        faces.push({
-          id: `yt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          thumbnail: URL.createObjectURL(blob),
-          blob,
-          confidence: det.categories?.[0]?.score ?? 0.9,
-          selected: false,
-        });
+        const face = cropDetection(canvas, det, video.currentTime);
+        if (face) {
+          setDetectedFaces(prev => [...prev, face]);
+        }
       }
-
-      setDetectedFaces(prev => [...prev, ...faces]);
     } catch (err) {
       console.error("Video frame detection error:", err);
       setError("Face detection failed");
@@ -270,10 +318,46 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
     }
   }, []);
 
-  const seek = useCallback((delta: number) => {
-    if (videoRef.current) {
-      videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime + delta);
+  // ─── Auto-capture loop during playback ───
+  useEffect(() => {
+    if (!videoSrc) return;
+
+    const video = videoRef.current;
+    if (!video) return;
+
+    const onPlay = () => setIsPlaying(true);
+    const onPause = () => setIsPlaying(false);
+    const onTimeUpdate = () => {
+      setCurrentTime(video.currentTime);
+      setDuration(video.duration || 0);
+    };
+
+    video.addEventListener("play", onPlay);
+    video.addEventListener("pause", onPause);
+    video.addEventListener("timeupdate", onTimeUpdate);
+    video.addEventListener("loadedmetadata", onTimeUpdate);
+
+    return () => {
+      video.removeEventListener("play", onPlay);
+      video.removeEventListener("pause", onPause);
+      video.removeEventListener("timeupdate", onTimeUpdate);
+      video.removeEventListener("loadedmetadata", onTimeUpdate);
+    };
+  }, [videoSrc]);
+
+  useEffect(() => {
+    if (isPlaying && autoCapture) {
+      const iv = window.setInterval(() => {
+        if (autoCaptureRef.current) captureFrame();
+      }, 800);
+      autoCaptureTimerRef.current = iv;
+      return () => clearInterval(iv);
     }
+  }, [isPlaying, autoCapture, captureFrame]);
+
+  // ─── Controls ───
+  const seek = useCallback((delta: number) => {
+    if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime + delta);
   }, []);
 
   const togglePlay = useCallback(() => {
@@ -285,6 +369,12 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
   const toggleFace = useCallback((id: string) => {
     setDetectedFaces(prev => prev.map(f => f.id === id ? { ...f, selected: !f.selected } : f));
   }, []);
+
+  const clearFaces = useCallback(() => {
+    detectedFaces.forEach(f => URL.revokeObjectURL(f.thumbnail));
+    setDetectedFaces([]);
+    setStats({ framesProcessed: 0, facesDetected: 0, lastCaptureTime: 0 });
+  }, [detectedFaces]);
 
   const addSelected = useCallback(() => {
     const selected = detectedFaces.filter(f => f.selected);
@@ -306,88 +396,33 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-lg">
               <ShieldAlert className="w-5 h-5 text-amber-500" />
-              Authorization Required: YouTube Frame Extraction
+              YouTube Frame Extraction
             </DialogTitle>
           </DialogHeader>
 
           <div className="space-y-4 text-sm">
-            {/* Explanation */}
             <div className="p-3 bg-muted/30 rounded border border-border text-muted-foreground">
               <p className="font-medium text-foreground mb-1">Why is this needed?</p>
-              <p>Browsers block reading pixels from YouTube embeds due to cross-origin security (CORS policy). To extract faces from a YouTube video, frames must be processed on our backend server.</p>
+              <p>Browsers block reading pixels from YouTube embeds due to cross-origin security (CORS). To extract faces, frames must be processed on our backend server.</p>
             </div>
 
-            {/* What happens */}
-            <div className="space-y-1">
-              <p className="font-medium text-foreground text-xs uppercase tracking-widest">What will happen</p>
-              <ul className="text-xs text-muted-foreground space-y-1 list-disc list-inside">
-                <li>The YouTube URL and selected timestamps will be sent to our backend server</li>
-                <li>The server will extract video frames at regular intervals</li>
-                <li>Extracted frames are returned to your browser for face detection</li>
-                <li>You choose which detected faces to add to the enrollment set</li>
-              </ul>
-            </div>
-
-            {/* Privacy */}
-            <div className="p-3 bg-muted/20 rounded border border-border/50 text-xs text-muted-foreground">
-              <p className="font-medium text-foreground mb-1">Privacy</p>
-              <p>We only process frames needed for enrollment. The full video is not stored. Extracted frames are temporary and discarded after your session.</p>
-            </div>
-
-            {/* Backend availability */}
-            {checkingBackend && (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Loader2 className="w-3 h-3 animate-spin" /> Checking backend availability…
-              </div>
-            )}
-            {backendAvailable === false && (
-              <div className="flex items-start gap-2 text-xs text-destructive p-2 bg-destructive/10 rounded border border-destructive/20">
-                <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-medium">Backend extraction is not configured</p>
-                  <p className="text-destructive/70 mt-0.5">The YouTube frame extraction endpoint is not available. Please use Local Video Upload instead.</p>
-                </div>
-              </div>
-            )}
-
-            {/* Consent checkbox */}
             <div className="flex items-start gap-3 p-3 border border-border rounded">
-              <Checkbox
-                id="yt-consent"
-                checked={consentChecked}
-                onCheckedChange={(checked) => setConsentChecked(checked === true)}
-                className="mt-0.5"
-              />
+              <Checkbox id="yt-consent" checked={consentChecked} onCheckedChange={(c) => setConsentChecked(c === true)} className="mt-0.5" />
               <label htmlFor="yt-consent" className="text-xs text-foreground cursor-pointer leading-relaxed">
-                I authorize processing this YouTube video on the server for frame extraction and face detection enrollment purposes.
+                I authorize processing this YouTube video on the server for face enrollment.
               </label>
             </div>
           </div>
 
           <DialogFooter className="flex-col gap-2 sm:flex-col">
-            <Button
-              onClick={handleApproveBackendExtraction}
-              disabled={!consentChecked || backendAvailable === false}
-              className="w-full gap-2 text-xs"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              Approve & Continue (Backend Extraction)
+            <Button onClick={handleApproveBackendExtraction} disabled={!consentChecked || checkingBackend} className="w-full gap-2 text-xs">
+              {checkingBackend ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ExternalLink className="w-3.5 h-3.5" />}
+              {checkingBackend ? "Checking…" : "Try Backend Extraction"}
             </Button>
-            <Button
-              variant="outline"
-              onClick={switchToLocalUpload}
-              className="w-full gap-2 text-xs"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Use Local Video Upload Instead
+            <Button variant="outline" onClick={switchToLocalUpload} className="w-full gap-2 text-xs">
+              <Upload className="w-3.5 h-3.5" /> Use Local Video Upload Instead
             </Button>
-            <Button
-              variant="ghost"
-              onClick={() => setShowAuthPopup(false)}
-              className="w-full text-xs text-muted-foreground"
-            >
-              Cancel
-            </Button>
+            <Button variant="ghost" onClick={() => setShowAuthPopup(false)} className="w-full text-xs text-muted-foreground">Cancel</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -395,71 +430,114 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
       {/* YouTube URL input */}
       <div className="space-y-2">
         <div className="flex gap-2">
-          <Input
-            value={youtubeUrl}
-            onChange={e => setYoutubeUrl(e.target.value)}
-            placeholder="https://youtube.com/watch?v=…"
-            className="flex-1"
-            onKeyDown={e => e.key === "Enter" && handleLoadYoutube()}
-          />
+          <Input value={youtubeUrl} onChange={e => setYoutubeUrl(e.target.value)} placeholder="https://youtube.com/watch?v=…" className="flex-1" onKeyDown={e => e.key === "Enter" && handleLoadYoutube()} />
           <Button variant="outline" size="sm" onClick={handleLoadYoutube} className="gap-1">
             <Youtube className="w-4 h-4" /> Load
           </Button>
         </div>
-        <p className="text-[10px] text-muted-foreground">
-          Paste a YouTube URL. You'll be asked for authorization before any server processing begins.
-        </p>
+        <p className="text-[10px] text-muted-foreground">Paste a YouTube URL or upload a local video file below for real-time face detection.</p>
       </div>
 
-      {/* Backend extraction progress */}
-      {extracting && (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground p-3 bg-muted/20 border border-border rounded">
-          <Loader2 className="w-4 h-4 animate-spin text-primary" />
-          <span>{extractProgress}</span>
+      {/* Backend error (structured) */}
+      {backendError && (
+        <div className="space-y-2 p-3 bg-destructive/5 border border-destructive/20 rounded">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-destructive flex-shrink-0 mt-0.5" />
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-[9px] font-mono bg-destructive/10 text-destructive px-1.5 py-0.5 rounded">{backendError.code}</span>
+                <span className="text-xs font-medium text-foreground">{backendError.message}</span>
+              </div>
+              {backendError.detail && (
+                <p className="text-[10px] text-muted-foreground">{backendError.detail}</p>
+              )}
+              {backendError.guidance && (
+                <div className="mt-2 space-y-1">
+                  <p className="text-[9px] text-muted-foreground/70 uppercase tracking-widest font-medium">How to proceed:</p>
+                  {backendError.guidance.map((g, i) => (
+                    <p key={i} className="text-[10px] text-muted-foreground flex items-start gap-1.5">
+                      <span className="text-muted-foreground/40">{i + 1}.</span> {g}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
       {/* Divider */}
       <div className="flex items-center gap-3">
         <div className="flex-1 h-px bg-border" />
-        <span className="text-xs text-muted-foreground">OR upload a local video file</span>
+        <span className="text-xs text-muted-foreground font-medium">Local Video Upload (Recommended)</span>
         <div className="flex-1 h-px bg-border" />
       </div>
 
-      {/* Local video upload */}
-      <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()} className="gap-2 text-xs">
+      {/* Local video upload button */}
+      <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()} className="gap-2 text-xs w-full">
         <Video className="w-4 h-4" /> Upload Video File (mp4, mov, webm)
       </Button>
       <input ref={fileRef} type="file" accept="video/mp4,video/quicktime,video/webm,video/*" className="hidden"
         onChange={e => { handleFileUpload(e.target.files); e.target.value = ""; }} />
 
-      {/* Video player (local file) */}
+      {/* Video player */}
       {videoSrc && (
-        <div className="space-y-2">
+        <div className="space-y-3">
           <div className="relative aspect-video bg-black rounded overflow-hidden">
             <video ref={videoRef} src={videoSrc} className="w-full h-full object-contain" playsInline />
           </div>
 
-          {/* Player controls */}
-          <div className="flex items-center justify-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => seek(-10)} className="h-8 text-xs px-2">
-              <SkipBack className="w-3 h-3 mr-1" /> -10s
+          {/* Controls */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <Button variant="outline" size="sm" onClick={() => seek(-10)} className="h-7 text-[10px] px-1.5"><SkipBack className="w-3 h-3" /></Button>
+              <Button variant="outline" size="sm" onClick={() => seek(-5)} className="h-7 text-[10px] px-1.5">-5s</Button>
+              <Button variant="outline" size="sm" onClick={togglePlay} className="h-7 text-[10px] px-2 gap-1">
+                {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => seek(5)} className="h-7 text-[10px] px-1.5">+5s</Button>
+              <Button variant="outline" size="sm" onClick={() => seek(10)} className="h-7 text-[10px] px-1.5"><SkipForward className="w-3 h-3" /></Button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] text-muted-foreground font-mono">
+                {currentTime.toFixed(1)}s / {duration.toFixed(1)}s
+              </span>
+            </div>
+          </div>
+
+          {/* Auto-capture toggle + Manual capture */}
+          <div className="flex items-center gap-2">
+            <Button
+              variant={autoCapture ? "default" : "outline"}
+              size="sm"
+              onClick={() => setAutoCapture(!autoCapture)}
+              className="gap-1.5 text-[10px] h-8"
+            >
+              {autoCapture ? <Zap className="w-3 h-3" /> : <ZapOff className="w-3 h-3" />}
+              Auto-Detect {autoCapture ? "ON" : "OFF"}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => seek(-5)} className="h-8 text-xs px-2">-5s</Button>
-            <Button variant="outline" size="sm" onClick={togglePlay} className="h-8 text-xs px-3 gap-1">
-              <Play className="w-3 h-3" /> / <Pause className="w-3 h-3" />
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => seek(5)} className="h-8 text-xs px-2">+5s</Button>
-            <Button variant="outline" size="sm" onClick={() => seek(10)} className="h-8 text-xs px-2">
-              +10s <SkipForward className="w-3 h-3 ml-1" />
+            <Button variant="outline" size="sm" onClick={captureFrame} disabled={detecting} className="gap-1.5 text-[10px] h-8 flex-1">
+              {detecting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
+              Capture Frame
             </Button>
           </div>
 
-          {/* Capture */}
-          <Button size="sm" onClick={captureFrame} disabled={detecting} className="w-full gap-2 text-xs h-9">
-            {detecting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
-            Capture Frame & Detect Faces
-          </Button>
+          {/* Auto-capture info */}
+          {autoCapture && isPlaying && (
+            <div className="flex items-center gap-2 text-[10px] text-primary/70 bg-primary/5 px-3 py-1.5 rounded border border-primary/10">
+              <Zap className="w-3 h-3 animate-pulse" />
+              Auto-detecting faces while playing (~1 frame/sec)
+            </div>
+          )}
+
+          {/* Debug stats */}
+          <div className="flex items-center gap-4 text-[9px] text-muted-foreground/60 px-1">
+            <span>Frames: {stats.framesProcessed}</span>
+            <span>Faces total: {stats.facesDetected}</span>
+            <span>Unique: {detectedFaces.length}</span>
+            {stats.lastCaptureTime > 0 && <span>Last: {stats.lastCaptureTime.toFixed(1)}s</span>}
+          </div>
         </div>
       )}
 
@@ -472,22 +550,32 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
       {/* Detected faces */}
       {detectedFaces.length > 0 && (
         <div className="space-y-3">
-          <p className="text-xs text-muted-foreground">
-            {detectedFaces.length} face{detectedFaces.length !== 1 ? "s" : ""} captured — select to add
-          </p>
+          <div className="flex items-center justify-between">
+            <p className="text-xs text-muted-foreground">
+              {detectedFaces.length} unique face{detectedFaces.length !== 1 ? "s" : ""} detected — click to select
+            </p>
+            <Button variant="ghost" size="sm" onClick={clearFaces} className="h-6 text-[9px] text-muted-foreground hover:text-destructive gap-1">
+              <Trash2 className="w-3 h-3" /> Clear all
+            </Button>
+          </div>
           <div className="flex flex-wrap gap-2">
             {detectedFaces.map(face => (
               <button key={face.id} onClick={() => toggleFace(face.id)}
                 className={`relative w-20 h-20 rounded overflow-hidden border-2 transition-colors ${
-                  face.selected ? "border-primary" : "border-border/30 hover:border-border"
+                  face.selected ? "border-primary ring-1 ring-primary/30" : "border-border/30 hover:border-border"
                 }`}>
                 <img src={face.thumbnail} alt="" className="w-full h-full object-cover" />
                 <div className="absolute top-0.5 right-0.5">
-                  {face.selected ? <CheckSquare className="w-4 h-4 text-primary bg-background/80 rounded-sm" /> : <Square className="w-4 h-4 text-muted-foreground bg-background/80 rounded-sm" />}
+                  {face.selected ? <CheckSquare className="w-4 h-4 text-primary bg-background/80 rounded-sm" /> : <Square className="w-4 h-4 text-muted-foreground/50 bg-background/80 rounded-sm" />}
                 </div>
                 {face.frameTimestamp !== undefined && (
                   <div className="absolute bottom-0.5 left-0.5 text-[7px] bg-background/80 px-1 rounded text-muted-foreground">
                     {face.frameTimestamp.toFixed(1)}s
+                  </div>
+                )}
+                {face.seenCount > 1 && (
+                  <div className="absolute top-0.5 left-0.5 text-[7px] bg-primary/80 text-primary-foreground px-1 rounded">
+                    ×{face.seenCount}
                   </div>
                 )}
               </button>
