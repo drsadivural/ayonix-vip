@@ -8,6 +8,8 @@ import { useRef, useCallback, useEffect, useState } from "react";
 import type { DetectedFace, PersonCategory, LiveDetection } from "@/types/verification";
 import { useTenant } from "@/contexts/TenantContext";
 import { useSettings } from "@/stores/settingsStore";
+import { fetchPersonThumbnailUrl } from "@/hooks/usePersonThumbnail";
+import { supabase } from "@/integrations/supabase/client";
 
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -247,11 +249,14 @@ export function useWebcamRecognition(
         : null;
 
       if (currentMatch) {
+        // Fetch enrolled thumbnail for this person
+        const photoUrl = await fetchPersonThumbnailUrl(tenantId, currentMatch.personId);
         bestFace.recognition = {
           personId: currentMatch.personId,
           name: currentMatch.name,
           category: currentMatch.category,
           confidence: currentMatch.confidence,
+          photoUrl: photoUrl ?? undefined,
         };
         const det: LiveDetection = {
           id: `webcam_${Date.now()}_${bestFace.trackId}`,
@@ -262,6 +267,22 @@ export function useWebcamRecognition(
           timestamp: Date.now(),
         };
         detectionsRef.current = [det, ...detectionsRef.current].slice(0, 50);
+
+        // Persist match event to verification_logs (fire-and-forget)
+        supabase
+          .from("verification_logs")
+          .insert({
+            tenant_id: tenantId,
+            person_id: currentMatch.personId,
+            camera_id: null, // webcam has no DB camera ID
+            confidence: currentMatch.confidence,
+            matched: true,
+            mode: "identify",
+            metadata: { camera_name: "Local Webcam", source: "webcam" },
+          })
+          .then(({ error: logErr }) => {
+            if (logErr) console.warn("[Recognition] Failed to persist match event:", logErr.message);
+          });
       } else {
         bestFace.recognition = null;
       }
