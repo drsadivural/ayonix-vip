@@ -199,14 +199,15 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
             });
 
             return (
-              <button
+              <div
                 key={det.id}
-                onClick={() => setSelectedDetection(det)}
-                className={`group w-full px-3 py-2.5 text-left border-b border-border/10 transition-all duration-150 cursor-pointer ${
+                onDoubleClick={() => setSelectedDetection(det)}
+                className={`group w-full px-3 py-2.5 text-left border-b border-border/10 transition-all duration-150 cursor-pointer select-none ${
                   isBlacklist
                     ? "bg-destructive/5 hover:bg-destructive/15 hover:border-destructive/20"
                     : "hover:bg-accent/25 hover:border-border/25"
                 }`}
+                title="Double-click for details"
               >
                 <div className="flex items-start gap-2.5">
                   {/* Thumbnail with photo or icon */}
@@ -237,7 +238,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
                     <span className="text-[9px] text-muted-foreground/30 group-hover:text-muted-foreground/50 transition-colors">{time}</span>
                   </div>
                 </div>
-              </button>
+              </div>
             );
           })
         )}
