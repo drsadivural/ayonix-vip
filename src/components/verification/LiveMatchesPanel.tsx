@@ -3,6 +3,7 @@ import { User, AlertTriangle, Loader2, UserX, Search, Server, ServerOff } from "
 import type { LiveDetection, PersonCategory } from "@/types/verification";
 import { CATEGORY_COLORS } from "@/types/verification";
 import type { RecognitionState, InferenceProvider } from "@/hooks/useWebcamRecognition";
+import MatchDetailPanel from "./MatchDetailPanel";
 
 interface LiveMatchesPanelProps {
   detectionsRef: React.MutableRefObject<LiveDetection[]>;
@@ -30,7 +31,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
   onClickDetection,
 }: LiveMatchesPanelProps) {
   const [detections, setDetections] = useState<LiveDetection[]>([]);
-
+  const [selectedDetection, setSelectedDetection] = useState<LiveDetection | null>(null);
   useEffect(() => {
     const iv = setInterval(() => {
       setDetections([...detectionsRef.current].slice(0, 30));
@@ -40,6 +41,19 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
 
   const rs = recognitionState;
   const providerInfo = rs ? PROVIDER_LABELS[rs.provider] : null;
+
+  // If a detail view is open, render that instead
+  if (selectedDetection) {
+    return (
+      <div className="w-[260px] bg-[hsl(0,0%,6%)] border-l border-border/30 flex flex-col h-full">
+        <MatchDetailPanel
+          detection={selectedDetection}
+          allDetections={detections}
+          onBack={() => setSelectedDetection(null)}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="w-[260px] bg-[hsl(0,0%,6%)] border-l border-border/30 flex flex-col h-full">
@@ -187,17 +201,22 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
             return (
               <button
                 key={det.id}
-                onClick={() => onClickDetection?.(det)}
-                className={`w-full px-3 py-2.5 text-left border-b border-border/10 hover:bg-accent/15 transition-colors ${
-                  isBlacklist ? "bg-destructive/5 hover:bg-destructive/10" : ""
+                onClick={() => setSelectedDetection(det)}
+                className={`group w-full px-3 py-2.5 text-left border-b border-border/10 transition-all duration-150 cursor-pointer ${
+                  isBlacklist
+                    ? "bg-destructive/5 hover:bg-destructive/15 hover:border-destructive/20"
+                    : "hover:bg-accent/25 hover:border-border/25"
                 }`}
               >
                 <div className="flex items-start gap-2.5">
+                  {/* Thumbnail with photo or icon */}
                   <div
-                    className="w-8 h-8 rounded flex-shrink-0 flex items-center justify-center"
+                    className="w-9 h-9 rounded flex-shrink-0 flex items-center justify-center overflow-hidden transition-all duration-150 group-hover:ring-1 group-hover:ring-foreground/20"
                     style={{ backgroundColor: `${CATEGORY_COLORS[rec.category]}15` }}
                   >
-                    {isBlacklist ? (
+                    {rec.photoUrl ? (
+                      <img src={rec.photoUrl} alt={rec.name} className="w-full h-full object-cover" />
+                    ) : isBlacklist ? (
                       <AlertTriangle className="w-3.5 h-3.5 text-destructive" strokeWidth={1.5} />
                     ) : (
                       <User className="w-3.5 h-3.5" strokeWidth={1.5} style={{ color: CATEGORY_COLORS[rec.category] }} />
@@ -205,17 +224,17 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] text-foreground/90 font-medium truncate">{rec.name}</span>
+                      <span className="text-[11px] text-foreground/90 font-medium truncate group-hover:text-foreground transition-colors">{rec.name}</span>
                       <span className={`text-[8px] px-1.5 py-0.5 rounded tracking-wider uppercase font-semibold ${CATEGORY_BADGE_CLASSES[rec.category]}`}>
                         {rec.category}
                       </span>
                     </div>
                     <div className="flex items-center gap-2 mt-0.5">
-                      <span className="text-[9px] text-muted-foreground/50">{det.cameraName}</span>
+                      <span className="text-[9px] text-muted-foreground/50 group-hover:text-muted-foreground/70 transition-colors">{det.cameraName}</span>
                       <span className="text-[9px] text-muted-foreground/30">·</span>
-                      <span className="text-[9px] text-muted-foreground/40">{Math.round(rec.confidence * 100)}%</span>
+                      <span className="text-[9px] text-muted-foreground/40 group-hover:text-muted-foreground/60 transition-colors">{Math.round(rec.confidence * 100)}%</span>
                     </div>
-                    <span className="text-[9px] text-muted-foreground/30">{time}</span>
+                    <span className="text-[9px] text-muted-foreground/30 group-hover:text-muted-foreground/50 transition-colors">{time}</span>
                   </div>
                 </div>
               </button>
