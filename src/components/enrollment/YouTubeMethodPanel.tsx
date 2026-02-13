@@ -119,6 +119,30 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
   useEffect(() => { autoCaptureRef.current = autoCapture; }, [autoCapture]);
   useEffect(() => { facesRef.current = detectedFaces; }, [detectedFaces]);
 
+  // Backend extraction status
+  const [backendStatus, setBackendStatus] = useState<"checking" | "connected" | "disconnected">("checking");
+  const [extractionMode, setExtractionMode] = useState<"backend" | "local-only">("backend");
+  const [framesReceived, setFramesReceived] = useState(0);
+  const [lastExtractionTime, setLastExtractionTime] = useState<number | null>(null);
+  const [lastExtractionError, setLastExtractionError] = useState<string | null>(null);
+
+  // Check backend status on mount
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch(`${FUNC_URL}/youtube-extract-status`, {
+          headers: { apikey: ANON_KEY },
+        });
+        const data = await res.json();
+        setBackendStatus(data.available ? "connected" : "disconnected");
+        setExtractionMode(data.available ? "backend" : "local-only");
+      } catch {
+        setBackendStatus("disconnected");
+        setExtractionMode("local-only");
+      }
+    })();
+  }, []);
+
   // ─── YouTube URL handling ───
   const handleLoadYoutube = useCallback(() => {
     const trimmed = youtubeUrl.trim();
@@ -126,14 +150,20 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
     if (!trimmed.match(/youtube\.com|youtu\.be/i)) { setError("Invalid YouTube URL"); return; }
     setError(null);
     setBackendError(null);
-    // Server-side extraction is not available (no yt-dlp/ffmpeg in edge runtime).
-    // Guide user directly to download & upload locally.
-    setBackendError({
-      code: "USE_LOCAL_UPLOAD",
-      message: "YouTube videos must be downloaded first",
-      detail: "Direct YouTube extraction is not supported. Download the video and upload it here for face detection.",
-    });
-  }, [youtubeUrl]);
+
+    if (extractionMode === "local-only") {
+      setBackendError({
+        code: "USE_LOCAL_UPLOAD",
+        message: "Backend extraction unavailable",
+        detail: "No backend API configured. Download the video and upload it locally for face detection.",
+      });
+      return;
+    }
+
+    // Show authorization popup before calling backend
+    setConsentChecked(false);
+    setShowAuthPopup(true);
+  }, [youtubeUrl, extractionMode]);
 
   const handleApproveBackendExtraction = useCallback(async () => {
     if (!consentChecked) return;
@@ -141,6 +171,7 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
     setCheckingBackend(true);
     setError(null);
     setBackendError(null);
+    setLastExtractionError(null);
 
     try {
       const res = await fetch(`${FUNC_URL}/youtube-extract-frames`, {
@@ -150,16 +181,19 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
       });
 
       const data = await res.json();
+      setLastExtractionTime(Date.now());
 
       if (data.code) {
         // Structured error from backend
-        setBackendError({
+        const be: BackendError = {
           code: data.code,
           message: data.message,
           detail: data.detail,
           guidance: data.guidance,
           video_id: data.video_id,
-        });
+        };
+        setBackendError(be);
+        setLastExtractionError(data.code);
         return;
       }
 
@@ -169,13 +203,16 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
           message: data.message || "Backend returned no frames",
           detail: data.error || "Unknown reason",
         });
+        setLastExtractionError("NO_FRAMES");
         return;
       }
 
-      // Process returned frames (if backend ever supports it)
+      setFramesReceived(data.frames.length);
+      // Process returned frames
       await processExtractedFrames(data.frames);
     } catch (err: any) {
       setError(err.message || "Backend request failed");
+      setLastExtractionError(err.message || "Network error");
     } finally {
       setCheckingBackend(false);
     }
@@ -202,9 +239,9 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
     }
 
     if (allFaces.length === 0) {
-      setError("No faces detected in extracted frames.");
+      setError("No faces detected in extracted frames. Try local video upload for more frames.");
     }
-    setDetectedFaces(allFaces);
+    setDetectedFaces(prev => [...prev, ...allFaces]);
   }, []);
 
   // ─── Local video upload ───
@@ -444,6 +481,30 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
           </Button>
         </div>
         <p className="text-[10px] text-muted-foreground">Paste a YouTube URL or upload a local video file below for real-time face detection.</p>
+      </div>
+
+      {/* Debug Status Panel */}
+      <div className="p-3 rounded border border-border bg-muted/20 space-y-1">
+        <div className="flex items-center gap-2 mb-1">
+          <Info className="w-3 h-3 text-muted-foreground" />
+          <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Extraction Status</span>
+        </div>
+        <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-[10px]">
+          <span className="text-muted-foreground">Backend:</span>
+          <span className={backendStatus === "connected" ? "text-green-500" : backendStatus === "checking" ? "text-yellow-500" : "text-destructive"}>
+            {backendStatus === "checking" ? "Checking…" : backendStatus}
+          </span>
+          <span className="text-muted-foreground">Mode:</span>
+          <span className="text-foreground">{extractionMode}</span>
+          <span className="text-muted-foreground">Frames received:</span>
+          <span className="text-foreground">{framesReceived}</span>
+          <span className="text-muted-foreground">Last extraction:</span>
+          <span className="text-foreground">{lastExtractionTime ? new Date(lastExtractionTime).toLocaleTimeString() : "—"}</span>
+          {lastExtractionError && <>
+            <span className="text-muted-foreground">Last error:</span>
+            <span className="text-destructive">{lastExtractionError}</span>
+          </>}
+        </div>
       </div>
 
       {/* Backend error (structured) */}

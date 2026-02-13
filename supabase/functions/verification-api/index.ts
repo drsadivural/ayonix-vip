@@ -387,13 +387,9 @@ Deno.serve(async (req) => {
     // GET /youtube-extract-status — Check if YouTube extraction is available
     // ========================
     if (path === "/youtube-extract-status" && method === "GET") {
-      // YouTube frame extraction requires the Lovable AI gateway to process video
-      const lovableKey = Deno.env.get("LOVABLE_API_KEY");
       return json({
-        available: !!lovableKey,
-        message: lovableKey
-          ? "YouTube frame extraction is available via AI gateway"
-          : "YouTube frame extraction requires LOVABLE_API_KEY. Use local video upload instead.",
+        available: true,
+        message: "YouTube frame extraction is available via thumbnail API",
       });
     }
 
@@ -409,7 +405,7 @@ Deno.serve(async (req) => {
       if (!ytMatch) {
         return json({
           code: "INVALID_URL",
-          message: "Could not parse YouTube video ID. Ensure it's a single video URL (not a playlist or channel).",
+          message: "Could not parse YouTube video ID.",
           detail: `Input: ${youtube_url.slice(0, 100)}`,
           frames: [],
         }, 200);
@@ -417,33 +413,122 @@ Deno.serve(async (req) => {
 
       const videoId = ytMatch[1];
 
-      // Check video availability via oEmbed
+      // Check video availability via oEmbed (best-effort)
+      let videoTitle = "";
       try {
-        const oembedRes = await fetch(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`);
+        const oembedRes = await fetch(
+          `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`
+        );
         if (!oembedRes.ok) {
           const status = oembedRes.status;
           if (status === 401 || status === 403) {
-            return json({ code: "AGE_RESTRICTED", message: "This video is age-restricted or requires authentication. Download it locally and use Local Video Upload.", detail: `oEmbed returned ${status}`, frames: [] }, 200);
+            return json({
+              code: "AGE_RESTRICTED",
+              message: "This video is age-restricted or requires authentication.",
+              detail: `oEmbed returned ${status}`,
+              video_id: videoId,
+              frames: [],
+            }, 200);
           }
           if (status === 404) {
-            return json({ code: "VIDEO_UNAVAILABLE", message: "Video not found or is private/deleted.", detail: `Video ID: ${videoId}`, frames: [] }, 200);
+            return json({
+              code: "VIDEO_UNAVAILABLE",
+              message: "Video not found or is private/deleted.",
+              detail: `Video ID: ${videoId}`,
+              frames: [],
+            }, 200);
           }
+        } else {
+          const oembedData = await oembedRes.json();
+          videoTitle = oembedData.title || "";
         }
-      } catch { /* best-effort */ }
+      } catch {
+        /* best-effort */
+      }
 
-      // Server-side extraction requires yt-dlp + ffmpeg (not available in Deno runtime)
+      // Fetch frames from YouTube thumbnail API
+      // YouTube provides thumbnails at: default (0), 25% (1), 50% (2), 75% (3)
+      // Plus high-quality versions
+      const thumbUrls = [
+        `https://img.youtube.com/vi/${videoId}/maxresdefault.jpg`,
+        `https://img.youtube.com/vi/${videoId}/sddefault.jpg`,
+        `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+        `https://img.youtube.com/vi/${videoId}/1.jpg`,
+        `https://img.youtube.com/vi/${videoId}/2.jpg`,
+        `https://img.youtube.com/vi/${videoId}/3.jpg`,
+      ];
+
+      // Also try storyboard-style thumbnails at different positions
+      // YouTube generates thumbnails at regular intervals: /vi/{id}/hq{n}.jpg doesn't exist
+      // but we can try frame captures via i.ytimg.com
+      const storyboardUrls = [];
+      for (let i = 0; i < 3; i++) {
+        storyboardUrls.push(
+          `https://i.ytimg.com/vi/${videoId}/hq${i + 1}.jpg`
+        );
+      }
+
+      const allUrls = [...thumbUrls, ...storyboardUrls];
+      const frames: { image: string; timestamp: number; source: string }[] = [];
+      const seenHashes = new Set<string>();
+
+      await Promise.all(
+        allUrls.map(async (thumbUrl, idx) => {
+          try {
+            const res = await fetch(thumbUrl);
+            if (!res.ok) return;
+            const contentType = res.headers.get("content-type") || "";
+            if (!contentType.includes("image")) return;
+            const buf = await res.arrayBuffer();
+            // Skip tiny placeholder images (YouTube returns 120-byte default for missing thumbs)
+            if (buf.byteLength < 1000) return;
+
+            const bytes = new Uint8Array(buf);
+            // Simple hash to dedup identical thumbnails
+            let hash = 0;
+            for (let i = 0; i < bytes.length; i += 100) {
+              hash = ((hash << 5) - hash + bytes[i]) | 0;
+            }
+            const hashStr = hash.toString();
+            if (seenHashes.has(hashStr)) return;
+            seenHashes.add(hashStr);
+
+            // Convert to base64 data URL
+            let binary = "";
+            for (let i = 0; i < bytes.length; i++) {
+              binary += String.fromCharCode(bytes[i]);
+            }
+            const base64 = btoa(binary);
+            const dataUrl = `data:image/jpeg;base64,${base64}`;
+
+            frames.push({
+              image: dataUrl,
+              timestamp: idx * 0.25, // approximate position
+              source: thumbUrl,
+            });
+          } catch {
+            /* skip failed thumbnail */
+          }
+        })
+      );
+
+      if (frames.length === 0) {
+        return json({
+          code: "NO_FRAMES",
+          message: "Could not extract any frames from this video.",
+          detail: "YouTube may have blocked thumbnail access. Try local video upload.",
+          video_id: videoId,
+          frames: [],
+        }, 200);
+      }
+
       return json({
-        code: "EXTRACTION_UNAVAILABLE",
-        message: "Server-side YouTube frame extraction requires yt-dlp + ffmpeg which are not available in this environment. Use Local Video Upload instead.",
-        detail: "Download the video first, then upload it for real-time face detection with auto-capture.",
+        success: true,
         video_id: videoId,
-        frames: [],
-        guidance: [
-          "Download the video using a browser extension or yt-dlp",
-          "Then upload the file using 'Upload Video File' below",
-          "Faces will be detected automatically in real-time during playback",
-        ],
-      }, 200);
+        title: videoTitle,
+        frame_count: frames.length,
+        frames,
+      });
     }
 
     return err("Not found", 404);
