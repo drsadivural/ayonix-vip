@@ -394,10 +394,10 @@ const Enrollment = () => {
         editPerson={editPerson ? {
           id: editPerson.id,
           display_name: editPerson.display_name,
-          surname: (editPerson as any).surname || "",
-          email: (editPerson as any).email || "",
-          phone: (editPerson as any).phone || "",
-          notes: (editPerson as any).notes || "",
+          surname: editPerson.surname || "",
+          email: editPerson.email || "",
+          phone: editPerson.phone || "",
+          notes: editPerson.notes || "",
           tags: editPerson.tags || [],
           external_id: editPerson.external_id || "",
         } : undefined}

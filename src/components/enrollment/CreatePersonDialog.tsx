@@ -79,13 +79,34 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
   const { data: existingImages = [] } = usePersonImages(isEditMode ? editPerson!.id : null);
 
   // Form state
-  const [name, setName] = useState(editPerson?.display_name?.split(" ")[0] || "");
-  const [surname, setSurname] = useState(editPerson?.surname || editPerson?.display_name?.split(" ").slice(1).join(" ") || "");
-  const [email, setEmail] = useState(editPerson?.email || "");
-  const [phone, setPhone] = useState(editPerson?.phone || "");
-  const [notes, setNotes] = useState(editPerson?.notes || "");
-  const [category, setCategory] = useState(editPerson?.tags?.[0] || "Employee");
-  const [externalId, setExternalId] = useState(editPerson?.external_id || "");
+  const [name, setName] = useState("");
+  const [surname, setSurname] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [notes, setNotes] = useState("");
+  const [category, setCategory] = useState("Employee");
+  const [externalId, setExternalId] = useState("");
+
+  // Sync form state when editPerson changes (e.g. double-click to edit)
+  useEffect(() => {
+    if (editPerson) {
+      setName(editPerson.display_name?.split(" ")[0] || "");
+      setSurname(editPerson.surname || editPerson.display_name?.split(" ").slice(1).join(" ") || "");
+      setEmail(editPerson.email || "");
+      setPhone(editPerson.phone || "");
+      setNotes(editPerson.notes || "");
+      setCategory(editPerson.tags?.[0] || "Employee");
+      setExternalId(editPerson.external_id || "");
+    } else {
+      setName("");
+      setSurname("");
+      setEmail("");
+      setPhone("");
+      setNotes("");
+      setCategory("Employee");
+      setExternalId("");
+    }
+  }, [editPerson]);
 
   // Enrollment set
   const [enrollmentSet, setEnrollmentSet] = useState<EnrollmentFace[]>([]);
