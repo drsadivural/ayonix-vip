@@ -557,7 +557,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
                 <>
                   <span className="text-emerald-500 flex items-center gap-1"><CheckCircle className="w-3 h-3" /> {engineStatus.provider}</span>
                   <span className="text-muted-foreground/60">|</span>
-                  <span>ArcFace ({engineStatus.embeddingDim || "?"}d)</span>
+                  <span>AF Model ({engineStatus.embeddingDim || "?"}d)</span>
                   <span className="text-muted-foreground/60">|</span>
                   <span>Detect: {engineStatus.hasDetect ? "✅" : "❌"}</span>
                   <span>Embed: {engineStatus.hasEmbed ? "✅" : "❌"}</span>

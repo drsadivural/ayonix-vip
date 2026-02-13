@@ -199,7 +199,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
             {label || "Webcam"}
           </span>
           {mpReady && active && (
-            <span className="text-[9px] text-white/40 tracking-wider uppercase">MediaPipe</span>
+            <span className="text-[9px] text-white/40 tracking-wider uppercase">MP</span>
           )}
         </div>
         <div className="flex items-center gap-1.5">

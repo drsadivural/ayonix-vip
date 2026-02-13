@@ -139,7 +139,7 @@ const PipelineSettings = () => {
           </div>
         )}
 
-        <SH id="embedding" title="Embedding Extraction" sub="Model, runtime, batch size, device" />
+        <SH id="embedding" title="Embedding Extraction" sub="Runtime, batch size, device" />
         {openSection === "embedding" && (
           <div className="px-6 py-4 border-b border-border/30">
             <Select label="Runtime" options={["ONNX", "TensorRT"]} defaultVal="ONNX" />
