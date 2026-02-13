@@ -10,6 +10,10 @@ export interface PersonRow {
   id: string;
   tenant_id: string;
   display_name: string;
+  surname: string;
+  email: string | null;
+  phone: string | null;
+  notes: string | null;
   external_id: string | null;
   tags: string[];
   status: string;
