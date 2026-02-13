@@ -4,13 +4,13 @@ import type { ModelInfo } from "@/types/pipeline";
 
 const models: ModelInfo[] = [
   {
-    id: "m1", name: "ArcFace-R100", version: "3.2.1", hash: "a7b3c9d2e1f0",
+    id: "m1", name: "AF-R100", version: "3.2.1", hash: "a7b3c9d2e1f0",
     architecture: "ResNet-100", embeddingDim: 512, trainingDataset: "MS1MV3 (5.8M)",
     status: "active", deployedAt: "2025-01-15",
     metrics: { lfw: 99.83, cfpFp: 98.14, ageDb: 98.02 },
   },
   {
-    id: "m2", name: "ArcFace-R50", version: "3.1.0", hash: "f4e5d6c7b8a9",
+    id: "m2", name: "AF-R50", version: "3.1.0", hash: "f4e5d6c7b8a9",
     architecture: "ResNet-50", embeddingDim: 512, trainingDataset: "MS1MV2 (5.1M)",
     status: "staged", deployedAt: "2024-11-22",
     metrics: { lfw: 99.71, cfpFp: 97.68, ageDb: 97.45 },
@@ -63,10 +63,8 @@ const ModelManagement = () => {
                     <span className={`text-[10px] px-2 py-0.5 rounded uppercase tracking-widest ${statusStyles[m.status]}`}>{m.status}</span>
                   </div>
                   <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
-                    <span>{m.architecture}</span>
                     <span>{m.embeddingDim}d</span>
                     <span>{m.trainingDataset}</span>
-                    <span className="font-mono">#{m.hash}</span>
                   </div>
                 </div>
               </div>
