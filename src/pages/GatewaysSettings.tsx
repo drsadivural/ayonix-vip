@@ -106,7 +106,7 @@ const GatewaysSettings = () => {
               <div className="flex items-center gap-3">
                 {d.sha && <span className="text-[10px] text-muted-foreground font-mono hidden md:block">SHA256: {d.sha}</span>}
                 {d.url ? (
-                  <a href={d.url} download className="flex items-center gap-2 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">
+                  <a href={d.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">
                     <Download className="w-3.5 h-3.5" strokeWidth={1.5} />Download
                   </a>
                 ) : (
