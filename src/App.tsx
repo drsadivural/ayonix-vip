@@ -79,7 +79,8 @@ const App = () => (
               <Route path="/billing" element={<ProtectedRoute><Billing /></ProtectedRoute>} />
               <Route path="/integrations" element={<ProtectedRoute><Integrations /></ProtectedRoute>} />
               <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
-              <Route path="/settings/gateways" element={<ProtectedRoute><GatewaysSettings /></ProtectedRoute>} />
+              <Route path="/gateway" element={<ProtectedRoute><GatewaysSettings /></ProtectedRoute>} />
+              <Route path="/settings/gateways" element={<Navigate to="/gateway" replace />} />
               <Route path="/pipeline" element={<ProtectedRoute><PipelineSettings /></ProtectedRoute>} />
               <Route path="/models" element={<ProtectedRoute><ModelManagement /></ProtectedRoute>} />
               <Route path="/evaluation" element={<ProtectedRoute><Evaluation /></ProtectedRoute>} />
