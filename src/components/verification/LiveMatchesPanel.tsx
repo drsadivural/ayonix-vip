@@ -121,7 +121,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
       // Track event rate
       eventCountRef.current += Math.abs(current.length - prevDetCountRef.current);
       prevDetCountRef.current = current.length;
-    }, 100);
+    }, 50);
     return () => clearInterval(iv);
   }, [detectionsRef, unknownRecordsRef]);
 
