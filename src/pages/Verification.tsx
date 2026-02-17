@@ -158,7 +158,7 @@ const Verification = () => {
             minSize={30}
             maxSize={80}
           >
-            <div className="h-full">
+            <div className="h-full flex flex-col">
               <CameraGrid
                 selectedCameraIds={selectedCameraIds}
                 cameras={sidebarCameras}
