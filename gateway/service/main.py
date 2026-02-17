@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from .config import GatewayConfig, SERVICE_HOST, SERVICE_PORT, VERSION, LOG_FILE, CONFIG_DIR
 from .cloud_client import CloudClient
-from . import onvif_handler, rtsp_handler
+from . import onvif_handler, rtsp_handler, camera_registry
 
 # ── Logging ──────────────────────────────────────────────────
 
@@ -218,6 +218,76 @@ async def rtsp_test(req: RtspTestRequest):
 @app.post("/v1/rtsp/snapshot")
 async def rtsp_snapshot(req: SnapshotRequest):
     return await rtsp_handler.capture_snapshot(req.model_dump())
+
+
+# ── Camera Registry Endpoints (local SQLite) ────────────────
+
+class CameraCreateRequest(BaseModel):
+    name: str
+    type: str = "RTSP"
+    ip: str | None = None
+    port: int = 80
+    rtsp_url: str | None = None
+    onvif_username: str | None = None
+    onvif_password: str | None = None
+    xaddr: str | None = None
+    status: str = "UNKNOWN"
+    resolution: str | None = None
+    fps: int | None = None
+    location: str | None = None
+    tags: str | None = None
+
+
+class CameraUpdateRequest(BaseModel):
+    name: str | None = None
+    status: str | None = None
+    enabled: bool | None = None
+    location: str | None = None
+    tags: str | None = None
+
+
+@app.get("/v1/cameras")
+async def list_cameras_endpoint():
+    return camera_registry.list_cameras()
+
+
+@app.post("/v1/cameras")
+async def create_camera(req: CameraCreateRequest):
+    return camera_registry.add_camera(req.model_dump())
+
+
+@app.patch("/v1/cameras/{camera_id}")
+async def patch_camera(camera_id: str, req: CameraUpdateRequest):
+    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    cam = camera_registry.update_camera(camera_id, updates)
+    if not cam:
+        raise HTTPException(404, "Camera not found")
+    return cam
+
+
+@app.delete("/v1/cameras/{camera_id}")
+async def remove_camera(camera_id: str):
+    if not camera_registry.delete_camera(camera_id):
+        raise HTTPException(404, "Camera not found")
+    return {"ok": True}
+
+
+@app.post("/v1/cameras/sync")
+async def sync_cameras_to_frs():
+    if not config.is_paired:
+        raise HTTPException(400, "Gateway not paired")
+    payload = camera_registry.get_sync_payload()
+    return await cloud.sync_cameras(payload)
+
+
+@app.get("/v1/logs")
+async def stream_logs(lines: int = 200):
+    try:
+        with open(LOG_FILE, "r") as f:
+            all_lines = f.readlines()
+        return all_lines[-lines:]
+    except FileNotFoundError:
+        return []
 
 
 # ── Entry point ──────────────────────────────────────────────

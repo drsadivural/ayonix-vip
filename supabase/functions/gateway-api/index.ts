@@ -408,6 +408,74 @@ Deno.serve(async (req) => {
       return json(data);
     }
 
+    // ========================
+    // CAMERA UPSERT (called by gateway to sync cameras)
+    // ========================
+    const cameraUpsertMatch = path.match(/^\/gateways\/([^/]+)\/cameras\/upsert$/);
+    if (cameraUpsertMatch && method === "POST") {
+      const gwAuth = await authenticateGateway();
+      if (!gwAuth) return err("Unauthorized", 401);
+
+      const body = await req.json();
+      const cameras = body.cameras || [];
+      if (!Array.isArray(cameras)) return err("cameras must be an array");
+
+      const results = [];
+      for (const cam of cameras) {
+        if (!cam.name) continue;
+        // Mask RTSP credentials before storing
+        const maskedUrl = cam.rtsp_url
+          ? cam.rtsp_url.replace(/:\/\/([^:]+):([^@]+)@/, "://***:***@")
+          : null;
+
+        const { data, error } = await sb
+          .from("cameras")
+          .upsert(
+            {
+              tenant_id: gwAuth.tenant_id,
+              gateway_id: gwAuth.gateway_id,
+              name: cam.name,
+              type: cam.type || "RTSP",
+              ip: cam.ip || null,
+              port: cam.port || 80,
+              rtsp_url: maskedUrl,
+              status: cam.status || "UNKNOWN",
+              resolution: cam.resolution || null,
+              fps: cam.fps || null,
+              xaddr: cam.xaddr || null,
+              last_seen_at: cam.status === "ONLINE" ? new Date().toISOString() : null,
+            },
+            { onConflict: "gateway_id,name", ignoreDuplicates: false }
+          )
+          .select()
+          .single();
+
+        if (data) results.push(data);
+        if (error) console.error("Camera upsert error:", error.message);
+      }
+
+      return json({ synced: results.length, cameras: results });
+    }
+
+    // ========================
+    // CAMERA LIST BY GATEWAY (UI queries gateway cameras)
+    // ========================
+    const gwCamerasMatch = path.match(/^\/gateways\/([^/]+)\/cameras$/);
+    if (gwCamerasMatch && method === "GET") {
+      const gwId = gwCamerasMatch[1];
+      const tenant_id = url.searchParams.get("tenant_id");
+      if (!tenant_id) return err("tenant_id required");
+
+      const { data, error } = await sb
+        .from("cameras")
+        .select("*")
+        .eq("gateway_id", gwId)
+        .eq("tenant_id", tenant_id)
+        .order("created_at", { ascending: false });
+      if (error) return err(error.message, 500);
+      return json(data);
+    }
+
     return err("Not found", 404);
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : "Internal error";

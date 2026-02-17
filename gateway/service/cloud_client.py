@@ -80,11 +80,25 @@ class CloudClient:
         except Exception as e:
             logger.warning(f"Result post failed: {e}")
 
+    async def sync_cameras(self, cameras: list) -> dict:
+        """Push local camera list to FRS via upsert endpoint."""
+        if not self.config.is_paired:
+            return {"error": "Not paired"}
+        try:
+            url = f"{self.config.cloud_api_base}/gateways/{self.config.gateway_id}/cameras/upsert"
+            resp = await self._client.post(url, json={"cameras": cameras}, headers=self._headers)
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as e:
+            logger.warning(f"Camera sync failed: {e}")
+            return {"error": str(e)}
+
     async def start_background_loops(self, command_handler):
-        """Start heartbeat and command polling loops."""
+        """Start heartbeat, command polling, and camera sync loops."""
         self._running = True
         asyncio.create_task(self._heartbeat_loop())
         asyncio.create_task(self._poll_loop(command_handler))
+        asyncio.create_task(self._sync_loop())
 
     def stop(self):
         self._running = False
@@ -107,6 +121,19 @@ class CloudClient:
                     await self.post_result(cmd["id"], error=str(e))
                     logger.error(f"Command {cmd['id']} failed: {e}")
             await asyncio.sleep(POLL_INTERVAL_SEC)
+
+    async def _sync_loop(self):
+        """Periodically sync cameras to FRS (every 30s)."""
+        from . import camera_registry
+        while self._running:
+            await asyncio.sleep(30)
+            try:
+                cameras = camera_registry.get_sync_payload()
+                if cameras:
+                    await self.sync_cameras(cameras)
+                    logger.info(f"Synced {len(cameras)} camera(s) to FRS")
+            except Exception as e:
+                logger.warning(f"Auto-sync failed: {e}")
 
     async def close(self):
         self.stop()
