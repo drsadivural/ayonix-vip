@@ -83,10 +83,9 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
       for (const det of current) {
         const rec = det.face.recognition;
         if (!rec) continue;
-        const key = rec.personId; // aggregate per person across cameras
+        const key = rec.personId;
         const existing = map.get(key);
         if (existing) {
-          // Only count if this is a newer event than what we last saw
           if (det.timestamp > existing.lastMatchedAt) {
             existing.matchCount += 1;
             existing.lastMatchedAt = det.timestamp;
@@ -95,7 +94,6 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
             existing.lastDetectedFaceThumbnail = det.detectedFaceThumbnail;
             existing.cameraId = det.cameraId;
             existing.cameraName = det.cameraName;
-            // Push to recent events (cap at MAX_RECENT_EVENTS)
             existing.recentEvents.unshift(det);
             if (existing.recentEvents.length > MAX_RECENT_EVENTS) {
               existing.recentEvents.length = MAX_RECENT_EVENTS;
@@ -123,7 +121,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
       // Track event rate
       eventCountRef.current += Math.abs(current.length - prevDetCountRef.current);
       prevDetCountRef.current = current.length;
-    }, 500);
+    }, 100);
     return () => clearInterval(iv);
   }, [detectionsRef, unknownRecordsRef]);
 
@@ -177,7 +175,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
   }, []);
 
   return (
-    <div className="w-[280px] bg-[hsl(0,0%,6%)] border-l border-border/30 flex flex-col h-full">
+    <div className="w-[360px] bg-[hsl(0,0%,6%)] border-l border-border/30 flex flex-col h-full">
       {/* Header */}
       <div className="px-4 py-3 border-b border-border/20">
         <div className="flex items-center justify-between">
@@ -436,20 +434,20 @@ function AggregatedMatchRowComponent({
         {/* Two thumbnails side by side */}
         <div className="flex gap-1 flex-shrink-0">
           <div
-            className="w-[30px] h-[30px] rounded flex items-center justify-center overflow-hidden border border-border/20"
+            className="w-[44px] h-[44px] rounded flex items-center justify-center overflow-hidden border border-border/20"
             style={{ backgroundColor: `${color}15` }}
           >
             {row.enrolledThumbnail ? (
               <img src={row.enrolledThumbnail} alt={row.personName} className="w-full h-full object-cover" />
             ) : (
-              <User className="w-3 h-3" strokeWidth={1.5} style={{ color }} />
+              <User className="w-4 h-4" strokeWidth={1.5} style={{ color }} />
             )}
           </div>
-          <div className="w-[30px] h-[30px] rounded flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10">
+          <div className="w-[44px] h-[44px] rounded flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10">
             {row.lastDetectedFaceThumbnail ? (
               <img src={row.lastDetectedFaceThumbnail} alt="Detected" className="w-full h-full object-cover" />
             ) : (
-              <User className="w-3 h-3 text-muted-foreground/20" strokeWidth={1.5} />
+              <User className="w-4 h-4 text-muted-foreground/20" strokeWidth={1.5} />
             )}
           </div>
         </div>
@@ -529,7 +527,7 @@ function DetectionRow({
       <div className="flex items-start gap-2">
         <div className="flex gap-1 flex-shrink-0">
           <div
-            className="w-[30px] h-[30px] rounded flex items-center justify-center overflow-hidden border border-border/20"
+            className="w-[44px] h-[44px] rounded flex items-center justify-center overflow-hidden border border-border/20"
             style={{
               backgroundColor: isMatch ? `${CATEGORY_COLORS[rec!.category]}15` : "hsl(var(--muted)/0.1)",
             }}
@@ -537,12 +535,12 @@ function DetectionRow({
             {isMatch && rec!.photoUrl ? (
               <img src={rec!.photoUrl} alt={rec!.name} className="w-full h-full object-cover" />
             ) : isMatch ? (
-              <User className="w-3 h-3" strokeWidth={1.5} style={{ color: CATEGORY_COLORS[rec!.category] }} />
+              <User className="w-4 h-4" strokeWidth={1.5} style={{ color: CATEGORY_COLORS[rec!.category] }} />
             ) : (
-              <UserX className="w-3 h-3 text-muted-foreground/30" strokeWidth={1.5} />
+              <UserX className="w-4 h-4 text-muted-foreground/30" strokeWidth={1.5} />
             )}
           </div>
-          <div className="w-[30px] h-[30px] rounded flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10">
+          <div className="w-[44px] h-[44px] rounded flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10">
             {(isUnknown ? unknownRecord!.lastDetectedFaceThumbnail : detection.detectedFaceThumbnail) ? (
               <img
                 src={isUnknown ? unknownRecord!.lastDetectedFaceThumbnail : detection.detectedFaceThumbnail}
@@ -550,7 +548,7 @@ function DetectionRow({
                 className="w-full h-full object-cover"
               />
             ) : (
-              <User className="w-3 h-3 text-muted-foreground/20" strokeWidth={1.5} />
+              <User className="w-4 h-4 text-muted-foreground/20" strokeWidth={1.5} />
             )}
           </div>
         </div>
