@@ -120,6 +120,21 @@ async function uploadDetectedFace(tenantId: string, faceDataUrl: string): Promis
 const embeddingStabilizer = new EmbeddingStabilizer(5);
 const unknownCache = new UnknownCache(10 * 60 * 1000, 0.80);
 
+/**
+ * Per-person event cooldown to prevent spamming verification_logs.
+ * Key: personId or "unknown_<trackId>", Value: timestamp of last persisted event.
+ */
+const eventCooldowns = new Map<string, number>();
+const EVENT_COOLDOWN_MS = 5000; // 5 seconds between events for same person/track
+
+function canEmitEvent(key: string): boolean {
+  const last = eventCooldowns.get(key);
+  const now = Date.now();
+  if (last && now - last < EVENT_COOLDOWN_MS) return false;
+  eventCooldowns.set(key, now);
+  return true;
+}
+
 export function useWebcamRecognition(
   videoRef: React.RefObject<HTMLVideoElement | null>,
   facesRef: React.MutableRefObject<DetectedFace[]>,
@@ -278,24 +293,26 @@ export function useWebcamRecognition(
 
       detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
 
-      // Persist match event (fire-and-forget)
-      uploadDetectedFace(tenantId, rawImage).then((thumbUrl) => {
-        supabase
-          .from("verification_logs")
-          .insert({
-            tenant_id: tenantId,
-            person_id: currentMatch.personId,
-            camera_id: null,
-            confidence: currentMatch.confidence,
-            matched: true,
-            mode: "identify",
-            thumbnail_url: thumbUrl,
-            metadata: { camera_name: "Local Webcam", source: "webcam", track_id: trackId },
-          })
-          .then(({ error: logErr }) => {
-            if (logErr) console.warn("[Recognition] Failed to persist match event:", logErr.message);
-          });
-      });
+      // Persist match event (fire-and-forget) with cooldown
+      if (canEmitEvent(currentMatch.personId)) {
+        uploadDetectedFace(tenantId, rawImage).then((thumbUrl) => {
+          supabase
+            .from("verification_logs")
+            .insert({
+              tenant_id: tenantId,
+              person_id: currentMatch.personId,
+              camera_id: null,
+              confidence: currentMatch.confidence,
+              matched: true,
+              mode: "identify",
+              thumbnail_url: thumbUrl,
+              metadata: { camera_name: "Local Webcam", source: "webcam", track_id: trackId },
+            })
+            .then(({ error: logErr }) => {
+              if (logErr) console.warn("[Recognition] Failed to persist match event:", logErr.message);
+            });
+        });
+      }
 
       console.log(`[Recognition] MATCH: ${currentMatch.name} (${(currentMatch.confidence * 100).toFixed(1)}%) | Track: ${trackId}`);
       return { detection: det, match: currentMatch };
