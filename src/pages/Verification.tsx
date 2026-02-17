@@ -1,6 +1,7 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from "react";
 import type { GridPreset, PersonCategory, LiveDetection } from "@/types/verification";
 import type { RecognitionState } from "@/hooks/useWebcamRecognition";
+import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
 import type { SidebarCamera } from "@/components/verification/CameraSidebar";
 import { useAnalyticsPipeline } from "@/hooks/useAnalyticsPipeline";
 import { useCameras } from "@/hooks/useCameras";
@@ -71,7 +72,7 @@ const Verification = () => {
       const pipeline = pipelineDetectionsRef.current || [];
       const webcam = webcamDetectionsRef.current || [];
       mergedDetectionsRef.current = [...webcam, ...pipeline].slice(0, 50);
-    }, 100);
+    }, 50);
     return () => clearInterval(iv);
   }, [pipelineDetectionsRef]);
 
@@ -102,9 +103,10 @@ const Verification = () => {
   }, [selectedCameraIds]);
 
   const hasWebcam = selectedCameraIds.includes("webcam");
+  const { width: sidebarWidth } = useSidebarCollapsed();
 
   return (
-    <div className="fixed inset-0 ml-[240px] mt-14 flex flex-col bg-[hsl(0,0%,5%)]">
+    <div className="fixed inset-0 mt-14 flex flex-col bg-[hsl(0,0%,5%)]" style={{ marginLeft: `${sidebarWidth}px` }}>
       <VerificationTopBar
         gridPreset={gridPreset}
         onGridPresetChange={handlePresetChange}

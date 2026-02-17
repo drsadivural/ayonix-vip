@@ -52,7 +52,7 @@ const CameraSidebar = memo(function CameraSidebar({
   const onlineCount = allCameras.filter((c) => c.status === "ONLINE").length;
 
   return (
-    <div className="w-[220px] bg-[hsl(0,0%,6%)] border-r border-border/30 flex flex-col h-full">
+    <div className="w-[180px] bg-[hsl(0,0%,6%)] border-r border-border/30 flex flex-col h-full">
       {/* Header */}
       <div className="px-4 py-3 border-b border-border/20">
         <div className="flex items-center justify-between mb-2">

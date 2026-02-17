@@ -1,7 +1,7 @@
 import { NavLink, useLocation } from "react-router-dom";
-import { useState } from "react";
-import { useAuth } from "@/contexts/AuthContext";
 import { useI18n } from "@/contexts/I18nContext";
+import { useAuth } from "@/contexts/AuthContext";
+import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
 import {
   LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
   ChevronLeft, ChevronRight, Scan, CreditCard, Key, Server,
@@ -50,7 +50,7 @@ const adminNav: NavItem[] = [
 ];
 
 export function AppSidebar() {
-  const [collapsed, setCollapsed] = useState(false);
+  const { collapsed, toggle, width } = useSidebarCollapsed();
   const location = useLocation();
   const { hasPermission } = useAuth();
   const { t } = useI18n();
@@ -72,7 +72,7 @@ export function AppSidebar() {
             <NavLink
               key={item.path}
               to={item.path}
-              className={`nav-item ${isActive ? "nav-item-active" : ""}`}
+              className={`nav-item ${isActive ? "nav-item-active" : ""} ${collapsed ? "justify-center px-2" : ""}`}
               title={collapsed ? title : undefined}
             >
               <item.icon className="w-[18px] h-[18px] flex-shrink-0" strokeWidth={1.5} />
@@ -85,18 +85,21 @@ export function AppSidebar() {
   };
 
   return (
-    <aside className={`fixed left-0 top-0 h-screen bg-sidebar border-r border-sidebar-border flex flex-col z-50 transition-all duration-500 ease-in-out ${collapsed ? "w-[68px]" : "w-[240px]"}`}>
-      <div className="flex items-center gap-3 px-5 h-14 border-b border-sidebar-border">
+    <aside
+      style={{ width: `${width}px` }}
+      className="fixed left-0 top-0 h-screen bg-sidebar border-r border-sidebar-border flex flex-col z-50 transition-all duration-300 ease-in-out"
+    >
+      <div className={`flex items-center gap-3 h-14 border-b border-sidebar-border ${collapsed ? "justify-center px-2" : "px-5"}`}>
         <Scan className="w-6 h-6 text-primary flex-shrink-0" />
         {!collapsed && <span className="font-display text-lg tracking-widest text-foreground uppercase">Ayonix</span>}
       </div>
-      <nav className="flex-1 py-4 px-3 space-y-1 overflow-y-auto">
+      <nav className="flex-1 py-4 px-2 space-y-1 overflow-y-auto">
         {renderNav(coreNav, "nav.core")}
         {renderNav(newNav, "nav.new")}
         {renderNav(pipelineNav, "nav.pipeline")}
         {renderNav(adminNav, "nav.platform")}
       </nav>
-      <button onClick={() => setCollapsed(!collapsed)} className="flex items-center justify-center h-12 border-t border-sidebar-border text-muted-foreground hover:text-foreground transition-colors">
+      <button onClick={toggle} className="flex items-center justify-center h-12 border-t border-sidebar-border text-muted-foreground hover:text-foreground transition-colors">
         {collapsed ? <ChevronRight className="w-4 h-4" strokeWidth={1.5} /> : <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />}
       </button>
     </aside>

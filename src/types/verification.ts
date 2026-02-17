@@ -83,9 +83,9 @@ export interface AnalyticsConfig {
 }
 
 export const DEFAULT_ANALYTICS_CONFIG: AnalyticsConfig = {
-  samplingFps: 10,
-  recognitionInterval: 15,
-  smoothingFactor: 0.3,
+  samplingFps: 30,
+  recognitionInterval: 5,
+  smoothingFactor: 0.25,
   enableLandmarks: true,
   enableTracking: true,
 };
