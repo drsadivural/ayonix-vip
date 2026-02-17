@@ -174,8 +174,29 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
     }
   }, []);
 
+  // Measure container width for proportional scaling
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState(360);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setContainerWidth(entry.contentRect.width);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Derive proportional sizes from container width
+  const thumbSize = Math.max(36, Math.min(84, Math.round(containerWidth * 0.12)));
+  const isWide = containerWidth >= 500;
+  const isExtraWide = containerWidth >= 700;
+
   return (
-    <div className="w-[360px] bg-[hsl(0,0%,6%)] border-l border-border/30 flex flex-col h-full">
+    <div ref={containerRef} className="w-full bg-[hsl(0,0%,6%)] border-l border-border/30 flex flex-col h-full overflow-hidden">
       {/* Header */}
       <div className="px-4 py-3 border-b border-border/20">
         <div className="flex items-center justify-between">
@@ -246,11 +267,30 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
         {viewMode === "matches" ? (
           aggregatedMatches.length === 0 ? (
             <EmptyState rs={rs} viewMode="matches" />
+          ) : isExtraWide ? (
+            /* Grid layout when extra wide */
+            <div
+              className="grid gap-2 p-2"
+              style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${Math.max(240, thumbSize * 4)}px, 1fr))` }}
+            >
+              {aggregatedMatches.map((row) => (
+                <AggregatedMatchRowComponent
+                  key={row.key}
+                  row={row}
+                  thumbSize={thumbSize}
+                  isWide={isWide}
+                  onDoubleClick={() => handleDoubleClickMatch(row)}
+                  onViewClick={() => handleDoubleClickMatch(row)}
+                />
+              ))}
+            </div>
           ) : (
             aggregatedMatches.map((row) => (
               <AggregatedMatchRowComponent
                 key={row.key}
                 row={row}
+                thumbSize={thumbSize}
+                isWide={isWide}
                 onDoubleClick={() => handleDoubleClickMatch(row)}
                 onViewClick={() => handleDoubleClickMatch(row)}
               />
@@ -259,6 +299,29 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
         ) : (
           filteredDetections.length === 0 ? (
             <EmptyState rs={rs} viewMode="events" />
+          ) : isExtraWide ? (
+            <div
+              className="grid gap-2 p-2"
+              style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${Math.max(240, thumbSize * 4)}px, 1fr))` }}
+            >
+              {filteredDetections.map((det) => {
+                const unkRec = !det.face.recognition
+                  ? unknownRecords.find((u) => det.id === `unknown_${u.key}`)
+                  : undefined;
+                return (
+                  <DetectionRow
+                    key={det.id}
+                    detection={det}
+                    viewMode="events"
+                    thumbSize={thumbSize}
+                    isWide={isWide}
+                    unknownRecord={unkRec}
+                    onDoubleClick={() => handleDoubleClickEvent(det, unkRec)}
+                    onViewClick={() => handleDoubleClickEvent(det, unkRec)}
+                  />
+                );
+              })}
+            </div>
           ) : (
             filteredDetections.map((det) => {
               const unkRec = !det.face.recognition
@@ -269,6 +332,8 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
                   key={det.id}
                   detection={det}
                   viewMode="events"
+                  thumbSize={thumbSize}
+                  isWide={isWide}
                   unknownRecord={unkRec}
                   onDoubleClick={() => handleDoubleClickEvent(det, unkRec)}
                   onViewClick={() => handleDoubleClickEvent(det, unkRec)}
@@ -406,10 +471,14 @@ function EmptyState({ rs, viewMode }: { rs?: RecognitionState; viewMode: ViewMod
 
 function AggregatedMatchRowComponent({
   row,
+  thumbSize = 44,
+  isWide = false,
   onDoubleClick,
   onViewClick,
 }: {
   row: AggregatedMatchRow;
+  thumbSize?: number;
+  isWide?: boolean;
   onDoubleClick: () => void;
   onViewClick: () => void;
 }) {
@@ -434,8 +503,8 @@ function AggregatedMatchRowComponent({
         {/* Two thumbnails side by side */}
         <div className="flex gap-1 flex-shrink-0">
           <div
-            className="w-[44px] h-[44px] rounded flex items-center justify-center overflow-hidden border border-border/20"
-            style={{ backgroundColor: `${color}15` }}
+            className="rounded flex items-center justify-center overflow-hidden border border-border/20"
+            style={{ width: thumbSize, height: thumbSize, backgroundColor: `${color}15` }}
           >
             {row.enrolledThumbnail ? (
               <img src={row.enrolledThumbnail} alt={row.personName} className="w-full h-full object-cover" />
@@ -443,7 +512,10 @@ function AggregatedMatchRowComponent({
               <User className="w-4 h-4" strokeWidth={1.5} style={{ color }} />
             )}
           </div>
-          <div className="w-[44px] h-[44px] rounded flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10">
+          <div
+            className="rounded flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10"
+            style={{ width: thumbSize, height: thumbSize }}
+          >
             {row.lastDetectedFaceThumbnail ? (
               <img src={row.lastDetectedFaceThumbnail} alt="Detected" className="w-full h-full object-cover" />
             ) : (
@@ -493,12 +565,16 @@ function AggregatedMatchRowComponent({
 function DetectionRow({
   detection,
   viewMode,
+  thumbSize = 44,
+  isWide = false,
   unknownRecord,
   onDoubleClick,
   onViewClick,
 }: {
   detection: LiveDetection;
   viewMode: ViewMode;
+  thumbSize?: number;
+  isWide?: boolean;
   unknownRecord?: UnknownRecord;
   onDoubleClick: () => void;
   onViewClick: () => void;
@@ -527,8 +603,9 @@ function DetectionRow({
       <div className="flex items-start gap-2">
         <div className="flex gap-1 flex-shrink-0">
           <div
-            className="w-[44px] h-[44px] rounded flex items-center justify-center overflow-hidden border border-border/20"
+            className="rounded flex items-center justify-center overflow-hidden border border-border/20"
             style={{
+              width: thumbSize, height: thumbSize,
               backgroundColor: isMatch ? `${CATEGORY_COLORS[rec!.category]}15` : "hsl(var(--muted)/0.1)",
             }}
           >
@@ -540,7 +617,10 @@ function DetectionRow({
               <UserX className="w-4 h-4 text-muted-foreground/30" strokeWidth={1.5} />
             )}
           </div>
-          <div className="w-[44px] h-[44px] rounded flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10">
+          <div
+            className="rounded flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10"
+            style={{ width: thumbSize, height: thumbSize }}
+          >
             {(isUnknown ? unknownRecord!.lastDetectedFaceThumbnail : detection.detectedFaceThumbnail) ? (
               <img
                 src={isUnknown ? unknownRecord!.lastDetectedFaceThumbnail : detection.detectedFaceThumbnail}
