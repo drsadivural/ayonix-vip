@@ -10,6 +10,14 @@ import CameraSidebar from "@/components/verification/CameraSidebar";
 import CameraGrid from "@/components/verification/CameraGrid";
 import LiveMatchesPanel from "@/components/verification/LiveMatchesPanel";
 import { toast } from "sonner";
+import {
+  ResizablePanelGroup,
+  ResizablePanel,
+  ResizableHandle,
+} from "@/components/ui/resizable";
+
+const LAYOUT_STORAGE_KEY = "verification-panel-layout";
+const DEFAULT_LAYOUT = [65, 35]; // camera 65%, live feed 35%
 
 const Verification = () => {
   const [selectedCameraIds, setSelectedCameraIds] = useState<string[]>([]);
@@ -19,6 +27,22 @@ const Verification = () => {
   const [webcamRecState, setWebcamRecState] = useState<RecognitionState | undefined>();
   const webcamDetectionsRef = useRef<LiveDetection[]>([]);
   const webcamUnknownRecordsRef = useRef<import("@/lib/faceProcessing").UnknownRecord[]>([]);
+
+  // Persist panel layout
+  const [defaultLayout] = useState<number[]>(() => {
+    try {
+      const stored = localStorage.getItem(LAYOUT_STORAGE_KEY);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed) && parsed.length === 2) return parsed;
+      }
+    } catch {}
+    return DEFAULT_LAYOUT;
+  });
+
+  const handleLayoutChange = useCallback((sizes: number[]) => {
+    localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(sizes));
+  }, []);
 
   const { data: dbCameras = [], isLoading: camerasLoading } = useCameras();
 
@@ -66,7 +90,6 @@ const Verification = () => {
 
   // Merge pipeline detections + webcam detections
   const mergedDetectionsRef = useRef<LiveDetection[]>([]);
-  // Keep merged ref updated
   useEffect(() => {
     const iv = setInterval(() => {
       const pipeline = pipelineDetectionsRef.current || [];
@@ -124,25 +147,49 @@ const Verification = () => {
           onCategoryFilter={setCategoryFilter}
         />
 
-        <div className="flex-1 flex min-h-0">
-          <CameraGrid
-            selectedCameraIds={selectedCameraIds}
-            cameras={sidebarCameras}
-            preset={gridPreset}
-            framesRef={framesRef}
-            onFullscreen={handleFullscreen}
-            onRecognitionUpdate={hasWebcam ? setWebcamRecState : undefined}
-            webcamDetectionsRef={hasWebcam ? webcamDetectionsRef : undefined}
-            webcamUnknownRecordsRef={hasWebcam ? webcamUnknownRecordsRef : undefined}
-          />
-        </div>
+        {/* Resizable split: Camera Grid | Live Feed */}
+        <ResizablePanelGroup
+          direction="horizontal"
+          onLayout={handleLayoutChange}
+          className="flex-1"
+        >
+          <ResizablePanel
+            defaultSize={defaultLayout[0]}
+            minSize={30}
+            maxSize={80}
+          >
+            <div className="h-full">
+              <CameraGrid
+                selectedCameraIds={selectedCameraIds}
+                cameras={sidebarCameras}
+                preset={gridPreset}
+                framesRef={framesRef}
+                onFullscreen={handleFullscreen}
+                onRecognitionUpdate={hasWebcam ? setWebcamRecState : undefined}
+                webcamDetectionsRef={hasWebcam ? webcamDetectionsRef : undefined}
+                webcamUnknownRecordsRef={hasWebcam ? webcamUnknownRecordsRef : undefined}
+              />
+            </div>
+          </ResizablePanel>
 
-        <LiveMatchesPanel
-          detectionsRef={mergedDetectionsRef}
-          recognitionState={hasWebcam ? webcamRecState : undefined}
-          unknownRecordsRef={hasWebcam ? webcamUnknownRecordsRef : undefined}
-          onClickDetection={handleDetectionClick}
-        />
+          <ResizableHandle
+            withHandle
+            className="bg-border/20 hover:bg-primary/30 active:bg-primary/50 transition-colors data-[resize-handle-active]:bg-primary/50"
+          />
+
+          <ResizablePanel
+            defaultSize={defaultLayout[1]}
+            minSize={20}
+            maxSize={55}
+          >
+            <LiveMatchesPanel
+              detectionsRef={mergedDetectionsRef}
+              recognitionState={hasWebcam ? webcamRecState : undefined}
+              unknownRecordsRef={hasWebcam ? webcamUnknownRecordsRef : undefined}
+              onClickDetection={handleDetectionClick}
+            />
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </div>
     </div>
   );
