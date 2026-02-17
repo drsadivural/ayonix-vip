@@ -1,0 +1,141 @@
+"""
+Local SQLite camera registry for the gateway.
+Stores cameras persistently so they survive restarts.
+"""
+
+import json
+import sqlite3
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from .config import CONFIG_DIR
+
+DB_PATH = CONFIG_DIR / "cameras.db"
+
+
+def _connect() -> sqlite3.Connection:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS cameras (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            type TEXT NOT NULL DEFAULT 'RTSP',
+            ip TEXT,
+            port INTEGER DEFAULT 80,
+            rtsp_url TEXT,
+            onvif_username TEXT,
+            onvif_password TEXT,
+            xaddr TEXT,
+            status TEXT DEFAULT 'UNKNOWN',
+            resolution TEXT,
+            fps INTEGER,
+            location TEXT,
+            tags TEXT,
+            enabled INTEGER DEFAULT 1,
+            last_seen_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    conn.commit()
+    return conn
+
+
+def list_cameras() -> List[Dict[str, Any]]:
+    conn = _connect()
+    rows = conn.execute("SELECT * FROM cameras ORDER BY created_at DESC").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_camera(camera_id: str) -> Optional[Dict[str, Any]]:
+    conn = _connect()
+    row = conn.execute("SELECT * FROM cameras WHERE id = ?", (camera_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def add_camera(cam: Dict[str, Any]) -> Dict[str, Any]:
+    conn = _connect()
+    now = datetime.utcnow().isoformat()
+    cam_id = cam.get("id") or str(uuid.uuid4())
+    conn.execute(
+        """INSERT INTO cameras (id, name, type, ip, port, rtsp_url, onvif_username, onvif_password,
+           xaddr, status, resolution, fps, location, tags, enabled, last_seen_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            cam_id, cam.get("name", "Unnamed"), cam.get("type", "RTSP"),
+            cam.get("ip"), cam.get("port", 80), cam.get("rtsp_url"),
+            cam.get("onvif_username"), cam.get("onvif_password"),
+            cam.get("xaddr"), cam.get("status", "UNKNOWN"),
+            cam.get("resolution"), cam.get("fps"),
+            cam.get("location"), cam.get("tags"),
+            1 if cam.get("enabled", True) else 0,
+            cam.get("last_seen_at"), now, now,
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM cameras WHERE id = ?", (cam_id,)).fetchone()
+    conn.close()
+    return dict(row)
+
+
+def update_camera(camera_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    conn = _connect()
+    existing = conn.execute("SELECT * FROM cameras WHERE id = ?", (camera_id,)).fetchone()
+    if not existing:
+        conn.close()
+        return None
+    allowed = ["name", "type", "ip", "port", "rtsp_url", "onvif_username", "onvif_password",
+               "xaddr", "status", "resolution", "fps", "location", "tags", "enabled", "last_seen_at"]
+    sets = []
+    vals = []
+    for k, v in updates.items():
+        if k in allowed:
+            sets.append(f"{k} = ?")
+            vals.append(v)
+    if not sets:
+        conn.close()
+        return dict(existing)
+    sets.append("updated_at = ?")
+    vals.append(datetime.utcnow().isoformat())
+    vals.append(camera_id)
+    conn.execute(f"UPDATE cameras SET {', '.join(sets)} WHERE id = ?", vals)
+    conn.commit()
+    row = conn.execute("SELECT * FROM cameras WHERE id = ?", (camera_id,)).fetchone()
+    conn.close()
+    return dict(row)
+
+
+def delete_camera(camera_id: str) -> bool:
+    conn = _connect()
+    cur = conn.execute("DELETE FROM cameras WHERE id = ?", (camera_id,))
+    conn.commit()
+    conn.close()
+    return cur.rowcount > 0
+
+
+def get_sync_payload() -> List[Dict[str, Any]]:
+    """Return camera list formatted for FRS upsert (no passwords)."""
+    cameras = list_cameras()
+    payload = []
+    for c in cameras:
+        if not c.get("enabled", True):
+            continue
+        payload.append({
+            "name": c["name"],
+            "type": c["type"],
+            "ip": c.get("ip"),
+            "port": c.get("port", 80),
+            "rtsp_url": c.get("rtsp_url"),  # gateway masks before sending
+            "xaddr": c.get("xaddr"),
+            "status": c.get("status", "UNKNOWN"),
+            "resolution": c.get("resolution"),
+            "fps": c.get("fps"),
+        })
+    return payload

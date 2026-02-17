@@ -338,7 +338,7 @@ const Cameras = () => {
       {onlineGateways.length === 0 && (
         <div className="glass-card rounded p-6 border-warning/20 opacity-0 animate-fade-in">
           <p className="text-sm text-foreground">No online gateways</p>
-          <p className="text-xs text-muted-foreground mt-1">Install and pair a Camera Gateway from Settings → Gateways to enable ONVIF discovery and RTSP testing.</p>
+          <p className="text-xs text-muted-foreground mt-1">Install and pair a Camera Gateway from the <a href="/gateway" className="text-gold hover:underline">Gateway</a> page to enable ONVIF discovery and RTSP testing.</p>
         </div>
       )}
 
@@ -541,7 +541,13 @@ const Cameras = () => {
               )}
             </div>
             <div className="p-4 space-y-2">
-              <div className="flex items-center justify-between"><span className="text-sm text-foreground">{cam.name}</span><StatusIndicator status={cam.status} /></div>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm text-foreground">{cam.name}</span>
+                  {cam.gateway_id && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-gold border border-primary/20 uppercase tracking-wider">Gateway</span>}
+                </div>
+                <StatusIndicator status={cam.status} />
+              </div>
               <div className="flex items-center justify-between"><span className="text-xs text-muted-foreground font-mono">{cam.ip || "—"}</span><span className="text-xs text-muted-foreground uppercase">{cam.type}</span></div>
             </div>
           </div>

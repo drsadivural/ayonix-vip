@@ -82,8 +82,8 @@ const GatewaysSettings = () => {
   return (
     <div className="space-y-10">
       <div>
-        <h1 className="text-4xl font-display tracking-wide text-foreground">Gateways</h1>
-        <p className="text-muted-foreground text-sm mt-2 tracking-wide">{currentTenant?.name} · Camera gateway management</p>
+        <h1 className="text-4xl font-display tracking-wide text-foreground">Gateway</h1>
+        <p className="text-muted-foreground text-sm mt-2 tracking-wide">{currentTenant?.name} · Download, pair, and manage camera gateways</p>
       </div>
 
       {/* Downloads */}
@@ -134,8 +134,27 @@ const GatewaysSettings = () => {
         </div>
       </div>
 
+      {/* Ubuntu Install Instructions */}
+      <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl" style={{ animationDelay: "50ms" }}>
+        <div className="px-6 py-5 border-b border-border/30">
+          <p className="text-sm text-foreground">Quick Install — Ubuntu 24.04</p>
+        </div>
+        <div className="px-6 py-5 space-y-3">
+          <div className="space-y-2 text-xs text-muted-foreground font-mono bg-background/50 p-4 rounded border border-border/20 leading-6">
+            <p className="text-foreground"># 1. Clone the gateway</p>
+            <p>git clone https://github.com/Ayonix-FRSHUB/camera-gateway.git</p>
+            <p>cd camera-gateway/gateway</p>
+            <p className="text-foreground mt-3"># 2. Run installer (requires root)</p>
+            <p>sudo bash installer/install.sh</p>
+            <p className="text-foreground mt-3"># 3. Open the web UI and enter pairing code</p>
+            <p>firefox http://127.0.0.1:17610</p>
+          </div>
+          <p className="text-xs text-muted-foreground">The installer sets up a systemd service that auto-starts on boot and restarts on failure.</p>
+        </div>
+      </div>
+
       {/* Pairing */}
-      <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl" style={{ animationDelay: "100ms" }}>
+      <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl" style={{ animationDelay: "150ms" }}>
         <div className="px-6 py-5 border-b border-border/30">
           <p className="text-sm text-foreground">Pair New Gateway</p>
           <p className="text-xs text-muted-foreground mt-0.5">Generate a code, then enter it in the gateway app</p>
@@ -174,7 +193,7 @@ const GatewaysSettings = () => {
       </div>
 
       {/* Installed Gateways */}
-      <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl" style={{ animationDelay: "200ms" }}>
+      <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl" style={{ animationDelay: "250ms" }}>
         <div className="px-6 py-5 border-b border-border/30">
           <p className="text-sm text-foreground">Installed Gateways</p>
           <p className="text-xs text-muted-foreground mt-0.5">{gateways.length} gateways registered</p>
