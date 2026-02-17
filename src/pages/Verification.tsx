@@ -71,7 +71,7 @@ const Verification = () => {
       const pipeline = pipelineDetectionsRef.current || [];
       const webcam = webcamDetectionsRef.current || [];
       mergedDetectionsRef.current = [...webcam, ...pipeline].slice(0, 50);
-    }, 400);
+    }, 100);
     return () => clearInterval(iv);
   }, [pipelineDetectionsRef]);
 
