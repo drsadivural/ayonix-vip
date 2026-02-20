@@ -1,0 +1,59 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────
+# Ayonix FRS — Full On-Premise Docker Stack (Ubuntu 24.04)
+# ─────────────────────────────────────────────────────────────
+
+services:
+
+  # ── Camera Gateway (Node.js) ──────────────────────────────
+  camera-gateway:
+    build:
+      context: ../camera-gateway
+      dockerfile: Dockerfile
+    container_name: ayonix-camera-gateway
+    restart: unless-stopped
+    network_mode: host          # needed for ONVIF multicast discovery on LAN
+    env_file: .env
+    environment:
+      - GATEWAY_ID=${GATEWAY_ID}
+      - GATEWAY_TOKEN=${GATEWAY_TOKEN}
+      - CLOUD_API_BASE=${CLOUD_API_BASE}
+      - POLL_INTERVAL_MS=${POLL_INTERVAL_MS:-2000}
+    volumes:
+      - gateway-data:/app/data
+
+  # ── Inference Server (InsightFace / ONNX) ─────────────────
+  inference-server:
+    build:
+      context: ../inference-server
+      dockerfile: Dockerfile
+    container_name: ayonix-inference
+    restart: unless-stopped
+    ports:
+      - "8100:8100"
+    env_file: .env
+    environment:
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY}
+      - MODEL_NAME=${MODEL_NAME:-buffalo_l}
+      - GPU_ENABLED=${GPU_ENABLED:-false}
+      - DETECTION_THRESHOLD=${DETECTION_THRESHOLD:-0.5}
+      - RECOGNITION_THRESHOLD=${RECOGNITION_THRESHOLD:-0.6}
+    volumes:
+      - model-cache:/root/.insightface
+
+  # ── Redis (embedding cache) ───────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: ayonix-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+
+volumes:
+  gateway-data:
+  model-cache:
+  redis-data:

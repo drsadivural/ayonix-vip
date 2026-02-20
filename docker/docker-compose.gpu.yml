@@ -1,0 +1,21 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────
+# GPU Override — use with:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+# ─────────────────────────────────────────────────────────────
+
+services:
+  inference-server:
+    build:
+      context: ../inference-server
+      dockerfile: Dockerfile.gpu
+    environment:
+      - GPU_ENABLED=true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
