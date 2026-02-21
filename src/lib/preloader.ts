@@ -1,0 +1,129 @@
+/**
+ * Global preloader: initializes MediaPipe detector, provider status,
+ * and enrolled person count at app startup so the Verification camera
+ * starts matching instantly without cold-start delays.
+ */
+import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
+
+const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
+const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+// ─── MediaPipe Detector Singleton ───
+
+let detectorPromise: Promise<FaceDetector> | null = null;
+
+export function getOrCreateDetector(minConfidence = 0.3): Promise<FaceDetector> {
+  if (!detectorPromise) {
+    detectorPromise = (async () => {
+      const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+      );
+      const detector = await FaceDetector.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath:
+            "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+          delegate: "GPU",
+        },
+        runningMode: "VIDEO",
+        minDetectionConfidence: minConfidence,
+      });
+      console.log("[Preloader] MediaPipe detector ready");
+      return detector;
+    })();
+  }
+  return detectorPromise;
+}
+
+// ─── Provider Status Cache ───
+
+export type InferenceProvider = "huggingface" | "fastapi" | "disabled" | "checking";
+
+interface ProviderCache {
+  provider: InferenceProvider;
+  message: string;
+  ready: boolean;
+}
+
+const providerCache: ProviderCache = {
+  provider: "huggingface", // optimistic default
+  message: "",
+  ready: false,
+};
+
+export function getCachedProvider(): ProviderCache {
+  return providerCache;
+}
+
+async function preloadProviderStatus(): Promise<void> {
+  try {
+    const res = await fetch(`${FUNC_URL}/provider-status`, {
+      headers: { apikey: ANON_KEY },
+    });
+    const data = await res.json();
+    providerCache.provider = data.provider as InferenceProvider;
+    providerCache.message = data.message || "";
+    providerCache.ready = true;
+    console.log(`[Preloader] Provider: ${providerCache.provider} — ${providerCache.message}`);
+  } catch (e) {
+    console.warn("[Preloader] Provider check failed:", e);
+    providerCache.provider = "disabled";
+    providerCache.message = "Could not reach inference backend.";
+    providerCache.ready = true;
+  }
+}
+
+// ─── Enrolled Count Cache ───
+
+interface EnrolledCache {
+  count: number;
+  ready: boolean;
+}
+
+const enrolledCaches = new Map<string, EnrolledCache>();
+
+export function getCachedEnrolledCount(tenantId: string): EnrolledCache {
+  return enrolledCaches.get(tenantId) || { count: 0, ready: false };
+}
+
+export async function preloadEnrolledCount(tenantId: string): Promise<void> {
+  if (!tenantId) return;
+  try {
+    const res = await fetch(`${FUNC_URL}/persons/search?tenant_id=${tenantId}`, {
+      headers: { apikey: ANON_KEY },
+    });
+    const data = await res.json();
+    const count = Array.isArray(data) ? data.length : 0;
+    enrolledCaches.set(tenantId, { count, ready: true });
+    console.log(`[Preloader] ${count} enrolled persons for tenant ${tenantId}`);
+  } catch {
+    enrolledCaches.set(tenantId, { count: 0, ready: true });
+  }
+}
+
+// ─── Master Preload ───
+
+let preloadStarted = false;
+
+/**
+ * Call once at app startup. Kicks off MediaPipe model download,
+ * provider status check, etc. in parallel. Does NOT block rendering.
+ */
+export function startPreload(): void {
+  if (preloadStarted) return;
+  preloadStarted = true;
+  console.log("[Preloader] Starting global preload…");
+
+  // Fire and forget — all run in parallel
+  getOrCreateDetector(0.3).catch((e) =>
+    console.warn("[Preloader] MediaPipe preload failed:", e)
+  );
+  preloadProviderStatus();
+}
+
+/**
+ * Preload tenant-specific data (enrolled count). Call when tenant is known.
+ */
+export function preloadTenantData(tenantId: string): void {
+  if (!tenantId || enrolledCaches.has(tenantId)) return;
+  preloadEnrolledCount(tenantId);
+}
