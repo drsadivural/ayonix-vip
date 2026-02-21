@@ -154,14 +154,14 @@ export function useWebcamRecognition(
     threshold,
     lastUpdated: 0,
     enrolledCount: 0,
-    provider: "checking",
+    provider: "huggingface", // optimistic — start immediately, disable if check fails
     facesProcessed: 0,
   });
 
   const busyRef = useRef(false);
   const lastCallRef = useRef(0);
   const detectionsRef = useRef<LiveDetection[]>([]);
-  const providerRef = useRef<InferenceProvider>("checking");
+  const providerRef = useRef<InferenceProvider>("huggingface"); // optimistic start
   const providerMsgRef = useRef<string>("");
   const unknownRecordsRef = useRef<UnknownRecord[]>([]);
 
@@ -351,7 +351,7 @@ export function useWebcamRecognition(
 
   const recognize = useCallback(async () => {
     if (busyRef.current || !enabled || !tenantId) return;
-    if (providerRef.current === "disabled" || providerRef.current === "checking") return;
+    if (providerRef.current === "disabled") return;
 
     const now = performance.now();
     if (now - lastCallRef.current < intervalMs) return;

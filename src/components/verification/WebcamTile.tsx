@@ -43,7 +43,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
       const iv = setInterval(() => {
         if (webcamDetectionsRef) webcamDetectionsRef.current = recDetectionsRef.current;
         if (webcamUnknownRecordsRef) webcamUnknownRecordsRef.current = unknownRecordsRef.current;
-      }, 300);
+      }, 100);
       return () => clearInterval(iv);
     }
   }, [webcamDetectionsRef, webcamUnknownRecordsRef, recDetectionsRef, unknownRecordsRef]);
