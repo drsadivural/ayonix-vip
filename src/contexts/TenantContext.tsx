@@ -1,5 +1,6 @@
-import React, { createContext, useContext, useState, useCallback } from "react";
+import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
 import type { Tenant, TenantUsage } from "@/types/tenant";
+import { preloadTenantData } from "@/lib/preloader";
 
 interface TenantContextValue {
   currentTenant: Tenant | null;
@@ -31,6 +32,13 @@ const TenantContext = createContext<TenantContextValue | null>(null);
 
 export function TenantProvider({ children }: { children: React.ReactNode }) {
   const [currentTenant, setCurrentTenant] = useState<Tenant>(mockTenants[0]);
+
+  // Preload enrolled persons for the active tenant
+  useEffect(() => {
+    if (currentTenant?.id) {
+      preloadTenantData(currentTenant.id);
+    }
+  }, [currentTenant?.id]);
 
   const switchTenant = useCallback((id: string) => {
     const t = mockTenants.find((t) => t.id === id);

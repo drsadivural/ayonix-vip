@@ -19,11 +19,14 @@ import {
   type UnknownRecord,
 } from "@/lib/faceProcessing";
 
+// FUNC_URL and ANON_KEY used for per-face embedding/identify calls
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 const MAX_FACES_PER_TICK = 5;
 
-export type InferenceProvider = "huggingface" | "fastapi" | "disabled" | "checking";
+import { getCachedProvider, getCachedEnrolledCount, preloadEnrolledCount, type InferenceProvider } from "@/lib/preloader";
+
+export type { InferenceProvider };
 
 export interface RecognitionMatch {
   personId: string;
@@ -147,59 +150,81 @@ export function useWebcamRecognition(
   const { currentTenant } = useTenant();
   const tenantId = currentTenant?.id ?? "";
 
-  const [state, setState] = useState<RecognitionState>({
-    status: "idle",
-    currentMatch: null,
-    topMatches: [],
-    threshold,
-    lastUpdated: 0,
-    enrolledCount: 0,
-    provider: "huggingface", // optimistic — start immediately, disable if check fails
-    facesProcessed: 0,
+  const [state, setState] = useState<RecognitionState>(() => {
+    // Use preloaded provider + enrolled data for instant start
+    const cached = getCachedProvider();
+    const enrolledData = getCachedEnrolledCount(tenantId);
+    const provider = cached.ready ? cached.provider : "huggingface";
+    return {
+      status: provider === "disabled" ? "disabled" : "idle",
+      currentMatch: null,
+      topMatches: [],
+      threshold,
+      lastUpdated: 0,
+      enrolledCount: enrolledData.ready ? enrolledData.count : 0,
+      provider,
+      providerMessage: cached.ready ? cached.message : undefined,
+      facesProcessed: 0,
+    };
   });
 
   const busyRef = useRef(false);
   const lastCallRef = useRef(0);
   const detectionsRef = useRef<LiveDetection[]>([]);
-  const providerRef = useRef<InferenceProvider>("huggingface"); // optimistic start
-  const providerMsgRef = useRef<string>("");
+  const providerRef = useRef<InferenceProvider>(getCachedProvider().ready ? getCachedProvider().provider : "huggingface");
+  const providerMsgRef = useRef<string>(getCachedProvider().message || "");
   const unknownRecordsRef = useRef<UnknownRecord[]>([]);
 
-  // Check provider status + enrolled count on mount
+  // Sync with preloaded cache; if not ready yet, do a quick background fetch
   useEffect(() => {
     if (!tenantId || !enabled) return;
 
-    fetch(`${FUNC_URL}/provider-status`, { headers: { apikey: ANON_KEY } })
-      .then((r) => r.json())
-      .then((data) => {
-        const p = data.provider as InferenceProvider;
-        providerRef.current = p;
-        providerMsgRef.current = data.message || "";
-        console.log(`[Recognition] Provider: ${p} — ${data.message}`);
-        if (p === "disabled") {
-          setState((s) => ({ ...s, provider: p, providerMessage: data.message, status: "disabled" }));
-        } else {
-          setState((s) => ({ ...s, provider: p, providerMessage: data.message }));
-        }
-      })
-      .catch((e) => {
-        console.warn("[Recognition] Provider check failed:", e);
-        providerRef.current = "disabled";
-        setState((s) => ({ ...s, provider: "disabled", status: "disabled", providerMessage: "Could not reach inference backend." }));
-      });
+    const cached = getCachedProvider();
+    if (cached.ready) {
+      providerRef.current = cached.provider;
+      providerMsgRef.current = cached.message;
+      if (cached.provider === "disabled") {
+        setState((s) => ({ ...s, provider: cached.provider, providerMessage: cached.message, status: "disabled" }));
+      } else {
+        setState((s) => ({ ...s, provider: cached.provider, providerMessage: cached.message }));
+      }
+    } else {
+      // Fallback: fetch if preloader hasn't finished yet
+      fetch(`${FUNC_URL}/provider-status`, { headers: { apikey: ANON_KEY } })
+        .then((r) => r.json())
+        .then((data) => {
+          const p = data.provider as InferenceProvider;
+          providerRef.current = p;
+          providerMsgRef.current = data.message || "";
+          if (p === "disabled") {
+            setState((s) => ({ ...s, provider: p, providerMessage: data.message, status: "disabled" }));
+          } else {
+            setState((s) => ({ ...s, provider: p, providerMessage: data.message }));
+          }
+        })
+        .catch(() => {
+          providerRef.current = "disabled";
+          setState((s) => ({ ...s, provider: "disabled", status: "disabled" }));
+        });
+    }
 
-    fetch(`${FUNC_URL}/persons/search?tenant_id=${tenantId}`, { headers: { apikey: ANON_KEY } })
-      .then((r) => r.json())
-      .then((data) => {
-        const count = Array.isArray(data) ? data.length : 0;
+    const enrolledData = getCachedEnrolledCount(tenantId);
+    if (enrolledData.ready) {
+      setState((s) => ({
+        ...s,
+        enrolledCount: enrolledData.count,
+        status: s.provider === "disabled" ? "disabled" : enrolledData.count === 0 ? "no_enrolled" : s.status === "idle" ? "idle" : s.status,
+      }));
+    } else {
+      preloadEnrolledCount(tenantId).then(() => {
+        const data = getCachedEnrolledCount(tenantId);
         setState((s) => ({
           ...s,
-          enrolledCount: count,
-          status: s.provider === "disabled" ? "disabled" : count === 0 ? "no_enrolled" : s.status === "idle" ? "idle" : s.status,
+          enrolledCount: data.count,
+          status: s.provider === "disabled" ? "disabled" : data.count === 0 ? "no_enrolled" : s.status === "idle" ? "idle" : s.status,
         }));
-        console.log(`[Recognition] ${count} enrolled persons loaded`);
-      })
-      .catch(() => {});
+      });
+    }
   }, [tenantId, enabled]);
 
   /**
