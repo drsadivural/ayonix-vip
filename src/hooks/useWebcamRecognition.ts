@@ -67,15 +67,15 @@ function cropAndProcessFace(
   const vh = video.videoHeight;
   if (!vw || !vh) return { raw: null, processed: null };
 
-  const pad = 0.50; // 50% padding for ArcFace compatibility
+  const pad = 0.60; // 60% padding — extra context helps with occlusion (sunglasses, masks)
   const x = Math.max(0, (face.bbox.x - pad * face.bbox.w)) * vw;
   const y = Math.max(0, (face.bbox.y - pad * face.bbox.h)) * vh;
   const w = Math.min(vw - x, face.bbox.w * (1 + 2 * pad) * vw);
   const h = Math.min(vh - y, face.bbox.h * (1 + 2 * pad) * vh);
 
   const rawCanvas = document.createElement("canvas");
-  rawCanvas.width = Math.max(112, Math.round(w));
-  rawCanvas.height = Math.max(112, Math.round(h));
+  rawCanvas.width = Math.max(160, Math.round(w));
+  rawCanvas.height = Math.max(160, Math.round(h));
   const rawCtx = rawCanvas.getContext("2d");
   if (!rawCtx) return { raw: null, processed: null };
   rawCtx.drawImage(video, Math.round(x), Math.round(y), Math.round(w), Math.round(h), 0, 0, rawCanvas.width, rawCanvas.height);
@@ -89,7 +89,7 @@ function cropAndProcessFace(
   const pose = estimateHeadPose(lm.leftEye, lm.rightEye, lm.noseTip, lm.mouthLeft, lm.mouthRight);
   console.log(`[Recognition] Pose: yaw=${pose.yaw.toFixed(1)}° pitch=${pose.pitch.toFixed(1)}° roll=${pose.roll.toFixed(1)}°`);
 
-  let processedCanvas = alignFaceCrop(rawCanvas, leftEyePx, rightEyePx, 112);
+  let processedCanvas = alignFaceCrop(rawCanvas, leftEyePx, rightEyePx, 160);
   processedCanvas = normalizeLighting(processedCanvas, 0.8);
 
   const processedDataUrl = processedCanvas.toDataURL("image/jpeg", 0.92);
@@ -117,8 +117,8 @@ async function uploadDetectedFace(tenantId: string, faceDataUrl: string): Promis
 }
 
 // Module-level singletons (survive re-renders, reset on page reload)
-const embeddingStabilizer = new EmbeddingStabilizer(5);
-const unknownCache = new UnknownCache(10 * 60 * 1000, 0.80);
+const embeddingStabilizer = new EmbeddingStabilizer(8);
+const unknownCache = new UnknownCache(10 * 60 * 1000, 0.75);
 
 /**
  * Per-person event cooldown to prevent spamming verification_logs.
@@ -215,32 +215,57 @@ export function useWebcamRecognition(
 
     const trackId = face.trackId;
 
-    // Extract embedding — send RAW crop (with generous padding) to backend.
-    // The HF ArcFace endpoint runs its own InsightFace detection + alignment internally,
-    // so pre-aligning/normalizing often produces crops it can't re-detect faces in.
-    const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", apikey: ANON_KEY },
-      body: JSON.stringify({ image: rawImage }),
-    });
+    // Extract embedding — send RAW crop first (with generous padding).
+    // If raw crop fails (no face detected under occlusion/angle), retry with processed crop.
+    let embedding: number[] | null = null;
+    let usedFallback = false;
 
-    if (!embedRes.ok) {
-      const errText = await embedRes.text();
-      console.warn(`[Recognition] Embedding extraction failed for track ${trackId}:`, errText);
-      if (embedRes.status === 503) {
-        providerRef.current = "disabled";
-        setState((s) => ({ ...s, status: "disabled", provider: "disabled", providerMessage: "Inference backend not configured." }));
+    const tryExtractEmbedding = async (imageData: string): Promise<{ embedding: number[] | null; noFace: boolean }> => {
+      const res = await fetch(`${FUNC_URL}/extract-embedding`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+        body: JSON.stringify({ image: imageData }),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        console.warn(`[Recognition] Embedding extraction failed for track ${trackId}:`, errText);
+        if (res.status === 503) {
+          providerRef.current = "disabled";
+          setState((s) => ({ ...s, status: "disabled", provider: "disabled", providerMessage: "Inference backend not configured." }));
+        }
+        return { embedding: null, noFace: false };
       }
+
+      const data = await res.json();
+      if (!data.embedding || !Array.isArray(data.embedding)) {
+        return { embedding: null, noFace: !!data.no_face };
+      }
+      return { embedding: data.embedding, noFace: false };
+    };
+
+    // Attempt 1: raw crop (best for normal conditions)
+    const attempt1 = await tryExtractEmbedding(rawImage);
+    if (attempt1.embedding) {
+      embedding = attempt1.embedding;
+    } else if (attempt1.noFace && processedImage) {
+      // Attempt 2: aligned + normalized crop (better for occlusion, angle, expressions)
+      console.log(`[Recognition] Raw crop no-face for track ${trackId}, retrying with processed crop`);
+      const attempt2 = await tryExtractEmbedding(processedImage);
+      if (attempt2.embedding) {
+        embedding = attempt2.embedding;
+        usedFallback = true;
+        console.log(`[Recognition] Fallback processed crop succeeded for track ${trackId}`);
+      }
+    }
+
+    if (!embedding) {
+      console.log(`[Recognition] No embedding for track ${trackId} (both attempts failed)`);
       return { detection: null, match: null };
     }
 
-    const embedData = await embedRes.json();
-    let embedding = embedData.embedding;
-    if (!embedding || !Array.isArray(embedding)) {
-      if (embedData.no_face) {
-        console.log(`[Recognition] No face in crop for track ${trackId}`);
-      }
-      return { detection: null, match: null };
+    if (usedFallback) {
+      console.log(`[Recognition] Using fallback embedding for track ${trackId}`);
     }
 
     // Multi-frame embedding stabilization
