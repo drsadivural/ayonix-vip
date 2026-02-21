@@ -99,7 +99,10 @@ export function estimateHeadPose(
 // ─── Light Normalization ───
 
 /**
- * Apply illumination normalization: gamma correction + histogram equalization blend.
+ * Apply adaptive illumination normalization for challenging lighting:
+ * 1. Adaptive gamma based on mean luminance (handles both dark and overexposed)
+ * 2. CLAHE-inspired local contrast enhancement
+ * 3. Histogram equalization blend
  * Modifies the canvas in-place and returns it.
  */
 export function normalizeLighting(canvas: HTMLCanvasElement, gamma = 0.8): HTMLCanvasElement {
@@ -108,28 +111,63 @@ export function normalizeLighting(canvas: HTMLCanvasElement, gamma = 0.8): HTMLC
 
   const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const data = imageData.data;
+  const totalPixels = data.length / 4;
 
-  // Compute luminance histogram
+  // Compute luminance histogram + mean
   const hist = new Uint32Array(256);
+  let lumSum = 0;
   for (let i = 0; i < data.length; i += 4) {
     const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
     hist[lum]++;
+    lumSum += lum;
+  }
+  const meanLum = lumSum / totalPixels;
+
+  // Adaptive gamma: brighten dark images, darken overexposed
+  let adaptiveGamma = gamma;
+  if (meanLum < 80) {
+    adaptiveGamma = 0.5; // very dark — aggressive brighten
+  } else if (meanLum < 120) {
+    adaptiveGamma = 0.65; // dim — moderate brighten
+  } else if (meanLum > 200) {
+    adaptiveGamma = 1.3; // overexposed / strong light reflection — darken
+  } else if (meanLum > 170) {
+    adaptiveGamma = 1.1; // slightly bright
   }
 
   // CDF for histogram equalization
-  const totalPixels = data.length / 4;
   const cdf = new Float32Array(256);
   cdf[0] = hist[0] / totalPixels;
   for (let i = 1; i < 256; i++) {
     cdf[i] = cdf[i - 1] + hist[i] / totalPixels;
   }
 
-  // Build LUT: blend gamma correction (60%) + equalization (40%)
+  // CLAHE-inspired clip: redistribute histogram peaks to reduce contrast blow-out
+  const clipLimit = totalPixels * 0.02; // 2% clip
+  let excess = 0;
+  const clippedHist = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    if (hist[i] > clipLimit) {
+      excess += hist[i] - clipLimit;
+      clippedHist[i] = clipLimit;
+    } else {
+      clippedHist[i] = hist[i];
+    }
+  }
+  const redistrib = Math.floor(excess / 256);
+  const clippedCdf = new Float32Array(256);
+  clippedCdf[0] = (clippedHist[0] + redistrib) / totalPixels;
+  for (let i = 1; i < 256; i++) {
+    clippedCdf[i] = clippedCdf[i - 1] + (clippedHist[i] + redistrib) / totalPixels;
+  }
+
+  // Build LUT: blend gamma (40%) + standard EQ (20%) + CLAHE EQ (40%)
   const lut = new Uint8Array(256);
   for (let i = 0; i < 256; i++) {
-    const gc = Math.pow(i / 255, gamma) * 255;
+    const gc = Math.pow(i / 255, adaptiveGamma) * 255;
     const eq = cdf[i] * 255;
-    lut[i] = Math.round(gc * 0.6 + eq * 0.4);
+    const clahe = clippedCdf[i] * 255;
+    lut[i] = Math.min(255, Math.max(0, Math.round(gc * 0.4 + eq * 0.2 + clahe * 0.4)));
   }
 
   for (let i = 0; i < data.length; i += 4) {
@@ -139,7 +177,7 @@ export function normalizeLighting(canvas: HTMLCanvasElement, gamma = 0.8): HTMLC
   }
 
   ctx.putImageData(imageData, 0, 0);
-  console.log(`[FaceProcessing] Light normalization applied: gamma=${gamma}`);
+  console.log(`[FaceProcessing] Adaptive light normalization: meanLum=${meanLum.toFixed(0)} gamma=${adaptiveGamma}`);
   return canvas;
 }
 
@@ -242,12 +280,14 @@ export function cosineSimilarity(a: number[], b: number[]): number {
 export class EmbeddingStabilizer {
   private buffers = new Map<string, number[][]>();
   private readonly windowSize: number;
+  private readonly outlierThreshold: number;
 
-  constructor(windowSize = 5) {
+  constructor(windowSize = 8, outlierThreshold = 0.65) {
     this.windowSize = windowSize;
+    this.outlierThreshold = outlierThreshold;
   }
 
-  /** Add embedding for a track, return averaged embedding */
+  /** Add embedding for a track, return averaged embedding with outlier rejection */
   add(trackId: string, embedding: number[]): number[] {
     let buf = this.buffers.get(trackId);
     if (!buf) {
@@ -257,12 +297,37 @@ export class EmbeddingStabilizer {
     buf.push(embedding);
     if (buf.length > this.windowSize) buf.shift();
 
+    // If we have enough samples, reject outliers (embeddings too different from median)
+    let validEmbeddings = buf;
+    if (buf.length >= 3) {
+      // Compute centroid
+      const dim = embedding.length;
+      const centroid = new Array(dim).fill(0);
+      for (const e of buf) {
+        for (let i = 0; i < dim; i++) centroid[i] += e[i];
+      }
+      for (let i = 0; i < dim; i++) centroid[i] /= buf.length;
+
+      // Keep only embeddings with cosine sim > threshold to centroid
+      validEmbeddings = buf.filter((e) => {
+        let dot = 0, nA = 0, nB = 0;
+        for (let i = 0; i < dim; i++) {
+          dot += e[i] * centroid[i];
+          nA += e[i] * e[i];
+          nB += centroid[i] * centroid[i];
+        }
+        const sim = nA > 0 && nB > 0 ? dot / (Math.sqrt(nA) * Math.sqrt(nB)) : 0;
+        return sim >= this.outlierThreshold;
+      });
+      if (validEmbeddings.length === 0) validEmbeddings = buf; // fallback
+    }
+
     const dim = embedding.length;
     const avg = new Array(dim).fill(0);
-    for (const e of buf) {
+    for (const e of validEmbeddings) {
       for (let i = 0; i < dim; i++) avg[i] += e[i];
     }
-    for (let i = 0; i < dim; i++) avg[i] /= buf.length;
+    for (let i = 0; i < dim; i++) avg[i] /= validEmbeddings.length;
     return avg;
   }
 

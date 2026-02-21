@@ -93,11 +93,15 @@ function toDetectedFace(
     mouthRight:{ x: mouthCenter.x + mouthHalfW, y: mouthCenter.y },
   };
 
+  // Estimate quality based on bbox size (larger = better) — no pose rejection
+  const bboxArea = bbox.w * bbox.h;
+  const sizeQuality = Math.min(1.0, bboxArea * 20); // scale up small faces
+
   return {
     trackId: `mp_${idx}_${Math.round(bbox.x * 100)}_${Math.round(bbox.y * 100)}`,
     bbox,
     landmarks,
-    quality: 0.85,
+    quality: Math.max(0.3, sizeQuality), // minimum 0.3 to avoid rejecting occluded/angled faces
     recognition: null,
   };
 }
@@ -106,7 +110,7 @@ export function useMediaPipeFaceDetection(
   videoRef: React.RefObject<HTMLVideoElement | null>,
   options: UseMediaPipeFaceDetectionOptions = {}
 ) {
-  const { enabled = true, maxFaces = 10, minConfidence = 0.5, smoothingFactor = 0.45 } = options;
+  const { enabled = true, maxFaces = 10, minConfidence = 0.3, smoothingFactor = 0.45 } = options;
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const facesRef = useRef<DetectedFace[]>([]);        // smoothed

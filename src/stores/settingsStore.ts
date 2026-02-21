@@ -58,10 +58,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
   recognitionEnabled: true,
   recognitionFps: 5,
-  matchThreshold: 0.6,
-  maxFaces: 1,
-  detectionConfidence: 0.75,
-  bboxPadding: 0.35,
+  matchThreshold: 0.48,
+  maxFaces: 3,
+  detectionConfidence: 0.5,
+  bboxPadding: 0.50,
 
   showLandmarks: true,
   showBbox: true,
