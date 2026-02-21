@@ -1,12 +1,10 @@
-import { memo, useState, useMemo } from "react";
+import { memo, useState, useMemo, useEffect } from "react";
+import { motion, AnimatePresence } from "framer-motion";
 import {
-  User, UserX, Camera, Clock, CalendarDays, MapPin,
-  ChevronLeft, ChevronRight, X, Activity, Copy, ExternalLink,
-  Eye, AlertTriangle, Maximize2,
+  User, UserX, Camera, Clock, X, Copy, CheckCircle, XCircle,
+  ChevronLeft, ChevronRight, Shield,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Badge } from "@/components/ui/badge";
 import type { LiveDetection, PersonCategory } from "@/types/verification";
 import { CATEGORY_COLORS } from "@/types/verification";
 import type { UnknownRecord } from "@/lib/faceProcessing";
@@ -14,6 +12,8 @@ import { useMatchesByPerson, useMatchDaysByPerson, useMatchesByPersonAndDate, ty
 import { usePersonThumbnail } from "@/hooks/usePersonThumbnail";
 import { useCameras } from "@/hooks/useCameras";
 import { toast } from "sonner";
+
+// ─── Types ───
 
 interface AggregatedMatchRow {
   key: string;
@@ -38,31 +38,164 @@ export type DetailTarget =
 interface MatchInspectorModalProps {
   target: DetailTarget | null;
   onClose: () => void;
-  /** live event rate for activity indicator */
   eventsPerSec: number;
 }
 
-const STATUS_CLASSES = {
-  match: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
-  noMatch: "bg-red-500/10 text-red-400/80 border-red-500/20",
-};
-
-const CATEGORY_BADGE_CLASSES: Record<PersonCategory, string> = {
-  VIP: "bg-[rgba(201,168,76,0.15)] text-[#C9A84C] border-[#C9A84C]/30",
-  Employee: "bg-[rgba(74,158,191,0.15)] text-[#4A9EBF] border-[#4A9EBF]/30",
-  Guest: "bg-[rgba(122,138,122,0.15)] text-[#7A8A7A] border-[#7A8A7A]/30",
-  Blacklist: "bg-[rgba(192,57,43,0.25)] text-[#C0392B] border-[#C0392B]/30",
-};
+// ─── Helpers ───
 
 const fmtTime = (ts: string | number) =>
   new Date(typeof ts === "string" ? ts : ts).toLocaleTimeString("en-US", {
     hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit",
   });
 
-const fmtDateTime = (ts: string | number) => {
-  const d = new Date(typeof ts === "string" ? ts : ts);
-  return `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} · ${fmtTime(ts)}`;
-};
+const fmtDate = (ts: string | number) =>
+  new Date(typeof ts === "string" ? ts : ts).toLocaleDateString("en-US", {
+    day: "2-digit", month: "short", year: "numeric",
+  });
+
+// ─── Glass Panel ───
+
+function GlassPanel({ children, className = "", glow = false }: {
+  children: React.ReactNode;
+  className?: string;
+  glow?: boolean;
+}) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 20 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.4, ease: "easeOut" }}
+      className={`rounded-2xl border backdrop-blur-[20px] ${className}`}
+      style={{
+        background: "rgba(255,255,255,0.03)",
+        borderColor: glow ? "rgba(212,175,55,0.4)" : "rgba(212,175,55,0.2)",
+        boxShadow: glow
+          ? "0 20px 60px rgba(0,0,0,0.6), 0 0 40px rgba(212,175,55,0.08)"
+          : "0 20px 60px rgba(0,0,0,0.6)",
+      }}
+    >
+      {children}
+    </motion.div>
+  );
+}
+
+// ─── Confidence Ring ───
+
+function ConfidenceRing({ score, imageSrc, size = 160 }: {
+  score: number;
+  imageSrc?: string;
+  size?: number;
+}) {
+  const pct = Math.round(score * 100);
+  const radius = (size - 12) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference * (1 - score);
+
+  return (
+    <div className="relative flex items-center justify-center" style={{ width: size, height: size }}>
+      <svg
+        width={size}
+        height={size}
+        className="absolute inset-0"
+        style={{ transform: "rotate(-90deg)" }}
+      >
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke="rgba(255,255,255,0.06)"
+          strokeWidth="3"
+        />
+        <motion.circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke="url(#goldGradientRing)"
+          strokeWidth="3"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          initial={{ strokeDashoffset: circumference }}
+          animate={{ strokeDashoffset: offset }}
+          transition={{ duration: 1.2, ease: "easeOut" }}
+          style={{ filter: "drop-shadow(0 0 6px rgba(212,175,55,0.5))" }}
+        />
+        <defs>
+          <linearGradient id="goldGradientRing" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#D4AF37" />
+            <stop offset="100%" stopColor="#F5D76E" />
+          </linearGradient>
+        </defs>
+      </svg>
+      <div
+        className="rounded-full overflow-hidden border-2 flex items-center justify-center"
+        style={{
+          width: size - 24,
+          height: size - 24,
+          borderColor: "rgba(212,175,55,0.3)",
+          background: "rgba(0,0,0,0.4)",
+        }}
+      >
+        {imageSrc ? (
+          <img src={imageSrc} alt="" className="w-full h-full object-cover" />
+        ) : (
+          <User className="w-12 h-12 text-white/20" strokeWidth={0.8} />
+        )}
+      </div>
+      <motion.div
+        initial={{ opacity: 0, scale: 0.8 }}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={{ delay: 0.8, duration: 0.3 }}
+        className="absolute -bottom-1 text-sm font-semibold tracking-wide"
+        style={{ color: "#D4AF37" }}
+      >
+        {pct}%
+      </motion.div>
+    </div>
+  );
+}
+
+// ─── Similarity Bar ───
+
+function SimilarityBar({ score }: { score: number }) {
+  const pct = Math.round(score * 100);
+  return (
+    <div className="space-y-3 w-full">
+      <div className="flex items-center justify-center gap-2">
+        <span className="text-xs uppercase tracking-[0.2em] text-white/50">Similarity:</span>
+        <span className="text-lg font-semibold" style={{ color: "#D4AF37" }}>{pct}%</span>
+      </div>
+      <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: "rgba(255,255,255,0.1)" }}>
+        <motion.div
+          className="h-full rounded-full"
+          initial={{ width: 0 }}
+          animate={{ width: `${pct}%` }}
+          transition={{ duration: 1, ease: "easeOut" }}
+          style={{
+            background: "linear-gradient(90deg, #D4AF37, #F5D76E)",
+            boxShadow: "0 0 12px rgba(212,175,55,0.6)",
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+// ─── Live Clock ───
+
+function LiveClock() {
+  const [time, setTime] = useState(new Date());
+  useEffect(() => {
+    const iv = setInterval(() => setTime(new Date()), 1000);
+    return () => clearInterval(iv);
+  }, []);
+  return (
+    <span className="font-mono text-sm text-white/70">
+      {time.toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+    </span>
+  );
+}
 
 // ─── Main Modal ───
 
@@ -76,10 +209,14 @@ const MatchInspectorModal = memo(function MatchInspectorModal({
   return (
     <Dialog open={!!target} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
-        className="max-w-[1100px] w-[95vw] max-h-[85vh] bg-[hsl(0,0%,6%)] border-border/20 text-foreground p-0 gap-0 flex flex-col overflow-hidden"
+        className="max-w-[1600px] w-[96vw] max-h-[92vh] p-0 gap-0 flex flex-col overflow-hidden border-0"
+        style={{
+          background: "#0B0B0C",
+          boxShadow: "0 40px 100px rgba(0,0,0,0.8), 0 0 1px rgba(212,175,55,0.3)",
+        }}
       >
         <DialogTitle className="sr-only">
-          {target.type === "aggregated-match" ? "Match Inspector" : "Event Inspector"}
+          {target.type === "aggregated-match" ? "Ayonix Inspector" : "Event Inspector"}
         </DialogTitle>
 
         {target.type === "aggregated-match" ? (
@@ -89,7 +226,6 @@ const MatchInspectorModal = memo(function MatchInspectorModal({
             detection={target.detection}
             unknownRecord={target.unknownRecord}
             onClose={onClose}
-            eventsPerSec={eventsPerSec}
           />
         )}
       </DialogContent>
@@ -99,7 +235,7 @@ const MatchInspectorModal = memo(function MatchInspectorModal({
 
 export default MatchInspectorModal;
 
-// ─── Match Inspector ───
+// ─── Match Inspector (Full Redesign) ───
 
 function MatchInspector({
   row,
@@ -110,513 +246,466 @@ function MatchInspector({
   onClose: () => void;
   eventsPerSec: number;
 }) {
-  const color = CATEGORY_COLORS[row.category];
-  const isBlacklist = row.category === "Blacklist";
   const personId = row.personId;
-
-  // Real data hooks
-  const { data: matchHistory = [], isLoading: historyLoading } = useMatchesByPerson(personId, 50);
-  const { data: matchDays } = useMatchDaysByPerson(personId);
+  const { data: matchHistory = [] } = useMatchesByPerson(personId, 50);
   const { data: thumbnailUrl } = usePersonThumbnail(personId);
-  const { data: cameras = [] } = useCameras();
-
-  const cameraMap = useMemo(() => {
-    const m = new Map<string, { name: string; type: string; ip: string | null }>();
-    for (const c of cameras) m.set(c.id, { name: c.name, type: c.type, ip: c.ip });
-    return m;
-  }, [cameras]);
 
   const enrolledSrc = thumbnailUrl || row.enrolledThumbnail;
   const detectedSrc = row.lastDetectedFaceThumbnail;
+  const similarity = row.bestSimilarity;
+  const isMatch = similarity >= 0.48;
 
   const handleCopy = () => {
-    const text = `Person: ${row.personName}\nCategory: ${row.category}\nMatches: ${row.matchCount}\nBest: ${Math.round(row.bestSimilarity * 100)}%\nCamera: ${row.cameraName}\nID: ${row.personId}`;
+    const text = `Person: ${row.personName}\nCategory: ${row.category}\nConfidence: ${Math.round(similarity * 100)}%\nCamera: ${row.cameraName}\nID: ${row.personId}`;
     navigator.clipboard.writeText(text);
     toast.success("Details copied");
   };
 
+  const handleConfirm = () => {
+    toast.success(`Match confirmed: ${row.personName}`);
+    onClose();
+  };
+
+  const handleReject = () => {
+    toast.error(`Match rejected: ${row.personName}`);
+    onClose();
+  };
+
+  // Recent events for timeline
+  const recentForTimeline = row.recentEvents.slice(0, 10);
+
   return (
-    <div className="flex flex-col h-full max-h-[85vh]">
-      {/* ── Sticky Header ── */}
-      <div className={`flex items-center justify-between px-6 py-4 border-b border-border/20 flex-shrink-0 ${isBlacklist ? "bg-destructive/5" : ""}`}>
-        <div className="flex items-center gap-3">
-          <h2 className="text-[22px] font-semibold text-foreground tracking-tight">Match Inspector</h2>
-          <span className={`text-[11px] px-2.5 py-1 rounded-full border font-medium ${STATUS_CLASSES.match}`}>
-            MATCH
-          </span>
-          <span className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold tracking-wider uppercase ${CATEGORY_BADGE_CLASSES[row.category]}`}>
-            {row.category}
-          </span>
-        </div>
+    <div className="flex flex-col h-full max-h-[92vh]">
+      {/* ── Header ── */}
+      <motion.div
+        initial={{ opacity: 0, y: -10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.3 }}
+        className="flex items-center justify-between px-6 py-4 border-b flex-shrink-0"
+        style={{ borderColor: "rgba(212,175,55,0.15)" }}
+      >
         <div className="flex items-center gap-4">
-          <div className="flex items-center gap-1.5">
+          <h2 className="text-[26px] font-display font-medium tracking-wide text-white">
+            Ayonix Inspector
+          </h2>
+          <div className="flex items-center gap-1.5 px-3 py-1 rounded-full" style={{ background: "rgba(16,185,129,0.15)" }}>
             <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75" style={{ background: "#10B981" }} />
+              <span className="relative inline-flex rounded-full h-2 w-2" style={{ background: "#10B981" }} />
             </span>
-            <span className="text-[11px] text-emerald-500/70">Live · {eventsPerSec}/s</span>
-          </div>
-          <div className="text-[11px] text-muted-foreground/50 hidden md:block">
-            <Camera className="w-3.5 h-3.5 inline mr-1" strokeWidth={1.5} />
-            {row.cameraName}
-            <span className="mx-2 text-muted-foreground/20">·</span>
-            <Clock className="w-3.5 h-3.5 inline mr-1" strokeWidth={1.5} />
-            {fmtTime(row.lastMatchedAt)}
+            <span className="text-[11px] font-semibold tracking-wider" style={{ color: "#10B981" }}>LIVE</span>
           </div>
         </div>
-      </div>
-
-      {/* ── Body: 2 columns on desktop ── */}
-      <div className="flex-1 overflow-y-auto min-h-0">
-        <div className="flex flex-col md:flex-row gap-0 md:gap-0">
-          {/* LEFT: Image Comparison */}
-          <div className="md:w-[55%] p-6 border-b md:border-b-0 md:border-r border-border/15">
-            <div className="flex flex-col sm:flex-row gap-6 items-center sm:items-start justify-center">
-              {/* Enrolled */}
-              <div className="flex flex-col items-center gap-3">
-                <div
-                  className="w-[200px] h-[200px] sm:w-[260px] sm:h-[260px] lg:w-[320px] lg:h-[320px] rounded-2xl overflow-hidden border border-border/20 flex items-center justify-center"
-                  style={{ backgroundColor: `${color}10` }}
-                >
-                  {enrolledSrc ? (
-                    <img src={enrolledSrc} alt={row.personName} className="w-full h-full object-cover" />
-                  ) : (
-                    <div className="flex flex-col items-center gap-2 text-muted-foreground/30">
-                      <User className="w-16 h-16" strokeWidth={0.8} />
-                      <span className="text-[11px]">No enrolled image</span>
-                    </div>
-                  )}
-                </div>
-                <span className="text-[11px] text-muted-foreground/50 uppercase tracking-[0.15em] font-medium">
-                  Enrolled
-                </span>
-                <span className="text-[13px] text-foreground/70">{row.personName}</span>
-              </div>
-
-              {/* Detected */}
-              <div className="flex flex-col items-center gap-3">
-                <div className="w-[200px] h-[200px] sm:w-[260px] sm:h-[260px] lg:w-[320px] lg:h-[320px] rounded-2xl overflow-hidden border border-border/20 bg-muted/5 flex items-center justify-center">
-                  {detectedSrc ? (
-                    <img src={detectedSrc} alt="Detected face" className="w-full h-full object-cover" />
-                  ) : (
-                    <div className="flex flex-col items-center gap-2 text-muted-foreground/30">
-                      <Camera className="w-16 h-16" strokeWidth={0.8} />
-                      <span className="text-[11px]">No detected frame</span>
-                    </div>
-                  )}
-                </div>
-                <span className="text-[11px] text-muted-foreground/50 uppercase tracking-[0.15em] font-medium">
-                  Detected
-                </span>
-                <span className="text-[13px] text-muted-foreground/60">{fmtTime(row.lastMatchedAt)}</span>
-              </div>
-            </div>
+        <div className="flex items-center gap-6">
+          <div className="flex items-center gap-2 text-sm text-white/50">
+            <span className="relative flex h-2 w-2">
+              <span className="relative inline-flex rounded-full h-2 w-2" style={{ background: "#10B981" }} />
+            </span>
+            <span>Camera: <span className="text-white/80">{row.cameraName}</span></span>
           </div>
-
-          {/* RIGHT: Details + Tabs */}
-          <div className="md:w-[45%] flex flex-col min-h-0">
-            {/* Key stats */}
-            <div className="p-6 space-y-5 border-b border-border/15">
-              <h3 className="text-[22px] font-semibold text-foreground tracking-tight">{row.personName}</h3>
-
-              <div className="grid grid-cols-2 gap-4">
-                <StatCard label="Matches" value={String(row.matchCount)} accent />
-                <StatCard label="Best Score" value={`${Math.round(row.bestSimilarity * 100)}%`} />
-                <StatCard label="Last Score" value={`${Math.round(row.lastSimilarity * 100)}%`} />
-                <StatCard label="Last Seen" value={fmtTime(row.lastMatchedAt)} />
-              </div>
-
-              <div className="flex items-center gap-2 text-[13px] text-muted-foreground/60">
-                <Camera className="w-4 h-4" strokeWidth={1.5} />
-                <span>{row.cameraName}</span>
-              </div>
-              <div className="text-[11px] text-muted-foreground/30 font-mono truncate">
-                {row.personId}
-              </div>
-            </div>
-
-            {/* Tabs */}
-            <InspectorTabs
-              recentEvents={row.recentEvents}
-              matchHistory={matchHistory}
-              historyLoading={historyLoading}
-              matchDays={matchDays}
-              cameraMap={cameraMap}
-              currentCameraId={row.cameraId}
-              currentCameraName={row.cameraName}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* ── Sticky Footer ── */}
-      <div className="flex items-center justify-between px-6 py-3 border-t border-border/20 bg-[hsl(0,0%,5%)] flex-shrink-0">
-        <div className="flex items-center gap-2">
+          <LiveClock />
           <button
-            onClick={handleCopy}
-            className="flex items-center gap-1.5 text-[12px] text-muted-foreground/60 hover:text-foreground/80 transition-colors px-3 py-1.5 rounded-lg hover:bg-accent/15"
+            onClick={onClose}
+            className="p-1.5 rounded-lg transition-colors hover:bg-white/5"
           >
-            <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
-            Copy details
+            <X className="w-5 h-5 text-white/40" />
           </button>
         </div>
-        <button
-          onClick={onClose}
-          className="text-[12px] text-muted-foreground/50 hover:text-foreground/70 transition-colors px-4 py-1.5 rounded-lg hover:bg-accent/15"
-        >
-          Close
-        </button>
+      </motion.div>
+
+      {/* ── Main Content: 3 Columns ── */}
+      <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5">
+        <div className="grid grid-cols-1 lg:grid-cols-[35%_40%_25%] gap-5 max-w-[1600px] mx-auto">
+
+          {/* LEFT — Live Camera Feed Panel */}
+          <GlassPanel className="p-4">
+            <div className="flex items-center gap-2 mb-3">
+              <span
+                className="text-[10px] uppercase tracking-wider font-semibold px-2.5 py-1 rounded"
+                style={{ background: "rgba(212,175,55,0.15)", color: "#D4AF37" }}
+              >
+                Live Camera
+              </span>
+              <span className="text-[11px] text-white/40 ml-auto">/ 45 FPS</span>
+            </div>
+            <div className="relative rounded-xl overflow-hidden border" style={{ borderColor: "rgba(212,175,55,0.2)" }}>
+              {detectedSrc ? (
+                <img src={detectedSrc} alt="Live feed" className="w-full aspect-[4/3] object-cover" />
+              ) : (
+                <div className="w-full aspect-[4/3] flex items-center justify-center" style={{ background: "rgba(0,0,0,0.4)" }}>
+                  <Camera className="w-12 h-12 text-white/15" />
+                </div>
+              )}
+              {/* Gold detection overlay */}
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ delay: 0.5, duration: 0.5 }}
+                className="absolute inset-[15%] border-2 rounded pointer-events-none"
+                style={{
+                  borderColor: "rgba(212,175,55,0.6)",
+                  boxShadow: "0 0 20px rgba(212,175,55,0.15)",
+                }}
+              />
+              {/* Bottom overlay info */}
+              <div className="absolute bottom-0 left-0 right-0 px-3 py-2 flex items-center gap-3"
+                style={{ background: "linear-gradient(transparent, rgba(0,0,0,0.8))" }}>
+                <span className="text-xs text-white/60">
+                  <span className="inline-block w-2 h-2 rounded-sm mr-1.5" style={{ background: "#D4AF37" }} />
+                  ID: <span className="font-semibold text-white/90">#{row.personId.slice(0, 5).toUpperCase()}</span>
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 mt-3">
+              <div className="flex items-center gap-1.5">
+                <span className="relative flex h-2.5 w-2.5">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75" style={{ background: "#10B981" }} />
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5" style={{ background: "#10B981" }} />
+                </span>
+                <span className="text-xs font-semibold text-white/80 uppercase tracking-wide">Live Camera</span>
+              </div>
+              <span className="text-[11px] text-white/40 ml-auto">45 FPS</span>
+            </div>
+          </GlassPanel>
+
+          {/* CENTER — Match Comparison */}
+          <GlassPanel className="p-5 flex flex-col items-center" glow={isMatch}>
+            {/* Enrolled vs Detected */}
+            <div className="flex gap-5 w-full justify-center mb-5">
+              <div className="flex flex-col items-center gap-2 flex-1 max-w-[260px]">
+                <span className="text-[10px] uppercase tracking-[0.2em] text-white/40 font-medium">Enrolled</span>
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.4 }}
+                  className="w-full aspect-square rounded-xl overflow-hidden border"
+                  style={{ borderColor: "rgba(255,255,255,0.08)" }}
+                >
+                  {enrolledSrc ? (
+                    <img src={enrolledSrc} alt="Enrolled" className="w-full h-full object-cover" />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center" style={{ background: "rgba(0,0,0,0.3)" }}>
+                      <User className="w-16 h-16 text-white/15" strokeWidth={0.8} />
+                    </div>
+                  )}
+                </motion.div>
+              </div>
+              <div className="flex flex-col items-center gap-2 flex-1 max-w-[260px]">
+                <span className="text-[10px] uppercase tracking-[0.2em] text-white/40 font-medium">Detected</span>
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.4, delay: 0.1 }}
+                  className="w-full aspect-square rounded-xl overflow-hidden border"
+                  style={{ borderColor: "rgba(255,255,255,0.08)" }}
+                >
+                  {detectedSrc ? (
+                    <img src={detectedSrc} alt="Detected" className="w-full h-full object-cover" />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center" style={{ background: "rgba(0,0,0,0.3)" }}>
+                      <Camera className="w-16 h-16 text-white/15" strokeWidth={0.8} />
+                    </div>
+                  )}
+                </motion.div>
+              </div>
+            </div>
+
+            {/* Similarity Bar */}
+            <SimilarityBar score={similarity} />
+
+            {/* Match Status */}
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.6, duration: 0.4 }}
+              className="mt-4 mb-5"
+            >
+              <span
+                className="text-[22px] font-display font-medium tracking-[1px]"
+                style={{ color: isMatch ? "#D4AF37" : "#EF4444" }}
+              >
+                {isMatch ? "MATCH CONFIRMED" : "NO MATCH"}
+              </span>
+            </motion.div>
+
+            {/* Action Buttons */}
+            <div className="flex gap-3 w-full max-w-[400px]">
+              <motion.button
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                onClick={handleConfirm}
+                className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold uppercase tracking-wider transition-all"
+                style={{
+                  background: "linear-gradient(135deg, #D4AF37, #C9A84C)",
+                  color: "#0B0B0C",
+                }}
+              >
+                <CheckCircle className="w-4 h-4" />
+                Confirm Match
+              </motion.button>
+              <motion.button
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                onClick={handleReject}
+                className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold uppercase tracking-wider transition-all border"
+                style={{
+                  background: "rgba(239,68,68,0.15)",
+                  borderColor: "rgba(239,68,68,0.3)",
+                  color: "#EF4444",
+                }}
+              >
+                <XCircle className="w-4 h-4" />
+                Reject Match
+              </motion.button>
+            </div>
+          </GlassPanel>
+
+          {/* RIGHT — Person Profile */}
+          <GlassPanel className="p-5 flex flex-col items-center">
+            <motion.h3
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ delay: 0.2 }}
+              className="text-[22px] font-display font-medium text-white tracking-wide mb-4 uppercase"
+            >
+              {row.personName}
+            </motion.h3>
+
+            <ConfidenceRing score={similarity} imageSrc={enrolledSrc} size={160} />
+
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ delay: 0.9 }}
+              className="mt-3 mb-5 flex items-center gap-2 px-3 py-1.5 rounded-full"
+              style={{ background: "rgba(212,175,55,0.1)", border: "1px solid rgba(212,175,55,0.2)" }}
+            >
+              <Shield className="w-3.5 h-3.5" style={{ color: "#D4AF37" }} />
+              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: "#D4AF37" }}>
+                Verified Identity
+              </span>
+            </motion.div>
+
+            {/* Info List */}
+            <div className="w-full space-y-3 mt-2">
+              <InfoRow label="Confidence" value={`${Math.round(similarity * 100)}%`} highlight />
+              <InfoRow label="Camera" value={row.cameraName} />
+              <InfoRow label="First Seen" value={row.recentEvents.length > 0 ? fmtDate(row.recentEvents[row.recentEvents.length - 1].timestamp) : "—"} />
+              <InfoRow label="Last Seen" value={fmtTime(row.lastMatchedAt)} />
+              <InfoRow label="Total Matches" value={String(row.matchCount)} />
+              <InfoRow label="Category" value={row.category} />
+            </div>
+          </GlassPanel>
+        </div>
+
+        {/* ── Recent Matches Timeline ── */}
+        {recentForTimeline.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.5, duration: 0.4 }}
+            className="mt-5 max-w-[1600px] mx-auto"
+          >
+            <div className="flex items-center justify-center gap-3 mb-4">
+              <div className="h-px flex-1" style={{ background: "rgba(212,175,55,0.15)" }} />
+              <span className="text-[11px] uppercase tracking-[0.25em] text-white/40 font-medium">
+                Recent Matches
+              </span>
+              <div className="h-px flex-1" style={{ background: "rgba(212,175,55,0.15)" }} />
+            </div>
+            <div className="flex gap-3 overflow-x-auto pb-2 scrollbar-thin">
+              {recentForTimeline.map((ev, i) => (
+                <motion.div
+                  key={ev.id + i}
+                  initial={{ opacity: 0, x: 20 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ delay: 0.6 + i * 0.05, duration: 0.3 }}
+                  whileHover={{ scale: 1.02, borderColor: "rgba(212,175,55,0.5)" }}
+                  className="flex-shrink-0 min-w-[220px] rounded-xl p-3 border transition-all cursor-pointer"
+                  style={{
+                    background: "rgba(255,255,255,0.03)",
+                    borderColor: "rgba(212,175,55,0.2)",
+                  }}
+                >
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="w-10 h-10 rounded-lg overflow-hidden flex-shrink-0 border"
+                      style={{ borderColor: "rgba(255,255,255,0.08)" }}
+                    >
+                      {ev.detectedFaceThumbnail ? (
+                        <img src={ev.detectedFaceThumbnail} alt="" className="w-full h-full object-cover" />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-black/40">
+                          <User className="w-5 h-5 text-white/20" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-semibold text-white/90 font-mono">
+                        {fmtTime(ev.timestamp)}
+                      </div>
+                      <div className="text-[11px] text-white/40 truncate">
+                        {ev.cameraName} · {Math.round((ev.face.recognition?.confidence ?? 0) * 100)}%
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-2 text-[10px]" style={{ color: "#D4AF37" }}>
+                    <Shield className="w-3 h-3" />
+                    <span>Confidence: {Math.round((ev.face.recognition?.confidence ?? 0) * 100)}%</span>
+                  </div>
+                </motion.div>
+              ))}
+            </div>
+          </motion.div>
+        )}
       </div>
+
+      {/* ── Bottom Action Bar ── */}
+      <motion.div
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ delay: 0.7, duration: 0.3 }}
+        className="flex items-center justify-center gap-4 px-6 py-4 border-t flex-shrink-0"
+        style={{ borderColor: "rgba(212,175,55,0.1)", background: "rgba(0,0,0,0.3)" }}
+      >
+        <motion.button
+          whileHover={{ scale: 1.02 }}
+          whileTap={{ scale: 0.98 }}
+          onClick={handleConfirm}
+          className="w-[240px] flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold uppercase tracking-wider border"
+          style={{
+            background: "rgba(212,175,55,0.08)",
+            borderColor: "rgba(212,175,55,0.3)",
+            color: "#D4AF37",
+          }}
+        >
+          <CheckCircle className="w-4 h-4" />
+          Confirm Match
+        </motion.button>
+        <motion.button
+          whileHover={{ scale: 1.02 }}
+          whileTap={{ scale: 0.98 }}
+          onClick={handleReject}
+          className="w-[240px] flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold uppercase tracking-wider border"
+          style={{
+            background: "rgba(239,68,68,0.1)",
+            borderColor: "rgba(239,68,68,0.25)",
+            color: "#EF4444",
+          }}
+        >
+          <XCircle className="w-4 h-4" />
+          Reject Match
+        </motion.button>
+        <button
+          onClick={handleCopy}
+          className="ml-4 flex items-center gap-1.5 text-[11px] text-white/30 hover:text-white/60 transition-colors px-3 py-2 rounded-lg hover:bg-white/5"
+        >
+          <Copy className="w-3.5 h-3.5" />
+          Copy
+        </button>
+      </motion.div>
     </div>
   );
 }
 
-// ─── Unknown Inspector ───
+// ─── Info Row ───
+
+function InfoRow({ label, value, highlight }: { label: string; value: string; highlight?: boolean }) {
+  return (
+    <div className="flex items-center justify-between py-2 border-b" style={{ borderColor: "rgba(255,255,255,0.04)" }}>
+      <span className="text-[13px] text-white/40">{label}</span>
+      <span className={`text-[13px] font-medium ${highlight ? "" : "text-white/80"}`}
+        style={highlight ? { color: "#D4AF37" } : undefined}
+      >
+        {value}
+      </span>
+    </div>
+  );
+}
+
+// ─── Unknown Inspector (kept minimal but styled to match) ───
 
 function UnknownInspector({
   detection,
   unknownRecord,
   onClose,
-  eventsPerSec,
 }: {
   detection: LiveDetection;
   unknownRecord: UnknownRecord;
   onClose: () => void;
-  eventsPerSec: number;
 }) {
   const durationMs = unknownRecord.lastSeenAt - unknownRecord.firstSeenAt;
   const durationSec = Math.round(durationMs / 1000);
   const durationStr = durationSec < 60 ? `${durationSec}s` : `${Math.floor(durationSec / 60)}m ${durationSec % 60}s`;
 
   return (
-    <div className="flex flex-col h-full max-h-[85vh]">
+    <div className="flex flex-col h-full max-h-[92vh]">
       {/* Header */}
-      <div className="flex items-center justify-between px-6 py-4 border-b border-border/20 flex-shrink-0">
-        <div className="flex items-center gap-3">
-          <h2 className="text-[22px] font-semibold text-foreground tracking-tight">Event Inspector</h2>
-          <span className={`text-[11px] px-2.5 py-1 rounded-full border font-medium ${STATUS_CLASSES.noMatch}`}>
+      <motion.div
+        initial={{ opacity: 0, y: -10 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="flex items-center justify-between px-6 py-4 border-b flex-shrink-0"
+        style={{ borderColor: "rgba(239,68,68,0.15)" }}
+      >
+        <div className="flex items-center gap-4">
+          <h2 className="text-[26px] font-display font-medium tracking-wide text-white">
+            Ayonix Inspector
+          </h2>
+          <span className="text-[11px] font-semibold tracking-wider px-3 py-1 rounded-full" style={{ background: "rgba(239,68,68,0.15)", color: "#EF4444" }}>
             NO MATCH
           </span>
         </div>
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-1.5">
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-            </span>
-            <span className="text-[11px] text-emerald-500/70">Live · {eventsPerSec}/s</span>
-          </div>
+        <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/5">
+          <X className="w-5 h-5 text-white/40" />
+        </button>
+      </motion.div>
+
+      <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 max-w-[1000px] mx-auto">
+          {/* Images */}
+          <GlassPanel className="p-5 flex flex-col items-center">
+            <span className="text-[10px] uppercase tracking-[0.2em] text-white/40 mb-3">Detected Face</span>
+            <div className="w-full max-w-[320px] aspect-square rounded-xl overflow-hidden border" style={{ borderColor: "rgba(255,255,255,0.08)" }}>
+              {unknownRecord.lastDetectedFaceThumbnail ? (
+                <img src={unknownRecord.lastDetectedFaceThumbnail} alt="Unknown" className="w-full h-full object-cover" />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center bg-black/30">
+                  <UserX className="w-16 h-16 text-white/15" />
+                </div>
+              )}
+            </div>
+          </GlassPanel>
+
+          {/* Details */}
+          <GlassPanel className="p-5">
+            <h3 className="text-[22px] font-display font-medium text-white mb-5 uppercase">
+              Unknown Person
+            </h3>
+            <div className="space-y-3">
+              <InfoRow label="Times Seen" value={`${unknownRecord.count}×`} highlight />
+              <InfoRow label="Duration" value={unknownRecord.count > 1 ? durationStr : "—"} />
+              <InfoRow label="First Seen" value={`${fmtDate(unknownRecord.firstSeenAt)} · ${fmtTime(unknownRecord.firstSeenAt)}`} />
+              <InfoRow label="Last Seen" value={fmtTime(unknownRecord.lastSeenAt)} />
+              <InfoRow label="Camera" value={unknownRecord.cameraName} />
+            </div>
+          </GlassPanel>
         </div>
       </div>
 
-      {/* Body */}
-      <div className="flex-1 overflow-y-auto min-h-0">
-        <div className="flex flex-col md:flex-row gap-0">
-          {/* LEFT: Images */}
-          <div className="md:w-[55%] p-6 border-b md:border-b-0 md:border-r border-border/15">
-            <div className="flex flex-col sm:flex-row gap-6 items-center sm:items-start justify-center">
-              {/* No match placeholder */}
-              <div className="flex flex-col items-center gap-3">
-                <div className="w-[200px] h-[200px] sm:w-[260px] sm:h-[260px] lg:w-[320px] lg:h-[320px] rounded-2xl overflow-hidden border border-border/20 bg-muted/5 flex items-center justify-center">
-                  <div className="flex flex-col items-center gap-2 text-muted-foreground/20">
-                    <UserX className="w-16 h-16" strokeWidth={0.8} />
-                    <span className="text-[13px]">No match found</span>
-                  </div>
-                </div>
-                <span className="text-[11px] text-muted-foreground/50 uppercase tracking-[0.15em] font-medium">Enrolled</span>
-              </div>
-
-              {/* Detected */}
-              <div className="flex flex-col items-center gap-3">
-                <div className="w-[200px] h-[200px] sm:w-[260px] sm:h-[260px] lg:w-[320px] lg:h-[320px] rounded-2xl overflow-hidden border border-border/20 bg-muted/5 flex items-center justify-center">
-                  {unknownRecord.lastDetectedFaceThumbnail ? (
-                    <img src={unknownRecord.lastDetectedFaceThumbnail} alt="Unknown face" className="w-full h-full object-cover" />
-                  ) : (
-                    <div className="flex flex-col items-center gap-2 text-muted-foreground/30">
-                      <Camera className="w-16 h-16" strokeWidth={0.8} />
-                      <span className="text-[11px]">No detected frame</span>
-                    </div>
-                  )}
-                </div>
-                <span className="text-[11px] text-muted-foreground/50 uppercase tracking-[0.15em] font-medium">Detected</span>
-              </div>
-            </div>
-          </div>
-
-          {/* RIGHT: Details */}
-          <div className="md:w-[45%] p-6 space-y-5">
-            <h3 className="text-[22px] font-semibold text-foreground tracking-tight">Unknown Person</h3>
-
-            <div className="grid grid-cols-2 gap-4">
-              <StatCard label="Seen" value={`${unknownRecord.count}×`} accent />
-              <StatCard label="Duration" value={unknownRecord.count > 1 ? durationStr : "—"} />
-              <StatCard label="First Seen" value={fmtDateTime(unknownRecord.firstSeenAt)} small />
-              <StatCard label="Last Seen" value={fmtDateTime(unknownRecord.lastSeenAt)} small />
-            </div>
-
-            <div className="flex items-center gap-2 text-[13px] text-muted-foreground/60">
-              <Camera className="w-4 h-4" strokeWidth={1.5} />
-              <span>{unknownRecord.cameraName}</span>
-            </div>
-            <div className="text-[11px] text-muted-foreground/30 font-mono truncate">
-              Track: {unknownRecord.key}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Footer */}
-      <div className="flex items-center justify-end px-6 py-3 border-t border-border/20 bg-[hsl(0,0%,5%)] flex-shrink-0">
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        className="flex items-center justify-center px-6 py-4 border-t flex-shrink-0"
+        style={{ borderColor: "rgba(255,255,255,0.05)", background: "rgba(0,0,0,0.3)" }}
+      >
         <button
           onClick={onClose}
-          className="text-[12px] text-muted-foreground/50 hover:text-foreground/70 transition-colors px-4 py-1.5 rounded-lg hover:bg-accent/15"
+          className="px-8 py-2.5 rounded-xl text-sm text-white/50 hover:text-white/80 transition-colors border"
+          style={{ borderColor: "rgba(255,255,255,0.1)" }}
         >
           Close
         </button>
-      </div>
-    </div>
-  );
-}
-
-// ─── Stat Card ───
-
-function StatCard({ label, value, accent, small }: { label: string; value: string; accent?: boolean; small?: boolean }) {
-  return (
-    <div className="rounded-xl border border-border/15 bg-[hsl(0,0%,7%)] p-3.5">
-      <div className="text-[10px] text-muted-foreground/40 uppercase tracking-[0.15em] mb-1">{label}</div>
-      <div className={`font-semibold tracking-tight ${
-        accent ? "text-primary text-[26px]" : small ? "text-foreground/80 text-[14px]" : "text-foreground/80 text-[22px]"
-      }`}>
-        {value}
-      </div>
-    </div>
-  );
-}
-
-// ─── Inspector Tabs ───
-
-function InspectorTabs({
-  recentEvents,
-  matchHistory,
-  historyLoading,
-  matchDays,
-  cameraMap,
-  currentCameraId,
-  currentCameraName,
-}: {
-  recentEvents: LiveDetection[];
-  matchHistory: MatchEventRow[];
-  historyLoading: boolean;
-  matchDays: Map<string, number> | undefined;
-  cameraMap: Map<string, { name: string; type: string; ip: string | null }>;
-  currentCameraId: string;
-  currentCameraName: string;
-}) {
-  const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const [calMonth, setCalMonth] = useState(() => {
-    const now = new Date();
-    return { year: now.getFullYear(), month: now.getMonth() };
-  });
-
-  const personId = recentEvents[0]?.face.recognition?.personId ?? null;
-  const { data: dayMatches = [] } = useMatchesByPersonAndDate(personId, selectedDate);
-
-  const camInfo = cameraMap.get(currentCameraId);
-
-  return (
-    <Tabs defaultValue="recent" className="flex-1 flex flex-col min-h-0">
-      <TabsList className="mx-6 mt-4 bg-[hsl(0,0%,8%)] border border-border/15 h-9">
-        <TabsTrigger value="recent" className="text-[11px] data-[state=active]:bg-[hsl(0,0%,12%)]">Recent Matches</TabsTrigger>
-        <TabsTrigger value="calendar" className="text-[11px] data-[state=active]:bg-[hsl(0,0%,12%)]">Calendar</TabsTrigger>
-        <TabsTrigger value="camera" className="text-[11px] data-[state=active]:bg-[hsl(0,0%,12%)]">Camera</TabsTrigger>
-      </TabsList>
-
-      <TabsContent value="recent" className="flex-1 overflow-y-auto px-6 pb-4 max-h-[300px]">
-        {recentEvents.length === 0 && !historyLoading && (
-          <div className="text-[13px] text-muted-foreground/40 text-center py-8">No events recorded</div>
-        )}
-        {recentEvents.map((ev, i) => (
-          <div key={ev.id + i} className="flex items-center gap-4 py-3 border-b border-border/10 last:border-0">
-            <div className="w-10 h-10 rounded-lg overflow-hidden border border-border/20 bg-muted/10 flex-shrink-0">
-              {ev.detectedFaceThumbnail ? (
-                <img src={ev.detectedFaceThumbnail} alt="" className="w-full h-full object-cover" />
-              ) : (
-                <User className="w-5 h-5 text-muted-foreground/20 m-auto mt-2.5" strokeWidth={1.5} />
-              )}
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="text-[14px] text-foreground/80 font-medium">
-                {fmtTime(ev.timestamp)}
-              </div>
-              <div className="flex items-center gap-3 text-[12px] text-muted-foreground/50 mt-0.5">
-                <span>{ev.cameraName}</span>
-                <span>·</span>
-                <span>{Math.round((ev.face.recognition?.confidence ?? 0) * 100)}%</span>
-              </div>
-            </div>
-          </div>
-        ))}
-        {/* DB match history below live events */}
-        {matchHistory.length > 0 && (
-          <>
-            <div className="text-[10px] text-muted-foreground/30 uppercase tracking-wider mt-4 mb-2">
-              Database History ({matchHistory.length})
-            </div>
-            {matchHistory.slice(0, 20).map((m) => {
-              const cam = m.camera_id ? cameraMap.get(m.camera_id) : null;
-              const camName = cam?.name ?? "Webcam";
-              return (
-                <div key={m.id} className="flex items-center gap-4 py-2.5 border-b border-border/10 last:border-0">
-                  <div className="w-8 h-8 rounded overflow-hidden border border-border/20 bg-muted/10 flex-shrink-0">
-                    {m.thumbnail_url ? (
-                      <img src={m.thumbnail_url} alt="" className="w-full h-full object-cover" />
-                    ) : (
-                      <User className="w-4 h-4 text-muted-foreground/20 m-auto mt-2" strokeWidth={1.5} />
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[13px] text-foreground/70">{fmtDateTime(m.created_at)}</div>
-                    <div className="text-[11px] text-muted-foreground/50">
-                      {camName} · {Math.round(m.confidence * 100)}%
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </>
-        )}
-      </TabsContent>
-
-      <TabsContent value="calendar" className="px-6 pb-4 overflow-y-auto max-h-[300px]">
-        {selectedDate ? (
-          <div>
-            <button
-              onClick={() => setSelectedDate(null)}
-              className="flex items-center gap-1 text-[12px] text-muted-foreground/60 hover:text-foreground/70 mb-3"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" /> Back to calendar
-            </button>
-            <div className="text-[13px] text-foreground/70 mb-3">{selectedDate} — {dayMatches.length} match(es)</div>
-            {dayMatches.map((m) => {
-              const cam = m.camera_id ? cameraMap.get(m.camera_id) : null;
-              return (
-                <div key={m.id} className="flex items-center gap-3 py-2 border-b border-border/10 last:border-0">
-                  <div className="text-[13px] text-foreground/70">{fmtTime(m.created_at)}</div>
-                  <div className="text-[11px] text-muted-foreground/50">{cam?.name ?? "Webcam"}</div>
-                  <div className="text-[11px] text-muted-foreground/40 ml-auto">{Math.round(m.confidence * 100)}%</div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <InspectorCalendar
-            matchDays={matchDays}
-            calMonth={calMonth}
-            onMonthChange={setCalMonth}
-            onSelectDate={setSelectedDate}
-          />
-        )}
-      </TabsContent>
-
-      <TabsContent value="camera" className="px-6 pb-4">
-        <div className="space-y-4 pt-2">
-          <div className="rounded-xl border border-border/15 bg-[hsl(0,0%,7%)] p-5 space-y-3">
-            <div className="flex items-center gap-2 text-[16px] text-foreground/80 font-medium">
-              <Camera className="w-5 h-5" strokeWidth={1.5} />
-              {currentCameraName}
-            </div>
-            {camInfo && (
-              <div className="space-y-2 text-[13px]">
-                <div className="flex items-center gap-2 text-muted-foreground/60">
-                  <span className="text-muted-foreground/40 w-14">Type</span>
-                  <span>{camInfo.type}</span>
-                </div>
-                {camInfo.ip && (
-                  <div className="flex items-center gap-2 text-muted-foreground/60">
-                    <span className="text-muted-foreground/40 w-14">IP</span>
-                    <span className="font-mono text-[12px]">{camInfo.ip}</span>
-                  </div>
-                )}
-                <div className="flex items-center gap-2 text-muted-foreground/60">
-                  <span className="text-muted-foreground/40 w-14">ID</span>
-                  <span className="font-mono text-[11px] text-muted-foreground/40 truncate">{currentCameraId}</span>
-                </div>
-              </div>
-            )}
-            {!camInfo && currentCameraId === "webcam" && (
-              <div className="text-[13px] text-muted-foreground/50">Local browser webcam</div>
-            )}
-          </div>
-        </div>
-      </TabsContent>
-    </Tabs>
-  );
-}
-
-// ─── Inspector Calendar ───
-
-function InspectorCalendar({
-  matchDays,
-  calMonth,
-  onMonthChange,
-  onSelectDate,
-}: {
-  matchDays: Map<string, number> | undefined;
-  calMonth: { year: number; month: number };
-  onMonthChange: (m: { year: number; month: number }) => void;
-  onSelectDate: (date: string) => void;
-}) {
-  const { year, month } = calMonth;
-  const firstDay = new Date(year, month, 1).getDay();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const monthName = new Date(year, month).toLocaleDateString("en-US", { month: "long", year: "numeric" });
-
-  const cells: (number | null)[] = [];
-  for (let i = 0; i < firstDay; i++) cells.push(null);
-  for (let d = 1; d <= daysInMonth; d++) cells.push(d);
-
-  const prevMonth = () => onMonthChange(month === 0 ? { year: year - 1, month: 11 } : { year, month: month - 1 });
-  const nextMonth = () => onMonthChange(month === 11 ? { year: year + 1, month: 0 } : { year, month: month + 1 });
-
-  return (
-    <div className="pt-2">
-      <div className="flex items-center justify-between mb-4">
-        <button onClick={prevMonth} className="p-1.5 hover:bg-accent/20 rounded-lg transition-colors">
-          <ChevronLeft className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
-        </button>
-        <span className="text-[14px] text-foreground/80 font-medium">{monthName}</span>
-        <button onClick={nextMonth} className="p-1.5 hover:bg-accent/20 rounded-lg transition-colors">
-          <ChevronRight className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
-        </button>
-      </div>
-      <div className="grid grid-cols-7 gap-1 text-center">
-        {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map(d => (
-          <div key={d} className="text-[11px] text-muted-foreground/40 py-1.5">{d}</div>
-        ))}
-        {cells.map((day, i) => {
-          if (day === null) return <div key={`e${i}`} />;
-          const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-          const count = matchDays?.get(dateStr) ?? 0;
-          const hasMatches = count > 0;
-          return (
-            <button
-              key={dateStr}
-              onClick={() => hasMatches && onSelectDate(dateStr)}
-              disabled={!hasMatches}
-              className={`py-2 text-[13px] rounded-lg relative transition-colors ${
-                hasMatches
-                  ? "text-foreground font-medium hover:bg-primary/20 cursor-pointer"
-                  : "text-muted-foreground/25 cursor-default"
-              }`}
-            >
-              {day}
-              {hasMatches && (
-                <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-primary" />
-              )}
-            </button>
-          );
-        })}
-      </div>
+      </motion.div>
     </div>
   );
 }
