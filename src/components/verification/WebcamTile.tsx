@@ -172,20 +172,20 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
       {/* Recognition banner at top */}
       {active && match && (
         <div
-          className="absolute top-11 left-0 right-0 z-20 flex items-center justify-center px-3 py-1.5"
-          style={{ background: `linear-gradient(to right, ${matchColor}30, ${matchColor}10, ${matchColor}30)` }}
+          className="absolute top-11 left-0 right-0 z-20 flex items-center justify-center px-4 py-2.5"
+          style={{ background: `linear-gradient(to right, ${matchColor}40, ${matchColor}15, ${matchColor}40)`, borderBottom: `2px solid ${matchColor}60` }}
         >
-          <span className="text-[12px] font-semibold tracking-wide" style={{ color: matchColor }}>
-            {match.name} — {match.category}
+          <span className="text-base font-bold tracking-wide drop-shadow-lg" style={{ color: matchColor }}>
+            {match.name}
           </span>
-          <span className="text-[10px] text-white/50 ml-3">
-            {(match.confidence * 100).toFixed(1)}%
+          <span className="text-xs text-white/70 ml-3 font-medium">
+            {match.category} · {(match.confidence * 100).toFixed(1)}%
           </span>
         </div>
       )}
       {active && !match && recognitionState.status === "unknown" && (
-        <div className="absolute top-11 left-0 right-0 z-20 flex items-center justify-center px-3 py-1.5 bg-white/5">
-          <span className="text-[11px] text-muted-foreground/60 tracking-wide">Unknown</span>
+        <div className="absolute top-11 left-0 right-0 z-20 flex items-center justify-center px-3 py-2 bg-white/5">
+          <span className="text-xs text-muted-foreground/60 tracking-wide">Unknown</span>
         </div>
       )}
 
