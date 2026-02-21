@@ -191,8 +191,8 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
   }, []);
 
   // Derive proportional sizes from container width
-  const thumbSize = Math.max(36, Math.min(84, Math.round(containerWidth * 0.12)));
-  const isWide = containerWidth >= 500;
+  const thumbSize = Math.max(48, Math.min(120, Math.round(containerWidth * 0.18)));
+  const isWide = containerWidth >= 400;
   const isExtraWide = containerWidth >= 700;
 
   return (
@@ -499,51 +499,51 @@ function AggregatedMatchRowComponent({
       }`}
       title="Double-click for details"
     >
-      <div className="flex items-start gap-2">
+      <div className="flex items-start gap-3">
         {/* Two thumbnails side by side */}
-        <div className="flex gap-1 flex-shrink-0">
+        <div className="flex gap-1.5 flex-shrink-0">
           <div
-            className="rounded flex items-center justify-center overflow-hidden border border-border/20"
+            className="rounded-md flex items-center justify-center overflow-hidden border border-border/20"
             style={{ width: thumbSize, height: thumbSize, backgroundColor: `${color}15` }}
           >
             {row.enrolledThumbnail ? (
               <img src={row.enrolledThumbnail} alt={row.personName} className="w-full h-full object-cover" />
             ) : (
-              <User className="w-4 h-4" strokeWidth={1.5} style={{ color }} />
+              <User className="w-5 h-5" strokeWidth={1.5} style={{ color }} />
             )}
           </div>
           <div
-            className="rounded flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10"
+            className="rounded-md flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10"
             style={{ width: thumbSize, height: thumbSize }}
           >
             {row.lastDetectedFaceThumbnail ? (
               <img src={row.lastDetectedFaceThumbnail} alt="Detected" className="w-full h-full object-cover" />
             ) : (
-              <User className="w-4 h-4 text-muted-foreground/20" strokeWidth={1.5} />
+              <User className="w-5 h-5 text-muted-foreground/20" strokeWidth={1.5} />
             )}
           </div>
         </div>
 
         {/* Text */}
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-foreground/90 font-medium truncate">{row.personName}</span>
-            <span className={`text-[7px] px-1 py-0.5 rounded tracking-wider uppercase font-semibold ${CATEGORY_BADGE_CLASSES[row.category]}`}>
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-foreground/90 font-semibold truncate">{row.personName}</span>
+            <span className={`text-[8px] px-1.5 py-0.5 rounded tracking-wider uppercase font-semibold ${CATEGORY_BADGE_CLASSES[row.category]}`}>
               {row.category}
             </span>
           </div>
-          <div className="flex items-center gap-2 mt-0.5">
-            <span className="text-[9px] text-primary/80 font-semibold">
+          <div className="flex items-center gap-2 mt-1">
+            <span className="text-[11px] text-primary/80 font-semibold">
               Matches: {row.matchCount}
             </span>
-            <span className="text-[9px] text-muted-foreground/30">·</span>
-            <span className="text-[9px] text-muted-foreground/40">
+            <span className="text-[11px] text-muted-foreground/30">·</span>
+            <span className="text-[11px] text-muted-foreground/50">
               {Math.round(row.lastSimilarity * 100)}%
             </span>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-[9px] text-muted-foreground/50">{row.cameraName}</span>
-            <span className="text-[9px] text-muted-foreground/30">{time}</span>
+          <div className="flex items-center gap-2 mt-0.5">
+            <span className="text-[10px] text-muted-foreground/50">{row.cameraName}</span>
+            <span className="text-[10px] text-muted-foreground/30">{time}</span>
           </div>
         </div>
 

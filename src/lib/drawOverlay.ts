@@ -9,8 +9,8 @@ import { computeCoverMapping, mapNormToCanvas, type VideoDisplayMapping } from "
 
 const BBOX_LINE_WIDTH = 2;
 const LANDMARK_RADIUS = 3;
-const LABEL_FONT = '600 11px "Inter", sans-serif';
-const CATEGORY_FONT = '700 9px "Inter", sans-serif';
+const LABEL_FONT = '700 14px "Inter", sans-serif';
+const CATEGORY_FONT = '700 10px "Inter", sans-serif';
 
 export interface OverlayDebugInfo {
   videoWidth: number;
@@ -145,24 +145,24 @@ function drawSingleFace(
     ctx.font = CATEGORY_FONT;
     const catW = ctx.measureText(recognition.category).width;
     const confW = ctx.measureText(conf).width;
-    const totalW = nameW + catW + confW + 28;
+    const totalW = nameW + catW + confW + 32;
 
     const pillX = bx;
-    const pillY = labelY - 16;
-    ctx.fillStyle = "rgba(0,0,0,0.75)";
-    roundRect(ctx, pillX, pillY, totalW, 20, 3);
+    const pillY = labelY - 20;
+    ctx.fillStyle = "rgba(0,0,0,0.8)";
+    roundRect(ctx, pillX, pillY, totalW, 24, 4);
     ctx.fill();
 
     ctx.font = LABEL_FONT;
-    ctx.fillStyle = "#e5e5e5";
-    ctx.fillText(name, pillX + 6, labelY - 2);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(name, pillX + 8, labelY - 3);
 
     ctx.font = CATEGORY_FONT;
     ctx.fillStyle = color;
-    ctx.fillText(recognition.category, pillX + nameW + 12, labelY - 2);
+    ctx.fillText(recognition.category, pillX + nameW + 16, labelY - 3);
 
-    ctx.fillStyle = "rgba(255,255,255,0.5)";
-    ctx.fillText(conf, pillX + nameW + catW + 20, labelY - 2);
+    ctx.fillStyle = "rgba(255,255,255,0.6)";
+    ctx.fillText(conf, pillX + nameW + catW + 24, labelY - 3);
   }
 }
 
