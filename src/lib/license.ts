@@ -9,7 +9,7 @@ import { decodeBase64, encodeBase64 } from "tweetnacl-util";
 
 // ─── Ed25519 PUBLIC KEY (replace with your real one from the CLI tool) ──────
 // This is the verification-only key. The private key stays with the admin.
-const PUBLIC_KEY_B64 = "REPLACE_WITH_YOUR_ED25519_PUBLIC_KEY_BASE64";
+const PUBLIC_KEY_B64 = "UWs3xTm4xiNAmCBHfH-bYZxOg2_FrQwKjnO9j_UQRco";
 
 // ─── Config ─────────────────────────────────────────────────────────────────
 const REQUIRE_LICENSE = true;
