@@ -19,37 +19,77 @@ export function generateDenseLandmarks(
 ): NormalizedPoint[] {
   const pts: NormalizedPoint[] = [];
   const cx = bbox.x + bbox.w / 2;
-  const cy = bbox.y + bbox.h / 2;
+  const top = bbox.y;
+  const bot = bbox.y + bbox.h;
+  const left = bbox.x;
+  const right = bbox.x + bbox.w;
 
-  // ─── Jawline (17 points) ───
-  for (let i = 0; i <= 16; i++) {
-    const t = i / 16;
-    const angle = Math.PI * 0.15 + t * Math.PI * 0.7;
-    const rx = bbox.w * 0.48;
-    const ry = bbox.h * 0.50;
+  const le = landmarks.leftEye;
+  const re = landmarks.rightEye;
+  const nose = landmarks.noseTip;
+  const ml = landmarks.mouthLeft;
+  const mr = landmarks.mouthRight;
+  const mouthCx = (ml.x + mr.x) / 2;
+  const mouthCy = (ml.y + mr.y) / 2;
+
+  // ─── Face contour / jawline (21 points) ───
+  // Full oval from left temple → jaw → chin → jaw → right temple
+  const contourPts: NormalizedPoint[] = [];
+  for (let i = 0; i <= 20; i++) {
+    const t = i / 20; // 0=left temple, 0.5=chin, 1=right temple
+    // Parametric face oval: wider at temples/cheeks, narrow at chin
+    const angle = Math.PI * 0.5 + t * Math.PI; // 90° → 270° (bottom half of ellipse = jaw)
+    const faceW = bbox.w * 0.50;
+    const faceH = bbox.h * 0.48;
+    // Shift center down since jaw is lower half of face
+    const contourCy = top + bbox.h * 0.45;
+    const px = cx - Math.cos(angle) * faceW;
+    const py = contourCy + Math.sin(angle) * faceH;
+    contourPts.push({ x: px, y: py });
+  }
+  pts.push(...contourPts);
+
+  // ─── Forehead contour (11 points) ───
+  // Arc across top of face connecting temples
+  for (let i = 0; i <= 10; i++) {
+    const t = i / 10;
+    const foreheadW = bbox.w * 0.46;
+    const px = cx - foreheadW + t * foreheadW * 2;
+    // Slight arch
+    const archHeight = Math.sin(t * Math.PI) * bbox.h * 0.06;
+    const py = top + bbox.h * 0.04 + archHeight;
+    pts.push({ x: px, y: py });
+  }
+
+  // ─── Second forehead row (9 points) ───
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8;
+    const w = bbox.w * 0.42;
     pts.push({
-      x: cx + Math.cos(angle) * rx * (t < 0.5 ? -1 : 1) * (1 - Math.abs(t - 0.5) * 0.15),
-      y: cy + Math.sin(angle) * ry * 0.95 + bbox.h * 0.05,
+      x: cx - w + t * w * 2,
+      y: top + bbox.h * 0.14 + Math.sin(t * Math.PI) * bbox.h * 0.03,
     });
   }
 
   // ─── Left eyebrow (5 points) ───
-  const leb = landmarks.leftEye;
+  const lebCx = le.x;
+  const lebCy = le.y - bbox.h * 0.055;
   for (let i = 0; i < 5; i++) {
-    const t = i / 4;
+    const t = (i - 2) / 2;
     pts.push({
-      x: leb.x - bbox.w * 0.08 + t * bbox.w * 0.16,
-      y: leb.y - bbox.h * 0.06 - Math.sin(t * Math.PI) * bbox.h * 0.02,
+      x: lebCx + t * bbox.w * 0.10,
+      y: lebCy - Math.cos(t * Math.PI * 0.5) * bbox.h * 0.015,
     });
   }
 
   // ─── Right eyebrow (5 points) ───
-  const reb = landmarks.rightEye;
+  const rebCx = re.x;
+  const rebCy = re.y - bbox.h * 0.055;
   for (let i = 0; i < 5; i++) {
-    const t = i / 4;
+    const t = (i - 2) / 2;
     pts.push({
-      x: reb.x - bbox.w * 0.08 + t * bbox.w * 0.16,
-      y: reb.y - bbox.h * 0.06 - Math.sin(t * Math.PI) * bbox.h * 0.02,
+      x: rebCx + t * bbox.w * 0.10,
+      y: rebCy - Math.cos(t * Math.PI * 0.5) * bbox.h * 0.015,
     });
   }
 
@@ -57,8 +97,8 @@ export function generateDenseLandmarks(
   for (let i = 0; i < 6; i++) {
     const angle = (i / 6) * Math.PI * 2;
     pts.push({
-      x: leb.x + Math.cos(angle) * bbox.w * 0.05,
-      y: leb.y + Math.sin(angle) * bbox.h * 0.025,
+      x: le.x + Math.cos(angle) * bbox.w * 0.055,
+      y: le.y + Math.sin(angle) * bbox.h * 0.028,
     });
   }
 
@@ -66,43 +106,46 @@ export function generateDenseLandmarks(
   for (let i = 0; i < 6; i++) {
     const angle = (i / 6) * Math.PI * 2;
     pts.push({
-      x: reb.x + Math.cos(angle) * bbox.w * 0.05,
-      y: reb.y + Math.sin(angle) * bbox.h * 0.025,
+      x: re.x + Math.cos(angle) * bbox.w * 0.055,
+      y: re.y + Math.sin(angle) * bbox.h * 0.028,
     });
   }
 
-  // ─── Nose bridge (4 points) ───
-  const nose = landmarks.noseTip;
-  const noseBridgeTop = { x: cx, y: (leb.y + reb.y) / 2 + bbox.h * 0.02 };
-  for (let i = 0; i < 4; i++) {
-    const t = i / 3;
+  // ─── Nose bridge (5 points) ───
+  const noseBridgeTop = { x: cx, y: (le.y + re.y) / 2 + bbox.h * 0.04 };
+  for (let i = 0; i < 5; i++) {
+    const t = i / 4;
     pts.push({
       x: noseBridgeTop.x + (nose.x - noseBridgeTop.x) * t,
       y: noseBridgeTop.y + (nose.y - noseBridgeTop.y) * t,
     });
   }
 
-  // ─── Nose base (5 points) ───
-  for (let i = 0; i < 5; i++) {
-    const t = (i - 2) / 2;
+  // ─── Nose wings / base (7 points) ───
+  const noseW = bbox.w * 0.12;
+  for (let i = 0; i < 7; i++) {
+    const t = (i - 3) / 3; // -1 to 1
     pts.push({
-      x: nose.x + t * bbox.w * 0.07,
-      y: nose.y + Math.abs(t) * bbox.h * 0.015,
+      x: nose.x + t * noseW,
+      y: nose.y + Math.abs(t) * bbox.h * 0.02 + bbox.h * 0.01,
     });
   }
 
+  // ─── Nose sides (4 points) ───
+  pts.push({ x: nose.x - noseW * 0.8, y: nose.y - bbox.h * 0.04 });
+  pts.push({ x: nose.x + noseW * 0.8, y: nose.y - bbox.h * 0.04 });
+  pts.push({ x: nose.x - noseW * 0.5, y: nose.y - bbox.h * 0.08 });
+  pts.push({ x: nose.x + noseW * 0.5, y: nose.y - bbox.h * 0.08 });
+
   // ─── Outer lips (12 points) ───
-  const ml = landmarks.mouthLeft;
-  const mr = landmarks.mouthRight;
-  const mouthCx = (ml.x + mr.x) / 2;
-  const mouthCy = (ml.y + mr.y) / 2;
-  const mouthW = Math.abs(mr.x - ml.x) * 0.55;
-  const mouthH = bbox.h * 0.04;
+  // Use actual mouthLeft/mouthRight positions for accurate width
+  const lipW = Math.abs(mr.x - ml.x) * 0.52;
+  const lipH = bbox.h * 0.038;
   for (let i = 0; i < 12; i++) {
     const angle = (i / 12) * Math.PI * 2;
     pts.push({
-      x: mouthCx + Math.cos(angle) * mouthW,
-      y: mouthCy + Math.sin(angle) * mouthH,
+      x: mouthCx + Math.cos(angle) * lipW,
+      y: mouthCy + Math.sin(angle) * lipH,
     });
   }
 
@@ -110,52 +153,46 @@ export function generateDenseLandmarks(
   for (let i = 0; i < 8; i++) {
     const angle = (i / 8) * Math.PI * 2;
     pts.push({
-      x: mouthCx + Math.cos(angle) * mouthW * 0.6,
-      y: mouthCy + Math.sin(angle) * mouthH * 0.5,
+      x: mouthCx + Math.cos(angle) * lipW * 0.55,
+      y: mouthCy + Math.sin(angle) * lipH * 0.45,
     });
   }
 
-  // ─── Forehead fill (10 points) ───
-  for (let i = 0; i < 10; i++) {
-    const t = i / 9;
-    const angle = Math.PI * 0.2 + t * Math.PI * 0.6;
-    pts.push({
-      x: cx + Math.cos(angle) * bbox.w * 0.38 * (t < 0.5 ? -1 : 1) * (1 - Math.abs(t - 0.5) * 0.3),
-      y: bbox.y + bbox.h * 0.08 + Math.sin(t * Math.PI) * bbox.h * 0.04,
-    });
-  }
+  // ─── Mouth corners + actual anchor points ───
+  pts.push({ x: ml.x, y: ml.y });
+  pts.push({ x: mr.x, y: mr.y });
+  pts.push({ x: mouthCx, y: mouthCy - lipH * 0.3 }); // upper lip center
+  pts.push({ x: mouthCx, y: mouthCy + lipH * 0.5 }); // lower lip center
 
-  // ─── Cheek fill (8 points) ───
-  for (let i = 0; i < 4; i++) {
-    const t = (i + 1) / 5;
-    // Left cheek
-    pts.push({
-      x: cx - bbox.w * 0.25 - bbox.w * 0.1 * t,
-      y: cy + bbox.h * 0.05 + t * bbox.h * 0.12,
-    });
-    // Right cheek
-    pts.push({
-      x: cx + bbox.w * 0.25 + bbox.w * 0.1 * t,
-      y: cy + bbox.h * 0.05 + t * bbox.h * 0.12,
-    });
-  }
-
-  // ─── Mid-face grid fill (12 points) ───
+  // ─── Cheek fill rows (12 points) ───
   for (let row = 0; row < 3; row++) {
+    const ry = le.y + bbox.h * 0.08 + row * bbox.h * 0.09;
+    const rowW = bbox.w * (0.42 - row * 0.03);
     for (let col = 0; col < 4; col++) {
       const t = col / 3;
-      const r = (row + 1) / 4;
-      pts.push({
-        x: cx - bbox.w * 0.2 + t * bbox.w * 0.4,
-        y: cy - bbox.h * 0.1 + r * bbox.h * 0.25,
-      });
+      pts.push({ x: cx - rowW + t * rowW * 2, y: ry });
     }
   }
 
-  // ─── Chin area (3 points) ───
-  pts.push({ x: cx, y: bbox.y + bbox.h * 0.92 });
-  pts.push({ x: cx - bbox.w * 0.08, y: bbox.y + bbox.h * 0.88 });
-  pts.push({ x: cx + bbox.w * 0.08, y: bbox.y + bbox.h * 0.88 });
+  // ─── Under-eye / upper cheek (4 points) ───
+  pts.push({ x: le.x, y: le.y + bbox.h * 0.04 });
+  pts.push({ x: re.x, y: re.y + bbox.h * 0.04 });
+  pts.push({ x: le.x - bbox.w * 0.06, y: le.y + bbox.h * 0.06 });
+  pts.push({ x: re.x + bbox.w * 0.06, y: re.y + bbox.h * 0.06 });
+
+  // ─── Chin area (5 points) ───
+  const chinY = bot - bbox.h * 0.06;
+  pts.push({ x: cx, y: chinY });
+  pts.push({ x: cx - bbox.w * 0.06, y: chinY - bbox.h * 0.03 });
+  pts.push({ x: cx + bbox.w * 0.06, y: chinY - bbox.h * 0.03 });
+  pts.push({ x: cx - bbox.w * 0.12, y: chinY - bbox.h * 0.06 });
+  pts.push({ x: cx + bbox.w * 0.12, y: chinY - bbox.h * 0.06 });
+
+  // ─── Temple fill (4 points) ───
+  pts.push({ x: left + bbox.w * 0.08, y: le.y - bbox.h * 0.02 });
+  pts.push({ x: right - bbox.w * 0.08, y: re.y - bbox.h * 0.02 });
+  pts.push({ x: left + bbox.w * 0.06, y: le.y + bbox.h * 0.06 });
+  pts.push({ x: right - bbox.w * 0.06, y: re.y + bbox.h * 0.06 });
 
   return pts;
 }
