@@ -1,0 +1,27 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# System dependencies: OpenCV, ffmpeg, ONVIF discovery
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 libglx-mesa0 libglib2.0-0 libsm6 libxrender1 libxext6 \
+    build-essential ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+# Python dependencies
+COPY inference-server/requirements.txt /tmp/inference-requirements.txt
+COPY gateway/requirements.txt /tmp/gateway-requirements.txt
+RUN pip install --no-cache-dir \
+    -r /tmp/inference-requirements.txt \
+    -r /tmp/gateway-requirements.txt
+
+# Copy application code
+COPY inference-server/app/ app/
+COPY gateway/service/ service/
+
+# Data directory
+RUN mkdir -p /data /models/arcface
+
+EXPOSE 8100
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8100", "--workers", "1"]

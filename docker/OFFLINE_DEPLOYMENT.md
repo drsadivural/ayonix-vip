@@ -1,0 +1,230 @@
+# Ayonix FRS — Offline / Local Deployment Guide
+
+## Overview
+
+Run the entire Ayonix Face Recognition System on a local PC with **zero internet access** (air-gapped). All face detection, landmark alignment, and ArcFace recognition run locally using ONNX Runtime.
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────┐
+│  Local PC (Ubuntu 24.04 / Docker)           │
+│                                             │
+│  ┌─────────────────────────────────────┐    │
+│  │  ayonix-server (port 8100)          │    │
+│  │  ┌──────────┐ ┌──────────────────┐  │    │
+│  │  │ Inference │ │ RTSP Capture     │  │    │
+│  │  │ Pipeline  │ │ ONVIF Discovery  │  │    │
+│  │  └──────────┘ └──────────────────┘  │    │
+│  │  ┌──────────┐ ┌──────────────────┐  │    │
+│  │  │ SQLite   │ │ WebSocket Push   │  │    │
+│  │  │ Gallery  │ │ MJPEG Proxy      │  │    │
+│  │  └──────────┘ └──────────────────┘  │    │
+│  └─────────────────────────────────────┘    │
+│                                             │
+│  ┌─────────────────────────────────────┐    │
+│  │  ayonix-ui (port 8080)              │    │
+│  │  Static React App served by nginx   │    │
+│  └─────────────────────────────────────┘    │
+│                                             │
+│  ┌──────────────┐                           │
+│  │ /models/     │ det_10g.onnx              │
+│  │  arcface/    │ 2d106det.onnx             │
+│  │              │ w600k_r50.onnx            │
+│  └──────────────┘                           │
+│                                             │
+│  ┌──────────────┐                           │
+│  │ /data/       │ ayonix.db (SQLite)        │
+│  │              │ persons, embeddings,      │
+│  │              │ events, cameras           │
+│  └──────────────┘                           │
+└─────────────────────────────────────────────┘
+         │
+    LAN  │  RTSP / ONVIF
+         │
+    ┌────┴────┐  ┌─────────┐  ┌─────────┐
+    │ Camera  │  │ Camera  │  │ Camera  │
+    │   1     │  │   2     │  │   3     │
+    └─────────┘  └─────────┘  └─────────┘
+```
+
+## Prerequisites
+
+1. **Ubuntu 24.04** (or any Linux with Docker)
+2. **Docker** and **Docker Compose** installed
+3. **ONNX Model files** (download once while online):
+   - `det_10g.onnx` — SCRFD face detector (~16 MB)
+   - `2d106det.onnx` — 106-point landmark detector (~5 MB)
+   - `w600k_r50.onnx` — ArcFace recognition model (~167 MB)
+
+### Optional
+- **NVIDIA GPU** + CUDA drivers for GPU acceleration
+- **ffmpeg** (bundled in Docker image)
+
+## Quick Start
+
+### 1. Download Models (on a connected machine)
+
+```bash
+cd docker/models/arcface/
+
+# Option A: Via InsightFace
+pip install insightface
+python -c "
+from insightface.app import FaceAnalysis
+app = FaceAnalysis(name='buffalo_l')
+app.prepare(ctx_id=-1)
+"
+cp ~/.insightface/models/buffalo_l/det_10g.onnx ./
+cp ~/.insightface/models/buffalo_l/2d106det.onnx ./
+cp ~/.insightface/models/buffalo_l/w600k_r50.onnx ./
+
+# Option B: Direct download
+wget https://huggingface.co/deepinsight/insightface/resolve/main/models/buffalo_l/det_10g.onnx
+wget https://huggingface.co/deepinsight/insightface/resolve/main/models/buffalo_l/2d106det.onnx
+wget https://huggingface.co/deepinsight/insightface/resolve/main/models/buffalo_l/w600k_r50.onnx
+```
+
+### 2. Install & Start
+
+```bash
+cd docker/
+sudo bash install-offline.sh
+```
+
+Or manually:
+
+```bash
+cd docker/
+cp .env.offline .env
+docker compose -f docker-compose.offline.yml build
+docker compose -f docker-compose.offline.yml up -d
+```
+
+### 3. Access
+
+- **Frontend**: http://localhost:8080
+- **API**: http://localhost:8100
+- **Health check**: http://localhost:8100/health
+
+### 4. GPU Support
+
+```bash
+docker compose -f docker-compose.offline.yml \
+  -f docker-compose.offline-gpu.yml up -d
+```
+
+## API Endpoints (Offline)
+
+### Camera Management
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST   | `/api/cameras` | Add RTSP camera |
+| DELETE | `/api/cameras/{id}` | Remove camera |
+| GET    | `/api/cameras/status` | All camera statuses |
+| GET    | `/api/cameras/{id}/mjpeg` | MJPEG live preview |
+| POST   | `/api/cameras/{id}/start` | Start stream |
+
+### Face Recognition
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST   | `/detect` | Detect faces in image |
+| POST   | `/register` | Register face embedding |
+| POST   | `/identify` | 1:N identification |
+| POST   | `/verify` | 1:1 verification |
+| POST   | `/api/identify` | JSON-body identify (offline) |
+| POST   | `/api/verify` | JSON-body verify (offline) |
+
+### Person Management
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET    | `/api/persons?tenant_id=default` | List persons |
+| POST   | `/api/persons` | Create person |
+| DELETE | `/api/persons/{id}` | Delete person |
+| GET    | `/api/enrolled-count?tenant_id=default` | Enrolled count |
+
+### Events & Logs
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET    | `/api/events?tenant_id=default` | Event history |
+| GET    | `/api/verification-logs?tenant_id=default` | Match logs |
+
+### Data Export/Import
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET    | `/api/export?tenant_id=default` | Export all data |
+| POST   | `/api/import` | Import backup data |
+
+### WebSocket (Realtime)
+| Endpoint | Description |
+|----------|-------------|
+| `ws://localhost:8100/ws/recognition/{camera_id}` | Realtime match results |
+
+## WebSocket Message Format
+
+```json
+{
+  "type": "recognition_results",
+  "camera_id": "abc-123",
+  "faces": [
+    {
+      "bbox": [100, 50, 300, 350],
+      "confidence": 0.95,
+      "landmarks": [[150, 120], [250, 120], [200, 200], [160, 280], [240, 280]],
+      "match": {
+        "person_id": "pid-456",
+        "display_name": "John Doe",
+        "tags": ["Employee"],
+        "confidence": 0.72
+      },
+      "camera_id": "abc-123",
+      "timestamp": 1708900000.123,
+      "inference_ms": 45.2
+    }
+  ]
+}
+```
+
+## Offline Constraints Checklist
+
+- [x] No HuggingFace model downloads at runtime
+- [x] No CDN fonts/scripts in Docker build
+- [x] No external telemetry
+- [x] All JS/CSS bundled locally (Vite build)
+- [x] SQLite for local data persistence
+- [x] ONNX models loaded from local filesystem
+- [x] RTSP ingestion via ffmpeg/OpenCV (local)
+- [x] ONVIF WS-Discovery on LAN (UDP multicast)
+- [x] MJPEG proxy for browser camera preview
+
+## Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `OFFLINE_MODE` | `true` | Enable offline mode |
+| `GPU_ENABLED` | `false` | Use NVIDIA GPU |
+| `MODELS_DIR` | `/models/arcface` | ONNX model directory |
+| `DB_PATH` | `/data/ayonix.db` | SQLite database path |
+| `DETECTION_THRESHOLD` | `0.5` | Face detection confidence |
+| `RECOGNITION_THRESHOLD` | `0.48` | Match similarity threshold |
+| `MAX_FACES` | `20` | Max faces per frame |
+
+## Troubleshooting
+
+### Models not loading
+```bash
+docker compose -f docker-compose.offline.yml logs ayonix-server
+# Check: "Offline ONNX models loaded from /models/arcface"
+```
+
+### Camera not connecting
+```bash
+# Test RTSP URL directly
+ffprobe -rtsp_transport tcp rtsp://user:pass@192.168.1.100:554/stream1
+```
+
+### No GPU detected
+```bash
+nvidia-smi  # Should show GPU info
+docker run --gpus all nvidia/cuda:12.2.0-base-ubuntu22.04 nvidia-smi
+```

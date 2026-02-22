@@ -1,0 +1,337 @@
+"""
+Local SQLite database for offline mode.
+Stores persons, embeddings, and event logs without any cloud dependency.
+"""
+import json
+import sqlite3
+import uuid
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+
+class OfflineDB:
+    def __init__(self, db_path: str):
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._path = db_path
+        self._init_schema()
+        self._embedding_cache: Dict[str, List[Dict]] = {}  # tenant_id -> [{person_id, embedding, ...}]
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        return conn
+
+    def _init_schema(self):
+        conn = self._connect()
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS persons (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                surname TEXT DEFAULT '',
+                email TEXT,
+                phone TEXT,
+                notes TEXT,
+                external_id TEXT,
+                status TEXT DEFAULT 'active',
+                tags TEXT DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS face_embeddings (
+                id TEXT PRIMARY KEY,
+                person_id TEXT NOT NULL,
+                tenant_id TEXT NOT NULL,
+                embedding TEXT NOT NULL,
+                model_version TEXT DEFAULT 'arcface-v1.0',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (person_id) REFERENCES persons(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS enrollment_images (
+                id TEXT PRIMARY KEY,
+                person_id TEXT NOT NULL,
+                tenant_id TEXT NOT NULL,
+                image_path TEXT NOT NULL,
+                quality_score REAL,
+                source TEXT DEFAULT 'UPLOAD',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (person_id) REFERENCES persons(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS verification_logs (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                person_id TEXT,
+                camera_id TEXT,
+                confidence REAL DEFAULT 0,
+                matched INTEGER DEFAULT 0,
+                mode TEXT DEFAULT 'identify',
+                thumbnail_path TEXT,
+                metadata TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS event_logs (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                person_id TEXT,
+                camera_id TEXT,
+                details TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_embeddings_tenant ON face_embeddings(tenant_id);
+            CREATE INDEX IF NOT EXISTS idx_persons_tenant ON persons(tenant_id);
+            CREATE INDEX IF NOT EXISTS idx_vlogs_tenant ON verification_logs(tenant_id);
+            CREATE INDEX IF NOT EXISTS idx_events_tenant ON event_logs(tenant_id);
+        """)
+        conn.commit()
+        conn.close()
+        logger.info(f"Offline DB initialized at {self._path}")
+
+    # ── Persons ──
+
+    def list_persons(self, tenant_id: str) -> List[Dict]:
+        conn = self._connect()
+        rows = conn.execute("SELECT * FROM persons WHERE tenant_id = ? ORDER BY created_at DESC", (tenant_id,)).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def get_person(self, person_id: str) -> Optional[Dict]:
+        conn = self._connect()
+        row = conn.execute("SELECT * FROM persons WHERE id = ?", (person_id,)).fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+    def create_person(self, data: Dict) -> Dict:
+        conn = self._connect()
+        now = datetime.utcnow().isoformat()
+        pid = data.get("id") or str(uuid.uuid4())
+        tags = json.dumps(data.get("tags", []))
+        conn.execute(
+            """INSERT INTO persons (id, tenant_id, display_name, surname, email, phone, notes, external_id, status, tags, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (pid, data["tenant_id"], data["display_name"], data.get("surname", ""),
+             data.get("email"), data.get("phone"), data.get("notes"),
+             data.get("external_id"), data.get("status", "active"), tags, now, now)
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM persons WHERE id = ?", (pid,)).fetchone()
+        conn.close()
+        self._invalidate_cache(data["tenant_id"])
+        return dict(row)
+
+    def delete_person(self, person_id: str) -> bool:
+        conn = self._connect()
+        person = conn.execute("SELECT tenant_id FROM persons WHERE id = ?", (person_id,)).fetchone()
+        cur = conn.execute("DELETE FROM persons WHERE id = ?", (person_id,))
+        conn.execute("DELETE FROM face_embeddings WHERE person_id = ?", (person_id,))
+        conn.commit()
+        conn.close()
+        if person:
+            self._invalidate_cache(person["tenant_id"])
+        return cur.rowcount > 0
+
+    # ── Embeddings ──
+
+    def add_embedding(self, tenant_id: str, person_id: str, embedding: List[float], model_version: str = "arcface-v1.0") -> Dict:
+        conn = self._connect()
+        eid = str(uuid.uuid4())
+        now = datetime.utcnow().isoformat()
+        emb_json = json.dumps(embedding)
+        conn.execute(
+            "INSERT INTO face_embeddings (id, person_id, tenant_id, embedding, model_version, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (eid, person_id, tenant_id, emb_json, model_version, now)
+        )
+        conn.commit()
+        conn.close()
+        self._invalidate_cache(tenant_id)
+        return {"id": eid, "person_id": person_id, "dims": len(embedding)}
+
+    def _load_embeddings(self, tenant_id: str) -> List[Dict]:
+        """Load all embeddings for a tenant into memory for fast matching."""
+        conn = self._connect()
+        rows = conn.execute("""
+            SELECT e.id, e.person_id, e.embedding, p.display_name, p.tags
+            FROM face_embeddings e
+            JOIN persons p ON e.person_id = p.id
+            WHERE e.tenant_id = ?
+        """, (tenant_id,)).fetchall()
+        conn.close()
+
+        result = []
+        for r in rows:
+            try:
+                emb = json.loads(r["embedding"])
+                tags = json.loads(r["tags"]) if r["tags"] else []
+                result.append({
+                    "person_id": r["person_id"],
+                    "display_name": r["display_name"],
+                    "tags": tags,
+                    "embedding": np.array(emb, dtype=np.float32),
+                })
+            except Exception:
+                continue
+        return result
+
+    def _invalidate_cache(self, tenant_id: str):
+        self._embedding_cache.pop(tenant_id, None)
+
+    def _get_cached_embeddings(self, tenant_id: str) -> List[Dict]:
+        if tenant_id not in self._embedding_cache:
+            self._embedding_cache[tenant_id] = self._load_embeddings(tenant_id)
+        return self._embedding_cache[tenant_id]
+
+    # ── Matching ──
+
+    def identify(self, tenant_id: str, embedding: List[float], threshold: float = 0.48, limit: int = 5) -> Dict:
+        """1:N identification against enrolled gallery."""
+        gallery = self._get_cached_embeddings(tenant_id)
+        if not gallery:
+            return {"matches": [], "top_match": None}
+
+        query = np.array(embedding, dtype=np.float32)
+        query_norm = np.linalg.norm(query)
+        if query_norm > 0:
+            query = query / query_norm
+
+        matches = []
+        for entry in gallery:
+            sim = float(np.dot(query, entry["embedding"]))
+            if sim >= threshold:
+                matches.append({
+                    "person_id": entry["person_id"],
+                    "display_name": entry["display_name"],
+                    "tags": entry["tags"],
+                    "confidence": round(sim, 5),
+                })
+
+        matches.sort(key=lambda x: x["confidence"], reverse=True)
+        matches = matches[:limit]
+
+        return {
+            "matches": matches,
+            "top_match": matches[0] if matches else None,
+        }
+
+    def verify(self, tenant_id: str, person_id: str, embedding: List[float], threshold: float = 0.48) -> Dict:
+        """1:1 verification against a specific person."""
+        gallery = self._get_cached_embeddings(tenant_id)
+        query = np.array(embedding, dtype=np.float32)
+        query_norm = np.linalg.norm(query)
+        if query_norm > 0:
+            query = query / query_norm
+
+        best_sim = 0.0
+        display_name = ""
+        for entry in gallery:
+            if entry["person_id"] == person_id:
+                sim = float(np.dot(query, entry["embedding"]))
+                if sim > best_sim:
+                    best_sim = sim
+                    display_name = entry["display_name"]
+
+        return {
+            "matched": best_sim >= threshold,
+            "confidence": round(best_sim, 5),
+            "display_name": display_name,
+        }
+
+    # ── Event Logging ──
+
+    def log_verification(self, data: Dict) -> Dict:
+        conn = self._connect()
+        vid = str(uuid.uuid4())
+        now = datetime.utcnow().isoformat()
+        conn.execute(
+            """INSERT INTO verification_logs (id, tenant_id, person_id, camera_id, confidence, matched, mode, thumbnail_path, metadata, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (vid, data["tenant_id"], data.get("person_id"), data.get("camera_id"),
+             data.get("confidence", 0), 1 if data.get("matched") else 0,
+             data.get("mode", "identify"), data.get("thumbnail_path"),
+             json.dumps(data.get("metadata", {})), now)
+        )
+        conn.commit()
+        conn.close()
+        return {"id": vid, "created_at": now}
+
+    def log_event(self, data: Dict) -> Dict:
+        conn = self._connect()
+        eid = str(uuid.uuid4())
+        now = datetime.utcnow().isoformat()
+        conn.execute(
+            "INSERT INTO event_logs (id, tenant_id, event_type, person_id, camera_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (eid, data["tenant_id"], data["event_type"], data.get("person_id"),
+             data.get("camera_id"), json.dumps(data.get("details", {})), now)
+        )
+        conn.commit()
+        conn.close()
+        return {"id": eid}
+
+    def get_events(self, tenant_id: str, limit: int = 100) -> List[Dict]:
+        conn = self._connect()
+        rows = conn.execute(
+            "SELECT * FROM event_logs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?",
+            (tenant_id, limit)
+        ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def get_verification_logs(self, tenant_id: str, limit: int = 100) -> List[Dict]:
+        conn = self._connect()
+        rows = conn.execute(
+            "SELECT * FROM verification_logs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?",
+            (tenant_id, limit)
+        ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    # ── Export / Import ──
+
+    def export_persons(self, tenant_id: str) -> Dict:
+        """Export persons + embeddings for backup."""
+        persons = self.list_persons(tenant_id)
+        conn = self._connect()
+        embeddings = []
+        for p in persons:
+            rows = conn.execute("SELECT * FROM face_embeddings WHERE person_id = ?", (p["id"],)).fetchall()
+            for r in rows:
+                embeddings.append({
+                    "person_id": r["person_id"],
+                    "embedding": json.loads(r["embedding"]),
+                    "model_version": r["model_version"],
+                })
+        conn.close()
+        return {"persons": persons, "embeddings": embeddings}
+
+    def import_persons(self, data: Dict) -> int:
+        """Import persons + embeddings from backup."""
+        count = 0
+        for p in data.get("persons", []):
+            try:
+                self.create_person(p)
+                count += 1
+            except Exception:
+                pass
+        for e in data.get("embeddings", []):
+            try:
+                self.add_embedding(e.get("tenant_id", "default"), e["person_id"], e["embedding"], e.get("model_version", "arcface-v1.0"))
+            except Exception:
+                pass
+        return count
+
+    def enrolled_count(self, tenant_id: str) -> int:
+        conn = self._connect()
+        row = conn.execute("SELECT COUNT(DISTINCT person_id) as cnt FROM face_embeddings WHERE tenant_id = ?", (tenant_id,)).fetchone()
+        conn.close()
+        return row["cnt"] if row else 0
