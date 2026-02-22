@@ -1,22 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { useQuery, useMutation } from "@tanstack/react-query";
-
-const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
-
-async function callApi(path: string, options: RequestInit = {}) {
-  const res = await fetch(`${FUNC_URL}${path}`, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-      ...options.headers,
-    },
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "API error");
-  return data;
-}
+import { callApi } from "@/lib/offlineMode";
 
 export function useVerify() {
   const { currentTenant } = useTenant();

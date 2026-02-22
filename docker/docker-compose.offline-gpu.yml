@@ -1,0 +1,22 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────
+# Offline GPU Override — use with:
+#   docker compose -f docker-compose.offline.yml \
+#     -f docker-compose.offline-gpu.yml up -d
+# ─────────────────────────────────────────────────────────────
+
+services:
+  ayonix-server:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.offline-gpu
+    environment:
+      - GPU_ENABLED=true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

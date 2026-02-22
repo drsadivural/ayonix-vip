@@ -1,0 +1,48 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────
+# Ayonix FRS — Offline Docker Stack (Air-Gapped / On-Premise)
+# Usage: docker compose -f docker-compose.offline.yml up -d
+# ─────────────────────────────────────────────────────────────
+
+services:
+
+  # ── Unified Backend (Inference + Gateway + API) ────────────
+  ayonix-server:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.offline
+    container_name: ayonix-server
+    restart: unless-stopped
+    network_mode: host          # needed for ONVIF multicast discovery
+    environment:
+      - OFFLINE_MODE=true
+      - GPU_ENABLED=${GPU_ENABLED:-false}
+      - MODELS_DIR=/models/arcface
+      - DB_PATH=/data/ayonix.db
+      - DETECTION_THRESHOLD=${DETECTION_THRESHOLD:-0.5}
+      - RECOGNITION_THRESHOLD=${RECOGNITION_THRESHOLD:-0.48}
+      - MAX_FACES=${MAX_FACES:-20}
+    volumes:
+      - ./models/arcface:/models/arcface:ro
+      - ayonix-data:/data
+    ports:
+      - "8100:8100"
+
+  # ── Frontend (static, served by nginx) ────────────────────
+  ayonix-ui:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.ui
+      args:
+        VITE_OFFLINE_MODE: "true"
+        VITE_API_BASE: "http://localhost:8100"
+    container_name: ayonix-ui
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      - ayonix-server
+
+volumes:
+  ayonix-data:

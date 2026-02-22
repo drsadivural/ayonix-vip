@@ -12,6 +12,11 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379"
     verification_api_url: str = ""  # Auto-derived from supabase_url
 
+    # ── Offline Mode ──
+    offline_mode: bool = False
+    models_dir: str = "/models/arcface"  # Local model directory when offline
+    db_path: str = "/data/ayonix.db"  # SQLite path for offline gallery
+
     class Config:
         env_file = ".env"
 

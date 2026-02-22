@@ -4,8 +4,11 @@
  * starts matching instantly without cold-start delays.
  */
 import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
+import { isOfflineMode, API_BASE, getApiHeaders } from "@/lib/offlineMode";
 
-const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
+const FUNC_URL = isOfflineMode
+  ? `${API_BASE}/api`
+  : `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
 // ─── MediaPipe Detector Singleton ───
@@ -55,6 +58,14 @@ export function getCachedProvider(): ProviderCache {
 }
 
 async function preloadProviderStatus(): Promise<void> {
+  if (isOfflineMode) {
+    // In offline mode, the local server IS the provider
+    providerCache.provider = "fastapi";
+    providerCache.message = "Local offline inference server";
+    providerCache.ready = true;
+    console.log("[Preloader] Offline mode — using local inference server");
+    return;
+  }
   try {
     const res = await fetch(`${FUNC_URL}/provider-status`, {
       headers: { apikey: ANON_KEY },
@@ -88,13 +99,20 @@ export function getCachedEnrolledCount(tenantId: string): EnrolledCache {
 export async function preloadEnrolledCount(tenantId: string): Promise<void> {
   if (!tenantId) return;
   try {
-    const res = await fetch(`${FUNC_URL}/persons/search?tenant_id=${tenantId}`, {
-      headers: { apikey: ANON_KEY },
-    });
-    const data = await res.json();
-    const count = Array.isArray(data) ? data.length : 0;
-    enrolledCaches.set(tenantId, { count, ready: true });
-    console.log(`[Preloader] ${count} enrolled persons for tenant ${tenantId}`);
+    if (isOfflineMode) {
+      const res = await fetch(`${FUNC_URL}/enrolled-count?tenant_id=${tenantId}`);
+      const data = await res.json();
+      const count = data.count ?? 0;
+      enrolledCaches.set(tenantId, { count, ready: true });
+    } else {
+      const res = await fetch(`${FUNC_URL}/persons/search?tenant_id=${tenantId}`, {
+        headers: { apikey: ANON_KEY },
+      });
+      const data = await res.json();
+      const count = Array.isArray(data) ? data.length : 0;
+      enrolledCaches.set(tenantId, { count, ready: true });
+    }
+    console.log(`[Preloader] ${enrolledCaches.get(tenantId)?.count} enrolled persons for tenant ${tenantId}`);
   } catch {
     enrolledCaches.set(tenantId, { count: 0, ready: true });
   }
