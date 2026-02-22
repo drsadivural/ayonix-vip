@@ -80,7 +80,7 @@ const SettingsPage = () => {
 
       <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl">
         {/* License */}
-        <button onClick={() => navigate("/license")} className="w-full flex items-center justify-between px-6 py-5 border-b border-border/30 hover:bg-accent/20 transition-colors">
+        <button onClick={() => setOpenSection(openSection === "license" ? null : "license")} className="w-full flex items-center justify-between px-6 py-5 border-b border-border/30 hover:bg-accent/20 transition-colors">
           <div className="text-left flex items-center gap-3">
             <Key className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
             <div>
@@ -94,8 +94,32 @@ const SettingsPage = () => {
               </p>
             </div>
           </div>
-          <ChevronRight className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
+          <ChevronRight className={`w-4 h-4 text-muted-foreground transition-transform ${openSection === "license" ? "rotate-90" : ""}`} strokeWidth={1.5} />
         </button>
+        {openSection === "license" && (
+          <div className="px-6 py-5 border-b border-border/30 space-y-3">
+            <div className="space-y-2">
+              {license.payload?.customerName && (
+                <div className="flex justify-between items-center"><span className="text-xs text-muted-foreground">Licensed to</span><span className="text-xs text-foreground">{license.payload.customerName}</span></div>
+              )}
+              {license.payload?.edition && (
+                <div className="flex justify-between items-center"><span className="text-xs text-muted-foreground">Edition</span><span className="text-xs text-foreground">{license.payload.edition}</span></div>
+              )}
+              {license.payload?.licenseId && (
+                <div className="flex justify-between items-center"><span className="text-xs text-muted-foreground">License ID</span><span className="text-xs text-foreground font-mono">{license.payload.licenseId}</span></div>
+              )}
+              {license.expiryDate && (
+                <div className="flex justify-between items-center"><span className="text-xs text-muted-foreground">Expires</span><span className="text-xs text-foreground">{new Date(license.expiryDate).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })}</span></div>
+              )}
+              {license.status === "active" && (
+                <div className="flex justify-between items-center"><span className="text-xs text-muted-foreground">Days remaining</span><span className="text-xs text-primary font-medium">{license.daysRemaining === Infinity ? "Unlimited" : String(license.daysRemaining)}</span></div>
+              )}
+            </div>
+            <button onClick={() => navigate("/license")} className="text-xs text-primary hover:text-primary/80 transition-colors">
+              Manage License →
+            </button>
+          </div>
+        )}
 
         {/* Gateways */}
         <button onClick={() => navigate("/settings/gateways")} className="w-full flex items-center justify-between px-6 py-5 border-b border-border/30 hover:bg-accent/20 transition-colors">
