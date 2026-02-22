@@ -65,11 +65,13 @@ export function drawFaceOverlays(
     }
   }
 
+  const landmarksOn = options?.showLandmarks ?? true;
   const drawOpts = {
-    showLandmarks: options?.showLandmarks ?? true,
+    showLandmarks: landmarksOn,
     showBbox: options?.showBbox ?? true,
-    showMesh: options?.showMesh ?? true,
-    showLandmarkPoints: options?.showLandmarkPoints ?? true,
+    // Mesh and dense points only render when master landmarks toggle is on
+    showMesh: landmarksOn && (options?.showMesh ?? true),
+    showLandmarkPoints: landmarksOn && (options?.showLandmarkPoints ?? true),
   };
   for (const face of faces) {
     // Draw mesh first (behind bbox/labels)
