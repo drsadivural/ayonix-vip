@@ -12,7 +12,8 @@
  */
 
 import nacl from "tweetnacl";
-import { encodeBase64, decodeBase64 } from "tweetnacl-util";
+import pkg from "tweetnacl-util";
+const { encodeBase64, decodeBase64 } = pkg;
 import { readFileSync, writeFileSync, existsSync } from "fs";
 import { resolve } from "path";
 
