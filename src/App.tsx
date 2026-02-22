@@ -10,6 +10,7 @@ startPreload();
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { TenantProvider } from "@/contexts/TenantContext";
 import { I18nProvider } from "@/contexts/I18nContext";
+import { LicenseProvider, useLicense } from "@/contexts/LicenseContext";
 import { AppLayout } from "@/components/AppLayout";
 import LoginPage from "./pages/LoginPage";
 import Dashboard from "./pages/Dashboard";
@@ -32,6 +33,7 @@ import PlatformHealth from "./pages/admin/PlatformHealth";
 import AdminAuditLogs from "./pages/admin/AdminAuditLogs";
 import SystemDesign from "./pages/admin/SystemDesign";
 import UserManagement from "./pages/UserManagement";
+import LicensePage from "./pages/LicensePage";
 import NotFound from "./pages/NotFound";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -53,13 +55,32 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+/** License guard — blocks all protected pages when unlicensed */
+function RequireLicense({ children }: { children: React.ReactNode }) {
+  const { isLicensed, loading } = useLicense();
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <div className="space-y-4 w-64">
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-4 w-3/4" />
+        </div>
+      </div>
+    );
+  }
+  if (!isLicensed) return <Navigate to="/license" replace />;
+  return <>{children}</>;
+}
+
 const MainLayout = ({ children }: { children: React.ReactNode }) => (
   <AppLayout>{children}</AppLayout>
 );
 
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => (
   <RequireAuth>
-    <MainLayout>{children}</MainLayout>
+    <RequireLicense>
+      <MainLayout>{children}</MainLayout>
+    </RequireLicense>
   </RequireAuth>
 );
 
@@ -71,9 +92,11 @@ const App = () => (
       <AuthProvider>
         <TenantProvider>
           <I18nProvider>
+          <LicenseProvider>
           <BrowserRouter>
             <Routes>
               <Route path="/login" element={<LoginPage />} />
+              <Route path="/license" element={<LicensePage />} />
               <Route path="/onboarding" element={<Onboarding />} />
               <Route path="/" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
               <Route path="/cameras" element={<ProtectedRoute><Cameras /></ProtectedRoute>} />
@@ -99,6 +122,7 @@ const App = () => (
               <Route path="*" element={<ProtectedRoute><NotFound /></ProtectedRoute>} />
             </Routes>
           </BrowserRouter>
+          </LicenseProvider>
           </I18nProvider>
         </TenantProvider>
       </AuthProvider>

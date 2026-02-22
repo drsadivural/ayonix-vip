@@ -1,14 +1,15 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ChevronDown, ChevronRight, Download, Shield, Lock } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, Shield, Lock, Key } from "lucide-react";
 import { useTenant } from "@/contexts/TenantContext";
 import { useI18n, type Locale } from "@/contexts/I18nContext";
 import { useSettings } from "@/stores/settingsStore";
+import { useLicense } from "@/contexts/LicenseContext";
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
 import { toast } from "@/components/ui/sonner";
 
-type Section = "language" | "system" | "camera" | "recognition" | "privacy" | "security" | "roles" | "gateways";
+type Section = "language" | "system" | "camera" | "recognition" | "privacy" | "security" | "roles" | "gateways" | "license";
 
 const SettingsPage = () => {
   const [openSection, setOpenSection] = useState<Section | null>("language");
@@ -16,6 +17,7 @@ const SettingsPage = () => {
   const navigate = useNavigate();
   const { t, locale, setLocale } = useI18n();
   const { settings, updateSettings } = useSettings();
+  const { license } = useLicense();
   const isEnterprise = currentTenant?.plan === "enterprise";
 
   const toggle = (s: Section) => setOpenSection(openSection === s ? null : s);
@@ -77,6 +79,24 @@ const SettingsPage = () => {
       </div>
 
       <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl">
+        {/* License */}
+        <button onClick={() => navigate("/license")} className="w-full flex items-center justify-between px-6 py-5 border-b border-border/30 hover:bg-accent/20 transition-colors">
+          <div className="text-left flex items-center gap-3">
+            <Key className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
+            <div>
+              <p className="text-sm text-foreground">License</p>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {license.status === "active"
+                  ? `Active · ${license.daysRemaining === Infinity ? "Unlimited" : `${license.daysRemaining} days remaining`}`
+                  : license.status === "expired"
+                    ? "Expired — click to renew"
+                    : "Not activated — click to enter key"}
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
+        </button>
+
         {/* Gateways */}
         <button onClick={() => navigate("/settings/gateways")} className="w-full flex items-center justify-between px-6 py-5 border-b border-border/30 hover:bg-accent/20 transition-colors">
           <div className="text-left flex items-center gap-3">
