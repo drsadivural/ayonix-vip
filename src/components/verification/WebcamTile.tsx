@@ -108,7 +108,8 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
       };
     }
 
-    const overlayOpts = { showLandmarks: getSettings().showLandmarks, showBbox: getSettings().showBbox };
+    const s = getSettings();
+    const overlayOpts = { showLandmarks: s.showLandmarks, showBbox: s.showBbox, showMesh: s.showMesh, showLandmarkPoints: s.showLandmarkPoints };
 
     if (faces.length > 0) {
       drawFaceOverlays(
