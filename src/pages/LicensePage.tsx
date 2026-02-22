@@ -24,12 +24,13 @@ export default function LicensePage() {
   const [activating, setActivating] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // Redirect to main app when license is active
+  // Only auto-redirect on first load if license is already active and user didn't navigate here intentionally
+  const [justActivated, setJustActivated] = useState(false);
   useEffect(() => {
-    if (!loading && license.status === "active") {
+    if (justActivated && !loading && license.status === "active") {
       navigate("/", { replace: true });
     }
-  }, [license.status, loading, navigate]);
+  }, [justActivated, license.status, loading, navigate]);
 
   const cfg = statusConfig[license.status] || statusConfig.not_activated;
   const StatusIcon = cfg.icon;
@@ -45,6 +46,7 @@ export default function LicensePage() {
       if (result.status === "active") {
         toast.success("License activated successfully");
         setKeyInput("");
+        setJustActivated(true);
       } else {
         toast.error(result.errorMessage || "Activation failed");
       }
