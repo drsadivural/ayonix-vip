@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import { useLicense } from "@/contexts/LicenseContext";
 import { getMachineId } from "@/lib/license";
 import {
@@ -18,9 +19,17 @@ const statusConfig: Record<string, { icon: React.ElementType; color: string; lab
 
 export default function LicensePage() {
   const { license, activate, deactivate, loading } = useLicense();
+  const navigate = useNavigate();
   const [keyInput, setKeyInput] = useState("");
   const [activating, setActivating] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  // Redirect to main app when license is active
+  useEffect(() => {
+    if (!loading && license.status === "active") {
+      navigate("/", { replace: true });
+    }
+  }, [license.status, loading, navigate]);
 
   const cfg = statusConfig[license.status] || statusConfig.not_activated;
   const StatusIcon = cfg.icon;
