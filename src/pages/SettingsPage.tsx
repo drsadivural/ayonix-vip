@@ -144,6 +144,8 @@ const SettingsPage = () => {
             <SettingToggle label={t("settings.antiSpoofing")} settingKey="antiSpoofing" />
             <SettingToggle label="Show Landmarks" settingKey="showLandmarks" />
             <SettingToggle label="Show Bounding Box" settingKey="showBbox" />
+            <SettingToggle label="Show Face Mesh" settingKey="showMesh" disabled={!settings.showLandmarks} />
+            <SettingToggle label="Show Landmark Points" settingKey="showLandmarkPoints" disabled={!settings.showLandmarks} />
           </div>
         )}
 

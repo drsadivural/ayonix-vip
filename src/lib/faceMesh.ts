@@ -111,58 +111,77 @@ export function generateDenseLandmarks(
     });
   }
 
-  // ─── Nose bridge (5 points) ───
-  const noseBridgeTop = { x: cx, y: (le.y + re.y) / 2 + bbox.h * 0.04 };
-  for (let i = 0; i < 5; i++) {
-    const t = i / 4;
+  // ─── Nose bridge (6 points) ───
+  // Bridge runs from between eyes down to nose tip
+  const bridgeTopY = (le.y + re.y) / 2;
+  for (let i = 0; i < 6; i++) {
+    const t = i / 5;
+    // Slight S-curve for natural bridge shape
+    const xOff = Math.sin(t * Math.PI) * bbox.w * 0.008;
     pts.push({
-      x: noseBridgeTop.x + (nose.x - noseBridgeTop.x) * t,
-      y: noseBridgeTop.y + (nose.y - noseBridgeTop.y) * t,
+      x: cx + xOff + (nose.x - cx) * t * 0.3,
+      y: bridgeTopY + (nose.y - bridgeTopY) * t,
     });
   }
 
-  // ─── Nose wings / base (7 points) ───
-  const noseW = bbox.w * 0.12;
-  for (let i = 0; i < 7; i++) {
-    const t = (i - 3) / 3; // -1 to 1
+  // ─── Nose wings / base (9 points) ───
+  const noseW = bbox.w * 0.11;
+  // Bottom arc of nose
+  for (let i = 0; i < 9; i++) {
+    const t = (i - 4) / 4; // -1 to 1
+    const arc = Math.sqrt(1 - t * t); // semicircle
     pts.push({
       x: nose.x + t * noseW,
-      y: nose.y + Math.abs(t) * bbox.h * 0.02 + bbox.h * 0.01,
+      y: nose.y + (1 - arc) * bbox.h * 0.025 + bbox.h * 0.008,
     });
   }
 
-  // ─── Nose sides (4 points) ───
-  pts.push({ x: nose.x - noseW * 0.8, y: nose.y - bbox.h * 0.04 });
-  pts.push({ x: nose.x + noseW * 0.8, y: nose.y - bbox.h * 0.04 });
-  pts.push({ x: nose.x - noseW * 0.5, y: nose.y - bbox.h * 0.08 });
-  pts.push({ x: nose.x + noseW * 0.5, y: nose.y - bbox.h * 0.08 });
+  // ─── Nose sides (6 points) ── along nose ridge edges
+  for (let i = 0; i < 3; i++) {
+    const t = i / 2; // 0, 0.5, 1
+    const ny = bridgeTopY + bbox.h * 0.08 + t * (nose.y - bridgeTopY - bbox.h * 0.08);
+    const spread = 0.02 + t * 0.04; // widens toward tip
+    pts.push({ x: nose.x - bbox.w * spread, y: ny });
+    pts.push({ x: nose.x + bbox.w * spread, y: ny });
+  }
 
-  // ─── Outer lips (12 points) ───
-  // Use actual mouthLeft/mouthRight positions for accurate width
-  const lipW = Math.abs(mr.x - ml.x) * 0.52;
-  const lipH = bbox.h * 0.038;
-  for (let i = 0; i < 12; i++) {
-    const angle = (i / 12) * Math.PI * 2;
-    pts.push({
-      x: mouthCx + Math.cos(angle) * lipW,
-      y: mouthCy + Math.sin(angle) * lipH,
-    });
+  // ─── Outer lips (14 points) ───
+  // Half-width and half-height derived from actual mouth corner positions
+  const lipHalfW = Math.abs(mr.x - ml.x) * 0.50;
+  const lipH = bbox.h * 0.032;
+  // Upper lip contour (Cupid's bow shape)
+  for (let i = 0; i <= 6; i++) {
+    const t = i / 6; // 0=left, 1=right
+    const x = ml.x + (mr.x - ml.x) * t;
+    // Cupid's bow: dip at center, peaks at 1/3 and 2/3
+    const bow = -Math.sin(t * Math.PI) * lipH * 0.6
+                + Math.sin(t * Math.PI * 2) * lipH * 0.2;
+    pts.push({ x, y: mouthCy + bow });
+  }
+  // Lower lip contour
+  for (let i = 0; i <= 6; i++) {
+    const t = i / 6;
+    const x = ml.x + (mr.x - ml.x) * t;
+    const curve = Math.sin(t * Math.PI) * lipH * 0.8;
+    pts.push({ x, y: mouthCy + curve });
   }
 
   // ─── Inner lips (8 points) ───
+  const innerW = lipHalfW * 0.6;
+  const innerH = lipH * 0.35;
   for (let i = 0; i < 8; i++) {
     const angle = (i / 8) * Math.PI * 2;
     pts.push({
-      x: mouthCx + Math.cos(angle) * lipW * 0.55,
-      y: mouthCy + Math.sin(angle) * lipH * 0.45,
+      x: mouthCx + Math.cos(angle) * innerW,
+      y: mouthCy + Math.sin(angle) * innerH,
     });
   }
 
-  // ─── Mouth corners + actual anchor points ───
+  // ─── Mouth corners + anchor points ───
   pts.push({ x: ml.x, y: ml.y });
   pts.push({ x: mr.x, y: mr.y });
-  pts.push({ x: mouthCx, y: mouthCy - lipH * 0.3 }); // upper lip center
-  pts.push({ x: mouthCx, y: mouthCy + lipH * 0.5 }); // lower lip center
+  pts.push({ x: mouthCx, y: mouthCy - lipH * 0.5 });
+  pts.push({ x: mouthCx, y: mouthCy + lipH * 0.7 });
 
   // ─── Cheek fill rows (12 points) ───
   for (let row = 0; row < 3; row++) {
