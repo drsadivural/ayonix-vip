@@ -6,6 +6,7 @@
 import type { DetectedFace, PersonCategory } from "@/types/verification";
 import { CATEGORY_COLORS } from "@/types/verification";
 import { computeCoverMapping, mapNormToCanvas, type VideoDisplayMapping } from "@/lib/videoCoordMapper";
+import { drawFaceMesh } from "@/lib/faceMesh";
 
 const BBOX_LINE_WIDTH = 2;
 const LANDMARK_RADIUS = 3;
@@ -45,7 +46,7 @@ export function drawFaceOverlays(
   flashBlacklist: boolean,
   rawFaces?: DetectedFace[],
   debug?: OverlayDebugInfo | null,
-  options?: { showLandmarks?: boolean; showBbox?: boolean }
+  options?: { showLandmarks?: boolean; showBbox?: boolean; showMesh?: boolean; showLandmarkPoints?: boolean }
 ) {
   ctx.clearRect(0, 0, containerW, containerH);
 
@@ -64,8 +65,21 @@ export function drawFaceOverlays(
     }
   }
 
-  const drawOpts = { showLandmarks: options?.showLandmarks ?? true, showBbox: options?.showBbox ?? true };
+  const drawOpts = {
+    showLandmarks: options?.showLandmarks ?? true,
+    showBbox: options?.showBbox ?? true,
+    showMesh: options?.showMesh ?? true,
+    showLandmarkPoints: options?.showLandmarkPoints ?? true,
+  };
   for (const face of faces) {
+    // Draw mesh first (behind bbox/labels)
+    if (drawOpts.showMesh || drawOpts.showLandmarkPoints) {
+      drawFaceMesh(
+        ctx, face.trackId, face.bbox, face.landmarks,
+        videoWidth, videoHeight, mapping,
+        { showMesh: drawOpts.showMesh, showLandmarkPoints: drawOpts.showLandmarkPoints }
+      );
+    }
     drawSingleFace(ctx, face, videoWidth, videoHeight, mapping, flashBlacklist, drawOpts);
   }
 }

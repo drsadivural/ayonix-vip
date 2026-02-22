@@ -23,6 +23,8 @@ export interface AppSettings {
   // Overlay
   showLandmarks: boolean;
   showBbox: boolean;
+  showMesh: boolean;
+  showLandmarkPoints: boolean;
 
   // Recognition engine
   antiSpoofing: boolean;
@@ -65,6 +67,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
   showLandmarks: true,
   showBbox: true,
+  showMesh: true,
+  showLandmarkPoints: true,
 
   antiSpoofing: true,
   livenessDetection: 90,
