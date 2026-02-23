@@ -4,6 +4,7 @@ import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
 import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
 import { toast } from "sonner";
+import StableInputField from "@/components/StableInputField";
 
 interface DiscoveredDevice {
   ip: string;
@@ -98,6 +99,13 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
   );
 };
 
+const StatusIndicator = ({ status, t }: { status: string; t: (k: string) => string }) => {
+  if (status === "ONLINE") return <span className="flex items-center gap-1.5 text-xs text-success"><span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />{t("cameras.online")}</span>;
+  if (status === "OFFLINE") return <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><WifiOff className="w-3 h-3" />{t("cameras.offline")}</span>;
+  if (status === "ERROR") return <span className="flex items-center gap-1.5 text-xs text-warning"><AlertCircle className="w-3 h-3" />{t("cameras.error")}</span>;
+  return <span className="flex items-center gap-1.5 text-xs text-muted-foreground">Unknown</span>;
+};
+
 const Cameras = () => {
   const { t } = useI18n();
   const { data: cameras = [], isLoading } = useCameras();
@@ -114,6 +122,9 @@ const Cameras = () => {
   const [selectedGatewayId, setSelectedGatewayId] = useState<string>("");
   const [scanCommandId, setScanCommandId] = useState<string | null>(null);
   const [discoveredDevices, setDiscoveredDevices] = useState<DiscoveredDevice[]>([]);
+  const [scanElapsed, setScanElapsed] = useState(0);
+  const scanTimerRef = useRef<ReturnType<typeof setInterval>>();
+  const scanTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
 
   // Scan polling
   const { data: scanCommand } = usePollCommand(scanCommandId, true);
@@ -122,9 +133,13 @@ const Cameras = () => {
     if (scanCommand?.status === "DONE" && scanCommand.result) {
       const found = (scanCommand.result as any).found || [];
       setDiscoveredDevices(found);
+      clearInterval(scanTimerRef.current);
+      clearTimeout(scanTimeoutRef.current);
     }
     if (scanCommand?.status === "ERROR") {
       toast.error(`Scan failed: ${scanCommand.error}`);
+      clearInterval(scanTimerRef.current);
+      clearTimeout(scanTimeoutRef.current);
     }
   }, [scanCommand?.status, scanCommand?.result, scanCommand?.error]);
 
@@ -154,20 +169,39 @@ const Cameras = () => {
     if (testCmd?.status === "ERROR") toast.error(`Connection test failed: ${testCmd.error}`);
   }, [testCmd?.status]);
 
-  // Manual add form
+  // Manual add form - stable state
   const [addForm, setAddForm] = useState({
     name: "", type: "RTSP" as "ONVIF" | "RTSP" | "WEBCAM", ip: "", port: 80,
     onvif_username: "", onvif_password: "", rtsp_url: "", resolution: "1080p", fps: 30,
   });
 
-  const StatusIndicator = ({ status }: { status: string }) => {
-    if (status === "ONLINE") return <span className="flex items-center gap-1.5 text-xs text-success"><span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />{t("cameras.online")}</span>;
-    if (status === "OFFLINE") return <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><WifiOff className="w-3 h-3" />{t("cameras.offline")}</span>;
-    if (status === "ERROR") return <span className="flex items-center gap-1.5 text-xs text-warning"><AlertCircle className="w-3 h-3" />{t("cameras.error")}</span>;
-    return <span className="flex items-center gap-1.5 text-xs text-muted-foreground">Unknown</span>;
-  };
+  // Stable callbacks for form field updates
+  const updateAddFormField = useCallback((field: string, value: string) => {
+    setAddForm(prev => ({ ...prev, [field]: value }));
+  }, []);
+
+  const updateOnvifCredsField = useCallback((field: string, value: string) => {
+    setOnvifCreds(prev => ({ ...prev, [field]: value }));
+  }, []);
 
   const onlineCount = cameras.filter(c => c.status === "ONLINE").length;
+
+  // Auto-select first online gateway
+  useEffect(() => {
+    if (!selectedGatewayId && onlineGateways.length > 0) {
+      setSelectedGatewayId(onlineGateways[0].id);
+    }
+  }, [onlineGateways, selectedGatewayId]);
+
+  // Cleanup timers
+  useEffect(() => {
+    return () => {
+      clearInterval(scanTimerRef.current);
+      clearTimeout(scanTimeoutRef.current);
+    };
+  }, []);
+
+  const scanInProgress = scanCommandId != null && scanCommand && scanCommand.status !== "DONE" && scanCommand.status !== "ERROR";
 
   const handleScan = async () => {
     if (!selectedGatewayId) {
@@ -177,16 +211,41 @@ const Cameras = () => {
     if (!showAddModal) setShowScanModal(true);
     setDiscoveredDevices([]);
     setScanCommandId(null);
+    setScanElapsed(0);
+
+    // Start elapsed timer
+    clearInterval(scanTimerRef.current);
+    scanTimerRef.current = setInterval(() => setScanElapsed(prev => prev + 1), 1000);
+
+    // Auto-stop after 60s
+    clearTimeout(scanTimeoutRef.current);
+    scanTimeoutRef.current = setTimeout(() => {
+      clearInterval(scanTimerRef.current);
+      if (scanCommandId) {
+        // Force stop by clearing command
+        setScanCommandId(null);
+        toast.info("Scan timed out after 60 seconds");
+      }
+    }, 60000);
+
     try {
       const cmd = await createCommand.mutateAsync({
         gateway_id: selectedGatewayId,
         command_type: "ONVIF_DISCOVER",
-        params: { cidrs: ["192.168.0.0/24", "192.168.1.0/24"], timeoutSec: 30 },
+        params: { timeoutSec: 30 },
       });
       setScanCommandId(cmd.id);
     } catch {
-      // handled by mutation
+      clearInterval(scanTimerRef.current);
+      clearTimeout(scanTimeoutRef.current);
     }
+  };
+
+  const handleStopScan = () => {
+    setScanCommandId(null);
+    clearInterval(scanTimerRef.current);
+    clearTimeout(scanTimeoutRef.current);
+    toast.info("Scan stopped");
   };
 
   const handleAddFromDiscovery = (dev: DiscoveredDevice) => {
@@ -312,23 +371,6 @@ const Cameras = () => {
     setAddForm({ name: "", type: "RTSP" as "ONVIF" | "RTSP" | "WEBCAM", ip: "", port: 80, onvif_username: "", onvif_password: "", rtsp_url: "", resolution: "1080p", fps: 30 });
   };
 
-  const InputField = ({ label, value, onChange, placeholder, type = "text" }: { label: string; value: string | number; onChange: (v: string) => void; placeholder?: string; type?: string }) => (
-    <div>
-      <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">{label}</label>
-      <input type={type} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder}
-        className="w-full bg-background border border-border rounded px-4 py-3 text-sm text-foreground focus:border-primary/50 focus:outline-none transition-colors" />
-    </div>
-  );
-
-  // Auto-select first online gateway
-  useEffect(() => {
-    if (!selectedGatewayId && onlineGateways.length > 0) {
-      setSelectedGatewayId(onlineGateways[0].id);
-    }
-  }, [onlineGateways, selectedGatewayId]);
-
-  const scanInProgress = scanCommand && scanCommand.status !== "DONE" && scanCommand.status !== "ERROR";
-
   return (
     <div className="space-y-10">
       <div className="flex items-center justify-between">
@@ -375,18 +417,28 @@ const Cameras = () => {
             </div>
 
             {scanInProgress && (
-              <div className="flex items-center gap-3 mb-6 p-4 rounded bg-primary/5 border border-primary/10">
-                <Loader2 className="w-5 h-5 text-primary animate-spin" strokeWidth={1.5} />
-                <span className="text-sm text-foreground">
-                  Scanning network via gateway… ({scanCommand?.status})
-                </span>
+              <div className="mb-6 space-y-3">
+                <div className="flex items-center justify-between p-4 rounded bg-primary/5 border border-primary/10">
+                  <div className="flex items-center gap-3">
+                    <Loader2 className="w-5 h-5 text-primary animate-spin" strokeWidth={1.5} />
+                    <div>
+                      <span className="text-sm text-foreground">Scanning network… ({scanElapsed}s)</span>
+                      <p className="text-xs text-muted-foreground mt-0.5">WS-Discovery multicast + subnet probing on ports 80, 8080, 8899</p>
+                    </div>
+                  </div>
+                  <button onClick={handleStopScan} className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors text-foreground">
+                    Stop
+                  </button>
+                </div>
               </div>
             )}
 
             {!scanInProgress && discoveredDevices.length === 0 && !addingDevice && (
               <div className="text-center py-6 space-y-4">
                 <p className="text-sm text-muted-foreground">
-                  {scanCommand?.status === "ERROR" ? `Error: ${scanCommand.error}` : scanCommand?.status === "DONE" ? "No devices discovered on the network." : "Waiting for scan to start…"}
+                  {scanCommand?.status === "ERROR" ? `Error: ${scanCommand.error}` : scanCommand?.status === "DONE"
+                    ? "No ONVIF devices found. Check that cameras and PC are on the same subnet, ONVIF is enabled on the camera, and multicast is allowed on the network."
+                    : "Waiting for scan to start…"}
                 </p>
                 {scanCommand?.status === "DONE" && (
                   <div className="space-y-3 text-left max-w-md mx-auto">
@@ -412,8 +464,8 @@ const Cameras = () => {
                 </div>
                 {addingDevice.authRequired && (
                   <div className="grid grid-cols-2 gap-3">
-                    <InputField label="Username" value={onvifCreds.username} onChange={v => setOnvifCreds(c => ({ ...c, username: v }))} placeholder="admin" />
-                    <InputField label="Password" value={onvifCreds.password} onChange={v => setOnvifCreds(c => ({ ...c, password: v }))} placeholder="••••••" />
+                    <StableInputField label="Username" value={onvifCreds.username} onChange={v => updateOnvifCredsField("username", v)} placeholder="admin" />
+                    <StableInputField label="Password" value={onvifCreds.password} onChange={v => updateOnvifCredsField("password", v)} placeholder="••••••" />
                   </div>
                 )}
                 <div className="flex gap-2 flex-wrap">
@@ -457,7 +509,7 @@ const Cameras = () => {
 
             <div className="space-y-3">
               {discoveredDevices.map((r, i) => (
-                <div key={i} className="flex items-center justify-between p-4 border border-border/30 rounded hover:bg-accent/20 transition-colors">
+                <div key={`${r.ip}-${r.port}`} className="flex items-center justify-between p-4 border border-border/30 rounded hover:bg-accent/20 transition-colors">
                   <div>
                     <p className="text-sm text-foreground">{r.manufacturer} {r.model}</p>
                     <p className="text-xs text-muted-foreground font-mono">{r.ip}:{r.port}</p>
@@ -505,6 +557,12 @@ const Cameras = () => {
                         {scanInProgress ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" strokeWidth={1.5} />}
                         {scanInProgress ? "Scanning…" : "Scan Network"}
                       </button>
+                      {scanInProgress && (
+                        <button type="button" onClick={handleStopScan}
+                          className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors text-foreground">
+                          Stop
+                        </button>
+                      )}
                       {!selectedGatewayId && (
                         <p className="text-xs text-warning">Select a gateway first (top bar)</p>
                       )}
@@ -514,16 +572,24 @@ const Cameras = () => {
                       <div className="flex items-center gap-3 p-4 rounded bg-primary/5 border border-primary/10">
                         <Loader2 className="w-5 h-5 text-primary animate-spin" strokeWidth={1.5} />
                         <div>
-                          <span className="text-sm text-foreground">Scanning network for ONVIF cameras…</span>
+                          <span className="text-sm text-foreground">Scanning network… ({scanElapsed}s)</span>
                           <p className="text-xs text-muted-foreground mt-1">
-                            Probing gateway's local subnet (e.g. 192.168.x.1–254) on ports 80, 8080, 8899 + WS-Discovery multicast
+                            WS-Discovery multicast + subnet probing (192.168.x.1–254) on ports 80, 8080, 8899, 2020
                           </p>
                         </div>
                       </div>
                     )}
 
                     {!scanInProgress && scanCommand?.status === "DONE" && discoveredDevices.length === 0 && (
-                      <p className="text-sm text-muted-foreground text-center py-4">No ONVIF devices found on the network. Try adding manually below.</p>
+                      <div className="p-4 rounded border border-warning/20 bg-warning/5 space-y-2">
+                        <p className="text-sm text-foreground">No ONVIF devices found</p>
+                        <ul className="text-xs text-muted-foreground space-y-1 list-disc list-inside">
+                          <li>Ensure camera and PC are on the same subnet</li>
+                          <li>Verify ONVIF is enabled on the camera</li>
+                          <li>Check that multicast is allowed on the network</li>
+                          <li>Try adding manually below using the camera's ONVIF URL</li>
+                        </ul>
+                      </div>
                     )}
 
                     {/* Manual ONVIF entry */}
@@ -557,8 +623,8 @@ const Cameras = () => {
                     {discoveredDevices.length > 0 && (
                       <div className="space-y-2">
                         <p className="text-xs text-muted-foreground tracking-widest uppercase">Discovered Cameras ({discoveredDevices.length})</p>
-                        {discoveredDevices.map((dev, i) => (
-                          <div key={i} className="flex items-center justify-between p-4 border border-border/30 rounded hover:bg-accent/20 transition-colors">
+                        {discoveredDevices.map((dev) => (
+                          <div key={`${dev.ip}-${dev.port}`} className="flex items-center justify-between p-4 border border-border/30 rounded hover:bg-accent/20 transition-colors">
                             <div>
                               <p className="text-sm text-foreground">{dev.manufacturer} {dev.model}</p>
                               <p className="text-xs text-muted-foreground font-mono">{dev.ip}:{dev.port}</p>
@@ -589,13 +655,13 @@ const Cameras = () => {
                     </div>
 
                     {/* Camera name */}
-                    <InputField label="Camera Name" value={addForm.name} onChange={v => setAddForm(f => ({ ...f, name: v }))}
+                    <StableInputField label="Camera Name" value={addForm.name} onChange={v => updateAddFormField("name", v)}
                       placeholder={`${addingDevice.manufacturer} ${addingDevice.model}`} />
 
                     {/* Credentials */}
                     <div className="grid grid-cols-2 gap-3">
-                      <InputField label="Username" value={onvifCreds.username} onChange={v => setOnvifCreds(c => ({ ...c, username: v }))} placeholder="admin" />
-                      <InputField label="Password" value={onvifCreds.password} onChange={v => setOnvifCreds(c => ({ ...c, password: v }))} placeholder="••••••" />
+                      <StableInputField label="Username" value={onvifCreds.username} onChange={v => updateOnvifCredsField("username", v)} placeholder="admin" />
+                      <StableInputField label="Password" value={onvifCreds.password} onChange={v => updateOnvifCredsField("password", v)} placeholder="••••••" />
                     </div>
 
                     {/* Fetch profiles + stream URI */}
@@ -647,7 +713,7 @@ const Cameras = () => {
             {/* ─── WEBCAM ─── */}
             {addForm.type === "WEBCAM" && (
               <form onSubmit={handleSubmitAdd} className="space-y-5">
-                <InputField label="Camera Name" value={addForm.name} onChange={v => setAddForm(f => ({ ...f, name: v }))} placeholder="e.g., USB Webcam" />
+                <StableInputField label="Camera Name" value={addForm.name} onChange={v => updateAddFormField("name", v)} placeholder="e.g., USB Webcam" />
                 <div className="p-4 rounded border border-border/30 bg-accent/10 space-y-2">
                   <p className="text-sm text-foreground">Webcam</p>
                   <p className="text-xs text-muted-foreground">This camera will use the browser's MediaDevices API to capture video from a connected USB or built-in webcam.</p>
@@ -663,8 +729,8 @@ const Cameras = () => {
             {/* ─── RTSP ─── */}
             {addForm.type === "RTSP" && (
               <form onSubmit={handleSubmitAdd} className="space-y-5">
-                <InputField label="Camera Name" value={addForm.name} onChange={v => setAddForm(f => ({ ...f, name: v }))} placeholder="e.g., Entrance A" />
-                <InputField label="RTSP URL" value={addForm.rtsp_url} onChange={v => setAddForm(f => ({ ...f, rtsp_url: v }))} placeholder="rtsp://192.168.1.100:554/stream1" />
+                <StableInputField label="Camera Name" value={addForm.name} onChange={v => updateAddFormField("name", v)} placeholder="e.g., Entrance A" />
+                <StableInputField label="RTSP URL" value={addForm.rtsp_url} onChange={v => updateAddFormField("rtsp_url", v)} placeholder="rtsp://192.168.1.100:554/stream1" />
                 <div className="flex gap-3 pt-2">
                   <button type="button" onClick={handleManualTest}
                     disabled={!selectedGatewayId || testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING"}
@@ -736,7 +802,7 @@ const Cameras = () => {
                   <span className="text-sm text-foreground">{cam.name}</span>
                   {cam.gateway_id && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-gold border border-primary/20 uppercase tracking-wider">Gateway</span>}
                 </div>
-                <StatusIndicator status={cam.status} />
+                <StatusIndicator status={cam.status} t={t} />
               </div>
               <div className="flex items-center justify-between"><span className="text-xs text-muted-foreground font-mono">{cam.ip || "—"}</span><span className="text-xs text-muted-foreground uppercase">{cam.type}</span></div>
             </div>
