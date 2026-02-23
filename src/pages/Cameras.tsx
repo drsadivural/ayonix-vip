@@ -174,7 +174,7 @@ const Cameras = () => {
       toast.error("Select a gateway first");
       return;
     }
-    setShowScanModal(true);
+    if (!showAddModal) setShowScanModal(true);
     setDiscoveredDevices([]);
     setScanCommandId(null);
     try {
@@ -253,16 +253,20 @@ const Cameras = () => {
 
   const handleSaveFromDiscovery = async () => {
     if (!addingDevice) return;
+    const cameraName = addForm.name.trim() || `${addingDevice.manufacturer} ${addingDevice.model}`;
     await addCamera.mutateAsync({
-      name: `${addingDevice.manufacturer} ${addingDevice.model}`,
+      name: cameraName,
       type: "ONVIF",
       ip: addingDevice.ip,
       port: addingDevice.port,
       onvif_username: onvifCreds.username,
       onvif_password: onvifCreds.password,
       rtsp_url: rtspUrl,
+      xaddr: addingDevice.xaddr,
+      gateway_id: selectedGatewayId || undefined,
     });
     setAddingDevice(null);
+    setShowAddModal(false);
     setShowScanModal(false);
   };
 
@@ -437,60 +441,180 @@ const Cameras = () => {
       {/* Add Camera Modal */}
       {showAddModal && (
         <div className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 flex items-center justify-center" onClick={() => setShowAddModal(false)}>
-          <form onSubmit={handleSubmitAdd} className="glass-card rounded p-8 w-full max-w-lg animate-fade-in space-y-5" onClick={e => e.stopPropagation()}>
+          <div className="glass-card rounded p-8 w-full max-w-2xl max-h-[85vh] overflow-y-auto animate-fade-in space-y-5" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <h3 className="font-display text-2xl text-foreground">{t("cameras.addCamera")}</h3>
               <button type="button" onClick={() => setShowAddModal(false)} className="text-muted-foreground hover:text-foreground"><X className="w-5 h-5" strokeWidth={1.5} /></button>
             </div>
-            <InputField label="Camera Name" value={addForm.name} onChange={v => setAddForm(f => ({ ...f, name: v }))} placeholder="e.g., Entrance A" />
+
+            {/* Type selector */}
             <div>
               <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">Type</label>
               <div className="flex gap-2">
-                {(["RTSP", "ONVIF", "WEBCAM"] as const).map(tp => (
-                  <button key={tp} type="button" onClick={() => setAddForm(f => ({ ...f, type: tp }))}
+                {(["ONVIF", "RTSP", "WEBCAM"] as const).map(tp => (
+                  <button key={tp} type="button" onClick={() => { setAddForm(f => ({ ...f, type: tp })); setAddingDevice(null); setDiscoveredDevices([]); setScanCommandId(null); }}
                     className={`px-4 py-2 text-xs rounded border transition-all ${addForm.type === tp ? "border-primary bg-primary/5 text-primary" : "border-border text-muted-foreground hover:border-primary/30"}`}>
                     {tp}
                   </button>
                 ))}
               </div>
             </div>
-            {addForm.type === "WEBCAM" && (
-              <div className="p-4 rounded border border-border/30 bg-accent/10 space-y-2">
-                <p className="text-sm text-foreground">Webcam</p>
-                <p className="text-xs text-muted-foreground">This camera will use the browser's MediaDevices API to capture video from a connected USB or built-in webcam. No IP address or RTSP URL is needed.</p>
+
+            {/* ─── ONVIF Flow ─── */}
+            {addForm.type === "ONVIF" && (
+              <div className="space-y-4">
+                {/* Step 1: Scan */}
+                {!addingDevice && (
+                  <>
+                    <div className="flex items-center gap-3">
+                      <button type="button" onClick={handleScan} disabled={!selectedGatewayId || !!scanInProgress}
+                        className="flex items-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
+                        {scanInProgress ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" strokeWidth={1.5} />}
+                        {scanInProgress ? "Scanning…" : "Scan Network"}
+                      </button>
+                      {!selectedGatewayId && (
+                        <p className="text-xs text-warning">Select a gateway first (top bar)</p>
+                      )}
+                    </div>
+
+                    {scanInProgress && (
+                      <div className="flex items-center gap-3 p-4 rounded bg-primary/5 border border-primary/10">
+                        <Loader2 className="w-5 h-5 text-primary animate-spin" strokeWidth={1.5} />
+                        <span className="text-sm text-foreground">Scanning network for ONVIF cameras…</span>
+                      </div>
+                    )}
+
+                    {!scanInProgress && scanCommand?.status === "DONE" && discoveredDevices.length === 0 && (
+                      <p className="text-sm text-muted-foreground text-center py-4">No ONVIF devices found on the network.</p>
+                    )}
+
+                    {discoveredDevices.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs text-muted-foreground tracking-widest uppercase">Discovered Cameras ({discoveredDevices.length})</p>
+                        {discoveredDevices.map((dev, i) => (
+                          <div key={i} className="flex items-center justify-between p-4 border border-border/30 rounded hover:bg-accent/20 transition-colors">
+                            <div>
+                              <p className="text-sm text-foreground">{dev.manufacturer} {dev.model}</p>
+                              <p className="text-xs text-muted-foreground font-mono">{dev.ip}:{dev.port}</p>
+                              {dev.authRequired && <p className="text-[10px] text-warning mt-1">Auth required</p>}
+                            </div>
+                            <button type="button" onClick={() => handleAddFromDiscovery(dev)}
+                              className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90">
+                              Select
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {/* Step 2: Selected device — credentials, profiles, save */}
+                {addingDevice && (
+                  <div className="space-y-4 p-5 border border-primary/20 rounded bg-primary/5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-sm text-foreground font-medium">{addingDevice.manufacturer} {addingDevice.model}</p>
+                        <p className="text-xs text-muted-foreground font-mono">{addingDevice.ip}:{addingDevice.port}</p>
+                      </div>
+                      <button type="button" onClick={() => setAddingDevice(null)} className="text-muted-foreground hover:text-foreground">
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {/* Camera name */}
+                    <InputField label="Camera Name" value={addForm.name} onChange={v => setAddForm(f => ({ ...f, name: v }))}
+                      placeholder={`${addingDevice.manufacturer} ${addingDevice.model}`} />
+
+                    {/* Credentials */}
+                    <div className="grid grid-cols-2 gap-3">
+                      <InputField label="Username" value={onvifCreds.username} onChange={v => setOnvifCreds(c => ({ ...c, username: v }))} placeholder="admin" />
+                      <InputField label="Password" value={onvifCreds.password} onChange={v => setOnvifCreds(c => ({ ...c, password: v }))} placeholder="••••••" />
+                    </div>
+
+                    {/* Fetch profiles + stream URI */}
+                    <div className="flex gap-2 flex-wrap items-center">
+                      <button type="button" onClick={handleFetchProfiles} disabled={profileCmd?.status === "IN_PROGRESS" || profileCmd?.status === "PENDING"}
+                        className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors disabled:opacity-50">
+                        {profileCmd?.status === "IN_PROGRESS" || profileCmd?.status === "PENDING" ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : null}
+                        Get Profiles
+                      </button>
+                      {profiles.length > 0 && (
+                        <>
+                          <div className="relative">
+                            <select value={selectedProfile} onChange={e => setSelectedProfile(e.target.value)}
+                              className="appearance-none bg-background border border-border rounded px-2 py-1.5 pr-6 text-xs text-foreground">
+                              {profiles.map((p: any) => <option key={p.token} value={p.token}>{p.name}</option>)}
+                            </select>
+                            <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground pointer-events-none" />
+                          </div>
+                          <button type="button" onClick={handleGetStreamUri} className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">
+                            Get Stream URI
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    {rtspUrl && (
+                      <div className="space-y-2">
+                        <p className="text-xs text-muted-foreground font-mono break-all border border-border/30 rounded p-2 bg-background">{rtspUrl}</p>
+                        <button type="button" onClick={handleTestFromDiscovery}
+                          disabled={testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING"}
+                          className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors disabled:opacity-50">
+                          {testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING" ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : <Wifi className="w-3 h-3 inline mr-1" />}
+                          Test Connection
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Save button */}
+                    <button type="button" onClick={handleSaveFromDiscovery} disabled={addCamera.isPending}
+                      className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
+                      {addCamera.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                      Add Camera
+                    </button>
+                  </div>
+                )}
               </div>
             )}
-            {addForm.type !== "WEBCAM" && (
-              <InputField label="RTSP URL" value={addForm.rtsp_url} onChange={v => setAddForm(f => ({ ...f, rtsp_url: v }))} placeholder="rtsp://192.168.1.100:554/stream1" />
-            )}
-            {addForm.type === "ONVIF" && (
-              <>
-                <div className="grid grid-cols-2 gap-4">
-                  <InputField label="IP Address" value={addForm.ip} onChange={v => setAddForm(f => ({ ...f, ip: v }))} placeholder="192.168.1.100" />
-                  <InputField label="Port" value={addForm.port} onChange={v => setAddForm(f => ({ ...f, port: parseInt(v) || 80 }))} type="number" />
+
+            {/* ─── WEBCAM ─── */}
+            {addForm.type === "WEBCAM" && (
+              <form onSubmit={handleSubmitAdd} className="space-y-5">
+                <InputField label="Camera Name" value={addForm.name} onChange={v => setAddForm(f => ({ ...f, name: v }))} placeholder="e.g., USB Webcam" />
+                <div className="p-4 rounded border border-border/30 bg-accent/10 space-y-2">
+                  <p className="text-sm text-foreground">Webcam</p>
+                  <p className="text-xs text-muted-foreground">This camera will use the browser's MediaDevices API to capture video from a connected USB or built-in webcam.</p>
                 </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <InputField label="Username" value={addForm.onvif_username} onChange={v => setAddForm(f => ({ ...f, onvif_username: v }))} placeholder="admin" />
-                  <InputField label="Password" value={addForm.onvif_password} onChange={v => setAddForm(f => ({ ...f, onvif_password: v }))} placeholder="••••••" />
-                </div>
-              </>
-            )}
-            <div className="flex gap-3 pt-2">
-              {addForm.type !== "WEBCAM" && (
-                <button type="button" onClick={handleManualTest}
-                  disabled={!selectedGatewayId || testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING"}
-                  className="flex items-center gap-2 px-4 py-2.5 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
-                  {testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
-                  Test Connection
+                <button type="submit" disabled={addCamera.isPending || !addForm.name.trim()}
+                  className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
+                  {addCamera.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                  Save Camera
                 </button>
-              )}
-              <button type="submit" disabled={addCamera.isPending || !addForm.name.trim()}
-                className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
-                {addCamera.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                Save Camera
-              </button>
-            </div>
-          </form>
+              </form>
+            )}
+
+            {/* ─── RTSP ─── */}
+            {addForm.type === "RTSP" && (
+              <form onSubmit={handleSubmitAdd} className="space-y-5">
+                <InputField label="Camera Name" value={addForm.name} onChange={v => setAddForm(f => ({ ...f, name: v }))} placeholder="e.g., Entrance A" />
+                <InputField label="RTSP URL" value={addForm.rtsp_url} onChange={v => setAddForm(f => ({ ...f, rtsp_url: v }))} placeholder="rtsp://192.168.1.100:554/stream1" />
+                <div className="flex gap-3 pt-2">
+                  <button type="button" onClick={handleManualTest}
+                    disabled={!selectedGatewayId || testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING"}
+                    className="flex items-center gap-2 px-4 py-2.5 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
+                    {testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
+                    Test Connection
+                  </button>
+                  <button type="submit" disabled={addCamera.isPending || !addForm.name.trim()}
+                    className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
+                    {addCamera.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                    Save Camera
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
         </div>
       )}
 
