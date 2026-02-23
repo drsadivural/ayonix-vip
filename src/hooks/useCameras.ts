@@ -84,10 +84,8 @@ export function useAddCamera() {
           fps: cam.fps || 30,
           tenant_id: "default",
         };
-        // Only include rtsp_url when it has a value — backend rejects null for this field
-        if (cam.rtsp_url) {
-          payload.rtsp_url = cam.rtsp_url;
-        }
+        // Backend requires rtsp_url field — send value or empty string
+        payload.rtsp_url = cam.rtsp_url || "";
         const res = await fetch(`${API_BASE}/api/cameras`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
