@@ -310,7 +310,7 @@ async def mjpeg_stream(camera_id: str):
 
 class OfflineCameraRequest(BaseModel):
     name: str
-    rtsp_url: str
+    rtsp_url: str = ""
     type: str = "RTSP"
     ip: str = ""
     port: int = 554
@@ -318,48 +318,298 @@ class OfflineCameraRequest(BaseModel):
     onvif_password: str = ""
     xaddr: str = ""
     fps: int = 10
+    resolution: str = "1080p"
+    status: str = "UNKNOWN"
+    tenant_id: str = "default"
 
 
-@app.post("/api/cameras")
+@app.post("/api/cameras", status_code=201)
 async def add_camera_offline(req: OfflineCameraRequest):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
 
-    from .rtsp_stream import stream_manager
-    import uuid
+    db = _get_offline_db()
+    cam_data = {
+        "name": req.name,
+        "type": req.type,
+        "ip": req.ip,
+        "port": req.port,
+        "onvif_username": req.onvif_username,
+        "onvif_password": req.onvif_password,
+        "rtsp_url": req.rtsp_url,
+        "xaddr": req.xaddr,
+        "fps": req.fps,
+        "resolution": req.resolution,
+        "status": req.status,
+        "tenant_id": req.tenant_id,
+    }
+    result = db.add_camera(cam_data)
 
-    camera_id = str(uuid.uuid4())
-    stream_manager.start_stream(camera_id, req.rtsp_url, req.fps)
+    if result.get("duplicate"):
+        raise HTTPException(409, detail={"code": "DUPLICATE", "message": f"Camera already exists (id={result['id']})", "cameraId": result["id"]})
 
-    return {"id": camera_id, "name": req.name, "rtsp_url": req.rtsp_url, "status": "STARTING"}
+    camera_id = result["id"]
+
+    # Start RTSP stream if URL is provided
+    if req.rtsp_url and req.rtsp_url.strip():
+        from .rtsp_stream import stream_manager
+        stream_manager.start_stream(camera_id, req.rtsp_url, req.fps)
+        db.update_camera_status(camera_id, "ONLINE")
+        result["status"] = "ONLINE"
+
+    logger.info(f"[API] Camera added: id={camera_id}, type={req.type}, ip={req.ip}")
+    return {"cameraId": camera_id, "camera": result}
 
 
 @app.delete("/api/cameras/{camera_id}")
 async def remove_camera_offline(camera_id: str):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
+
+    db = _get_offline_db()
+    deleted = db.delete_camera(camera_id)
+    if not deleted:
+        raise HTTPException(404, detail={"code": "NOT_FOUND", "message": f"Camera {camera_id} not found"})
+
     from .rtsp_stream import stream_manager
     stream_manager.stop_stream(camera_id)
+    logger.info(f"[API] Camera deleted: {camera_id}")
     return {"ok": True}
 
 
 @app.get("/api/cameras/status")
-async def cameras_status():
+async def cameras_status(tenant_id: str = "default"):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
+
+    db = _get_offline_db()
+    cameras = db.list_cameras(tenant_id)
+
+    # Merge live stream status
     from .rtsp_stream import stream_manager
-    return stream_manager.get_status()
+    stream_status = stream_manager.get_status()
+    for cam in cameras:
+        if cam["id"] in stream_status:
+            s = stream_status[cam["id"]]
+            cam["stream_alive"] = s.get("alive", False)
+            if s.get("alive"):
+                cam["status"] = "ONLINE"
+            elif s.get("error"):
+                cam["status"] = "ERROR"
+
+    logger.info(f"[API] GET /api/cameras/status tenant_id={tenant_id}; returned {len(cameras)} cameras")
+    return cameras
 
 
 @app.post("/api/cameras/{camera_id}/start")
 async def start_camera_stream(camera_id: str, rtsp_url: str = "", fps: int = 10):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
-    if not rtsp_url:
+
+    db = _get_offline_db()
+    cam = db.get_camera(camera_id)
+    if not cam:
+        raise HTTPException(404, "Camera not found")
+
+    url = rtsp_url or cam.get("rtsp_url", "")
+    if not url:
         raise HTTPException(400, "rtsp_url required")
+
     from .rtsp_stream import stream_manager
-    stream_manager.start_stream(camera_id, rtsp_url, fps)
+    stream_manager.start_stream(camera_id, url, fps)
+    db.update_camera_status(camera_id, "ONLINE")
     return {"ok": True}
+
+
+# ── ONVIF Profile / Stream URI endpoints ─────────────────
+
+class OnvifProfilesRequest(BaseModel):
+    xaddr: str
+    username: str = ""
+    password: str = ""
+
+
+class OnvifStreamUriRequest(BaseModel):
+    xaddr: str
+    username: str = ""
+    password: str = ""
+    profileToken: str = ""
+
+
+@app.post("/api/onvif/profiles")
+async def onvif_get_profiles(req: OnvifProfilesRequest):
+    """Get ONVIF media profiles from a camera."""
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+
+    try:
+        profiles = await _fetch_onvif_profiles(req.xaddr, req.username, req.password)
+        return {"profiles": profiles}
+    except Exception as e:
+        logger.error(f"[ONVIF] Failed to get profiles from {req.xaddr}: {e}")
+        raise HTTPException(502, detail={"code": "ONVIF_ERROR", "message": str(e)})
+
+
+@app.post("/api/onvif/stream-uri")
+async def onvif_get_stream_uri(req: OnvifStreamUriRequest):
+    """Get RTSP stream URI for an ONVIF profile."""
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+
+    try:
+        uri = await _fetch_onvif_stream_uri(req.xaddr, req.username, req.password, req.profileToken)
+        return {"rtspUrl": uri}
+    except Exception as e:
+        logger.error(f"[ONVIF] Failed to get stream URI from {req.xaddr}: {e}")
+        raise HTTPException(502, detail={"code": "ONVIF_ERROR", "message": str(e)})
+
+
+@app.get("/api/cameras/{camera_id}/onvif/profiles")
+async def camera_onvif_profiles(camera_id: str):
+    """Get ONVIF profiles for a persisted camera by its ID."""
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+
+    db = _get_offline_db()
+    cam = db.get_camera(camera_id)
+    if not cam:
+        raise HTTPException(404, detail={"code": "NOT_FOUND", "message": f"Camera {camera_id} not found"})
+
+    if cam.get("type") != "ONVIF":
+        raise HTTPException(400, detail={"code": "NOT_ONVIF", "message": "Camera is not an ONVIF device"})
+
+    xaddr = cam.get("xaddr", "")
+    if not xaddr:
+        raise HTTPException(400, detail={"code": "NO_XADDR", "message": "Camera has no ONVIF xaddr configured"})
+
+    try:
+        profiles = await _fetch_onvif_profiles(xaddr, cam.get("onvif_username", ""), cam.get("onvif_password", ""))
+        return {"profiles": profiles, "cameraId": camera_id}
+    except Exception as e:
+        raise HTTPException(502, detail={"code": "ONVIF_ERROR", "message": str(e)})
+
+
+async def _fetch_onvif_profiles(xaddr: str, username: str, password: str) -> list:
+    """Fetch ONVIF media profiles via SOAP."""
+    import hashlib
+    import base64
+    from datetime import datetime
+
+    nonce_raw = uuid.uuid4().bytes
+    nonce_b64 = base64.b64encode(nonce_raw).decode()
+    created = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if username:
+        digest_raw = hashlib.sha1(nonce_raw + created.encode() + password.encode()).digest()
+        digest_b64 = base64.b64encode(digest_raw).decode()
+        security_header = f"""
+        <wsse:Security xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
+                       xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">
+          <wsse:UsernameToken>
+            <wsse:Username>{username}</wsse:Username>
+            <wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{digest_b64}</wsse:Password>
+            <wsse:Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{nonce_b64}</wsse:Nonce>
+            <wsu:Created>{created}</wsu:Created>
+          </wsse:UsernameToken>
+        </wsse:Security>"""
+    else:
+        security_header = ""
+
+    # Get media service URL — typically replace /device_service with /media_service
+    media_url = xaddr.replace("/device_service", "/media_service")
+
+    soap = f"""<?xml version="1.0" encoding="utf-8"?>
+    <soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"
+                   xmlns:trt="http://www.onvif.org/ver10/media/wsdl">
+      <soap:Header>{security_header}</soap:Header>
+      <soap:Body>
+        <trt:GetProfiles/>
+      </soap:Body>
+    </soap:Envelope>"""
+
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.post(media_url, content=soap.encode(),
+                                  headers={"Content-Type": "application/soap+xml; charset=utf-8"})
+        if resp.status_code == 401:
+            raise Exception("Authentication failed — check username/password")
+        body = resp.text
+
+    # Parse profiles from response
+    import re
+    profiles = []
+    # Find all Profile elements
+    profile_matches = re.finditer(r'<[^>]*Profiles[^>]*token="([^"]*)"[^>]*>.*?</[^>]*Profiles>', body, re.DOTALL)
+    for m in profile_matches:
+        token = m.group(1)
+        name_match = re.search(r'<[^>]*Name[^>]*>([^<]*)</[^>]*Name>', m.group(0))
+        name = name_match.group(1) if name_match else token
+        profiles.append({"token": token, "name": name})
+
+    if not profiles:
+        # Simpler fallback parse
+        tokens = re.findall(r'token="([^"]*)"', body)
+        for i, t in enumerate(tokens[:5]):
+            profiles.append({"token": t, "name": f"Profile_{i+1}"})
+
+    return profiles
+
+
+async def _fetch_onvif_stream_uri(xaddr: str, username: str, password: str, profile_token: str) -> str:
+    """Fetch RTSP stream URI for a given ONVIF profile."""
+    import hashlib
+    import base64
+    from datetime import datetime
+
+    nonce_raw = uuid.uuid4().bytes
+    nonce_b64 = base64.b64encode(nonce_raw).decode()
+    created = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if username:
+        digest_raw = hashlib.sha1(nonce_raw + created.encode() + password.encode()).digest()
+        digest_b64 = base64.b64encode(digest_raw).decode()
+        security_header = f"""
+        <wsse:Security xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
+                       xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">
+          <wsse:UsernameToken>
+            <wsse:Username>{username}</wsse:Username>
+            <wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{digest_b64}</wsse:Password>
+            <wsse:Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{nonce_b64}</wsse:Nonce>
+            <wsu:Created>{created}</wsu:Created>
+          </wsse:UsernameToken>
+        </wsse:Security>"""
+    else:
+        security_header = ""
+
+    media_url = xaddr.replace("/device_service", "/media_service")
+
+    soap = f"""<?xml version="1.0" encoding="utf-8"?>
+    <soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"
+                   xmlns:trt="http://www.onvif.org/ver10/media/wsdl"
+                   xmlns:tt="http://www.onvif.org/ver10/schema">
+      <soap:Header>{security_header}</soap:Header>
+      <soap:Body>
+        <trt:GetStreamUri>
+          <trt:StreamSetup>
+            <tt:Stream>RTP-Unicast</tt:Stream>
+            <tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport>
+          </trt:StreamSetup>
+          <trt:ProfileToken>{profile_token}</trt:ProfileToken>
+        </trt:GetStreamUri>
+      </soap:Body>
+    </soap:Envelope>"""
+
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.post(media_url, content=soap.encode(),
+                                  headers={"Content-Type": "application/soap+xml; charset=utf-8"})
+        if resp.status_code == 401:
+            raise Exception("Authentication failed")
+        body = resp.text
+
+    import re
+    uri_match = re.search(r'<[^>]*Uri[^>]*>(rtsp://[^<]+)</[^>]*Uri>', body)
+    if uri_match:
+        return uri_match.group(1)
+    raise Exception("Could not extract RTSP URI from ONVIF response")
 
 
 # ── WebSocket for realtime results ───────────────────────
@@ -494,6 +744,48 @@ async def enrolled_count(tenant_id: str = "default"):
         raise HTTPException(404, "Offline-only endpoint")
     db = _get_offline_db()
     return {"count": db.enrolled_count(tenant_id)}
+
+
+# ── RTSP Test ────────────────────────────────────────────
+
+class RtspTestRequest(BaseModel):
+    rtsp_url: str
+    timeout: int = 8
+
+
+@app.post("/api/rtsp/test")
+async def rtsp_test(req: RtspTestRequest):
+    """Test an RTSP URL by attempting to open it with OpenCV."""
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+
+    import cv2
+    loop = asyncio.get_event_loop()
+
+    def _test():
+        cap = cv2.VideoCapture(req.rtsp_url, cv2.CAP_FFMPEG)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        if not cap.isOpened():
+            return {"ok": False, "error": "Cannot open RTSP stream"}
+        ret, frame = cap.read()
+        if not ret:
+            cap.release()
+            return {"ok": False, "error": "Connected but failed to read frame"}
+        h, w = frame.shape[:2]
+        fps_val = cap.get(cv2.CAP_PROP_FPS)
+        cap.release()
+        return {"ok": True, "details": {"resolution": f"{w}x{h}", "fps": round(fps_val), "codec": "H.264"}}
+
+    try:
+        result = await asyncio.wait_for(
+            loop.run_in_executor(None, _test),
+            timeout=float(req.timeout)
+        )
+        return result
+    except asyncio.TimeoutError:
+        return {"ok": False, "error": f"Connection timed out after {req.timeout}s"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 # ── ONVIF Scanner (direct, no gateway needed) ───────────

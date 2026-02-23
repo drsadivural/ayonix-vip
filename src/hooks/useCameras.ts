@@ -35,9 +35,28 @@ export function useCameras() {
         const res = await fetch(`${API_BASE}/api/cameras/status`);
         if (!res.ok) throw new Error("Failed to fetch cameras");
         const data = await res.json();
-        // Backend returns array directly or { cameras: [...] }
+        // Backend returns array of camera objects from DB
         const list = Array.isArray(data) ? data : (data.cameras ?? []);
-        return list as CameraRow[];
+        // Map snake_case fields to CameraRow shape
+        return list.map((c: any) => ({
+          id: c.id,
+          tenant_id: c.tenant_id || "default",
+          name: c.name,
+          type: c.type || "RTSP",
+          ip: c.ip || null,
+          port: c.port || 80,
+          onvif_username: c.onvif_username || null,
+          onvif_password: c.onvif_password || null,
+          rtsp_url: c.rtsp_url || null,
+          status: c.status || "UNKNOWN",
+          resolution: c.resolution || null,
+          fps: c.fps || null,
+          last_seen_at: c.last_seen_at || null,
+          gateway_id: c.gateway_id || null,
+          xaddr: c.xaddr || null,
+          created_at: c.created_at || "",
+          updated_at: c.updated_at || "",
+        })) as CameraRow[];
       }
       const { data, error } = await supabase
         .from("cameras")
