@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown } from "lucide-react";
+import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
 import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
@@ -136,7 +136,7 @@ const Cameras = () => {
   const [profiles, setProfiles] = useState<any[]>([]);
   const [selectedProfile, setSelectedProfile] = useState("");
   const [rtspUrl, setRtspUrl] = useState("");
-
+  const [manualOnvifUrl, setManualOnvifUrl] = useState("");
   const { data: profileCmd } = usePollCommand(profileCommandId);
   const { data: testCmd } = usePollCommand(testCommandId);
 
@@ -197,6 +197,25 @@ const Cameras = () => {
     setRtspUrl("");
     setProfileCommandId(null);
     setTestCommandId(null);
+  };
+
+  const handleManualOnvifAdd = () => {
+    if (!manualOnvifUrl.trim()) return;
+    try {
+      const url = new URL(manualOnvifUrl.trim());
+      const dev: DiscoveredDevice = {
+        ip: url.hostname,
+        port: parseInt(url.port) || 80,
+        xaddr: manualOnvifUrl.trim(),
+        manufacturer: "Manual",
+        model: url.hostname,
+        authRequired: true,
+      };
+      handleAddFromDiscovery(dev);
+      setManualOnvifUrl("");
+    } catch {
+      toast.error("Invalid URL. Use format: http://192.168.1.100:80/onvif/device_service");
+    }
   };
 
   const handleFetchProfiles = async () => {
@@ -364,10 +383,24 @@ const Cameras = () => {
               </div>
             )}
 
-            {!scanInProgress && discoveredDevices.length === 0 && (
-              <p className="text-sm text-muted-foreground text-center py-8">
-                {scanCommand?.status === "ERROR" ? `Error: ${scanCommand.error}` : scanCommand?.status === "DONE" ? "No devices discovered." : "Waiting for scan to start…"}
-              </p>
+            {!scanInProgress && discoveredDevices.length === 0 && !addingDevice && (
+              <div className="text-center py-6 space-y-4">
+                <p className="text-sm text-muted-foreground">
+                  {scanCommand?.status === "ERROR" ? `Error: ${scanCommand.error}` : scanCommand?.status === "DONE" ? "No devices discovered on the network." : "Waiting for scan to start…"}
+                </p>
+                {scanCommand?.status === "DONE" && (
+                  <div className="space-y-3 text-left max-w-md mx-auto">
+                    <p className="text-xs text-muted-foreground tracking-widest uppercase">Manual ONVIF Entry</p>
+                    <div className="flex gap-2">
+                      <input type="text" value={manualOnvifUrl} onChange={e => setManualOnvifUrl(e.target.value)}
+                        placeholder="http://192.168.1.100:80/onvif/device_service"
+                        className="flex-1 bg-background border border-border rounded px-3 py-2 text-sm text-foreground font-mono focus:border-primary/50 focus:outline-none" />
+                      <button onClick={handleManualOnvifAdd} disabled={!manualOnvifUrl.trim()}
+                        className="px-3 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50">Connect</button>
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Discovery add modal */}
@@ -463,7 +496,7 @@ const Cameras = () => {
             {/* ─── ONVIF Flow ─── */}
             {addForm.type === "ONVIF" && (
               <div className="space-y-4">
-                {/* Step 1: Scan */}
+                {/* Step 1: Scan or Manual */}
                 {!addingDevice && (
                   <>
                     <div className="flex items-center gap-3">
@@ -480,13 +513,46 @@ const Cameras = () => {
                     {scanInProgress && (
                       <div className="flex items-center gap-3 p-4 rounded bg-primary/5 border border-primary/10">
                         <Loader2 className="w-5 h-5 text-primary animate-spin" strokeWidth={1.5} />
-                        <span className="text-sm text-foreground">Scanning network for ONVIF cameras…</span>
+                        <div>
+                          <span className="text-sm text-foreground">Scanning network for ONVIF cameras…</span>
+                          <p className="text-xs text-muted-foreground mt-1">
+                            Probing gateway's local subnet (e.g. 192.168.x.1–254) on ports 80, 8080, 8899 + WS-Discovery multicast
+                          </p>
+                        </div>
                       </div>
                     )}
 
                     {!scanInProgress && scanCommand?.status === "DONE" && discoveredDevices.length === 0 && (
-                      <p className="text-sm text-muted-foreground text-center py-4">No ONVIF devices found on the network.</p>
+                      <p className="text-sm text-muted-foreground text-center py-4">No ONVIF devices found on the network. Try adding manually below.</p>
                     )}
+
+                    {/* Manual ONVIF entry */}
+                    <div className="border-t border-border/30 pt-4 space-y-3">
+                      <p className="text-xs text-muted-foreground tracking-widest uppercase flex items-center gap-2">
+                        <Link className="w-3 h-3" strokeWidth={1.5} />
+                        Manual ONVIF Entry
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        If your camera wasn't discovered, enter its ONVIF URL directly (e.g. <code className="text-foreground">http://192.168.1.100:80/onvif/device_service</code>)
+                      </p>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={manualOnvifUrl}
+                          onChange={e => setManualOnvifUrl(e.target.value)}
+                          placeholder="http://192.168.1.100:80/onvif/device_service"
+                          className="flex-1 bg-background border border-border rounded px-4 py-2.5 text-sm text-foreground font-mono focus:border-primary/50 focus:outline-none transition-colors"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleManualOnvifAdd}
+                          disabled={!manualOnvifUrl.trim()}
+                          className="px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50"
+                        >
+                          Connect
+                        </button>
+                      </div>
+                    </div>
 
                     {discoveredDevices.length > 0 && (
                       <div className="space-y-2">
