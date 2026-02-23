@@ -124,7 +124,8 @@ export function useAddCamera() {
       return data;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["cameras", tenantId] });
+      // Invalidate all camera queries to ensure list refreshes in both offline and online modes
+      qc.invalidateQueries({ queryKey: ["cameras"] });
       toast.success("Camera added successfully");
     },
     onError: (err: Error) => {
@@ -156,7 +157,7 @@ export function useDeleteCamera() {
       if (error) throw error;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["cameras", tenantId] });
+      qc.invalidateQueries({ queryKey: ["cameras"] });
       toast.success("Camera removed");
     },
     onError: (err: Error) => {
