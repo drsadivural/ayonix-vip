@@ -10,7 +10,7 @@ ENV VITE_OFFLINE_MODE=$VITE_OFFLINE_MODE
 ENV VITE_API_BASE=$VITE_API_BASE
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm install --legacy-peer-deps
 
 COPY . .
 RUN npm run build
