@@ -188,6 +188,11 @@ const Cameras = () => {
 
   const onlineCount = cameras.filter(c => c.status === "ONLINE").length;
 
+  // Helper: check if a discovered device is already saved
+  const isCameraAlreadyAdded = useCallback((dev: DiscoveredDevice) => {
+    return cameras.some(c => c.ip === dev.ip || (c.xaddr && c.xaddr === dev.xaddr));
+  }, [cameras]);
+
   // Auto-select first online gateway
   useEffect(() => {
     if (!selectedGatewayId && onlineGateways.length > 0) {
@@ -410,43 +415,21 @@ const Cameras = () => {
   const handleSaveFromDiscovery = async () => {
     if (!addingDevice) return;
     const cameraName = addForm.name.trim() || `${addingDevice.manufacturer} ${addingDevice.model}`;
-    if (isOfflineMode) {
-      try {
-        const res = await fetch(`${API_BASE}/api/cameras`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: cameraName,
-            type: "ONVIF",
-            ip: addingDevice.ip,
-            port: addingDevice.port,
-            rtsp_url: rtspUrl,
-            onvif_username: onvifCreds.username,
-            onvif_password: onvifCreds.password,
-            xaddr: addingDevice.xaddr,
-            tenant_id: "default",
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || data.error || "Failed to save camera");
-        toast.success("Camera added");
-      } catch (err: any) { toast.error(err.message); }
-      setAddingDevice(null);
-      setShowAddModal(false);
-      setShowScanModal(false);
-      return;
+    try {
+      await addCamera.mutateAsync({
+        name: cameraName,
+        type: "ONVIF",
+        ip: addingDevice.ip,
+        port: addingDevice.port,
+        onvif_username: onvifCreds.username,
+        onvif_password: onvifCreds.password,
+        rtsp_url: rtspUrl,
+        xaddr: addingDevice.xaddr,
+        gateway_id: (!isOfflineMode && selectedGatewayId) ? selectedGatewayId : undefined,
+      });
+    } catch {
+      // error already toasted by hook
     }
-    await addCamera.mutateAsync({
-      name: cameraName,
-      type: "ONVIF",
-      ip: addingDevice.ip,
-      port: addingDevice.port,
-      onvif_username: onvifCreds.username,
-      onvif_password: onvifCreds.password,
-      rtsp_url: rtspUrl,
-      xaddr: addingDevice.xaddr,
-      gateway_id: selectedGatewayId || undefined,
-    });
     setAddingDevice(null);
     setShowAddModal(false);
     setShowScanModal(false);
@@ -645,7 +628,11 @@ const Cameras = () => {
                     <p className="text-xs text-muted-foreground font-mono">{r.ip}:{r.port}</p>
                     {r.authRequired && <p className="text-[10px] text-warning mt-1">Auth required</p>}
                   </div>
-                  <button onClick={() => handleAddFromDiscovery(r)} className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90">Add</button>
+                  {isCameraAlreadyAdded(r) ? (
+                    <span className="px-3 py-1.5 text-xs text-success border border-success/30 rounded">✓ Added</span>
+                  ) : (
+                    <button onClick={() => handleAddFromDiscovery(r)} className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90">Add</button>
+                  )}
                 </div>
               ))}
             </div>
@@ -767,10 +754,14 @@ const Cameras = () => {
                               <p className="text-xs text-muted-foreground font-mono">{dev.ip}:{dev.port}</p>
                               {dev.authRequired && <p className="text-[10px] text-warning mt-1">Auth required</p>}
                             </div>
-                            <button type="button" onClick={() => handleAddFromDiscovery(dev)}
-                              className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90">
-                              Select
-                            </button>
+                            {isCameraAlreadyAdded(dev) ? (
+                              <span className="px-3 py-1.5 text-xs text-success border border-success/30 rounded">✓ Added</span>
+                            ) : (
+                              <button type="button" onClick={() => handleAddFromDiscovery(dev)}
+                                className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90">
+                                Select
+                              </button>
+                            )}
                           </div>
                         ))}
                       </div>
