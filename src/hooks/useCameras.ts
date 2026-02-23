@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
 import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
 
@@ -30,6 +31,14 @@ export function useCameras() {
   return useQuery({
     queryKey: ["cameras", tenantId],
     queryFn: async () => {
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/cameras`);
+        if (!res.ok) throw new Error("Failed to fetch cameras");
+        const data = await res.json();
+        // Backend returns array directly or { cameras: [...] }
+        const list = Array.isArray(data) ? data : (data.cameras ?? []);
+        return list as CameraRow[];
+      }
       const { data, error } = await supabase
         .from("cameras")
         .select("*")
@@ -38,7 +47,7 @@ export function useCameras() {
       if (error) throw error;
       return (data ?? []) as CameraRow[];
     },
-    enabled: !!tenantId,
+    enabled: isOfflineMode || !!tenantId,
   });
 }
 
@@ -61,6 +70,29 @@ export function useAddCamera() {
       gateway_id?: string;
       xaddr?: string;
     }) => {
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/cameras`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: cam.name,
+            type: cam.type,
+            ip: cam.ip || null,
+            port: cam.port || 80,
+            rtsp_url: cam.rtsp_url || null,
+            onvif_username: cam.onvif_username || null,
+            onvif_password: cam.onvif_password || null,
+            xaddr: cam.xaddr || null,
+            status: "UNKNOWN",
+            resolution: cam.resolution || "1080p",
+            fps: cam.fps || 30,
+            tenant_id: "default",
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || data.error || "Failed to add camera");
+        return data;
+      }
       const { data, error } = await supabase
         .from("cameras")
         .insert({
@@ -100,6 +132,14 @@ export function useDeleteCamera() {
 
   return useMutation({
     mutationFn: async (id: string) => {
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/cameras/${id}`, { method: "DELETE" });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.detail || data.error || "Failed to delete camera");
+        }
+        return;
+      }
       const { error } = await supabase
         .from("cameras")
         .delete()
