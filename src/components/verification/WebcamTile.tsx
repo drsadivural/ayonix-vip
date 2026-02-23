@@ -53,13 +53,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
     onRecognitionUpdate?.(recognitionState);
   }, [recognitionState, onRecognitionUpdate]);
 
-  // Auto-start webcam on mount
-  useEffect(() => {
-    if (!active) {
-      start();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // No auto-start – require user gesture for getUserMedia
 
   // Flash toggle for blacklist alerts
   useEffect(() => {
@@ -259,8 +253,11 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
             </>
           ) : (
             <>
-              <Loader2 className="w-6 h-6 text-muted-foreground/50 animate-spin" />
-              <span className="text-[10px] text-muted-foreground/60">Starting camera…</span>
+              <Video className="w-8 h-8 text-muted-foreground/30" strokeWidth={1} />
+              <button onClick={start} className="px-4 py-2 text-[11px] bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity tracking-wider uppercase">
+                Start Webcam
+              </button>
+              <span className="text-[10px] text-muted-foreground/50">Click to enable camera</span>
             </>
           )}
         </div>
