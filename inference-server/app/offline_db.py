@@ -90,6 +90,27 @@ class OfflineDB:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS cameras (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL DEFAULT 'default',
+                name TEXT NOT NULL,
+                type TEXT NOT NULL DEFAULT 'RTSP',
+                ip TEXT,
+                port INTEGER DEFAULT 80,
+                onvif_username TEXT,
+                onvif_password TEXT,
+                rtsp_url TEXT DEFAULT '',
+                xaddr TEXT,
+                status TEXT DEFAULT 'UNKNOWN',
+                resolution TEXT DEFAULT '1080p',
+                fps INTEGER DEFAULT 30,
+                gateway_id TEXT,
+                last_seen_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_cameras_tenant ON cameras(tenant_id);
             CREATE INDEX IF NOT EXISTS idx_embeddings_tenant ON face_embeddings(tenant_id);
             CREATE INDEX IF NOT EXISTS idx_persons_tenant ON persons(tenant_id);
             CREATE INDEX IF NOT EXISTS idx_vlogs_tenant ON verification_logs(tenant_id);
@@ -98,6 +119,70 @@ class OfflineDB:
         conn.commit()
         conn.close()
         logger.info(f"Offline DB initialized at {self._path}")
+
+    # ── Cameras ──
+
+    def list_cameras(self, tenant_id: str = "default") -> List[Dict]:
+        conn = self._connect()
+        rows = conn.execute(
+            "SELECT * FROM cameras WHERE tenant_id = ? ORDER BY created_at DESC",
+            (tenant_id,)
+        ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def get_camera(self, camera_id: str) -> Optional[Dict]:
+        conn = self._connect()
+        row = conn.execute("SELECT * FROM cameras WHERE id = ?", (camera_id,)).fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+    def add_camera(self, data: Dict) -> Dict:
+        conn = self._connect()
+        now = datetime.utcnow().isoformat()
+        cam_id = data.get("id") or str(uuid.uuid4())
+        # Check for duplicate by ip+xaddr
+        existing = conn.execute(
+            "SELECT id FROM cameras WHERE tenant_id = ? AND (ip = ? OR (xaddr != '' AND xaddr = ?))",
+            (data.get("tenant_id", "default"), data.get("ip", ""), data.get("xaddr", ""))
+        ).fetchone()
+        if existing:
+            conn.close()
+            return {"id": existing["id"], "duplicate": True}
+        conn.execute(
+            """INSERT INTO cameras (id, tenant_id, name, type, ip, port, onvif_username, onvif_password,
+               rtsp_url, xaddr, status, resolution, fps, gateway_id, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (cam_id, data.get("tenant_id", "default"), data["name"], data.get("type", "RTSP"),
+             data.get("ip", ""), data.get("port", 80),
+             data.get("onvif_username", ""), data.get("onvif_password", ""),
+             data.get("rtsp_url", ""), data.get("xaddr", ""),
+             data.get("status", "UNKNOWN"), data.get("resolution", "1080p"),
+             data.get("fps", 30), data.get("gateway_id"),
+             now, now)
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM cameras WHERE id = ?", (cam_id,)).fetchone()
+        conn.close()
+        logger.info(f"[DB] Camera added: id={cam_id}, name={data['name']}, type={data.get('type')}, ip={data.get('ip')}")
+        return dict(row)
+
+    def delete_camera(self, camera_id: str) -> bool:
+        conn = self._connect()
+        cur = conn.execute("DELETE FROM cameras WHERE id = ?", (camera_id,))
+        conn.commit()
+        conn.close()
+        return cur.rowcount > 0
+
+    def update_camera_status(self, camera_id: str, status: str):
+        conn = self._connect()
+        now = datetime.utcnow().isoformat()
+        conn.execute(
+            "UPDATE cameras SET status = ?, last_seen_at = ?, updated_at = ? WHERE id = ?",
+            (status, now, now, camera_id)
+        )
+        conn.commit()
+        conn.close()
 
     # ── Persons ──
 
