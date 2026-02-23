@@ -312,7 +312,22 @@ const Cameras = () => {
   };
 
   const handleFetchProfiles = async () => {
-    if (!addingDevice || !selectedGatewayId) return;
+    if (!addingDevice) return;
+    if (isOfflineMode) {
+      try {
+        const res = await fetch(`${API_BASE}/api/onvif/profiles`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ xaddr: addingDevice.xaddr, username: onvifCreds.username, password: onvifCreds.password }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || data.error || "Failed to get profiles");
+        setProfiles(data.profiles || []);
+        if (data.profiles?.length > 0) setSelectedProfile(data.profiles[0].token);
+      } catch (err: any) { toast.error(err.message); }
+      return;
+    }
+    if (!selectedGatewayId) return;
     try {
       const cmd = await createCommand.mutateAsync({
         gateway_id: selectedGatewayId,
@@ -324,7 +339,21 @@ const Cameras = () => {
   };
 
   const handleGetStreamUri = async () => {
-    if (!addingDevice || !selectedGatewayId || !selectedProfile) return;
+    if (!addingDevice || !selectedProfile) return;
+    if (isOfflineMode) {
+      try {
+        const res = await fetch(`${API_BASE}/api/onvif/stream-uri`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ xaddr: addingDevice.xaddr, username: onvifCreds.username, password: onvifCreds.password, profileToken: selectedProfile }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || data.error || "Failed to get stream URI");
+        setRtspUrl(data.rtspUrl || data.stream_uri || "");
+      } catch (err: any) { toast.error(err.message); }
+      return;
+    }
+    if (!selectedGatewayId) return;
     try {
       const cmd = await createCommand.mutateAsync({
         gateway_id: selectedGatewayId,
@@ -352,7 +381,22 @@ const Cameras = () => {
   };
 
   const handleTestFromDiscovery = async () => {
-    if (!rtspUrl || !selectedGatewayId) return;
+    if (!rtspUrl) return;
+    if (isOfflineMode) {
+      try {
+        const res = await fetch(`${API_BASE}/api/rtsp/test`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rtsp_url: rtspUrl, timeout: 8 }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || data.error || "Test failed");
+        if (data.ok || data.success) toast.success("Connection test passed");
+        else toast.error(`Connection test failed: ${data.error || "Unknown error"}`);
+      } catch (err: any) { toast.error(err.message); }
+      return;
+    }
+    if (!selectedGatewayId) return;
     try {
       const cmd = await createCommand.mutateAsync({
         gateway_id: selectedGatewayId,
@@ -366,6 +410,32 @@ const Cameras = () => {
   const handleSaveFromDiscovery = async () => {
     if (!addingDevice) return;
     const cameraName = addForm.name.trim() || `${addingDevice.manufacturer} ${addingDevice.model}`;
+    if (isOfflineMode) {
+      try {
+        const res = await fetch(`${API_BASE}/api/cameras`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: cameraName,
+            type: "ONVIF",
+            ip: addingDevice.ip,
+            port: addingDevice.port,
+            rtsp_url: rtspUrl,
+            onvif_username: onvifCreds.username,
+            onvif_password: onvifCreds.password,
+            xaddr: addingDevice.xaddr,
+            tenant_id: "default",
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || data.error || "Failed to save camera");
+        toast.success("Camera added");
+      } catch (err: any) { toast.error(err.message); }
+      setAddingDevice(null);
+      setShowAddModal(false);
+      setShowScanModal(false);
+      return;
+    }
     await addCamera.mutateAsync({
       name: cameraName,
       type: "ONVIF",
@@ -383,6 +453,21 @@ const Cameras = () => {
   };
 
   const handleManualTest = async () => {
+    if (isOfflineMode) {
+      if (!addForm.rtsp_url) { toast.error("Enter an RTSP URL first"); return; }
+      try {
+        const res = await fetch(`${API_BASE}/api/rtsp/test`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rtsp_url: addForm.rtsp_url, timeout: 8 }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || data.error || "Test failed");
+        if (data.ok || data.success) toast.success("Connection test passed");
+        else toast.error(`Connection test failed: ${data.error || "Unknown error"}`);
+      } catch (err: any) { toast.error(err.message); }
+      return;
+    }
     if (!selectedGatewayId) {
       toast.error("No online gateway available for testing");
       return;

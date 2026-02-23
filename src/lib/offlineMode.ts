@@ -16,7 +16,7 @@ export const isOfflineMode = import.meta.env.VITE_OFFLINE_MODE === "true";
  * - Online:  Supabase Edge Function URL
  */
 export const API_BASE = isOfflineMode
-  ? (import.meta.env.VITE_API_BASE || "http://localhost:8100")
+  ? (import.meta.env.VITE_API_BASE ?? "http://localhost:8100")
   : `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 
 /**
@@ -58,7 +58,7 @@ export async function callApi(path: string, options: RequestInit = {}) {
  * WebSocket URL for realtime recognition results (offline only).
  */
 export function getRecognitionWsUrl(cameraId: string): string {
-  const base = import.meta.env.VITE_API_BASE || "http://localhost:8100";
+  const base = import.meta.env.VITE_API_BASE ?? "http://localhost:8100";
   const wsBase = base.replace(/^http/, "ws");
   return `${wsBase}/ws/recognition/${cameraId}`;
 }
