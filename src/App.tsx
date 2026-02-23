@@ -4,6 +4,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { startPreload } from "@/lib/preloader";
+import { isOfflineMode } from "@/lib/offlineMode";
 
 // Kick off model + provider preloading immediately at module load time
 startPreload();
@@ -41,6 +42,10 @@ const queryClient = new QueryClient();
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { session, loading } = useAuth();
+
+  // In offline mode, skip auth entirely
+  if (isOfflineMode) return <>{children}</>;
+
   if (loading) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
@@ -58,6 +63,10 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 /** License guard — blocks all protected pages when unlicensed */
 function RequireLicense({ children }: { children: React.ReactNode }) {
   const { isLicensed, loading } = useLicense();
+
+  // In offline mode, skip license check
+  if (isOfflineMode) return <>{children}</>;
+
   if (loading) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
