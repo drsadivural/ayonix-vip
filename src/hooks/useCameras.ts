@@ -32,7 +32,7 @@ export function useCameras() {
     queryKey: ["cameras", tenantId],
     queryFn: async () => {
       if (isOfflineMode) {
-        const res = await fetch(`${API_BASE}/api/cameras`);
+        const res = await fetch(`${API_BASE}/api/cameras/status`);
         if (!res.ok) throw new Error("Failed to fetch cameras");
         const data = await res.json();
         // Backend returns array directly or { cameras: [...] }
