@@ -20,6 +20,11 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
   const start = useCallback(async () => {
     try {
       setError(null);
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error(
+          "Camera API unavailable. Ensure you are using HTTPS or localhost."
+        );
+      }
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: { ideal: width }, height: { ideal: height }, facingMode },
         audio: false,
