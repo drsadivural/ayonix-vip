@@ -263,20 +263,38 @@ async def scan_onvif(mode: str = "fast") -> dict:
     logger.info(f"[ONVIF] Starting scan mode={mode}")
     logger.info(f"[ONVIF] Local interfaces: {interfaces}")
 
-    # Phase 1: WS-Discovery (always)
+    found = {}
     loop = asyncio.get_event_loop()
-    ws_results = await loop.run_in_executor(None, lambda: _ws_discovery_scan(timeout=10.0))
-    
-    found = {r["ip"]: r for r in ws_results}
+
+    # Phase 1: WS-Discovery with hard timeout
+    try:
+        ws_results = await asyncio.wait_for(
+            loop.run_in_executor(None, lambda: _ws_discovery_scan(timeout=8.0)),
+            timeout=15.0
+        )
+        found = {r["ip"]: r for r in ws_results}
+    except asyncio.TimeoutError:
+        logger.warning("[ONVIF] WS-Discovery timed out")
+    except Exception as e:
+        logger.warning(f"[ONVIF] WS-Discovery error: {e}")
+
     logger.info(f"[ONVIF] WS-Discovery found {len(found)} devices")
 
     # Phase 2: Subnet probe (if deep or no WS results)
     if mode == "deep" or len(found) == 0:
         logger.info("[ONVIF] Running subnet probe fallback...")
-        subnet_results = await loop.run_in_executor(None, _subnet_probe)
-        for r in subnet_results:
-            if r["ip"] not in found:
-                found[r["ip"]] = r
+        try:
+            subnet_results = await asyncio.wait_for(
+                loop.run_in_executor(None, _subnet_probe),
+                timeout=45.0
+            )
+            for r in subnet_results:
+                if r["ip"] not in found:
+                    found[r["ip"]] = r
+        except asyncio.TimeoutError:
+            logger.warning("[ONVIF] Subnet probe timed out")
+        except Exception as e:
+            logger.warning(f"[ONVIF] Subnet probe error: {e}")
 
     elapsed = round(time.time() - t0, 1)
     logger.info(f"[ONVIF] Scan complete: {len(found)} devices in {elapsed}s")
