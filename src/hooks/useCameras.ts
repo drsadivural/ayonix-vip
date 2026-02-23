@@ -90,21 +90,20 @@ export function useAddCamera() {
       xaddr?: string;
     }) => {
       if (isOfflineMode) {
-        const payload: Record<string, unknown> = {
+        const payload = {
           name: cam.name,
           type: cam.type,
-          ip: cam.ip || null,
+          ip: cam.ip || "",
           port: cam.port || 80,
-          onvif_username: cam.onvif_username || null,
-          onvif_password: cam.onvif_password || null,
-          xaddr: cam.xaddr || null,
+          onvif_username: cam.onvif_username || "",
+          onvif_password: cam.onvif_password || "",
+          rtsp_url: cam.rtsp_url || "",
+          xaddr: cam.xaddr || "",
           status: "UNKNOWN",
           resolution: cam.resolution || "1080p",
           fps: cam.fps || 30,
           tenant_id: "default",
         };
-        // Backend requires rtsp_url field — send value or empty string
-        payload.rtsp_url = cam.rtsp_url || "";
         const res = await fetch(`${API_BASE}/api/cameras`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
