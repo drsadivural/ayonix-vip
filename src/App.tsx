@@ -99,7 +99,7 @@ const App = () => (
           <BrowserRouter>
             <Routes>
               <Route path="/login" element={<LoginPage />} />
-              <Route path="/license" element={<LicensePage />} />
+              <Route path="/license" element={<ProtectedRoute><LicensePage /></ProtectedRoute>} />
               <Route path="/onboarding" element={<Onboarding />} />
               <Route path="/" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
               <Route path="/cameras" element={<ProtectedRoute><Cameras /></ProtectedRoute>} />
