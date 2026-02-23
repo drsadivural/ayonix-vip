@@ -412,8 +412,49 @@ const Cameras = () => {
     } catch {}
   };
 
+  const [confirmingConnection, setConfirmingConnection] = useState(false);
+  const [confirmResult, setConfirmResult] = useState<{ ok: boolean; device?: any; error?: string } | null>(null);
+
   const handleSaveFromDiscovery = async () => {
     if (!addingDevice) return;
+
+    // For ONVIF cameras in offline mode, confirm credentials first
+    if (isOfflineMode && addingDevice) {
+      setConfirmingConnection(true);
+      setConfirmResult(null);
+      try {
+        const res = await fetch(`${API_BASE}/api/onvif/confirm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ip: addingDevice.ip,
+            port: addingDevice.port,
+            xaddr: addingDevice.xaddr,
+            username: onvifCreds.username,
+            password: onvifCreds.password,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          const detail = data.detail || data;
+          const msg = typeof detail === "string" ? detail
+            : detail.message || detail.error || JSON.stringify(detail);
+          setConfirmResult({ ok: false, error: msg });
+          toast.error(`Connection failed: ${msg}`);
+          setConfirmingConnection(false);
+          return; // Do NOT proceed to add
+        }
+        setConfirmResult({ ok: true, device: data.device });
+        toast.success(`Connected: ${data.device?.manufacturer || ""} ${data.device?.model || ""}`);
+      } catch (err: any) {
+        setConfirmResult({ ok: false, error: err.message });
+        toast.error(`Connection failed: ${err.message}`);
+        setConfirmingConnection(false);
+        return; // Do NOT proceed to add
+      }
+      setConfirmingConnection(false);
+    }
+
     const cameraName = addForm.name.trim() || `${addingDevice.manufacturer} ${addingDevice.model}`;
     try {
       await addCamera.mutateAsync({
@@ -430,6 +471,7 @@ const Cameras = () => {
       setAddingDevice(null);
       setShowAddModal(false);
       setShowScanModal(false);
+      setConfirmResult(null);
     } catch {
       // error already toasted by hook — keep modal open so user can retry
     }
@@ -609,10 +651,10 @@ const Cameras = () => {
                         {testCmd?.status === "IN_PROGRESS" || testCmd?.status === "PENDING" ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : <Wifi className="w-3 h-3 inline mr-1" />}
                         Test
                       </button>
-                      <button onClick={handleSaveFromDiscovery} disabled={addCamera.isPending}
+                      <button onClick={handleSaveFromDiscovery} disabled={addCamera.isPending || confirmingConnection}
                         className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50">
-                        {addCamera.isPending ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : <Plus className="w-3 h-3 inline mr-1" />}
-                        Save Camera
+                        {(addCamera.isPending || confirmingConnection) ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : <Plus className="w-3 h-3 inline mr-1" />}
+                        {confirmingConnection ? "Verifying…" : "Save Camera"}
                       </button>
                     </div>
                   </div>
@@ -828,10 +870,10 @@ const Cameras = () => {
                     )}
 
                     {/* Save button */}
-                    <button type="button" onClick={handleSaveFromDiscovery} disabled={addCamera.isPending}
+                    <button type="button" onClick={handleSaveFromDiscovery} disabled={addCamera.isPending || confirmingConnection}
                       className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
-                      {addCamera.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                      Add Camera
+                      {(addCamera.isPending || confirmingConnection) ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                      {confirmingConnection ? "Verifying credentials…" : "Add Camera"}
                     </button>
                   </div>
                 )}
