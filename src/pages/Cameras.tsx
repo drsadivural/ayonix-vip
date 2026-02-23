@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link } from "lucide-react";
+import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
 import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
 import { toast } from "sonner";
 import StableInputField from "@/components/StableInputField";
+import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
 
 interface DiscoveredDevice {
   ip: string;
@@ -152,6 +153,7 @@ const Cameras = () => {
   const [selectedProfile, setSelectedProfile] = useState("");
   const [rtspUrl, setRtspUrl] = useState("");
   const [manualOnvifUrl, setManualOnvifUrl] = useState("");
+  const [scanDiagnostics, setScanDiagnostics] = useState<any>(null);
   const { data: profileCmd } = usePollCommand(profileCommandId);
   const { data: testCmd } = usePollCommand(testCommandId);
 
@@ -201,9 +203,44 @@ const Cameras = () => {
     };
   }, []);
 
-  const scanInProgress = scanCommandId != null && scanCommand && scanCommand.status !== "DONE" && scanCommand.status !== "ERROR";
+  const scanInProgress = scanCommandId != null && (scanCommandId === "direct-scan" || (scanCommand && scanCommand.status !== "DONE" && scanCommand.status !== "ERROR"));
 
-  const handleScan = async () => {
+  const handleScan = async (mode: string = "fast") => {
+    // In offline/local mode, scan directly via inference server
+    if (isOfflineMode) {
+      setShowScanModal(true);
+      setDiscoveredDevices([]);
+      setScanElapsed(0);
+      setScanCommandId("direct-scan"); // marker for "scanning"
+
+      clearInterval(scanTimerRef.current);
+      scanTimerRef.current = setInterval(() => setScanElapsed(prev => prev + 1), 1000);
+
+      try {
+        const res = await fetch(`${API_BASE}/api/onvif/scan`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode }),
+        });
+        const data = await res.json();
+        setDiscoveredDevices(data.found || []);
+        if (data.found?.length > 0) {
+          toast.success(`Found ${data.found.length} ONVIF device(s)`);
+        } else {
+          toast.info("No ONVIF devices found. Try Deep Scan or add manually.");
+        }
+        // Store scan info for diagnostics
+        setScanDiagnostics(data);
+      } catch (err: any) {
+        toast.error(`Scan failed: ${err.message}`);
+      } finally {
+        setScanCommandId(null);
+        clearInterval(scanTimerRef.current);
+      }
+      return;
+    }
+
+    // Online mode: use gateway commands
     if (!selectedGatewayId) {
       toast.error("Select a gateway first");
       return;
@@ -213,16 +250,13 @@ const Cameras = () => {
     setScanCommandId(null);
     setScanElapsed(0);
 
-    // Start elapsed timer
     clearInterval(scanTimerRef.current);
     scanTimerRef.current = setInterval(() => setScanElapsed(prev => prev + 1), 1000);
 
-    // Auto-stop after 60s
     clearTimeout(scanTimeoutRef.current);
     scanTimeoutRef.current = setTimeout(() => {
       clearInterval(scanTimerRef.current);
       if (scanCommandId) {
-        // Force stop by clearing command
         setScanCommandId(null);
         toast.info("Scan timed out after 60 seconds");
       }
@@ -379,18 +413,20 @@ const Cameras = () => {
           <p className="text-muted-foreground text-sm mt-2 tracking-wide">{onlineCount} {t("cameras.ofOnline")} {cameras.length} {t("cameras.camerasOnline")}</p>
         </div>
         <div className="flex gap-3 items-center">
-          {/* Gateway selector */}
-          <div className="relative">
-            <select value={selectedGatewayId} onChange={e => setSelectedGatewayId(e.target.value)}
-              className="appearance-none bg-background border border-border rounded px-3 py-2 pr-8 text-xs text-foreground focus:border-primary/50 focus:outline-none">
-              <option value="">Select Gateway</option>
-              {onlineGateways.map(g => (
-                <option key={g.id} value={g.id}>{g.name}</option>
-              ))}
-            </select>
-            <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
-          </div>
-          <button onClick={handleScan} disabled={!selectedGatewayId}
+          {/* Gateway selector — only show in online mode */}
+          {!isOfflineMode && (
+            <div className="relative">
+              <select value={selectedGatewayId} onChange={e => setSelectedGatewayId(e.target.value)}
+                className="appearance-none bg-background border border-border rounded px-3 py-2 pr-8 text-xs text-foreground focus:border-primary/50 focus:outline-none">
+                <option value="">Select Gateway</option>
+                {onlineGateways.map(g => (
+                  <option key={g.id} value={g.id}>{g.name}</option>
+                ))}
+              </select>
+              <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
+            </div>
+          )}
+          <button onClick={() => handleScan("fast")} disabled={!isOfflineMode && !selectedGatewayId}
             className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
             <Search className="w-4 h-4" strokeWidth={1.5} />{t("cameras.autoScan")}
           </button>
@@ -400,7 +436,7 @@ const Cameras = () => {
         </div>
       </div>
 
-      {onlineGateways.length === 0 && (
+      {!isOfflineMode && onlineGateways.length === 0 && (
         <div className="glass-card rounded p-6 border-warning/20 opacity-0 animate-fade-in">
           <p className="text-sm text-foreground">No online gateways</p>
           <p className="text-xs text-muted-foreground mt-1">Install and pair a Camera Gateway from the <a href="/gateway" className="text-gold hover:underline">Gateway</a> page to enable ONVIF discovery and RTSP testing.</p>
@@ -436,22 +472,31 @@ const Cameras = () => {
             {!scanInProgress && discoveredDevices.length === 0 && !addingDevice && (
               <div className="text-center py-6 space-y-4">
                 <p className="text-sm text-muted-foreground">
-                  {scanCommand?.status === "ERROR" ? `Error: ${scanCommand.error}` : scanCommand?.status === "DONE"
-                    ? "No ONVIF devices found. Check that cameras and PC are on the same subnet, ONVIF is enabled on the camera, and multicast is allowed on the network."
-                    : "Waiting for scan to start…"}
+                  {scanDiagnostics
+                    ? "No ONVIF devices found. Check that cameras and PC are on the same subnet and ONVIF is enabled."
+                    : scanCommand?.status === "ERROR" ? `Error: ${scanCommand.error}` : scanCommand?.status === "DONE"
+                    ? "No ONVIF devices found."
+                    : isOfflineMode ? "Click Scan to discover ONVIF cameras on your network." : "Waiting for scan to start…"}
                 </p>
-                {scanCommand?.status === "DONE" && (
-                  <div className="space-y-3 text-left max-w-md mx-auto">
-                    <p className="text-xs text-muted-foreground tracking-widest uppercase">Manual ONVIF Entry</p>
-                    <div className="flex gap-2">
-                      <input type="text" value={manualOnvifUrl} onChange={e => setManualOnvifUrl(e.target.value)}
-                        placeholder="http://192.168.1.100:80/onvif/device_service"
-                        className="flex-1 bg-background border border-border rounded px-3 py-2 text-sm text-foreground font-mono focus:border-primary/50 focus:outline-none" />
-                      <button onClick={handleManualOnvifAdd} disabled={!manualOnvifUrl.trim()}
-                        className="px-3 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50">Connect</button>
-                    </div>
+                {scanDiagnostics?.interfaces && (
+                  <div className="text-left max-w-md mx-auto text-xs text-muted-foreground space-y-1">
+                    <p className="tracking-widest uppercase">Detected Interfaces:</p>
+                    {scanDiagnostics.interfaces.map((i: any, idx: number) => (
+                      <p key={idx} className="font-mono">{i.iface}: {i.ip} (mask: {i.netmask})</p>
+                    ))}
+                    <p className="mt-2">Try <button type="button" onClick={() => handleScan("deep")} className="text-primary underline">Deep Scan</button> to probe all IPs on your subnet.</p>
                   </div>
                 )}
+                <div className="space-y-3 text-left max-w-md mx-auto">
+                  <p className="text-xs text-muted-foreground tracking-widest uppercase">Manual ONVIF Entry</p>
+                  <div className="flex gap-2">
+                    <input type="text" value={manualOnvifUrl} onChange={e => setManualOnvifUrl(e.target.value)}
+                      placeholder="http://192.168.1.100:80/onvif/device_service"
+                      className="flex-1 bg-background border border-border rounded px-3 py-2 text-sm text-foreground font-mono focus:border-primary/50 focus:outline-none" />
+                    <button onClick={handleManualOnvifAdd} disabled={!manualOnvifUrl.trim()}
+                      className="px-3 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50">Connect</button>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -551,19 +596,26 @@ const Cameras = () => {
                 {/* Step 1: Scan or Manual */}
                 {!addingDevice && (
                   <>
-                    <div className="flex items-center gap-3">
-                      <button type="button" onClick={handleScan} disabled={!selectedGatewayId || !!scanInProgress}
+                     <div className="flex items-center gap-3">
+                      <button type="button" onClick={() => handleScan("fast")} disabled={(!isOfflineMode && !selectedGatewayId) || !!scanInProgress}
                         className="flex items-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
                         {scanInProgress ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" strokeWidth={1.5} />}
-                        {scanInProgress ? "Scanning…" : "Scan Network"}
+                        {scanInProgress ? "Scanning…" : "Fast Scan"}
                       </button>
+                      {!scanInProgress && (
+                        <button type="button" onClick={() => handleScan("deep")} disabled={!!scanInProgress}
+                          className="flex items-center gap-2 px-4 py-2.5 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
+                          <Radar className="w-4 h-4" strokeWidth={1.5} />
+                          Deep Scan
+                        </button>
+                      )}
                       {scanInProgress && (
                         <button type="button" onClick={handleStopScan}
                           className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors text-foreground">
                           Stop
                         </button>
                       )}
-                      {!selectedGatewayId && (
+                      {!isOfflineMode && !selectedGatewayId && (
                         <p className="text-xs text-warning">Select a gateway first (top bar)</p>
                       )}
                     </div>
@@ -580,7 +632,7 @@ const Cameras = () => {
                       </div>
                     )}
 
-                    {!scanInProgress && scanCommand?.status === "DONE" && discoveredDevices.length === 0 && (
+                    {!scanInProgress && (scanDiagnostics || scanCommand?.status === "DONE") && discoveredDevices.length === 0 && (
                       <div className="p-4 rounded border border-warning/20 bg-warning/5 space-y-2">
                         <p className="text-sm text-foreground">No ONVIF devices found</p>
                         <ul className="text-xs text-muted-foreground space-y-1 list-disc list-inside">

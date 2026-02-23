@@ -494,3 +494,25 @@ async def enrolled_count(tenant_id: str = "default"):
         raise HTTPException(404, "Offline-only endpoint")
     db = _get_offline_db()
     return {"count": db.enrolled_count(tenant_id)}
+
+
+# ── ONVIF Scanner (direct, no gateway needed) ───────────
+
+class OnvifScanRequest(BaseModel):
+    mode: str = "fast"  # "fast" or "deep"
+
+
+@app.post("/api/onvif/scan")
+async def onvif_scan(req: OnvifScanRequest = OnvifScanRequest()):
+    """Scan for ONVIF cameras directly from the inference server."""
+    from .onvif_scanner import scan_onvif
+    result = await scan_onvif(mode=req.mode)
+    return result
+
+
+@app.get("/api/onvif/scan")
+async def onvif_scan_get(mode: str = "fast"):
+    """GET version for easy testing."""
+    from .onvif_scanner import scan_onvif
+    result = await scan_onvif(mode=mode)
+    return result
