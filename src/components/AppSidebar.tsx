@@ -21,7 +21,7 @@ const coreNav: NavItem[] = [
   { titleKey: "nav.dashboard", path: "/", icon: LayoutDashboard, permission: "view_dashboard" },
   { titleKey: "nav.cameras", path: "/cameras", icon: Camera, permission: "view_cameras" },
   { titleKey: "nav.enrollment", path: "/enrollment", icon: UserPlus, permission: "view_enrollment" },
-  { titleKey: "nav.verification", path: "/verification", icon: ShieldCheck, permission: "run_verification" },
+  { titleKey: "nav.verification", path: "/verification", icon: ShieldCheck },
   { titleKey: "nav.eventHistory", path: "/events", icon: Clock, permission: "view_events" },
   { titleKey: "nav.gateway", path: "/gateway", icon: Server, permission: "manage_settings" },
   { titleKey: "nav.billing", path: "/billing", icon: CreditCard, permission: "manage_billing" },
