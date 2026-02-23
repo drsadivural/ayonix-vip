@@ -30,8 +30,7 @@ services:
       dockerfile: Dockerfile
     container_name: ayonix-inference
     restart: unless-stopped
-    ports:
-      - "8100:8100"
+    network_mode: host          # needed for ONVIF multicast discovery on LAN
     env_file: .env
     environment:
       - SUPABASE_URL=${SUPABASE_URL}
