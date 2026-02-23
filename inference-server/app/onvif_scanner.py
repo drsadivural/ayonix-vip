@@ -39,12 +39,17 @@ PROBE_TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
 </soap:Envelope>"""
 
 
+_SKIP_IFACE_PREFIXES = ("lo", "docker", "br-", "veth", "tun", "tap", "virbr")
+
+
 def _get_local_interfaces():
-    """Get all local IPv4 addresses and their subnets."""
+    """Get all local IPv4 addresses and their subnets (LAN only, skip virtual)."""
     interfaces = []
     try:
         import netifaces
         for iface in netifaces.interfaces():
+            if any(iface.startswith(p) for p in _SKIP_IFACE_PREFIXES):
+                continue
             addrs = netifaces.ifaddresses(iface)
             if 2 in addrs:  # AF_INET
                 for addr in addrs[2]:
