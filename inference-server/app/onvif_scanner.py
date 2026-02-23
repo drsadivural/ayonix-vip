@@ -109,8 +109,8 @@ def _ws_discovery_scan(timeout: float = 10.0) -> list[dict]:
                 sock.sendto(msg.encode("utf-8"), (WS_DISCOVERY_MULTICAST, WS_DISCOVERY_PORT))
                 time.sleep(0.3)
 
-            # Collect responses
-            deadline = time.time() + timeout
+            # Collect responses with shorter deadline
+            deadline = time.time() + min(timeout, 5.0)
             while time.time() < deadline:
                 try:
                     sock.settimeout(max(0.5, deadline - time.time()))
@@ -269,8 +269,8 @@ async def scan_onvif(mode: str = "fast") -> dict:
     # Phase 1: WS-Discovery with hard timeout
     try:
         ws_results = await asyncio.wait_for(
-            loop.run_in_executor(None, lambda: _ws_discovery_scan(timeout=8.0)),
-            timeout=15.0
+            loop.run_in_executor(None, lambda: _ws_discovery_scan(timeout=4.0)),
+            timeout=8.0
         )
         found = {r["ip"]: r for r in ws_results}
     except asyncio.TimeoutError:
