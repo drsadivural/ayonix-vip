@@ -328,6 +328,28 @@ async def add_camera_offline(req: OfflineCameraRequest):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
 
+    # For ONVIF cameras, validate credentials BEFORE saving
+    if req.type.upper() == "ONVIF":
+        xaddr = req.xaddr or (f"http://{req.ip}:{req.port}/onvif/device_service" if req.ip else "")
+        if not xaddr:
+            raise HTTPException(400, detail={"code": "MISSING_XADDR", "message": "ONVIF camera requires ip or xaddr"})
+        try:
+            await _fetch_onvif_device_info(xaddr, req.onvif_username, req.onvif_password)
+            logger.info(f"[API] ONVIF credentials confirmed for {req.ip}")
+        except Exception as e:
+            msg = str(e)
+            if "401" in msg or "auth" in msg.lower() or "not authorized" in msg.lower():
+                raise HTTPException(400, detail={
+                    "code": "INVALID_CREDENTIALS",
+                    "message": "Invalid ONVIF username or password",
+                    "hint": "Check camera credentials"
+                })
+            raise HTTPException(400, detail={
+                "code": "DEVICE_UNREACHABLE",
+                "message": f"Cannot connect to ONVIF device: {msg}",
+                "hint": "Check IP/port/network"
+            })
+
     db = _get_offline_db()
     cam_data = {
         "name": req.name,
@@ -423,6 +445,14 @@ async def start_camera_stream(camera_id: str, rtsp_url: str = "", fps: int = 10)
 
 # ── ONVIF Profile / Stream URI endpoints ─────────────────
 
+class OnvifConfirmRequest(BaseModel):
+    ip: str = ""
+    port: int = 80
+    xaddr: str = ""
+    username: str = ""
+    password: str = ""
+
+
 class OnvifProfilesRequest(BaseModel):
     xaddr: str
     username: str = ""
@@ -434,6 +464,34 @@ class OnvifStreamUriRequest(BaseModel):
     username: str = ""
     password: str = ""
     profileToken: str = ""
+
+
+@app.post("/api/onvif/confirm")
+async def onvif_confirm_connection(req: OnvifConfirmRequest):
+    """Confirm ONVIF connection and credentials via GetDeviceInformation."""
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+
+    xaddr = req.xaddr or f"http://{req.ip}:{req.port}/onvif/device_service"
+    if not xaddr:
+        raise HTTPException(400, detail={"code": "MISSING_XADDR", "message": "ip or xaddr required"})
+
+    try:
+        device_info = await _fetch_onvif_device_info(xaddr, req.username, req.password)
+        return {"ok": True, "device": device_info, "xaddrResolved": xaddr}
+    except Exception as e:
+        msg = str(e)
+        if "401" in msg or "auth" in msg.lower() or "not authorized" in msg.lower():
+            raise HTTPException(400, detail={
+                "code": "INVALID_CREDENTIALS",
+                "message": "Invalid ONVIF username or password",
+                "hint": "Check camera credentials"
+            })
+        raise HTTPException(400, detail={
+            "code": "DEVICE_UNREACHABLE",
+            "message": f"Cannot connect to ONVIF device: {msg}",
+            "hint": "Check IP/port/network"
+        })
 
 
 @app.post("/api/onvif/profiles")
@@ -487,6 +545,74 @@ async def camera_onvif_profiles(camera_id: str):
         return {"profiles": profiles, "cameraId": camera_id}
     except Exception as e:
         raise HTTPException(502, detail={"code": "ONVIF_ERROR", "message": str(e)})
+
+
+def _build_wsse_header(username: str, password: str) -> str:
+    """Build WS-Security UsernameToken header for ONVIF SOAP requests."""
+    import hashlib
+    import base64
+    from datetime import datetime
+
+    if not username:
+        return ""
+
+    nonce_raw = uuid.uuid4().bytes
+    nonce_b64 = base64.b64encode(nonce_raw).decode()
+    created = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    digest_raw = hashlib.sha1(nonce_raw + created.encode() + password.encode()).digest()
+    digest_b64 = base64.b64encode(digest_raw).decode()
+
+    return f"""
+    <wsse:Security xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
+                   xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">
+      <wsse:UsernameToken>
+        <wsse:Username>{username}</wsse:Username>
+        <wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{digest_b64}</wsse:Password>
+        <wsse:Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{nonce_b64}</wsse:Nonce>
+        <wsu:Created>{created}</wsu:Created>
+      </wsse:UsernameToken>
+    </wsse:Security>"""
+
+
+async def _fetch_onvif_device_info(xaddr: str, username: str, password: str) -> dict:
+    """Fetch ONVIF GetDeviceInformation to validate credentials and connectivity."""
+    import re
+
+    security_header = _build_wsse_header(username, password)
+
+    soap = f"""<?xml version="1.0" encoding="utf-8"?>
+    <soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"
+                   xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+      <soap:Header>{security_header}</soap:Header>
+      <soap:Body>
+        <tds:GetDeviceInformation/>
+      </soap:Body>
+    </soap:Envelope>"""
+
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.post(xaddr, content=soap.encode(),
+                                  headers={"Content-Type": "application/soap+xml; charset=utf-8"})
+        if resp.status_code == 401:
+            raise Exception("HTTP 401 — not authorized")
+        if resp.status_code >= 400:
+            raise Exception(f"HTTP {resp.status_code} from device")
+        body = resp.text
+
+    # Check for SOAP fault (auth failure)
+    if "NotAuthorized" in body or "sender not authorized" in body.lower():
+        raise Exception("HTTP 401 — not authorized")
+
+    def _extract(tag: str) -> str:
+        m = re.search(rf'<[^>]*{tag}[^>]*>([^<]*)</[^>]*{tag}>', body)
+        return m.group(1) if m else ""
+
+    return {
+        "manufacturer": _extract("Manufacturer"),
+        "model": _extract("Model"),
+        "firmware": _extract("FirmwareVersion"),
+        "serialNumber": _extract("SerialNumber"),
+        "hardwareId": _extract("HardwareId"),
+    }
 
 
 async def _fetch_onvif_profiles(xaddr: str, username: str, password: str) -> list:
