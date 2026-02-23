@@ -63,10 +63,6 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 /** License guard — blocks all protected pages when unlicensed */
 function RequireLicense({ children }: { children: React.ReactNode }) {
   const { isLicensed, loading } = useLicense();
-
-  // In offline mode, skip license check
-  if (isOfflineMode) return <>{children}</>;
-
   if (loading) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
