@@ -427,12 +427,12 @@ const Cameras = () => {
         xaddr: addingDevice.xaddr,
         gateway_id: (!isOfflineMode && selectedGatewayId) ? selectedGatewayId : undefined,
       });
+      setAddingDevice(null);
+      setShowAddModal(false);
+      setShowScanModal(false);
     } catch {
-      // error already toasted by hook
+      // error already toasted by hook — keep modal open so user can retry
     }
-    setAddingDevice(null);
-    setShowAddModal(false);
-    setShowScanModal(false);
   };
 
   const handleManualTest = async () => {

@@ -89,8 +89,14 @@ export function useAddCamera() {
             tenant_id: "default",
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || data.error || "Failed to add camera");
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = typeof data.detail === "string" ? data.detail
+            : typeof data.error === "string" ? data.error
+            : data.detail?.message || data.error?.message
+            || JSON.stringify(data.detail || data.error || `HTTP ${res.status}`);
+          throw new Error(`[HTTP ${res.status}] ${msg}`);
+        }
         return data;
       }
       const { data, error } = await supabase
