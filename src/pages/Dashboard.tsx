@@ -6,11 +6,12 @@ import { useSettings } from "@/stores/settingsStore";
 import { useNavigate } from "react-router-dom";
 import {
   Activity, Camera, ScanFace, ShieldCheck, AlertTriangle,
-  Users, Zap, Video, UserPlus, Download, Upload, Eye,
+  Users, Zap, Video, UserPlus, Download, Upload, Eye, Key,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
+import { useLicense } from "@/contexts/LicenseContext";
 
 interface KPI {
   label: string;
@@ -25,6 +26,7 @@ const Dashboard = () => {
   const { user } = useAuth();
   const { settings } = useSettings();
   const navigate = useNavigate();
+  const { isLicensed, license } = useLicense();
 
   const [enrolled, setEnrolled] = useState<number | null>(null);
   const [cameras, setCameras] = useState<number | null>(null);
@@ -103,6 +105,27 @@ const Dashboard = () => {
           Welcome back{user?.fullName ? `, ${user.fullName}` : ""}
         </p>
       </div>
+
+      {/* License Warning */}
+      {!isLicensed && (
+        <div className="rounded border border-warning/40 bg-warning/10 p-4 flex items-center justify-between flex-wrap gap-3">
+          <div className="flex items-center gap-3">
+            <AlertTriangle className="w-5 h-5 text-warning flex-shrink-0" strokeWidth={1.5} />
+            <div>
+              <p className="text-sm text-foreground font-medium">License {license.status === "expired" ? "Expired" : "Not Activated"}</p>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {license.status === "expired"
+                  ? "Your license has expired. Some features may be limited."
+                  : "No active license found. Please activate to ensure full functionality."}
+              </p>
+            </div>
+          </div>
+          <Button variant="outline" size="sm" className="gap-2 border-warning/40 text-warning hover:bg-warning/10" onClick={() => navigate("/license")}>
+            <Key className="w-3.5 h-3.5" />
+            Activate License
+          </Button>
+        </div>
+      )}
 
       {/* System Status */}
       <div className="glass-card rounded p-5 flex items-center justify-between flex-wrap gap-4">

@@ -115,8 +115,9 @@ const SettingsPage = () => {
                 <div className="flex justify-between items-center"><span className="text-xs text-muted-foreground">Days remaining</span><span className="text-xs text-primary font-medium">{license.daysRemaining === Infinity ? "Unlimited" : String(license.daysRemaining)}</span></div>
               )}
             </div>
-            <button onClick={() => navigate("/license")} className="text-xs text-primary hover:text-primary/80 transition-colors">
-              Manage License →
+            <button onClick={() => navigate("/license")} className="w-full flex items-center justify-center gap-2 px-5 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity">
+              <Key className="w-4 h-4" strokeWidth={1.5} />
+              Open License Management
             </button>
           </div>
         )}

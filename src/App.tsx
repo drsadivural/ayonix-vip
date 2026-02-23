@@ -83,9 +83,7 @@ const MainLayout = ({ children }: { children: React.ReactNode }) => (
 
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => (
   <RequireAuth>
-    <RequireLicense>
-      <MainLayout>{children}</MainLayout>
-    </RequireLicense>
+    <MainLayout>{children}</MainLayout>
   </RequireAuth>
 );
 
