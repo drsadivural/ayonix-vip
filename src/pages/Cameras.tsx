@@ -423,7 +423,7 @@ const Cameras = () => {
         port: addingDevice.port,
         onvif_username: onvifCreds.username,
         onvif_password: onvifCreds.password,
-        rtsp_url: rtspUrl,
+        ...(rtspUrl ? { rtsp_url: rtspUrl } : {}),
         xaddr: addingDevice.xaddr,
         gateway_id: (!isOfflineMode && selectedGatewayId) ? selectedGatewayId : undefined,
       });
