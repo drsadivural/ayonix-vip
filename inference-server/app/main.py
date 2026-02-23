@@ -506,13 +506,21 @@ class OnvifScanRequest(BaseModel):
 async def onvif_scan(req: OnvifScanRequest = OnvifScanRequest()):
     """Scan for ONVIF cameras directly from the inference server."""
     from .onvif_scanner import scan_onvif
-    result = await scan_onvif(mode=req.mode)
-    return result
+    try:
+        result = await asyncio.wait_for(scan_onvif(mode=req.mode), timeout=25.0)
+        return result
+    except asyncio.TimeoutError:
+        logger.warning("[ONVIF] Scan endpoint timed out after 25s")
+        return {"found": [], "interfaces": [], "elapsed_sec": 25, "mode": req.mode, "error": "scan_timeout"}
 
 
 @app.get("/api/onvif/scan")
 async def onvif_scan_get(mode: str = "fast"):
     """GET version for easy testing."""
     from .onvif_scanner import scan_onvif
-    result = await scan_onvif(mode=mode)
-    return result
+    try:
+        result = await asyncio.wait_for(scan_onvif(mode=mode), timeout=25.0)
+        return result
+    except asyncio.TimeoutError:
+        logger.warning("[ONVIF] Scan endpoint timed out after 25s")
+        return {"found": [], "interfaces": [], "elapsed_sec": 25, "mode": mode, "error": "scan_timeout"}
