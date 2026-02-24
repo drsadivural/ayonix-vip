@@ -4,8 +4,9 @@
  * into LiveDetection format for the LiveMatchesPanel.
  *
  * Stable WS: stays open during RTSP reconnects, processes status heartbeats.
+ * Uses refs for callbacks to prevent effect re-runs closing sockets.
  */
-import { useRef, useEffect, useCallback, useState } from "react";
+import { useRef, useEffect, useState, useCallback } from "react";
 import { getRecognitionWsUrl } from "@/lib/offlineMode";
 import type { LiveDetection, DetectedFace, NormalizedBBox, FaceLandmarks, PersonCategory } from "@/types/verification";
 
@@ -67,7 +68,6 @@ function toDetectedFace(f: WsFaceResult, imgW: number, imgH: number): DetectedFa
     w: (x2 - x1) / (imgW || 1),
     h: (y2 - y1) / (imgH || 1),
   };
-
   const defaultLandmarks: FaceLandmarks = {
     leftEye: { x: bbox.x + bbox.w * 0.3, y: bbox.y + bbox.h * 0.35 },
     rightEye: { x: bbox.x + bbox.w * 0.7, y: bbox.y + bbox.h * 0.35 },
@@ -75,9 +75,7 @@ function toDetectedFace(f: WsFaceResult, imgW: number, imgH: number): DetectedFa
     mouthLeft: { x: bbox.x + bbox.w * 0.35, y: bbox.y + bbox.h * 0.75 },
     mouthRight: { x: bbox.x + bbox.w * 0.65, y: bbox.y + bbox.h * 0.75 },
   };
-
   const trackId = `off_${_idCounter++}`;
-
   return {
     trackId,
     bbox,
@@ -104,6 +102,15 @@ export function useOfflineRecognition({
   const socketsRef = useRef<Map<string, WebSocket>>(new Map());
   const [cameraHealth, setCameraHealth] = useState<Record<string, CameraStreamHealth>>({});
 
+  // ── Stable refs so the WS effect never re-runs due to callback identity ──
+  const cameraNamesRef = useRef(cameraNames);
+  cameraNamesRef.current = cameraNames;
+  const onDetectionRef = useRef(onDetection);
+  onDetectionRef.current = onDetection;
+  const maxDetectionsRef = useRef(maxDetections);
+  maxDetectionsRef.current = maxDetections;
+
+  // Stable connect function — reads from refs, never changes identity
   const connectCamera = useCallback((camId: string) => {
     const currentSockets = socketsRef.current;
     if (currentSockets.has(camId)) return;
@@ -120,18 +127,18 @@ export function useOfflineRecognition({
       try {
         const msg: WsMessage = JSON.parse(ev.data);
 
-        // Handle status messages (heartbeats during reconnects)
         if (msg.type === "status" || msg.type === "pong") {
           if (msg.health) {
-            setCameraHealth((prev) => ({
-              ...prev,
-              [camId]: msg.health!,
-            }));
+            setCameraHealth((prev) => ({ ...prev, [camId]: msg.health! }));
           }
           return;
         }
 
         if (msg.type !== "recognition_results" || !msg.faces) return;
+
+        const names = cameraNamesRef.current;
+        const max = maxDetectionsRef.current;
+        const cb = onDetectionRef.current;
 
         for (const f of msg.faces) {
           const face = toDetectedFace(f, 1920, 1080);
@@ -139,12 +146,12 @@ export function useOfflineRecognition({
             id: `off_${Date.now()}_${face.trackId}`,
             trackId: face.trackId,
             cameraId: camId,
-            cameraName: cameraNames[camId] || camId,
+            cameraName: names[camId] || camId,
             face,
             timestamp: f.timestamp * 1000,
           };
-          detectionsRef.current = [det, ...detectionsRef.current].slice(0, maxDetections);
-          onDetection?.(det);
+          detectionsRef.current = [det, ...detectionsRef.current].slice(0, max);
+          cb?.(det);
         }
       } catch (err) {
         console.warn(`[OfflineRecognition] Parse error for camera ${camId}:`, err);
@@ -158,19 +165,19 @@ export function useOfflineRecognition({
     ws.onclose = (ev) => {
       console.warn(`[OfflineRecognition] WS CLOSED for camera ${camId} (code=${ev.code})`);
       currentSockets.delete(camId);
-
-      // Auto-reconnect after 3s (the server-side WS should stay open,
-      // but if it does close due to server restart, reconnect client-side)
+      // Auto-reconnect after 3s
       setTimeout(() => {
-        if (socketsRef.current !== currentSockets) return; // component unmounted
-        // Only reconnect if this camera is still in our active list
-        connectCamera(camId);
+        // Only reconnect if socket map still exists (not unmounted)
+        if (socketsRef.current && !socketsRef.current.has(camId)) {
+          connectCamera(camId);
+        }
       }, 3000);
     };
 
     currentSockets.set(camId, ws);
-  }, [cameraNames, onDetection, maxDetections]);
+  }, []); // ← stable: no deps, reads from refs
 
+  // Main effect: only depends on activeCameraIds (stable connectCamera)
   useEffect(() => {
     const currentSockets = socketsRef.current;
 
@@ -188,13 +195,15 @@ export function useOfflineRecognition({
       connectCamera(camId);
     }
 
+    // Cleanup on unmount only
     return () => {
       for (const ws of currentSockets.values()) ws.close();
       currentSockets.clear();
     };
-  }, [activeCameraIds, connectCamera]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeCameraIds.join(",")]); // stringify to prevent array identity changes
 
-  // Send periodic pings to keep connection alive and get health updates
+  // Periodic pings for health updates
   useEffect(() => {
     const iv = setInterval(() => {
       for (const [, ws] of socketsRef.current) {
