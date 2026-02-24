@@ -58,8 +58,18 @@ async def lifespan(app: FastAPI):
         from .rtsp_stream import stream_manager
         from .offline_pipeline import run_pipeline
 
-        # Auto-start streams for known cameras
-        from .offline_db import OfflineDB
+        # Auto-start streams for all persisted cameras
+        cameras = db.list_cameras("default")
+        for cam in cameras:
+            rtsp_url = cam.get("rtsp_url", "")
+            if rtsp_url:
+                from html import unescape
+                rtsp_url = unescape(rtsp_url)
+                fps = cam.get("fps") or 10
+                stream_manager.start_stream(cam["id"], rtsp_url, fps)
+                db.update_camera_status(cam["id"], "ONLINE")
+                logger.info(f"[Startup] Auto-started stream for camera {cam['id']}")
+
         # Start pipeline
         _pipeline_task = asyncio.create_task(run_pipeline(db))
         logger.info("[Offline] Recognition pipeline started")
