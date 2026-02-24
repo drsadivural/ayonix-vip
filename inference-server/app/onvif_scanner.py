@@ -72,14 +72,18 @@ def _get_local_interfaces():
 
 def _parse_xaddrs(response: str) -> list[str]:
     """Extract XAddrs from WS-Discovery ProbeMatch response."""
-    # Match XAddrs element content
     matches = re.findall(r'<[^>]*XAddrs[^>]*>([^<]+)</[^>]*XAddrs>', response)
     xaddrs = []
     for m in matches:
         for addr in m.strip().split():
-            if addr.startswith("http"):
+            if addr.startswith("http") and addr not in xaddrs:
                 xaddrs.append(addr)
     return xaddrs
+
+
+def _parse_endpoint_uuid(response: str) -> str:
+    match = re.search(r"urn:uuid:([a-fA-F0-9-]{8,})", response)
+    return match.group(1) if match else ""
 
 
 def _ws_discovery_scan(timeout: float = 10.0) -> list[dict]:
@@ -122,6 +126,7 @@ def _ws_discovery_scan(timeout: float = 10.0) -> list[dict]:
                     data, addr = sock.recvfrom(65535)
                     response = data.decode("utf-8", errors="ignore")
                     xaddrs = _parse_xaddrs(response)
+                    endpoint_uuid = _parse_endpoint_uuid(response)
                     for xaddr in xaddrs:
                         ip = addr[0]
                         if ip not in found:
@@ -129,6 +134,8 @@ def _ws_discovery_scan(timeout: float = 10.0) -> list[dict]:
                                 "ip": ip,
                                 "port": 80,
                                 "xaddr": xaddr,
+                                "xaddrs": xaddrs,
+                                "uuid": endpoint_uuid,
                                 "manufacturer": "ONVIF Device",
                                 "model": ip,
                                 "authRequired": True,
@@ -198,6 +205,8 @@ def _probe_single_host(ip: str, port: int, timeout: float = 2.0) -> Optional[dic
                     "ip": ip,
                     "port": port,
                     "xaddr": xaddr,
+                    "xaddrs": [xaddr],
+                    "uuid": "",
                     "manufacturer": manufacturer,
                     "model": model,
                     "authRequired": True,
@@ -214,6 +223,8 @@ def _probe_single_host(ip: str, port: int, timeout: float = 2.0) -> Optional[dic
                         "ip": ip,
                         "port": port,
                         "xaddr": xaddr,
+                        "xaddrs": [xaddr],
+                        "uuid": "",
                         "manufacturer": "ONVIF Device",
                         "model": ip,
                         "authRequired": True,
