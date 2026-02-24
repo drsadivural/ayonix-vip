@@ -1047,7 +1047,10 @@ async def _fetch_onvif_stream_uri(device_url: str, username: str, password: str,
 
 
 def _inject_rtsp_credentials(rtsp_url: str, username: str, password: str) -> str:
-    """Embed username:password into an RTSP URL if not already present."""
+    """Embed username:password into an RTSP URL if not already present.
+    Also fixes XML-encoded ampersands (&amp; → &) from ONVIF SOAP responses."""
+    from html import unescape
+    rtsp_url = unescape(rtsp_url)  # &amp; → &
     if not username:
         return rtsp_url
     from urllib.parse import urlparse, urlunparse, quote
