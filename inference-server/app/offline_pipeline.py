@@ -2,10 +2,11 @@
 Offline recognition pipeline — runs face detection + matching on RTSP frames
 and pushes results via WebSocket.
 
-Now with:
+Features:
   - Status heartbeats so WS stays open during reconnects
   - Latest-frame-only semantics (no frame backlog)
   - Per-camera state broadcasting
+  - Unified frame preprocessing before detection
 """
 import asyncio
 import json
@@ -15,7 +16,7 @@ from typing import Dict, Set
 
 from .config import settings
 from .face_engine import detect_faces_offline, detect_faces
-from .rtsp_stream import stream_manager, StreamState
+from .rtsp_stream import stream_manager
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,6 @@ async def _broadcast(camera_id: str, data: dict):
 
 
 async def _broadcast_status(camera_id: str):
-    """Send a status heartbeat to all WS clients for this camera."""
     health = stream_manager.get_camera_health(camera_id)
     state = stream_manager.get_camera_state(camera_id)
     await _broadcast(camera_id, {
@@ -62,37 +62,43 @@ async def _broadcast_status(camera_id: str):
     })
 
 
-async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
+async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0):
     """
-    Main recognition loop. Runs continuously, processing frames from all active cameras.
-    Also sends status heartbeats for cameras that are reconnecting.
+    Main recognition loop.
+    - Continuously processes latest frame from active RTSP streams.
+    - Sends 1s heartbeats for reconnecting/offline streams.
     """
     interval = 1.0 / recognition_fps
-    last_match_time: Dict[str, float] = {}  # person_id -> last match timestamp
-    last_heartbeat: Dict[str, float] = {}   # camera_id -> last heartbeat timestamp
+    last_match_time: Dict[str, float] = {}
+    last_heartbeat: Dict[str, float] = {}
 
     logger.info(f"[Pipeline] Starting offline recognition loop at {recognition_fps} FPS")
 
     while True:
-        # Get ALL managed cameras (not just active ones)
         all_camera_ids = stream_manager.all_managed_camera_ids()
         active_camera_ids = stream_manager.active_camera_ids()
 
-        # Send heartbeats for non-active cameras (RECONNECTING, CONNECTING, etc.)
         now = time.time()
+
+        # Always send heartbeat every 1s for non-active cameras (CONNECTING/RECONNECTING/OFFLINE)
         for camera_id in all_camera_ids:
-            if camera_id not in active_camera_ids:
-                if now - last_heartbeat.get(camera_id, 0) >= 1.0:
-                    await _broadcast_status(camera_id)
-                    last_heartbeat[camera_id] = now
+            if camera_id not in active_camera_ids and now - last_heartbeat.get(camera_id, 0) >= 1.0:
+                await _broadcast_status(camera_id)
+                last_heartbeat[camera_id] = now
 
         for camera_id in active_camera_ids:
             frame = stream_manager.get_frame(camera_id)
             if frame is None:
+                if now - last_heartbeat.get(camera_id, 0) >= 1.0:
+                    await _broadcast_status(camera_id)
+                    last_heartbeat[camera_id] = now
                 continue
 
             try:
                 t0 = time.time()
+
+                # Unified preprocessing now happens inside detect_faces[_offline]
+                stream_manager.mark_frame_delivered(camera_id)
 
                 # Detect faces
                 if settings.offline_mode:
@@ -102,12 +108,14 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                         gpu=settings.gpu_enabled,
                         max_faces=settings.max_faces,
                         threshold=settings.detection_threshold,
+                        source=f"rtsp:{camera_id}",
                     )
                 else:
                     faces = detect_faces(
                         frame,
                         max_faces=settings.max_faces,
                         threshold=settings.detection_threshold,
+                        source=f"rtsp:{camera_id}",
                     )
 
                 elapsed_ms = (time.time() - t0) * 1000
@@ -117,7 +125,6 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                     if not face.get("embedding"):
                         continue
 
-                    # Run identification
                     match_result = db.identify(
                         tenant_id="default",
                         embedding=face["embedding"],
@@ -126,7 +133,6 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
 
                     top = match_result.get("top_match")
 
-                    # Cooldown check
                     if top:
                         pid = top["person_id"]
                         t_now = time.time()
@@ -134,7 +140,6 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                             continue
                         last_match_time[pid] = t_now
 
-                        # Log event
                         db.log_verification({
                             "tenant_id": "default",
                             "person_id": pid,
@@ -161,8 +166,8 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                         "faces": results,
                     })
 
-                # Periodic status broadcast for active cameras (every 5s)
-                if now - last_heartbeat.get(camera_id, 0) >= 5.0:
+                # Keep active camera status fresh too (1s cadence)
+                if now - last_heartbeat.get(camera_id, 0) >= 1.0:
                     await _broadcast_status(camera_id)
                     last_heartbeat[camera_id] = now
 

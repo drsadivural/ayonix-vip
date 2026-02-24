@@ -1138,9 +1138,23 @@ async def onvif_get_profiles(req: OnvifGetProfilesRequest):
     try:
         time_offset = await _get_device_time_offset(req.deviceServiceUrl)
         media_service_url, profiles = await _fetch_onvif_profiles(req.deviceServiceUrl, req.username, req.password, time_offset_ms=time_offset)
+
+        def _profile_rank(p: dict) -> tuple:
+            name = (p.get("name") or "").lower()
+            video = p.get("video") or {}
+            width = int(video.get("width") or 99999)
+            height = int(video.get("height") or 99999)
+            area = width * height
+            sub_hint = 0 if any(k in name for k in ["sub", "secondary", "extra", "low"]) else 1
+            return (sub_hint, area)
+
+        profiles = sorted(profiles, key=_profile_rank)
+        default_profile_token = profiles[0].get("token") if profiles else None
+
         return {
             "mediaServiceUrl": media_service_url,
             "profiles": profiles,
+            "defaultProfileToken": default_profile_token,
             "diagnostics": {
                 "lastSoapAction": "Media.GetProfiles",
             },
@@ -1318,20 +1332,30 @@ async def ws_recognition(websocket: WebSocket, camera_id: str):
     """
     WebSocket endpoint for realtime recognition results.
     Stays open during RTSP reconnects — sends status heartbeats.
-    Only closes when: client disconnects, user stops, or server shuts down.
+    Auto-starts camera stream/inference registration on connect.
     """
     await websocket.accept()
     from .offline_pipeline import register_ws, unregister_ws
     from .rtsp_stream import stream_manager
 
-    # Send initial status
+    # Auto-start stream for camera if needed
+    if settings.offline_mode:
+        db = _get_offline_db()
+        cam = db.get_camera(camera_id)
+        if cam and cam.get("rtsp_url"):
+            fps = int(cam.get("fps") or 10)
+            if camera_id not in stream_manager.all_managed_camera_ids() or stream_manager.get_camera_state(camera_id).value == "OFFLINE":
+                stream_manager.start_stream(camera_id, cam["rtsp_url"], fps)
+                logger.info(f"[WS] Auto-started stream for camera {camera_id} on websocket connect")
+
+    # Send initial status immediately
     health = stream_manager.get_camera_health(camera_id)
     state = stream_manager.get_camera_state(camera_id)
     try:
         await websocket.send_json({
             "type": "status",
             "camera_id": camera_id,
-            "state": state.value if hasattr(state, 'value') else str(state),
+            "state": state.value if hasattr(state, "value") else str(state),
             "health": health,
         })
     except Exception:
@@ -1340,16 +1364,14 @@ async def ws_recognition(websocket: WebSocket, camera_id: str):
     register_ws(camera_id, websocket)
     try:
         while True:
-            # receive_text keeps the connection alive; client can send pings
             data = await websocket.receive_text()
-            # Client can request health on demand
             if data == "ping":
                 h = stream_manager.get_camera_health(camera_id)
                 s = stream_manager.get_camera_state(camera_id)
                 await websocket.send_json({
                     "type": "pong",
                     "camera_id": camera_id,
-                    "state": s.value if hasattr(s, 'value') else str(s),
+                    "state": s.value if hasattr(s, "value") else str(s),
                     "health": h,
                 })
     except WebSocketDisconnect:
@@ -1360,7 +1382,7 @@ async def ws_recognition(websocket: WebSocket, camera_id: str):
         unregister_ws(camera_id, websocket)
 
 
-# ── Camera health + snapshot endpoints ───────────────────
+# ── Camera health + snapshot + stats endpoints ───────────
 @app.get("/api/cameras/{camera_id}/health")
 async def camera_health(camera_id: str):
     """Per-camera stream health: state, FPS, errors, reconnect count."""
@@ -1373,17 +1395,44 @@ async def camera_health(camera_id: str):
     return health
 
 
-@app.get("/api/cameras/{camera_id}/snapshot")
-async def camera_snapshot(camera_id: str):
-    """Returns last good frame as JPEG (works even during reconnect)."""
+@app.get("/api/cameras/{camera_id}/stats")
+async def camera_stats(camera_id: str):
+    """Frame-proof diagnostics for decode/delivery path."""
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
     from .rtsp_stream import stream_manager
-    jpeg = stream_manager.get_snapshot_jpeg(camera_id)
-    if jpeg is None:
-        raise HTTPException(404, "No frame available")
+    stats = stream_manager.get_camera_stats(camera_id)
+    if stats is None:
+        raise HTTPException(404, f"Camera {camera_id} not managed")
+    return stats
+
+
+@app.get("/api/cameras/{camera_id}/snapshot")
+async def camera_snapshot(camera_id: str):
+    """Returns latest decoded frame as JPEG, or 503 with diagnostics if unavailable."""
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+
     from fastapi.responses import Response
-    return Response(content=jpeg, media_type="image/jpeg")
+    from .rtsp_stream import stream_manager
+
+    jpeg = stream_manager.get_snapshot_jpeg(camera_id)
+    if jpeg is not None:
+        return Response(content=jpeg, media_type="image/jpeg")
+
+    stats = stream_manager.get_camera_stats(camera_id)
+    if stats is None:
+        raise HTTPException(404, f"Camera {camera_id} not managed")
+
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error": "NO_FRAMES_DECODED",
+            "lastError": stats.get("lastError") or stats.get("lastDecodeError"),
+            "transport": stats.get("transport", "unknown"),
+            "lastFrameAgeMs": stats.get("lastFrameAgeMs"),
+        },
+    )
 
 
 @app.get("/api/streams/health")
