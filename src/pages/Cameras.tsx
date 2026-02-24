@@ -1,20 +1,31 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar } from "lucide-react";
+import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
 import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
 import { toast } from "sonner";
 import StableInputField from "@/components/StableInputField";
 import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
+import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerDescription, DrawerTrigger } from "@/components/ui/drawer";
 
 interface DiscoveredDevice {
   ip: string;
   port: number;
   xaddr: string;
+  xaddrs?: string[];
+  uuid?: string;
   manufacturer: string;
   model: string;
   authRequired: boolean;
+}
+
+interface ApiDebugError {
+  title: string;
+  url: string;
+  method: string;
+  status: number;
+  body: string;
 }
 
 const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose: () => void; onDelete: () => void; t: (k: string) => string }) => {
@@ -161,6 +172,8 @@ const Cameras = () => {
   const [fetchingProfiles, setFetchingProfiles] = useState(false);
   const [fetchingStreamUri, setFetchingStreamUri] = useState(false);
   const [onvifError, setOnvifError] = useState<string | null>(null);
+  const [lastApiError, setLastApiError] = useState<ApiDebugError | null>(null);
+  const [lastSoapAction, setLastSoapAction] = useState("");
   const { data: profileCmd } = usePollCommand(profileCommandId);
   const { data: testCmd } = usePollCommand(testCommandId);
 
@@ -235,7 +248,12 @@ const Cameras = () => {
           body: JSON.stringify({ mode }),
         });
         const data = await res.json();
-        setDiscoveredDevices(data.found || []);
+        const normalized = (data.found || []).map((dev: any) => ({
+          ...dev,
+          xaddrs: Array.isArray(dev.xaddrs) ? dev.xaddrs : (dev.xaddr ? [dev.xaddr] : []),
+          uuid: dev.uuid || "",
+        }));
+        setDiscoveredDevices(normalized);
         if (data.found?.length > 0) {
           toast.success(`Found ${data.found.length} ONVIF device(s)`);
         } else {
@@ -303,6 +321,8 @@ const Cameras = () => {
     setDeviceServiceUrl("");
     setMediaServiceUrl("");
     setOnvifError(null);
+    setLastApiError(null);
+    setLastSoapAction("");
     setFetchingProfiles(false);
     setFetchingStreamUri(false);
     setProfileCommandId(null);
@@ -317,6 +337,8 @@ const Cameras = () => {
         ip: url.hostname,
         port: parseInt(url.port) || 80,
         xaddr: manualOnvifUrl.trim(),
+        xaddrs: [manualOnvifUrl.trim()],
+        uuid: "",
         manufacturer: "Manual",
         model: url.hostname,
         authRequired: true,
@@ -328,19 +350,26 @@ const Cameras = () => {
     }
   };
 
-  const _parseOnvifError = (res: Response, data: any): string => {
-    if (!res.ok) {
-      const detail = data?.detail || data;
-      if (typeof detail === "string") return detail;
-      const code = detail?.code || "";
-      const message = detail?.message || JSON.stringify(detail);
-      if (code === "AUTH_FAILED" || res.status === 401) return "Authentication failed — wrong username or password";
-      if (code === "ENDPOINT_NOT_FOUND" || res.status === 404) return "ONVIF service not found on device — check IP/port";
-      if (code === "TIMEOUT" || res.status === 504) return "Connection timed out — device unreachable";
-      if (code === "SOAP_FAULT") return message;
-      return message || `HTTP ${res.status}`;
+  const _toDebugBody = (data: any) => {
+    try {
+      const raw = typeof data === "string" ? data : JSON.stringify(data);
+      return raw.slice(0, 500);
+    } catch {
+      return String(data).slice(0, 500);
     }
-    return "";
+  };
+
+  const _setApiDebugError = (title: string, method: string, url: string, status: number, data: any) => {
+    const body = _toDebugBody(data);
+    setLastApiError({ title, method, url, status, body });
+    const detail = data?.detail || data;
+    const errorCode = detail?.error || detail?.code;
+    if (errorCode === "AUTH_FAILED" || status === 401 || status === 403) return "Authentication failed";
+    if (errorCode === "ONVIF_ENDPOINT_NOT_FOUND") return "Device service URL invalid or unreachable";
+    if (errorCode === "ROUTE_NOT_FOUND") return "Backend route not found";
+    if (errorCode === "RTSP_PROBE_FAILED") return "RTSP probe failed";
+    if (errorCode === "MEDIA_SERVICE_NOT_SUPPORTED") return "Media service not supported";
+    return `${title} failed: ${status} ${url} → ${body}`;
   };
 
   const handleFetchProfiles = async () => {
@@ -356,14 +385,23 @@ const Cameras = () => {
         // Step 1: Resolve device service URL via getDeviceInfo
         let resolvedDeviceUrl = deviceServiceUrl;
         if (!resolvedDeviceUrl) {
-          const infoRes = await fetch(`${API_BASE}/api/onvif/getDeviceInfo`, {
+          const infoUrl = `${API_BASE}/api/onvif/device-info`;
+          const infoRes = await fetch(infoUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ip: addingDevice.ip, port: addingDevice.port, xaddr: addingDevice.xaddr, username: onvifCreds.username, password: onvifCreds.password }),
+            body: JSON.stringify({
+              ip: addingDevice.ip,
+              port: addingDevice.port,
+              xaddr: addingDevice.xaddr,
+              xaddrs: addingDevice.xaddrs || (addingDevice.xaddr ? [addingDevice.xaddr] : []),
+              username: onvifCreds.username,
+              password: onvifCreds.password,
+            }),
           });
           const infoData = await infoRes.json();
           if (!infoRes.ok) {
-            const errMsg = _parseOnvifError(infoRes, infoData);
+            const errMsg = _setApiDebugError("Get Device Info", "POST", infoUrl, infoRes.status, infoData);
+            setLastSoapAction(infoData?.detail?.lastSoapAction || "GetDeviceInformation");
             setOnvifError(errMsg);
             toast.error(errMsg);
             setFetchingProfiles(false);
@@ -371,23 +409,29 @@ const Cameras = () => {
           }
           resolvedDeviceUrl = infoData.deviceServiceUrl;
           setDeviceServiceUrl(resolvedDeviceUrl);
+          setMediaServiceUrl(infoData.mediaServiceUrl || "");
+          setLastSoapAction(infoData?.diagnostics?.lastSoapAction || "GetCapabilities");
           toast.success(`Connected: ${infoData.manufacturer || ""} ${infoData.model || ""}`);
         }
 
         // Step 2: Get profiles using resolved URL
-        const profRes = await fetch(`${API_BASE}/api/onvif/getProfiles`, {
+        const profilesUrl = `${API_BASE}/api/onvif/profiles`;
+        const profRes = await fetch(profilesUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ deviceServiceUrl: resolvedDeviceUrl, username: onvifCreds.username, password: onvifCreds.password }),
         });
         const profData = await profRes.json();
         if (!profRes.ok) {
-          const errMsg = _parseOnvifError(profRes, profData);
+          const errMsg = _setApiDebugError("Get Profiles", "POST", profilesUrl, profRes.status, profData);
+          setLastSoapAction(profData?.detail?.lastSoapAction || "Media.GetProfiles");
           setOnvifError(errMsg);
           toast.error(errMsg);
           setFetchingProfiles(false);
           return;
         }
+        setLastApiError(null);
+        setLastSoapAction(profData?.diagnostics?.lastSoapAction || "Media.GetProfiles");
         setMediaServiceUrl(profData.mediaServiceUrl || "");
         const fetchedProfiles = profData.profiles || [];
         setProfiles(fetchedProfiles);
@@ -425,17 +469,21 @@ const Cameras = () => {
     if (isOfflineMode) {
       try {
         const mUrl = mediaServiceUrl || deviceServiceUrl.replace("/device_service", "/media_service");
-        const res = await fetch(`${API_BASE}/api/onvif/getStreamUri`, {
+        const streamUriUrl = `${API_BASE}/api/onvif/stream-uri`;
+        const res = await fetch(streamUriUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mediaServiceUrl: mUrl, username: onvifCreds.username, password: onvifCreds.password, profileToken: selectedProfile }),
+          body: JSON.stringify({ mediaServiceUrl: mUrl, deviceServiceUrl, username: onvifCreds.username, password: onvifCreds.password, profileToken: selectedProfile }),
         });
         const data = await res.json();
         if (!res.ok) {
-          const errMsg = _parseOnvifError(res, data);
+          const errMsg = _setApiDebugError("Get Stream URI", "POST", streamUriUrl, res.status, data);
+          setLastSoapAction(data?.detail?.lastSoapAction || "Media.GetStreamUri");
           setOnvifError(errMsg);
           toast.error(errMsg);
         } else {
+          setLastApiError(null);
+          setLastSoapAction(data?.diagnostics?.lastSoapAction || "Media.GetStreamUri");
           setRtspUrl(data.rtspUrl || "");
         }
       } catch (err: any) {
@@ -514,7 +562,8 @@ const Cameras = () => {
       setConfirmingConnection(true);
       setConfirmResult(null);
       try {
-        const res = await fetch(`${API_BASE}/api/cameras/addFromOnvif`, {
+        const addFromOnvifUrl = `${API_BASE}/api/cameras/add-from-onvif`;
+        const res = await fetch(addFromOnvifUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -530,9 +579,10 @@ const Cameras = () => {
         });
         const data = await res.json();
         if (!res.ok) {
-          const errMsg = _parseOnvifError(res, data);
+          const errMsg = _setApiDebugError("Add Camera", "POST", addFromOnvifUrl, res.status, data);
+          setLastSoapAction(data?.detail?.lastSoapAction || "Add Camera");
           setOnvifError(errMsg);
-          if (res.status === 401) {
+          if (res.status === 401 || data?.detail?.error === "AUTH_FAILED") {
             toast.error(errMsg);
           } else if (res.status === 409) {
             toast.warning("Camera already exists");
@@ -542,6 +592,8 @@ const Cameras = () => {
           setConfirmingConnection(false);
           return;
         }
+        setLastApiError(null);
+        setLastSoapAction(data?.diagnostics?.lastSoapAction || "GetDeviceInformation");
         toast.success("Camera added successfully");
         setAddingDevice(null);
         setShowAddModal(false);
@@ -952,8 +1004,49 @@ const Cameras = () => {
 
                     {/* Error display */}
                     {onvifError && (
-                      <div className="text-xs p-3 rounded border border-destructive/30 bg-destructive/5 text-destructive">{onvifError}</div>
+                      <div className="text-xs p-3 rounded border border-destructive/30 bg-destructive/5 text-destructive space-y-2">
+                        <p>{onvifError}</p>
+                        {lastApiError && (
+                          <div className="space-y-1 text-[11px]">
+                            <p className="font-mono break-all">{lastApiError.method} {lastApiError.status} {lastApiError.url}</p>
+                            <p className="font-mono break-all">{lastApiError.body}</p>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const payload = `${lastApiError.title}\n${lastApiError.method} ${lastApiError.url}\nHTTP ${lastApiError.status}\n${lastApiError.body}`;
+                                await navigator.clipboard.writeText(payload);
+                                toast.success("Debug info copied");
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-border text-foreground hover:bg-accent transition-colors"
+                            >
+                              <Copy className="w-3 h-3" /> Copy Debug
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     )}
+
+                    <Drawer>
+                      <DrawerTrigger asChild>
+                        <button type="button" className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">Diagnostics</button>
+                      </DrawerTrigger>
+                      <DrawerContent>
+                        <DrawerHeader>
+                          <DrawerTitle>ONVIF Diagnostics</DrawerTitle>
+                          <DrawerDescription>Inspect resolved URLs and last backend/soap state for this camera.</DrawerDescription>
+                        </DrawerHeader>
+                        <div className="px-4 pb-6 space-y-2 text-xs">
+                          <p><span className="text-muted-foreground">IP:</span> <span className="font-mono">{addingDevice.ip}</span></p>
+                          <p><span className="text-muted-foreground">UUID:</span> <span className="font-mono">{addingDevice.uuid || "-"}</span></p>
+                          <p><span className="text-muted-foreground">XAddrs:</span> <span className="font-mono break-all">{(addingDevice.xaddrs || [addingDevice.xaddr]).join(", ")}</span></p>
+                          <p><span className="text-muted-foreground">deviceServiceUrl:</span> <span className="font-mono break-all">{deviceServiceUrl || "-"}</span></p>
+                          <p><span className="text-muted-foreground">mediaServiceUrl:</span> <span className="font-mono break-all">{mediaServiceUrl || "-"}</span></p>
+                          <p><span className="text-muted-foreground">last SOAP action:</span> <span className="font-mono">{lastSoapAction || "-"}</span></p>
+                          <p><span className="text-muted-foreground">last error JSON:</span></p>
+                          <pre className="bg-background border border-border rounded p-2 overflow-x-auto whitespace-pre-wrap font-mono">{lastApiError ? JSON.stringify(lastApiError, null, 2) : "{}"}</pre>
+                        </div>
+                      </DrawerContent>
+                    </Drawer>
 
                     {/* Fetch profiles + stream URI */}
                     <div className="flex gap-2 flex-wrap items-center">
@@ -997,7 +1090,7 @@ const Cameras = () => {
                     )}
 
                     {/* Save button */}
-                    <button type="button" onClick={handleSaveFromDiscovery} disabled={addCamera.isPending || confirmingConnection}
+                    <button type="button" onClick={handleSaveFromDiscovery} disabled={addCamera.isPending || confirmingConnection || !selectedProfile}
                       className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
                       {(addCamera.isPending || confirmingConnection) ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
                       {confirmingConnection ? "Saving…" : "Add Camera"}
