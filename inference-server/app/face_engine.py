@@ -155,6 +155,16 @@ def _preprocess_det(image: np.ndarray, input_size=(640, 640)):
     return blob, scale
 
 
+def _enhance_rtsp_frame(image: np.ndarray) -> np.ndarray:
+    """Lightweight contrast enhancement for difficult RTSP/ONVIF lighting."""
+    ycrcb = cv2.cvtColor(image, cv2.COLOR_BGR2YCrCb)
+    y, cr, cb = cv2.split(ycrcb)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    y = clahe.apply(y)
+    merged = cv2.merge((y, cr, cb))
+    return cv2.cvtColor(merged, cv2.COLOR_YCrCb2BGR)
+
+
 def _softmax(x):
     e = np.exp(x - np.max(x, axis=-1, keepdims=True))
     return e / e.sum(axis=-1, keepdims=True)
@@ -291,12 +301,36 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     t0 = time.time()
     h, w = image.shape[:2]
 
-    blob, scale = _preprocess_det(image)
+    is_rtsp_source = source.startswith("rtsp:")
+
+    # For RTSP/ONVIF: prioritize throughput and robustness under low-light/compression.
+    det_size_env = os.getenv("OFFLINE_DET_SIZE", "320" if is_rtsp_source else "640")
+    try:
+        det_size = int(det_size_env)
+    except Exception:
+        det_size = 320 if is_rtsp_source else 640
+    det_size = max(160, min(640, det_size))
+    input_size = (det_size, det_size)
+
+    primary_thresh = threshold
+    if is_rtsp_source:
+        primary_thresh = max(0.30, min(threshold, 0.45))
+
+    blob, scale = _preprocess_det(image, input_size=input_size)
     det_session = sessions["det"]
     input_name = det_session.get_inputs()[0].name
     det_outputs = det_session.run(None, {input_name: blob})
 
-    bboxes, scores = _decode_det_outputs(det_outputs, score_thresh=threshold)
+    bboxes, scores = _decode_det_outputs(det_outputs, score_thresh=primary_thresh, input_size=input_size)
+
+    # Fallback pass for challenging ONVIF streams (contrast/lighting artifacts).
+    if len(bboxes) == 0 and is_rtsp_source:
+        enhanced = _enhance_rtsp_frame(image)
+        blob2, scale2 = _preprocess_det(enhanced, input_size=input_size)
+        det_outputs2 = det_session.run(None, {input_name: blob2})
+        fb_thresh = max(0.25, primary_thresh - 0.08)
+        bboxes, scores = _decode_det_outputs(det_outputs2, score_thresh=fb_thresh, input_size=input_size)
+        scale = scale2
 
     if len(bboxes) == 0:
         return []
