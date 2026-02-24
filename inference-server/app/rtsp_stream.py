@@ -302,26 +302,104 @@ class RTSPCapture:
         self._stderr_thread = threading.Thread(target=_reader, daemon=True, name=f"rtsp-stderr-{self.camera_id}")
         self._stderr_thread.start()
 
-    def _build_ffmpeg_cmd(self, width: int, height: int) -> list[str]:
-        return [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel", "warning",
-            "-rtsp_transport", "tcp",
-            "-rtsp_flags", "prefer_tcp",
-            "-fflags", "+nobuffer+discardcorrupt",
-            "-flags", "low_delay",
-            "-analyzeduration", "0",
-            "-probesize", "32",
-            "-rw_timeout", "5000000",
-            "-max_delay", "0",
-            "-err_detect", "ignore_err",
+    def _build_ffmpeg_cmd_profiles(self, width: int, height: int) -> list[tuple[str, list[str]]]:
+        base_tail = [
             "-i", self.rtsp_url,
             "-vf", f"scale={width}:{height}",
             "-f", "rawvideo",
             "-pix_fmt", "bgr24",
             "pipe:1",
         ]
+
+        return [
+            (
+                "low_latency_tcp",
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel", "warning",
+                    "-rtsp_transport", "tcp",
+                    "-rtsp_flags", "prefer_tcp",
+                    "-fflags", "+nobuffer+discardcorrupt",
+                    "-flags", "low_delay",
+                    "-analyzeduration", "0",
+                    "-probesize", "32",
+                    "-rw_timeout", "5000000",
+                    "-max_delay", "0",
+                    "-err_detect", "ignore_err",
+                    *base_tail,
+                ],
+            ),
+            (
+                "compat_tcp",
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel", "warning",
+                    "-rtsp_transport", "tcp",
+                    "-rtsp_flags", "prefer_tcp",
+                    "-fflags", "+nobuffer+discardcorrupt",
+                    "-flags", "low_delay",
+                    "-analyzeduration", "0",
+                    "-probesize", "32",
+                    *base_tail,
+                ],
+            ),
+            (
+                "minimal_tcp",
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel", "warning",
+                    "-rtsp_transport", "tcp",
+                    *base_tail,
+                ],
+            ),
+        ]
+
+    def _spawn_ffmpeg_with_fallback(self, width: int, height: int) -> tuple[subprocess.Popen, str]:
+        last_error = "ffmpeg startup failed"
+
+        for profile_name, cmd in self._build_ffmpeg_cmd_profiles(width, height):
+            masked_cmd = [(_mask_rtsp_url(v) if i > 0 and cmd[i - 1] == "-i" else v) for i, v in enumerate(cmd)]
+            logger.info(f"[RTSP:{self.camera_id}] Starting ffmpeg ingest ({profile_name}): {' '.join(masked_cmd)}")
+
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+            )
+
+            # Startup probe: if ffmpeg exits immediately (e.g. unsupported option),
+            # capture stderr and try the next compatibility profile.
+            time.sleep(0.35)
+            if proc.poll() is None:
+                return proc, profile_name
+
+            stderr_text = ""
+            try:
+                if proc.stderr is not None:
+                    stderr_text = (proc.stderr.read() or b"").decode("utf-8", errors="ignore").strip()
+            except Exception:
+                stderr_text = ""
+
+            last_error = (stderr_text or f"ffmpeg exited with code {proc.returncode}")[-500:]
+            self.metrics.last_error = last_error
+            self.metrics.last_decode_error = last_error[:300]
+            logger.warning(
+                f"[RTSP:{self.camera_id}] ffmpeg profile '{profile_name}' failed during startup: {last_error}"
+            )
+
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+            except Exception:
+                pass
+
+        raise ConnectionError(last_error)
 
     def _connect_and_capture(self):
         self.metrics.state = StreamState.CONNECTING
@@ -338,16 +416,8 @@ class RTSPCapture:
         self.metrics.source_fps = float(probe.get("fps") or 0.0)
         self.metrics.resolution = f"{out_w}x{out_h}"
 
-        cmd = self._build_ffmpeg_cmd(out_w, out_h)
-        masked_cmd = [(_mask_rtsp_url(v) if i > 0 and cmd[i - 1] == "-i" else v) for i, v in enumerate(cmd)]
-        logger.info(f"[RTSP:{self.camera_id}] Starting ffmpeg TCP ingest: {' '.join(masked_cmd)}")
-
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            bufsize=0,
-        )
+        proc, active_profile = self._spawn_ffmpeg_with_fallback(out_w, out_h)
+        logger.info(f"[RTSP:{self.camera_id}] ffmpeg startup success using profile={active_profile}")
         self._start_stderr_reader(proc)
 
         frame_bytes = out_w * out_h * 3
