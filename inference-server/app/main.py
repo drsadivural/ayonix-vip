@@ -469,8 +469,6 @@ class OnvifStreamUriRequest(BaseModel):
 @app.post("/api/onvif/confirm")
 async def onvif_confirm_connection(req: OnvifConfirmRequest):
     """Confirm ONVIF connection and credentials via GetDeviceInformation."""
-    if not settings.offline_mode:
-        raise HTTPException(404, "Offline-only endpoint")
 
     xaddr = req.xaddr or f"http://{req.ip}:{req.port}/onvif/device_service"
     if not xaddr:
@@ -497,8 +495,6 @@ async def onvif_confirm_connection(req: OnvifConfirmRequest):
 @app.post("/api/onvif/profiles")
 async def onvif_get_profiles(req: OnvifProfilesRequest):
     """Get ONVIF media profiles from a camera."""
-    if not settings.offline_mode:
-        raise HTTPException(404, "Offline-only endpoint")
 
     try:
         profiles = await _fetch_onvif_profiles(req.xaddr, req.username, req.password)
@@ -511,8 +507,6 @@ async def onvif_get_profiles(req: OnvifProfilesRequest):
 @app.post("/api/onvif/stream-uri")
 async def onvif_get_stream_uri(req: OnvifStreamUriRequest):
     """Get RTSP stream URI for an ONVIF profile."""
-    if not settings.offline_mode:
-        raise HTTPException(404, "Offline-only endpoint")
 
     try:
         uri = await _fetch_onvif_stream_uri(req.xaddr, req.username, req.password, req.profileToken)
@@ -525,8 +519,6 @@ async def onvif_get_stream_uri(req: OnvifStreamUriRequest):
 @app.get("/api/cameras/{camera_id}/onvif/profiles")
 async def camera_onvif_profiles(camera_id: str):
     """Get ONVIF profiles for a persisted camera by its ID."""
-    if not settings.offline_mode:
-        raise HTTPException(404, "Offline-only endpoint")
 
     db = _get_offline_db()
     cam = db.get_camera(camera_id)
