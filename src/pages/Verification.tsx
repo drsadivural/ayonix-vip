@@ -2,6 +2,7 @@ import { useState, useCallback, useMemo, useRef, useEffect } from "react";
 import type { GridPreset, PersonCategory, LiveDetection } from "@/types/verification";
 import type { RecognitionState } from "@/hooks/useWebcamRecognition";
 import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
+import { isOfflineMode } from "@/lib/offlineMode";
 import type { SidebarCamera } from "@/components/verification/CameraSidebar";
 import { useAnalyticsPipeline } from "@/hooks/useAnalyticsPipeline";
 import { useCameras } from "@/hooks/useCameras";
@@ -76,9 +77,9 @@ const Verification = () => {
     }
   }, []);
 
-  // Only feed non-webcam IDs into the mock analytics pipeline
+  // Only feed non-webcam IDs into the mock analytics pipeline (skip in offline mode — real cameras don't need fake detections)
   const analyticsCameraIds = useMemo(
-    () => selectedCameraIds.filter((id) => id !== "webcam"),
+    () => isOfflineMode ? [] : selectedCameraIds.filter((id) => id !== "webcam"),
     [selectedCameraIds]
   );
 
