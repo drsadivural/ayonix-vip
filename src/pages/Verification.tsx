@@ -5,6 +5,7 @@ import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
 import { isOfflineMode } from "@/lib/offlineMode";
 import type { SidebarCamera } from "@/components/verification/CameraSidebar";
 import { useAnalyticsPipeline } from "@/hooks/useAnalyticsPipeline";
+import { useOfflineRecognition } from "@/hooks/useOfflineRecognition";
 import { useCameras } from "@/hooks/useCameras";
 import VerificationTopBar from "@/components/verification/VerificationTopBar";
 import CameraSidebar from "@/components/verification/CameraSidebar";
@@ -89,16 +90,28 @@ const Verification = () => {
     onDetection: handleBlacklistDetection,
   });
 
-  // Merge pipeline detections + webcam detections
+  // Offline: connect to backend WebSocket for real recognition on ONVIF cameras
+  const offlineCameraIds = useMemo(
+    () => isOfflineMode ? selectedCameraIds.filter((id) => id !== "webcam") : [],
+    [selectedCameraIds]
+  );
+  const { detectionsRef: offlineDetectionsRef } = useOfflineRecognition({
+    activeCameraIds: offlineCameraIds,
+    cameraNames,
+    onDetection: handleBlacklistDetection,
+  });
+
+  // Merge pipeline detections + webcam detections + offline detections
   const mergedDetectionsRef = useRef<LiveDetection[]>([]);
   useEffect(() => {
     const iv = setInterval(() => {
       const pipeline = pipelineDetectionsRef.current || [];
       const webcam = webcamDetectionsRef.current || [];
-      mergedDetectionsRef.current = [...webcam, ...pipeline].slice(0, 50);
+      const offline = offlineDetectionsRef.current || [];
+      mergedDetectionsRef.current = [...webcam, ...offline, ...pipeline].slice(0, 50);
     }, 50);
     return () => clearInterval(iv);
-  }, [pipelineDetectionsRef]);
+  }, [pipelineDetectionsRef, offlineDetectionsRef]);
 
   const handleToggleCamera = useCallback((camId: string) => {
     setSelectedCameraIds((prev) => {
