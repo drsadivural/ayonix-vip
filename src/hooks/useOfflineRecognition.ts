@@ -3,7 +3,7 @@
  * for each active camera in offline mode, and converts recognition results
  * into LiveDetection format for the LiveMatchesPanel.
  */
-import { useRef, useEffect } from "react";
+import { useRef, useEffect, useCallback, useState } from "react";
 import { getRecognitionWsUrl } from "@/lib/offlineMode";
 import type { LiveDetection, DetectedFace, NormalizedBBox, FaceLandmarks, PersonCategory } from "@/types/verification";
 
@@ -89,6 +89,65 @@ export function useOfflineRecognition({
 }: UseOfflineRecognitionOptions) {
   const detectionsRef = useRef<LiveDetection[]>([]);
   const socketsRef = useRef<Map<string, WebSocket>>(new Map());
+  const reconnectTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const [, setTick] = useState(0); // force re-render for reconnection
+
+  const connectCamera = useCallback((camId: string) => {
+    const currentSockets = socketsRef.current;
+    if (currentSockets.has(camId)) return;
+
+    const url = getRecognitionWsUrl(camId);
+    console.log(`[OfflineRecognition] Connecting WebSocket for camera ${camId}: ${url}`);
+    const ws = new WebSocket(url);
+
+    ws.onopen = () => {
+      console.log(`[OfflineRecognition] WebSocket OPEN for camera ${camId}`);
+    };
+
+    ws.onmessage = (ev) => {
+      try {
+        const msg: WsMessage = JSON.parse(ev.data);
+        if (msg.type !== "recognition_results" || !msg.faces) return;
+
+        console.log(`[OfflineRecognition] Received ${msg.faces.length} face(s) from camera ${camId}`);
+
+        for (const f of msg.faces) {
+          // Assume 1920x1080 as reference resolution for normalization
+          const face = toDetectedFace(f, 1920, 1080);
+          const det: LiveDetection = {
+            id: `off_${Date.now()}_${face.trackId}`,
+            trackId: face.trackId,
+            cameraId: camId,
+            cameraName: cameraNames[camId] || camId,
+            face,
+            timestamp: f.timestamp * 1000,
+          };
+          detectionsRef.current = [det, ...detectionsRef.current].slice(0, maxDetections);
+          onDetection?.(det);
+        }
+      } catch (err) {
+        console.warn(`[OfflineRecognition] Parse error for camera ${camId}:`, err);
+      }
+    };
+
+    ws.onerror = (err) => {
+      console.error(`[OfflineRecognition] WebSocket ERROR for camera ${camId}:`, err);
+    };
+
+    ws.onclose = (ev) => {
+      console.warn(`[OfflineRecognition] WebSocket CLOSED for camera ${camId} (code=${ev.code})`);
+      currentSockets.delete(camId);
+      // Auto-reconnect after 3s
+      const timer = setTimeout(() => {
+        reconnectTimersRef.current.delete(camId);
+        // Trigger re-render so the effect can reconnect
+        setTick((t) => t + 1);
+      }, 3000);
+      reconnectTimersRef.current.set(camId, timer);
+    };
+
+    currentSockets.set(camId, ws);
+  }, [cameraNames, onDetection, maxDetections]);
 
   useEffect(() => {
     const currentSockets = socketsRef.current;
@@ -98,58 +157,28 @@ export function useOfflineRecognition({
       if (!activeCameraIds.includes(camId)) {
         ws.close();
         currentSockets.delete(camId);
+        // Clear any pending reconnect timers
+        const timer = reconnectTimersRef.current.get(camId);
+        if (timer) {
+          clearTimeout(timer);
+          reconnectTimersRef.current.delete(camId);
+        }
       }
     }
 
     // Open sockets for newly active cameras
     for (const camId of activeCameraIds) {
       if (camId === "webcam" || currentSockets.has(camId)) continue;
-
-      const url = getRecognitionWsUrl(camId);
-      const ws = new WebSocket(url);
-
-      ws.onmessage = (ev) => {
-        try {
-          const msg: WsMessage = JSON.parse(ev.data);
-          if (msg.type !== "recognition_results" || !msg.faces) return;
-
-          for (const f of msg.faces) {
-            // Assume 1920x1080 as reference resolution for normalization
-            const face = toDetectedFace(f, 1920, 1080);
-            const det: LiveDetection = {
-              id: `off_${Date.now()}_${face.trackId}`,
-              trackId: face.trackId,
-              cameraId: camId,
-              cameraName: cameraNames[camId] || camId,
-              face,
-              timestamp: f.timestamp * 1000,
-            };
-            detectionsRef.current = [det, ...detectionsRef.current].slice(0, maxDetections);
-            onDetection?.(det);
-          }
-        } catch {
-          // ignore parse errors
-        }
-      };
-
-      ws.onclose = () => {
-        currentSockets.delete(camId);
-        // Auto-reconnect after 3s
-        setTimeout(() => {
-          if (activeCameraIds.includes(camId) && !currentSockets.has(camId)) {
-            // Will be re-created on next effect run
-          }
-        }, 3000);
-      };
-
-      currentSockets.set(camId, ws);
+      connectCamera(camId);
     }
 
     return () => {
       for (const ws of currentSockets.values()) ws.close();
       currentSockets.clear();
+      for (const timer of reconnectTimersRef.current.values()) clearTimeout(timer);
+      reconnectTimersRef.current.clear();
     };
-  }, [activeCameraIds, cameraNames, onDetection, maxDetections]);
+  }, [activeCameraIds, connectCamera]);
 
   return { detectionsRef };
 }
