@@ -9,7 +9,7 @@ Supports two modes:
 import logging
 import os
 import time
-from typing import Optional
+from typing import Any, Dict, Optional
 
 import cv2
 import numpy as np
@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 _app = None
 _offline_sessions = None  # dict of onnxruntime sessions for offline mode
 _last_dump_at: dict[str, float] = {}
+_last_inference_debug: Dict[str, Dict[str, Any]] = {}
 
 
 def _debug_dump_enabled() -> bool:
@@ -42,6 +43,15 @@ def _maybe_dump_frame(image: np.ndarray, source: str):
     path = os.path.join(dump_dir, f"{safe_source}_{ts}.jpg")
     cv2.imwrite(path, image)
     _last_dump_at[key] = now
+
+
+def _record_inference_debug(source: str, info: Dict[str, Any]):
+    key = source or "unknown"
+    _last_inference_debug[key] = info
+
+
+def get_last_inference_debug(source: str) -> Dict[str, Any]:
+    return _last_inference_debug.get(source or "unknown", {}).copy()
 
 
 def preprocess_frame(image: np.ndarray, source: str = "unknown") -> np.ndarray:
@@ -141,18 +151,57 @@ def _get_offline_sessions(models_dir: str, gpu: bool = False):
     return _offline_sessions
 
 
-def _preprocess_det(image: np.ndarray, input_size=(640, 640)):
-    """Preprocess image for SCRFD detector."""
+def _resolve_fd_input_size(det_session, fallback: int = 640) -> tuple[int, int]:
+    try:
+        shape = det_session.get_inputs()[0].shape
+        h = int(shape[2]) if len(shape) >= 4 and isinstance(shape[2], int) and shape[2] > 0 else fallback
+        w = int(shape[3]) if len(shape) >= 4 and isinstance(shape[3], int) and shape[3] > 0 else fallback
+        return h, w
+    except Exception:
+        return fallback, fallback
+
+
+def preprocess_for_fd(image: np.ndarray, input_size=(640, 640), color_space_assumed: str = "BGR"):
+    """Shared FD preprocessing for webcam + ONVIF, with deterministic debug metadata."""
     h, w = image.shape[:2]
-    scale = min(input_size[0] / h, input_size[1] / w)
-    new_h, new_w = int(h * scale), int(w * scale)
-    resized = cv2.resize(image, (new_w, new_h))
+    in_h, in_w = int(input_size[0]), int(input_size[1])
 
-    padded = np.zeros((input_size[0], input_size[1], 3), dtype=np.uint8)
-    padded[:new_h, :new_w, :] = resized
+    scale = min(in_w / max(w, 1), in_h / max(h, 1))
+    new_w, new_h = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+    resized = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
 
-    blob = cv2.dnn.blobFromImage(padded, 1.0 / 128, input_size, (127.5, 127.5, 127.5), swapRB=True)
-    return blob, scale
+    pad_x = (in_w - new_w) // 2
+    pad_y = (in_h - new_h) // 2
+
+    letterboxed = np.zeros((in_h, in_w, 3), dtype=np.uint8)
+    letterboxed[pad_y:pad_y + new_h, pad_x:pad_x + new_w] = resized
+
+    rgb = cv2.cvtColor(letterboxed, cv2.COLOR_BGR2RGB)
+    tensor = rgb.transpose(2, 0, 1)[None].astype(np.float32)
+    tensor = (tensor - 127.5) / 128.0
+
+    meta = {
+        "shape": [int(h), int(w), 3],
+        "dtype": str(image.dtype),
+        "min": int(image.min()) if image.size else 0,
+        "max": int(image.max()) if image.size else 0,
+        "isContiguous": bool(image.flags["C_CONTIGUOUS"]),
+        "colorSpaceAssumed": color_space_assumed,
+        "tensorShapeSentToFD": [int(v) for v in tensor.shape],
+        "normalization": "(x-127.5)/128",
+        "tensorMin": float(np.min(tensor)) if tensor.size else 0.0,
+        "tensorMax": float(np.max(tensor)) if tensor.size else 0.0,
+        "fdInputSize": [in_h, in_w],
+        "scale": float(scale),
+        "padX": int(pad_x),
+        "padY": int(pad_y),
+    }
+    return tensor, meta
+
+
+def _preprocess_det(image: np.ndarray, input_size=(640, 640)):
+    tensor, meta = preprocess_for_fd(image, input_size=input_size)
+    return tensor, meta["scale"]
 
 
 def _enhance_rtsp_frame(image: np.ndarray) -> np.ndarray:
@@ -165,47 +214,54 @@ def _enhance_rtsp_frame(image: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(merged, cv2.COLOR_YCrCb2BGR)
 
 
+def _sigmoid(x):
+    return 1.0 / (1.0 + np.exp(-x))
+
+
 def _softmax(x):
     e = np.exp(x - np.max(x, axis=-1, keepdims=True))
     return e / e.sum(axis=-1, keepdims=True)
 
 
-def _decode_det_outputs(outputs, score_thresh=0.5, input_size=(640, 640)):
-    """Decode SCRFD detection outputs to bboxes + scores."""
+def postprocess_fd(outputs, prep_meta: Dict[str, Any], score_thresh=0.5):
+    """Shared FD post-processing for webcam + ONVIF."""
+    input_size = tuple(prep_meta.get("fdInputSize", [640, 640]))
     fmc = 3
     strides = [8, 16, 32]
     bboxes_list = []
     scores_list = []
 
     for idx in range(fmc):
-        scores_raw = outputs[idx]
-        bbox_preds = outputs[idx + fmc]
+        scores_raw = np.asarray(outputs[idx])
+        bbox_raw = np.asarray(outputs[idx + fmc])
 
-        scores = _softmax(scores_raw)
-        if scores.ndim == 3:
-            scores = scores[:, :, 1]
-        elif scores.ndim == 2 and scores.shape[-1] == 2:
-            scores = scores[:, 1]
+        if scores_raw.ndim > 1 and scores_raw.shape[-1] == 2:
+            scores = _softmax(scores_raw.reshape(-1, 2))[:, 1]
+        elif scores_raw.ndim > 1 and scores_raw.shape[-1] == 1:
+            scores = scores_raw.reshape(-1)
+            if np.min(scores) < 0.0 or np.max(scores) > 1.0:
+                scores = _sigmoid(scores)
         else:
-            scores = scores.flatten()
+            scores = scores_raw.reshape(-1)
+            if np.min(scores) < 0.0 or np.max(scores) > 1.0:
+                scores = _sigmoid(scores)
 
-        height = input_size[0] // strides[idx]
-        width = input_size[1] // strides[idx]
+        bbox_preds = bbox_raw.reshape(-1, 4)
 
-        mask = scores > score_thresh
-        if not np.any(mask):
-            continue
+        height = max(1, input_size[0] // strides[idx])
+        width = max(1, input_size[1] // strides[idx])
+        cell_count = height * width
+        anchors_per_cell = max(1, len(scores) // max(cell_count, 1))
 
-        indices = np.where(mask.flatten())[0]
+        indices = np.where(scores > score_thresh)[0]
         for i in indices:
-            anchor_y = (i // width) * strides[idx]
-            anchor_x = (i % width) * strides[idx]
+            if i >= len(bbox_preds):
+                continue
 
-            if bbox_preds.ndim >= 2:
-                flat_idx = i if bbox_preds.shape[0] > i else i % bbox_preds.shape[-2]
-                pred = bbox_preds.flatten()[flat_idx * 4:(flat_idx + 1) * 4]
-            else:
-                pred = bbox_preds[i * 4:(i + 1) * 4]
+            cell_idx = i // anchors_per_cell
+            anchor_y = (cell_idx // width) * strides[idx]
+            anchor_x = (cell_idx % width) * strides[idx]
+            pred = bbox_preds[i]
 
             x1 = anchor_x - pred[0] * strides[idx]
             y1 = anchor_y - pred[1] * strides[idx]
@@ -213,9 +269,26 @@ def _decode_det_outputs(outputs, score_thresh=0.5, input_size=(640, 640)):
             y2 = anchor_y + pred[3] * strides[idx]
 
             bboxes_list.append([x1, y1, x2, y2])
-            scores_list.append(float(scores.flatten()[i]))
+            scores_list.append(float(scores[i]))
 
-    return np.array(bboxes_list) if bboxes_list else np.zeros((0, 4)), np.array(scores_list)
+    if not bboxes_list:
+        return np.zeros((0, 4), dtype=np.float32), np.zeros((0,), dtype=np.float32)
+
+    bboxes = np.array(bboxes_list, dtype=np.float32)
+    scores = np.array(scores_list, dtype=np.float32)
+
+    scale = float(prep_meta.get("scale", 1.0)) or 1.0
+    pad_x = float(prep_meta.get("padX", 0.0))
+    pad_y = float(prep_meta.get("padY", 0.0))
+
+    bboxes[:, [0, 2]] = (bboxes[:, [0, 2]] - pad_x) / scale
+    bboxes[:, [1, 3]] = (bboxes[:, [1, 3]] - pad_y) / scale
+
+    orig_h, orig_w = prep_meta.get("shape", [0, 0, 0])[:2]
+    bboxes[:, [0, 2]] = np.clip(bboxes[:, [0, 2]], 0, max(orig_w - 1, 0))
+    bboxes[:, [1, 3]] = np.clip(bboxes[:, [1, 3]], 0, max(orig_h - 1, 0))
+
+    return bboxes, scores
 
 
 def _nms(bboxes, scores, thresh=0.4):
@@ -271,13 +344,30 @@ def _align_face(image: np.ndarray, landmarks_5: np.ndarray, output_size=(112, 11
     return aligned
 
 
-def _extract_embedding_offline(rec_session, aligned_face: np.ndarray) -> list:
-    """Extract 512-d embedding from aligned face crop using ArcFace ONNX."""
-    img = cv2.resize(aligned_face, (112, 112))
+def preprocess_for_lm(image: np.ndarray, bbox: np.ndarray) -> np.ndarray:
+    """Shared landmark stage input preparation."""
+    x1, y1, x2, y2 = [int(v) for v in bbox]
+    h, w = image.shape[:2]
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(w, x2), min(h, y2)
+    if x2 <= x1 or y2 <= y1:
+        return np.zeros((112, 112, 3), dtype=np.uint8)
+    crop = image[y1:y2, x1:x2]
+    return cv2.resize(crop, (112, 112), interpolation=cv2.INTER_LINEAR)
+
+
+def preprocess_for_fr(aligned_face: np.ndarray) -> np.ndarray:
+    """Shared FR stage input preparation."""
+    img = cv2.resize(aligned_face, (112, 112), interpolation=cv2.INTER_LINEAR)
     img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     img = np.transpose(img, (2, 0, 1)).astype(np.float32)
     img = (img - 127.5) / 127.5
-    img = np.expand_dims(img, axis=0)
+    return np.expand_dims(img, axis=0)
+
+
+def _extract_embedding_offline(rec_session, aligned_face: np.ndarray) -> list:
+    """Extract 512-d embedding from aligned face crop using ArcFace ONNX."""
+    img = preprocess_for_fr(aligned_face)
 
     input_name = rec_session.get_inputs()[0].name
     output = rec_session.run(None, {input_name: img})[0]
@@ -294,7 +384,7 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
                          max_faces: int = 20, threshold: float = 0.5, source: str = "offline") -> list:
     """
     Detect faces and extract embeddings using individual ONNX models (offline mode).
-    Uses SCRFD detector → 5-point landmarks for alignment → ArcFace embedding.
+    Uses one shared FD/LM/FR pipeline for all sources (webcam + ONVIF).
     """
     image = preprocess_frame(image, source=source)
     sessions = _get_offline_sessions(models_dir, gpu)
@@ -302,47 +392,54 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     h, w = image.shape[:2]
 
     is_rtsp_source = source.startswith("rtsp:")
+    det_session = sessions["det"]
+    rec_session = sessions["rec"]
 
-    # For RTSP/ONVIF: prioritize throughput and robustness under low-light/compression.
-    det_size_env = os.getenv("OFFLINE_DET_SIZE", "320" if is_rtsp_source else "640")
+    default_det = 320 if is_rtsp_source else 640
+    det_size_env = os.getenv("OFFLINE_DET_SIZE", str(default_det))
     try:
         det_size = int(det_size_env)
     except Exception:
-        det_size = 320 if is_rtsp_source else 640
+        det_size = default_det
     det_size = max(160, min(640, det_size))
-    input_size = (det_size, det_size)
+
+    model_h, model_w = _resolve_fd_input_size(det_session, fallback=det_size)
+    input_size = (model_h, model_w)
 
     primary_thresh = threshold
     if is_rtsp_source:
         primary_thresh = max(0.30, min(threshold, 0.45))
 
-    blob, scale = _preprocess_det(image, input_size=input_size)
-    det_session = sessions["det"]
+    tensor, prep_meta = preprocess_for_fd(image, input_size=input_size)
     input_name = det_session.get_inputs()[0].name
-    det_outputs = det_session.run(None, {input_name: blob})
-
-    bboxes, scores = _decode_det_outputs(det_outputs, score_thresh=primary_thresh, input_size=input_size)
+    det_outputs = det_session.run(None, {input_name: tensor})
+    bboxes, scores = postprocess_fd(det_outputs, prep_meta, score_thresh=primary_thresh)
 
     # Fallback pass for challenging ONVIF streams (contrast/lighting artifacts).
     if len(bboxes) == 0 and is_rtsp_source:
         enhanced = _enhance_rtsp_frame(image)
-        blob2, scale2 = _preprocess_det(enhanced, input_size=input_size)
-        det_outputs2 = det_session.run(None, {input_name: blob2})
+        tensor2, prep_meta2 = preprocess_for_fd(enhanced, input_size=input_size)
+        det_outputs2 = det_session.run(None, {input_name: tensor2})
         fb_thresh = max(0.25, primary_thresh - 0.08)
-        bboxes, scores = _decode_det_outputs(det_outputs2, score_thresh=fb_thresh, input_size=input_size)
-        scale = scale2
+        bboxes, scores = postprocess_fd(det_outputs2, prep_meta2, score_thresh=fb_thresh)
+        prep_meta = prep_meta2
+
+    debug_info = {
+        **prep_meta,
+        "lastFacesCount": int(len(bboxes)),
+        "lastInferenceError": None,
+        "lastModelStage": "FD" if len(bboxes) else "NONE",
+    }
 
     if len(bboxes) == 0:
+        _record_inference_debug(source, debug_info)
         return []
 
-    bboxes = bboxes / scale
     keep = _nms(bboxes, scores)
     bboxes = bboxes[keep][:max_faces]
     scores = scores[keep][:max_faces]
 
     results = []
-    rec_session = sessions["rec"]
-
     for bbox, score in zip(bboxes, scores):
         x1, y1, x2, y2 = bbox.astype(int)
         x1, y1 = max(0, x1), max(0, y1)
@@ -351,14 +448,18 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
         if x2 - x1 < 10 or y2 - y1 < 10:
             continue
 
-        bw, bh = x2 - x1, y2 - y1
+        lm_input = preprocess_for_lm(image, np.array([x1, y1, x2, y2]))
+        bh, bw = lm_input.shape[:2]
         landmarks_5 = np.array([
-            [x1 + bw * 0.3, y1 + bh * 0.35],
-            [x1 + bw * 0.7, y1 + bh * 0.35],
-            [x1 + bw * 0.5, y1 + bh * 0.55],
-            [x1 + bw * 0.35, y1 + bh * 0.75],
-            [x1 + bw * 0.65, y1 + bh * 0.75],
+            [x1 + (x2 - x1) * 0.3, y1 + (y2 - y1) * 0.35],
+            [x1 + (x2 - x1) * 0.7, y1 + (y2 - y1) * 0.35],
+            [x1 + (x2 - x1) * 0.5, y1 + (y2 - y1) * 0.55],
+            [x1 + (x2 - x1) * 0.35, y1 + (y2 - y1) * 0.75],
+            [x1 + (x2 - x1) * 0.65, y1 + (y2 - y1) * 0.75],
         ], dtype=np.float32)
+
+        if bw <= 0 or bh <= 0:
+            continue
 
         aligned = _align_face(image, landmarks_5)
         embedding = _extract_embedding_offline(rec_session, aligned)
@@ -369,6 +470,10 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
             "landmarks": landmarks_5.tolist(),
             "embedding": embedding,
         })
+
+    debug_info["lastFacesCount"] = int(len(results))
+    debug_info["lastModelStage"] = "FR" if results else "LM"
+    _record_inference_debug(source, debug_info)
 
     elapsed_ms = (time.time() - t0) * 1000
     logger.debug(f"[Offline] Detected {len(results)} faces in {elapsed_ms:.1f}ms")

@@ -20,7 +20,14 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .config import settings
-from .face_engine import detect_faces, detect_faces_offline, image_from_bytes, image_from_base64, get_face_app
+from .face_engine import (
+    detect_faces,
+    detect_faces_offline,
+    image_from_bytes,
+    image_from_base64,
+    get_face_app,
+    get_last_inference_debug,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -1433,6 +1440,94 @@ async def camera_snapshot(camera_id: str):
             "lastFrameAgeMs": stats.get("lastFrameAgeMs"),
         },
     )
+
+
+@app.get("/api/cameras/{camera_id}/debug/last-frame-info")
+async def camera_last_frame_info(camera_id: str):
+    """Inference-proof diagnostics for latest frame/tensor fed to FD."""
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+
+    from .rtsp_stream import stream_manager
+
+    stats = stream_manager.get_camera_stats(camera_id)
+    if stats is None:
+        raise HTTPException(404, f"Camera {camera_id} not managed")
+
+    info = stream_manager.get_last_frame_info(camera_id) or {}
+    return {
+        "shape": info.get("shape"),
+        "dtype": info.get("dtype"),
+        "min": info.get("min"),
+        "max": info.get("max"),
+        "isContiguous": info.get("isContiguous"),
+        "colorSpaceAssumed": info.get("colorSpaceAssumed", "BGR"),
+        "tensorShapeSentToFD": info.get("tensorShapeSentToFD"),
+        "normalization": info.get("normalization"),
+        "lastFacesCount": stats.get("lastFacesCount", 0),
+        "lastInferenceError": stats.get("lastInferenceError"),
+        "tensorMin": info.get("tensorMin"),
+        "tensorMax": info.get("tensorMax"),
+    }
+
+
+class FdOnceRequest(BaseModel):
+    cameraId: Optional[str] = None
+    imageBase64: Optional[str] = None
+    threshold: float = 0.35
+    maxFaces: int = 20
+
+
+@app.post("/api/debug/run_fd_once")
+async def run_fd_once(req: FdOnceRequest):
+    """Runs one offline FD/FR pass against a live camera frame or provided image."""
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+
+    img = None
+    source = "debug"
+
+    if req.cameraId:
+        from .rtsp_stream import stream_manager
+        img = stream_manager.get_frame(req.cameraId)
+        if img is None:
+            raise HTTPException(503, {
+                "error": "NO_FRAMES_DECODED",
+                "cameraId": req.cameraId,
+            })
+        source = f"rtsp:{req.cameraId}"
+    elif req.imageBase64:
+        img = image_from_base64(req.imageBase64)
+        source = "debug:image"
+    else:
+        raise HTTPException(400, "Provide cameraId or imageBase64")
+
+    try:
+        faces = detect_faces_offline(
+            img,
+            models_dir=settings.models_dir,
+            gpu=settings.gpu_enabled,
+            max_faces=req.maxFaces,
+            threshold=req.threshold,
+            source=source,
+        )
+    except Exception as e:
+        raise HTTPException(500, {"error": "FD_RUN_FAILED", "detail": str(e)})
+
+    debug = get_last_inference_debug(source)
+    return {
+        "faces": [f.get("bbox", []) for f in faces],
+        "debug": {
+            "inputShape": debug.get("tensorShapeSentToFD"),
+            "min": debug.get("tensorMin"),
+            "max": debug.get("tensorMax"),
+            "normalization": debug.get("normalization"),
+            "colorSpaceAssumed": debug.get("colorSpaceAssumed", "BGR"),
+            "lastFacesCount": debug.get("lastFacesCount", len(faces)),
+            "lastInferenceError": debug.get("lastInferenceError"),
+            "lastModelStage": debug.get("lastModelStage", "NONE"),
+        },
+    }
 
 
 @app.get("/api/streams/health")
