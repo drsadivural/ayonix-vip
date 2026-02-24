@@ -140,6 +140,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await supabase.auth.signOut();
     setUserProfile(null);
     setSession(null);
+    window.location.href = "/login";
   }, []);
 
   return (
