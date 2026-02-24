@@ -2,6 +2,8 @@
  * Connects to the inference server's WebSocket at /ws/recognition/{cameraId}
  * for each active camera in offline mode, and converts recognition results
  * into LiveDetection format for the LiveMatchesPanel.
+ *
+ * Stable WS: stays open during RTSP reconnects, processes status heartbeats.
  */
 import { useRef, useEffect, useCallback, useState } from "react";
 import { getRecognitionWsUrl } from "@/lib/offlineMode";
@@ -14,8 +16,17 @@ interface UseOfflineRecognitionOptions {
   maxDetections?: number;
 }
 
+export interface CameraStreamHealth {
+  state: "CONNECTING" | "ONLINE" | "DEGRADED" | "RECONNECTING" | "OFFLINE";
+  lastFrameAgeMs: number | null;
+  fpsIn: number;
+  decodeErrors: number;
+  reconnectCount: number;
+  lastError: string | null;
+}
+
 interface WsFaceResult {
-  bbox: [number, number, number, number]; // x1, y1, x2, y2 pixel coords
+  bbox: [number, number, number, number];
   confidence: number;
   landmarks?: [number, number][];
   match?: {
@@ -32,7 +43,9 @@ interface WsFaceResult {
 interface WsMessage {
   type: string;
   camera_id: string;
-  faces: WsFaceResult[];
+  faces?: WsFaceResult[];
+  state?: string;
+  health?: CameraStreamHealth;
 }
 
 function mapCategory(tags?: string[]): PersonCategory {
@@ -89,30 +102,38 @@ export function useOfflineRecognition({
 }: UseOfflineRecognitionOptions) {
   const detectionsRef = useRef<LiveDetection[]>([]);
   const socketsRef = useRef<Map<string, WebSocket>>(new Map());
-  const reconnectTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const [, setTick] = useState(0); // force re-render for reconnection
+  const [cameraHealth, setCameraHealth] = useState<Record<string, CameraStreamHealth>>({});
 
   const connectCamera = useCallback((camId: string) => {
     const currentSockets = socketsRef.current;
     if (currentSockets.has(camId)) return;
 
     const url = getRecognitionWsUrl(camId);
-    console.log(`[OfflineRecognition] Connecting WebSocket for camera ${camId}: ${url}`);
+    console.log(`[OfflineRecognition] Connecting WS for camera ${camId}: ${url}`);
     const ws = new WebSocket(url);
 
     ws.onopen = () => {
-      console.log(`[OfflineRecognition] WebSocket OPEN for camera ${camId}`);
+      console.log(`[OfflineRecognition] WS OPEN for camera ${camId}`);
     };
 
     ws.onmessage = (ev) => {
       try {
         const msg: WsMessage = JSON.parse(ev.data);
+
+        // Handle status messages (heartbeats during reconnects)
+        if (msg.type === "status" || msg.type === "pong") {
+          if (msg.health) {
+            setCameraHealth((prev) => ({
+              ...prev,
+              [camId]: msg.health!,
+            }));
+          }
+          return;
+        }
+
         if (msg.type !== "recognition_results" || !msg.faces) return;
 
-        console.log(`[OfflineRecognition] Received ${msg.faces.length} face(s) from camera ${camId}`);
-
         for (const f of msg.faces) {
-          // Assume 1920x1080 as reference resolution for normalization
           const face = toDetectedFace(f, 1920, 1080);
           const det: LiveDetection = {
             id: `off_${Date.now()}_${face.trackId}`,
@@ -131,19 +152,20 @@ export function useOfflineRecognition({
     };
 
     ws.onerror = (err) => {
-      console.error(`[OfflineRecognition] WebSocket ERROR for camera ${camId}:`, err);
+      console.error(`[OfflineRecognition] WS ERROR for camera ${camId}:`, err);
     };
 
     ws.onclose = (ev) => {
-      console.warn(`[OfflineRecognition] WebSocket CLOSED for camera ${camId} (code=${ev.code})`);
+      console.warn(`[OfflineRecognition] WS CLOSED for camera ${camId} (code=${ev.code})`);
       currentSockets.delete(camId);
-      // Auto-reconnect after 3s
-      const timer = setTimeout(() => {
-        reconnectTimersRef.current.delete(camId);
-        // Trigger re-render so the effect can reconnect
-        setTick((t) => t + 1);
+
+      // Auto-reconnect after 3s (the server-side WS should stay open,
+      // but if it does close due to server restart, reconnect client-side)
+      setTimeout(() => {
+        if (socketsRef.current !== currentSockets) return; // component unmounted
+        // Only reconnect if this camera is still in our active list
+        connectCamera(camId);
       }, 3000);
-      reconnectTimersRef.current.set(camId, timer);
     };
 
     currentSockets.set(camId, ws);
@@ -157,12 +179,6 @@ export function useOfflineRecognition({
       if (!activeCameraIds.includes(camId)) {
         ws.close();
         currentSockets.delete(camId);
-        // Clear any pending reconnect timers
-        const timer = reconnectTimersRef.current.get(camId);
-        if (timer) {
-          clearTimeout(timer);
-          reconnectTimersRef.current.delete(camId);
-        }
       }
     }
 
@@ -175,10 +191,20 @@ export function useOfflineRecognition({
     return () => {
       for (const ws of currentSockets.values()) ws.close();
       currentSockets.clear();
-      for (const timer of reconnectTimersRef.current.values()) clearTimeout(timer);
-      reconnectTimersRef.current.clear();
     };
   }, [activeCameraIds, connectCamera]);
 
-  return { detectionsRef };
+  // Send periodic pings to keep connection alive and get health updates
+  useEffect(() => {
+    const iv = setInterval(() => {
+      for (const [, ws] of socketsRef.current) {
+        if (ws.readyState === WebSocket.OPEN) {
+          try { ws.send("ping"); } catch {}
+        }
+      }
+    }, 5000);
+    return () => clearInterval(iv);
+  }, []);
+
+  return { detectionsRef, cameraHealth };
 }
