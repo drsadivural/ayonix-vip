@@ -42,18 +42,26 @@ class StreamMetrics:
     last_frame_at: float = 0.0
     fps_in: float = 0.0
     fps_out: float = 0.0
+    faces_detected_per_sec: float = 0.0
+    last_faces_count: int = 0
     decode_errors: int = 0
     reconnect_count: int = 0
 
     last_error: Optional[str] = None
     last_decode_error: Optional[str] = None
+    last_inference_error: Optional[str] = None
+    last_model_stage: str = "NONE"
+    last_frame_info: dict = field(default_factory=dict)
 
     # Internal rolling windows
     _in_count: int = 0
     _in_window_start: float = 0.0
     _out_count: int = 0
     _out_window_start: float = 0.0
+    _faces_count: int = 0
+    _faces_window_start: float = 0.0
     _decode_err_timestamps: deque = field(default_factory=deque)
+    _inference_err_timestamps: deque = field(default_factory=deque)
 
 
 _BACKOFF_STEPS = [0.5, 1.0, 2.0, 4.0, 8.0]
@@ -226,6 +234,33 @@ class RTSPCapture:
             self.metrics._out_count = 0
             self.metrics._out_window_start = now
 
+    def mark_faces_detected(self, faces_count: int):
+        now = time.time()
+        self.metrics.last_faces_count = max(0, int(faces_count))
+        if self.metrics._faces_window_start == 0.0:
+            self.metrics._faces_window_start = now
+        self.metrics._faces_count += self.metrics.last_faces_count
+        elapsed = now - self.metrics._faces_window_start
+        if elapsed >= 2.0:
+            self.metrics.faces_detected_per_sec = self.metrics._faces_count / elapsed
+            self.metrics._faces_count = 0
+            self.metrics._faces_window_start = now
+
+    def mark_inference_error(self, stage: str, error: str):
+        now = time.time()
+        self.metrics.last_model_stage = stage or "NONE"
+        self.metrics.last_inference_error = "\n".join((error or "").splitlines()[:2])[:300]
+        self.metrics._inference_err_timestamps.append(now)
+
+    def set_last_model_stage(self, stage: str):
+        self.metrics.last_model_stage = stage or "NONE"
+
+    def set_last_frame_info(self, info: dict):
+        self.metrics.last_frame_info = info or {}
+
+    def get_last_frame_info(self) -> dict:
+        return self.metrics.last_frame_info or {}
+
     def get_health(self) -> dict:
         now = time.time()
         return {
@@ -242,15 +277,22 @@ class RTSPCapture:
         cutoff = now - 60.0
         while self.metrics._decode_err_timestamps and self.metrics._decode_err_timestamps[0] < cutoff:
             self.metrics._decode_err_timestamps.popleft()
+        while self.metrics._inference_err_timestamps and self.metrics._inference_err_timestamps[0] < cutoff:
+            self.metrics._inference_err_timestamps.popleft()
 
         return {
             "transport": self.metrics.transport,
             "framesDecodedPerSec": round(self.metrics.fps_in, 2),
             "framesDeliveredToInferencePerSec": round(self.metrics.fps_out, 2),
+            "facesDetectedPerSec": round(self.metrics.faces_detected_per_sec, 2),
+            "lastFacesCount": self.metrics.last_faces_count,
             "lastFrameAgeMs": round((now - self.metrics.last_frame_at) * 1000) if self.metrics.last_frame_at else None,
             "decodeErrorsPerMin": len(self.metrics._decode_err_timestamps),
+            "inferenceErrorsPerMin": len(self.metrics._inference_err_timestamps),
             "reconnectCount": self.metrics.reconnect_count,
             "lastDecodeError": self.metrics.last_decode_error,
+            "lastInferenceError": self.metrics.last_inference_error,
+            "lastModelStage": self.metrics.last_model_stage,
             "codec": self.metrics.codec,
             "resolution": self.metrics.resolution,
             "sourceFps": round(self.metrics.source_fps, 2),
@@ -533,6 +575,32 @@ class RTSPStreamManager:
         cap = self._captures.get(camera_id)
         if cap:
             cap.mark_frame_delivered()
+
+    def mark_faces_detected(self, camera_id: str, faces_count: int):
+        cap = self._captures.get(camera_id)
+        if cap:
+            cap.mark_faces_detected(faces_count)
+
+    def mark_inference_error(self, camera_id: str, stage: str, error: str):
+        cap = self._captures.get(camera_id)
+        if cap:
+            cap.mark_inference_error(stage, error)
+
+    def set_last_model_stage(self, camera_id: str, stage: str):
+        cap = self._captures.get(camera_id)
+        if cap:
+            cap.set_last_model_stage(stage)
+
+    def set_last_frame_info(self, camera_id: str, info: dict):
+        cap = self._captures.get(camera_id)
+        if cap:
+            cap.set_last_frame_info(info)
+
+    def get_last_frame_info(self, camera_id: str) -> Optional[dict]:
+        cap = self._captures.get(camera_id)
+        if not cap:
+            return None
+        return cap.get_last_frame_info()
 
     def get_frame(self, camera_id: str) -> Optional[np.ndarray]:
         cap = self._captures.get(camera_id)

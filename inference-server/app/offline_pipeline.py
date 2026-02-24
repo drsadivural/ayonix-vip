@@ -15,7 +15,7 @@ import time
 from typing import Dict, Set
 
 from .config import settings
-from .face_engine import detect_faces_offline, detect_faces
+from .face_engine import detect_faces_offline, detect_faces, get_last_inference_debug
 from .rtsp_stream import stream_manager
 
 logger = logging.getLogger(__name__)
@@ -96,27 +96,40 @@ async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0)
 
             try:
                 t0 = time.time()
+                stream_manager.set_last_model_stage(camera_id, "NONE")
 
                 # Unified preprocessing now happens inside detect_faces[_offline]
                 stream_manager.mark_frame_delivered(camera_id)
 
-                # Detect faces
-                if settings.offline_mode:
-                    faces = detect_faces_offline(
-                        frame,
-                        models_dir=settings.models_dir,
-                        gpu=settings.gpu_enabled,
-                        max_faces=settings.max_faces,
-                        threshold=settings.detection_threshold,
-                        source=f"rtsp:{camera_id}",
-                    )
-                else:
-                    faces = detect_faces(
-                        frame,
-                        max_faces=settings.max_faces,
-                        threshold=settings.detection_threshold,
-                        source=f"rtsp:{camera_id}",
-                    )
+                # Stage: FD/LM/FR (inside shared engine)
+                try:
+                    stream_manager.set_last_model_stage(camera_id, "FD")
+                    if settings.offline_mode:
+                        faces = detect_faces_offline(
+                            frame,
+                            models_dir=settings.models_dir,
+                            gpu=settings.gpu_enabled,
+                            max_faces=settings.max_faces,
+                            threshold=settings.detection_threshold,
+                            source=f"rtsp:{camera_id}",
+                        )
+                    else:
+                        faces = detect_faces(
+                            frame,
+                            max_faces=settings.max_faces,
+                            threshold=settings.detection_threshold,
+                            source=f"rtsp:{camera_id}",
+                        )
+                except Exception as e:
+                    stream_manager.mark_inference_error(camera_id, "FD", str(e))
+                    logger.exception(f"[Pipeline] FD stage failed for camera {camera_id}")
+                    continue
+
+                debug_info = get_last_inference_debug(f"rtsp:{camera_id}")
+                if debug_info:
+                    stream_manager.set_last_frame_info(camera_id, debug_info)
+                    stream_manager.set_last_model_stage(camera_id, debug_info.get("lastModelStage", "FD"))
+                stream_manager.mark_faces_detected(camera_id, len(faces))
 
                 elapsed_ms = (time.time() - t0) * 1000
 
@@ -125,11 +138,17 @@ async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0)
                     if not face.get("embedding"):
                         continue
 
-                    match_result = db.identify(
-                        tenant_id="default",
-                        embedding=face["embedding"],
-                        threshold=settings.recognition_threshold,
-                    )
+                    try:
+                        stream_manager.set_last_model_stage(camera_id, "MATCH")
+                        match_result = db.identify(
+                            tenant_id="default",
+                            embedding=face["embedding"],
+                            threshold=settings.recognition_threshold,
+                        )
+                    except Exception as e:
+                        stream_manager.mark_inference_error(camera_id, "MATCH", str(e))
+                        logger.exception(f"[Pipeline] MATCH stage failed for camera {camera_id}")
+                        continue
 
                     top = match_result.get("top_match")
 
@@ -172,6 +191,7 @@ async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0)
                     last_heartbeat[camera_id] = now
 
             except Exception as e:
-                logger.error(f"[Pipeline] Error processing camera {camera_id}: {e}")
+                stream_manager.mark_inference_error(camera_id, "NONE", str(e))
+                logger.exception(f"[Pipeline] Error processing camera {camera_id}: {e}")
 
         await asyncio.sleep(interval)
