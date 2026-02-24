@@ -1045,6 +1045,21 @@ async def _fetch_onvif_stream_uri(device_url: str, username: str, password: str,
     raise last_error or OnvifServiceError("MEDIA_SERVICE_NOT_SUPPORTED", "Unable to resolve stream URI from Media1/Media2 service", 502)
 
 
+
+def _inject_rtsp_credentials(rtsp_url: str, username: str, password: str) -> str:
+    """Embed username:password into an RTSP URL if not already present."""
+    if not username:
+        return rtsp_url
+    from urllib.parse import urlparse, urlunparse, quote
+    parsed = urlparse(rtsp_url)
+    if parsed.username:  # already has credentials
+        return rtsp_url
+    netloc = f"{quote(username, safe='')}:{quote(password, safe='')}@{parsed.hostname}"
+    if parsed.port:
+        netloc += f":{parsed.port}"
+    return urlunparse(parsed._replace(netloc=netloc))
+
+
 async def _probe_rtsp_with_ffprobe(rtsp_url: str, timeout_sec: int = 8) -> dict:
     import asyncio as _asyncio
 
@@ -1173,8 +1188,10 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
             )
             rtsp_url = stream_result["rtspUrl"]
 
+        # Embed credentials into RTSP URL for probe (cameras require auth)
         if rtsp_url:
-            probe = await _probe_rtsp_with_ffprobe(rtsp_url, timeout_sec=8)
+            probe_url = _inject_rtsp_credentials(rtsp_url, req.username, req.password)
+            probe = await _probe_rtsp_with_ffprobe(probe_url, timeout_sec=8)
             if not probe.get("ok"):
                 raise HTTPException(
                     status_code=400,
@@ -1195,7 +1212,7 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
             "port": parsed.port or 80,
             "onvif_username": req.username,
             "onvif_password": req.password,
-            "rtsp_url": rtsp_url,
+            "rtsp_url": _inject_rtsp_credentials(rtsp_url, req.username, req.password) if rtsp_url else "",
             "xaddr": resolved_device_url,
             "fps": 10,
             "resolution": "1080p",
