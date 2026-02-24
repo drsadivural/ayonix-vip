@@ -469,49 +469,211 @@ class OnvifStreamUriRequest(BaseModel):
 @app.post("/api/onvif/confirm")
 async def onvif_confirm_connection(req: OnvifConfirmRequest):
     """Confirm ONVIF connection and credentials via GetDeviceInformation."""
-
-    xaddr = req.xaddr or f"http://{req.ip}:{req.port}/onvif/device_service"
-    if not xaddr:
-        raise HTTPException(400, detail={"code": "MISSING_XADDR", "message": "ip or xaddr required"})
-
     try:
-        device_info = await _fetch_onvif_device_info(xaddr, req.username, req.password)
-        return {"ok": True, "device": device_info, "xaddrResolved": xaddr}
+        device_url = await _resolve_device_service_url(req.ip, req.port, req.xaddr)
+        time_offset = await _get_device_time_offset(device_url)
+        device_info = await _fetch_onvif_device_info(device_url, req.username, req.password, time_offset)
+        return {"ok": True, "device": device_info, "deviceServiceUrl": device_url, "timeOffsetMs": time_offset}
     except Exception as e:
         msg = str(e)
-        if "401" in msg or "auth" in msg.lower() or "not authorized" in msg.lower():
-            raise HTTPException(400, detail={
-                "code": "INVALID_CREDENTIALS",
-                "message": "Invalid ONVIF username or password",
-                "hint": "Check camera credentials"
-            })
-        raise HTTPException(400, detail={
-            "code": "DEVICE_UNREACHABLE",
-            "message": f"Cannot connect to ONVIF device: {msg}",
-            "hint": "Check IP/port/network"
-        })
+        if "AUTH_FAILED" in msg:
+            raise HTTPException(401, detail={"code": "AUTH_FAILED", "message": msg.split(": ", 1)[-1]})
+        if "ENDPOINT_NOT_FOUND" in msg:
+            raise HTTPException(404, detail={"code": "ENDPOINT_NOT_FOUND", "message": msg.split(": ", 1)[-1]})
+        if "TIMEOUT" in msg or "timed out" in msg.lower():
+            raise HTTPException(504, detail={"code": "TIMEOUT", "message": msg.split(": ", 1)[-1]})
+        raise HTTPException(502, detail={"code": "DEVICE_UNREACHABLE", "message": str(e)})
 
+
+class OnvifGetDeviceInfoRequest(BaseModel):
+    ip: str = ""
+    port: int = 80
+    xaddr: str = ""
+    username: str = ""
+    password: str = ""
+
+
+@app.post("/api/onvif/getDeviceInfo")
+async def onvif_get_device_info(req: OnvifGetDeviceInfoRequest):
+    """Resolve device service URL, validate credentials, return device info + capabilities."""
+    try:
+        device_url = await _resolve_device_service_url(req.ip, req.port, req.xaddr)
+        time_offset = await _get_device_time_offset(device_url)
+        device_info = await _fetch_onvif_device_info(device_url, req.username, req.password, time_offset)
+        
+        # Get capabilities
+        try:
+            caps = await _get_capabilities(device_url, req.username, req.password, time_offset)
+            capabilities = {
+                "media1": bool(caps.get("media1")),
+                "media2": bool(caps.get("media2")),
+                "events": bool(caps.get("events")),
+            }
+        except Exception as ce:
+            logger.warning(f"[ONVIF] GetCapabilities failed: {ce}")
+            capabilities = {"media1": True, "media2": False, "events": False}
+        
+        return {
+            "deviceServiceUrl": device_url,
+            "timeOffsetMs": time_offset,
+            "capabilities": capabilities,
+            **device_info,
+        }
+    except Exception as e:
+        msg = str(e)
+        if "AUTH_FAILED" in msg:
+            raise HTTPException(401, detail={"code": "AUTH_FAILED", "message": msg.split(": ", 1)[-1]})
+        if "ENDPOINT_NOT_FOUND" in msg:
+            raise HTTPException(404, detail={"code": "ENDPOINT_NOT_FOUND", "message": msg.split(": ", 1)[-1]})
+        raise HTTPException(502, detail={"code": "DEVICE_UNREACHABLE", "message": str(e)})
+
+
+class OnvifGetProfilesRequest(BaseModel):
+    deviceServiceUrl: str
+    username: str = ""
+    password: str = ""
+
+
+@app.post("/api/onvif/getProfiles")
+async def onvif_get_profiles_v2(req: OnvifGetProfilesRequest):
+    """Get ONVIF media profiles using resolved device service URL."""
+    try:
+        time_offset = await _get_device_time_offset(req.deviceServiceUrl)
+        caps = None
+        try:
+            caps = await _get_capabilities(req.deviceServiceUrl, req.username, req.password, time_offset)
+        except Exception:
+            pass
+        
+        media_url = caps.get("media1") if caps else None
+        profiles = await _fetch_onvif_profiles(req.deviceServiceUrl, req.username, req.password, media_url, time_offset)
+        return {
+            "mediaServiceUrl": media_url or req.deviceServiceUrl.replace("/device_service", "/media_service"),
+            "profiles": profiles,
+        }
+    except Exception as e:
+        msg = str(e)
+        if "AUTH_FAILED" in msg:
+            raise HTTPException(401, detail={"code": "AUTH_FAILED", "message": msg.split(": ", 1)[-1]})
+        raise HTTPException(502, detail={"code": "ONVIF_ERROR", "message": str(e)})
+
+
+class OnvifGetStreamUriRequest(BaseModel):
+    mediaServiceUrl: str
+    username: str = ""
+    password: str = ""
+    profileToken: str
+
+
+@app.post("/api/onvif/getStreamUri")
+async def onvif_get_stream_uri_v2(req: OnvifGetStreamUriRequest):
+    """Get RTSP stream URI using resolved media service URL."""
+    # Derive device URL from media URL for time offset
+    device_url = req.mediaServiceUrl.replace("/media_service", "/device_service")
+    try:
+        time_offset = await _get_device_time_offset(device_url)
+        uri = await _fetch_onvif_stream_uri(device_url, req.username, req.password, req.profileToken, req.mediaServiceUrl, time_offset)
+        return {"rtspUrl": uri}
+    except Exception as e:
+        msg = str(e)
+        if "AUTH_FAILED" in msg:
+            raise HTTPException(401, detail={"code": "AUTH_FAILED", "message": msg.split(": ", 1)[-1]})
+        raise HTTPException(502, detail={"code": "ONVIF_ERROR", "message": str(e)})
+
+
+class AddFromOnvifRequest(BaseModel):
+    name: str
+    deviceServiceUrl: str
+    mediaServiceUrl: str = ""
+    profileToken: str = ""
+    rtspUrl: str = ""
+    username: str = ""
+    password: str = ""
+    ip: str = ""
+
+
+@app.post("/api/cameras/addFromOnvif", status_code=201)
+async def add_camera_from_onvif(req: AddFromOnvifRequest):
+    """Validate ONVIF auth + RTSP reachability, then save camera."""
+    # Quick ONVIF auth validation
+    try:
+        device_url = req.deviceServiceUrl
+        time_offset = await _get_device_time_offset(device_url)
+        await _fetch_onvif_device_info(device_url, req.username, req.password, time_offset)
+    except Exception as e:
+        msg = str(e)
+        if "AUTH_FAILED" in msg:
+            raise HTTPException(401, detail={"code": "AUTH_FAILED", "message": msg.split(": ", 1)[-1]})
+        # Non-blocking warning — still allow save
+        logger.warning(f"[ONVIF] Auth check failed but proceeding: {e}")
+
+    # Extract port from device URL
+    from urllib.parse import urlparse
+    parsed = urlparse(req.deviceServiceUrl)
+    port = parsed.port or 80
+    ip = req.ip or parsed.hostname or ""
+
+    db = _get_offline_db()
+    cam_data = {
+        "name": req.name,
+        "type": "ONVIF",
+        "ip": ip,
+        "port": port,
+        "onvif_username": req.username,
+        "onvif_password": req.password,
+        "rtsp_url": req.rtspUrl or "",
+        "xaddr": req.deviceServiceUrl,
+        "fps": 10,
+        "resolution": "1080p",
+        "status": "UNKNOWN",
+        "tenant_id": "default",
+    }
+    result = db.add_camera(cam_data)
+
+    if result.get("duplicate"):
+        raise HTTPException(409, detail={"code": "DUPLICATE", "message": f"Camera already exists (id={result['id']})"})
+
+    camera_id = result["id"]
+
+    # Start stream if RTSP URL provided
+    if req.rtspUrl and req.rtspUrl.strip():
+        from .rtsp_stream import stream_manager
+        stream_manager.start_stream(camera_id, req.rtspUrl, 10)
+        db.update_camera_status(camera_id, "ONLINE")
+        result["status"] = "ONLINE"
+
+    logger.info(f"[API] Camera added from ONVIF: id={camera_id}, ip={ip}")
+    return {"cameraId": camera_id, "camera": result}
+
+
+# ── Legacy ONVIF endpoints (kept for backward compatibility) ──
 
 @app.post("/api/onvif/profiles")
-async def onvif_get_profiles(req: OnvifProfilesRequest):
-    """Get ONVIF media profiles from a camera."""
-
+async def onvif_get_profiles_legacy(req: OnvifProfilesRequest):
+    """Get ONVIF media profiles (legacy endpoint — uses xaddr directly)."""
     try:
-        profiles = await _fetch_onvif_profiles(req.xaddr, req.username, req.password)
+        time_offset = await _get_device_time_offset(req.xaddr)
+        profiles = await _fetch_onvif_profiles(req.xaddr, req.username, req.password, time_offset_ms=time_offset)
         return {"profiles": profiles}
     except Exception as e:
+        msg = str(e)
+        if "AUTH_FAILED" in msg:
+            raise HTTPException(401, detail={"code": "AUTH_FAILED", "message": msg.split(": ", 1)[-1]})
         logger.error(f"[ONVIF] Failed to get profiles from {req.xaddr}: {e}")
         raise HTTPException(502, detail={"code": "ONVIF_ERROR", "message": str(e)})
 
 
 @app.post("/api/onvif/stream-uri")
-async def onvif_get_stream_uri(req: OnvifStreamUriRequest):
-    """Get RTSP stream URI for an ONVIF profile."""
-
+async def onvif_get_stream_uri_legacy(req: OnvifStreamUriRequest):
+    """Get RTSP stream URI (legacy endpoint)."""
     try:
-        uri = await _fetch_onvif_stream_uri(req.xaddr, req.username, req.password, req.profileToken)
+        time_offset = await _get_device_time_offset(req.xaddr)
+        uri = await _fetch_onvif_stream_uri(req.xaddr, req.username, req.password, req.profileToken, time_offset_ms=time_offset)
         return {"rtspUrl": uri}
     except Exception as e:
+        msg = str(e)
+        if "AUTH_FAILED" in msg:
+            raise HTTPException(401, detail={"code": "AUTH_FAILED", "message": msg.split(": ", 1)[-1]})
         logger.error(f"[ONVIF] Failed to get stream URI from {req.xaddr}: {e}")
         raise HTTPException(502, detail={"code": "ONVIF_ERROR", "message": str(e)})
 
@@ -519,7 +681,6 @@ async def onvif_get_stream_uri(req: OnvifStreamUriRequest):
 @app.get("/api/cameras/{camera_id}/onvif/profiles")
 async def camera_onvif_profiles(camera_id: str):
     """Get ONVIF profiles for a persisted camera by its ID."""
-
     db = _get_offline_db()
     cam = db.get_camera(camera_id)
     if not cam:
@@ -533,24 +694,34 @@ async def camera_onvif_profiles(camera_id: str):
         raise HTTPException(400, detail={"code": "NO_XADDR", "message": "Camera has no ONVIF xaddr configured"})
 
     try:
-        profiles = await _fetch_onvif_profiles(xaddr, cam.get("onvif_username", ""), cam.get("onvif_password", ""))
+        time_offset = await _get_device_time_offset(xaddr)
+        profiles = await _fetch_onvif_profiles(xaddr, cam.get("onvif_username", ""), cam.get("onvif_password", ""), time_offset_ms=time_offset)
         return {"profiles": profiles, "cameraId": camera_id}
     except Exception as e:
+        msg = str(e)
+        if "AUTH_FAILED" in msg:
+            raise HTTPException(401, detail={"code": "AUTH_FAILED", "message": msg.split(": ", 1)[-1]})
         raise HTTPException(502, detail={"code": "ONVIF_ERROR", "message": str(e)})
 
 
-def _build_wsse_header(username: str, password: str) -> str:
-    """Build WS-Security UsernameToken header for ONVIF SOAP requests."""
+def _build_wsse_header(username: str, password: str, time_offset_ms: int = 0) -> str:
+    """Build WS-Security UsernameToken Digest header for ONVIF SOAP requests.
+    
+    Args:
+        time_offset_ms: Millisecond offset to compensate for camera clock drift.
+    """
     import hashlib
     import base64
-    from datetime import datetime
+    from datetime import datetime, timedelta
 
     if not username:
         return ""
 
     nonce_raw = uuid.uuid4().bytes
     nonce_b64 = base64.b64encode(nonce_raw).decode()
-    created = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Apply time offset for clock drift compensation
+    now = datetime.utcnow() + timedelta(milliseconds=time_offset_ms)
+    created = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     digest_raw = hashlib.sha1(nonce_raw + created.encode() + password.encode()).digest()
     digest_b64 = base64.b64encode(digest_raw).decode()
 
@@ -566,33 +737,194 @@ def _build_wsse_header(username: str, password: str) -> str:
     </wsse:Security>"""
 
 
-async def _fetch_onvif_device_info(xaddr: str, username: str, password: str) -> dict:
-    """Fetch ONVIF GetDeviceInformation to validate credentials and connectivity."""
-    import re
+def _classify_onvif_error(status_code: int, body: str, original_error: Exception = None) -> dict:
+    """Classify an ONVIF error into a structured response."""
+    msg = str(original_error) if original_error else ""
+    body_lower = (body or "").lower()
 
-    security_header = _build_wsse_header(username, password)
+    if status_code == 401 or "notauthorized" in body_lower or "not authorized" in body_lower:
+        return {"code": "AUTH_FAILED", "message": "Authentication failed — wrong username or password", "status": 401}
+    if status_code == 403:
+        return {"code": "AUTH_FAILED", "message": "Access forbidden — check user permissions on camera", "status": 403}
+    if status_code == 404 or "no such service" in body_lower:
+        return {"code": "ENDPOINT_NOT_FOUND", "message": "ONVIF service endpoint not found on device — check URL/port", "status": 404}
+    if "fault" in body_lower and ("sender" in body_lower or "receiver" in body_lower):
+        # Extract SOAP fault string
+        import re
+        fault_match = re.search(r'<[^>]*(?:Reason|faultstring)[^>]*>.*?<[^>]*Text[^>]*>([^<]+)', body, re.DOTALL)
+        if not fault_match:
+            fault_match = re.search(r'<[^>]*faultstring[^>]*>([^<]+)', body)
+        fault_text = fault_match.group(1).strip() if fault_match else "Unknown SOAP fault"
+        return {"code": "SOAP_FAULT", "message": f"Camera returned error: {fault_text}", "status": 502}
+    if "timeout" in msg.lower() or "timed out" in msg.lower():
+        return {"code": "TIMEOUT", "message": "Connection timed out — device may be unreachable", "status": 504}
+    if "connect" in msg.lower() and ("refused" in msg.lower() or "error" in msg.lower()):
+        return {"code": "UNREACHABLE", "message": f"Cannot connect to device: {msg}", "status": 502}
+    if status_code >= 400:
+        return {"code": "HTTP_ERROR", "message": f"Device returned HTTP {status_code}", "status": status_code}
+    return {"code": "UNKNOWN", "message": msg or "Unknown error", "status": 500}
 
-    soap = f"""<?xml version="1.0" encoding="utf-8"?>
+
+async def _onvif_soap_request(url: str, soap_body: str, username: str = "", password: str = "",
+                               time_offset_ms: int = 0, timeout: float = 10.0) -> tuple:
+    """Send an ONVIF SOAP request with WSSE auth. Returns (status_code, body_text).
+    Raises structured exceptions on failure."""
+    security_header = _build_wsse_header(username, password, time_offset_ms)
+
+    envelope = f"""<?xml version="1.0" encoding="utf-8"?>
     <soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"
-                   xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+                   xmlns:tds="http://www.onvif.org/ver10/device/wsdl"
+                   xmlns:trt="http://www.onvif.org/ver10/media/wsdl"
+                   xmlns:tr2="http://www.onvif.org/ver20/media/wsdl"
+                   xmlns:tt="http://www.onvif.org/ver10/schema">
       <soap:Header>{security_header}</soap:Header>
-      <soap:Body>
-        <tds:GetDeviceInformation/>
-      </soap:Body>
+      <soap:Body>{soap_body}</soap:Body>
     </soap:Envelope>"""
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.post(xaddr, content=soap.encode(),
-                                  headers={"Content-Type": "application/soap+xml; charset=utf-8"})
-        if resp.status_code == 401:
-            raise Exception("HTTP 401 — not authorized")
-        if resp.status_code >= 400:
-            raise Exception(f"HTTP {resp.status_code} from device")
-        body = resp.text
+    try:
+        async with httpx.AsyncClient(timeout=timeout, verify=False) as client:
+            resp = await client.post(url, content=envelope.encode(),
+                                      headers={"Content-Type": "application/soap+xml; charset=utf-8"})
+            return resp.status_code, resp.text
+    except httpx.TimeoutException:
+        raise Exception(f"Connection timed out ({timeout}s) — device unreachable at {url}")
+    except httpx.ConnectError as e:
+        raise Exception(f"Cannot connect to {url}: {e}")
+    except Exception as e:
+        raise Exception(f"Request failed: {e}")
 
-    # Check for SOAP fault (auth failure)
-    if "NotAuthorized" in body or "sender not authorized" in body.lower():
-        raise Exception("HTTP 401 — not authorized")
+
+async def _get_device_time_offset(device_url: str) -> int:
+    """Get time offset in ms between server and camera via GetSystemDateAndTime (no auth needed)."""
+    from datetime import datetime
+    soap_body = "<tds:GetSystemDateAndTime/>"
+    try:
+        status, body = await _onvif_soap_request(device_url, soap_body, timeout=5.0)
+        if status >= 400:
+            return 0
+        import re
+        hour = re.search(r'<[^>]*Hour[^>]*>(\d+)', body)
+        minute = re.search(r'<[^>]*Minute[^>]*>(\d+)', body)
+        second = re.search(r'<[^>]*Second[^>]*>(\d+)', body)
+        year = re.search(r'<[^>]*Year[^>]*>(\d+)', body)
+        month = re.search(r'<[^>]*Month[^>]*>(\d+)', body)
+        day = re.search(r'<[^>]*Day[^>]*>(\d+)', body)
+        if all([hour, minute, second, year, month, day]):
+            cam_time = datetime(
+                int(year.group(1)), int(month.group(1)), int(day.group(1)),
+                int(hour.group(1)), int(minute.group(1)), int(second.group(1))
+            )
+            offset = (cam_time - datetime.utcnow()).total_seconds() * 1000
+            logger.info(f"[ONVIF] Camera time offset: {offset:.0f}ms")
+            return int(offset)
+    except Exception as e:
+        logger.debug(f"[ONVIF] GetSystemDateAndTime failed: {e}")
+    return 0
+
+
+async def _resolve_device_service_url(ip: str, port: int = 80, xaddr: str = "") -> str:
+    """Resolve the correct ONVIF device service URL by probing candidates.
+    
+    Priority: 1) provided xaddr, 2) common ONVIF paths on given port, 3) alternate ports.
+    """
+    candidates = []
+    
+    # Prefer provided xaddr
+    if xaddr:
+        candidates.append(xaddr)
+        # Also add with explicit /onvif/device_service if xaddr doesn't end with it
+        if "/onvif/device_service" not in xaddr:
+            from urllib.parse import urlparse
+            parsed = urlparse(xaddr)
+            base = f"{parsed.scheme or 'http'}://{parsed.hostname}:{parsed.port or port}"
+            candidates.append(f"{base}/onvif/device_service")
+    
+    # Standard candidates
+    for p in [port, 80, 8080, 8899, 2020, 8000]:
+        url = f"http://{ip}:{p}/onvif/device_service"
+        if url not in candidates:
+            candidates.append(url)
+
+    soap_body = "<tds:GetSystemDateAndTime/>"  # No auth needed
+    
+    for candidate in candidates:
+        try:
+            status, body = await _onvif_soap_request(candidate, soap_body, timeout=3.0)
+            # Any response (even 401) from an ONVIF endpoint is valid — it means the endpoint exists
+            if status < 500 or "Envelope" in body:
+                logger.info(f"[ONVIF] Resolved device service URL: {candidate} (HTTP {status})")
+                return candidate
+        except Exception as e:
+            logger.debug(f"[ONVIF] Probe failed for {candidate}: {e}")
+            continue
+    
+    raise Exception(f"No ONVIF device service found at {ip} — tried {len(candidates)} URLs")
+
+
+async def _get_capabilities(device_url: str, username: str, password: str,
+                             time_offset_ms: int = 0) -> dict:
+    """Get ONVIF capabilities to discover media service URLs."""
+    import re
+    soap_body = "<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>"
+    
+    status, body = await _onvif_soap_request(device_url, soap_body, username, password, time_offset_ms)
+    
+    if status == 401 or "NotAuthorized" in body:
+        raise Exception("AUTH_FAILED: Authentication failed — wrong username or password")
+    if status >= 400:
+        err = _classify_onvif_error(status, body)
+        raise Exception(f"{err['code']}: {err['message']}")
+    
+    caps = {"media1": None, "media2": None, "events": None, "device": device_url}
+    
+    # Extract Media XAddr (Media1)
+    media1_match = re.search(r'<[^>]*Media[^>]*>.*?<[^>]*XAddr[^>]*>([^<]+)', body, re.DOTALL)
+    if media1_match:
+        caps["media1"] = media1_match.group(1).strip()
+    
+    # Extract Media2 XAddr if present (tr2 namespace)
+    media2_match = re.search(r'<[^>]*Media2[^>]*>.*?<[^>]*XAddr[^>]*>([^<]+)', body, re.DOTALL)
+    if media2_match:
+        caps["media2"] = media2_match.group(1).strip()
+    
+    # Extract Events XAddr
+    events_match = re.search(r'<[^>]*Events[^>]*>.*?<[^>]*XAddr[^>]*>([^<]+)', body, re.DOTALL)
+    if events_match:
+        caps["events"] = events_match.group(1).strip()
+    
+    # Fallback: construct media URL from device URL
+    if not caps["media1"]:
+        caps["media1"] = device_url.replace("/device_service", "/media_service")
+        logger.info(f"[ONVIF] No media1 in capabilities, using fallback: {caps['media1']}")
+    
+    return caps
+
+
+async def _fetch_onvif_device_info(xaddr: str, username: str, password: str,
+                                     time_offset_ms: int = 0) -> dict:
+    """Fetch ONVIF GetDeviceInformation to validate credentials and connectivity."""
+    import re
+    soap_body = "<tds:GetDeviceInformation/>"
+    
+    status, body = await _onvif_soap_request(xaddr, soap_body, username, password, time_offset_ms)
+    
+    if status == 401 or "NotAuthorized" in body or "not authorized" in body.lower():
+        # Try with time offset if we haven't already
+        if time_offset_ms == 0:
+            offset = await _get_device_time_offset(xaddr)
+            if abs(offset) > 2000:  # More than 2 seconds drift
+                logger.info(f"[ONVIF] Retrying auth with time offset {offset}ms")
+                return await _fetch_onvif_device_info(xaddr, username, password, offset)
+        raise Exception("AUTH_FAILED: Authentication failed — wrong username or password")
+    
+    if status >= 400:
+        err = _classify_onvif_error(status, body)
+        raise Exception(f"{err['code']}: {err['message']}")
+    
+    # Check for SOAP fault
+    if "Fault" in body and "Sender" in body:
+        err = _classify_onvif_error(status, body)
+        raise Exception(f"{err['code']}: {err['message']}")
 
     def _extract(tag: str) -> str:
         m = re.search(rf'<[^>]*{tag}[^>]*>([^<]*)</[^>]*{tag}>', body)
@@ -607,127 +939,133 @@ async def _fetch_onvif_device_info(xaddr: str, username: str, password: str) -> 
     }
 
 
-async def _fetch_onvif_profiles(xaddr: str, username: str, password: str) -> list:
-    """Fetch ONVIF media profiles via SOAP."""
-    import hashlib
-    import base64
-    from datetime import datetime
-
-    nonce_raw = uuid.uuid4().bytes
-    nonce_b64 = base64.b64encode(nonce_raw).decode()
-    created = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    if username:
-        digest_raw = hashlib.sha1(nonce_raw + created.encode() + password.encode()).digest()
-        digest_b64 = base64.b64encode(digest_raw).decode()
-        security_header = f"""
-        <wsse:Security xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
-                       xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">
-          <wsse:UsernameToken>
-            <wsse:Username>{username}</wsse:Username>
-            <wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{digest_b64}</wsse:Password>
-            <wsse:Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{nonce_b64}</wsse:Nonce>
-            <wsu:Created>{created}</wsu:Created>
-          </wsse:UsernameToken>
-        </wsse:Security>"""
-    else:
-        security_header = ""
-
-    # Get media service URL — typically replace /device_service with /media_service
-    media_url = xaddr.replace("/device_service", "/media_service")
-
-    soap = f"""<?xml version="1.0" encoding="utf-8"?>
-    <soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"
-                   xmlns:trt="http://www.onvif.org/ver10/media/wsdl">
-      <soap:Header>{security_header}</soap:Header>
-      <soap:Body>
-        <trt:GetProfiles/>
-      </soap:Body>
-    </soap:Envelope>"""
-
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.post(media_url, content=soap.encode(),
-                                  headers={"Content-Type": "application/soap+xml; charset=utf-8"})
-        if resp.status_code == 401:
-            raise Exception("Authentication failed — check username/password")
-        body = resp.text
-
-    # Parse profiles from response
+async def _fetch_onvif_profiles(device_url: str, username: str, password: str,
+                                  media_url: str = None, time_offset_ms: int = 0) -> list:
+    """Fetch ONVIF media profiles via SOAP, auto-detecting Media1/Media2."""
     import re
+
+    # If no media URL provided, try to get it from capabilities
+    if not media_url:
+        try:
+            caps = await _get_capabilities(device_url, username, password, time_offset_ms)
+            media_url = caps.get("media1") or device_url.replace("/device_service", "/media_service")
+        except Exception as e:
+            logger.warning(f"[ONVIF] GetCapabilities failed, using fallback media URL: {e}")
+            media_url = device_url.replace("/device_service", "/media_service")
+
+    # Try Media1 GetProfiles first
+    soap_body = "<trt:GetProfiles/>"
+    
+    try:
+        status, body = await _onvif_soap_request(media_url, soap_body, username, password, time_offset_ms)
+    except Exception as e:
+        # Auth might have failed due to time drift — retry with offset
+        if time_offset_ms == 0:
+            offset = await _get_device_time_offset(device_url)
+            if abs(offset) > 2000:
+                return await _fetch_onvif_profiles(device_url, username, password, media_url, offset)
+        raise
+
+    if status == 401 or "NotAuthorized" in body:
+        if time_offset_ms == 0:
+            offset = await _get_device_time_offset(device_url)
+            if abs(offset) > 2000:
+                return await _fetch_onvif_profiles(device_url, username, password, media_url, offset)
+        raise Exception("AUTH_FAILED: Authentication failed — check username/password")
+    
+    if status >= 400:
+        err = _classify_onvif_error(status, body)
+        raise Exception(f"{err['code']}: {err['message']}")
+
     profiles = []
-    # Find all Profile elements
-    profile_matches = re.finditer(r'<[^>]*Profiles[^>]*token="([^"]*)"[^>]*>.*?</[^>]*Profiles>', body, re.DOTALL)
-    for m in profile_matches:
+    # Parse Profile elements with token attribute
+    profile_blocks = re.finditer(
+        r'<[^>]*Profiles[^>]*token="([^"]*)"[^>]*>(.*?)</[^>]*Profiles>',
+        body, re.DOTALL
+    )
+    for m in profile_blocks:
         token = m.group(1)
-        name_match = re.search(r'<[^>]*Name[^>]*>([^<]*)</[^>]*Name>', m.group(0))
+        block = m.group(2)
+        name_match = re.search(r'<[^>]*Name[^>]*>([^<]*)</[^>]*Name>', block)
         name = name_match.group(1) if name_match else token
-        profiles.append({"token": token, "name": name})
+        
+        # Extract video resolution
+        width_match = re.search(r'<[^>]*Width[^>]*>(\d+)', block)
+        height_match = re.search(r'<[^>]*Height[^>]*>(\d+)', block)
+        encoding_match = re.search(r'<[^>]*Encoding[^>]*>([^<]+)', block)
+        fps_match = re.search(r'<[^>]*FrameRateLimit[^>]*>(\d+)', block)
+        
+        video = {}
+        if width_match:
+            video["width"] = int(width_match.group(1))
+        if height_match:
+            video["height"] = int(height_match.group(1))
+        if fps_match:
+            video["fps"] = int(fps_match.group(1))
+        
+        profiles.append({
+            "token": token,
+            "name": name,
+            "video": video,
+            "encoding": encoding_match.group(1) if encoding_match else None,
+        })
 
     if not profiles:
-        # Simpler fallback parse
+        # Fallback: simpler parse
         tokens = re.findall(r'token="([^"]*)"', body)
         for i, t in enumerate(tokens[:5]):
-            profiles.append({"token": t, "name": f"Profile_{i+1}"})
+            profiles.append({"token": t, "name": f"Profile_{i+1}", "video": {}, "encoding": None})
 
+    logger.info(f"[ONVIF] Found {len(profiles)} profiles from {media_url}")
     return profiles
 
 
-async def _fetch_onvif_stream_uri(xaddr: str, username: str, password: str, profile_token: str) -> str:
+async def _fetch_onvif_stream_uri(device_url: str, username: str, password: str,
+                                    profile_token: str, media_url: str = None,
+                                    time_offset_ms: int = 0) -> str:
     """Fetch RTSP stream URI for a given ONVIF profile."""
-    import hashlib
-    import base64
-    from datetime import datetime
+    import re
 
-    nonce_raw = uuid.uuid4().bytes
-    nonce_b64 = base64.b64encode(nonce_raw).decode()
-    created = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    if not media_url:
+        try:
+            caps = await _get_capabilities(device_url, username, password, time_offset_ms)
+            media_url = caps.get("media1") or device_url.replace("/device_service", "/media_service")
+        except Exception:
+            media_url = device_url.replace("/device_service", "/media_service")
 
-    if username:
-        digest_raw = hashlib.sha1(nonce_raw + created.encode() + password.encode()).digest()
-        digest_b64 = base64.b64encode(digest_raw).decode()
-        security_header = f"""
-        <wsse:Security xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
-                       xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">
-          <wsse:UsernameToken>
-            <wsse:Username>{username}</wsse:Username>
-            <wsse:Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{digest_b64}</wsse:Password>
-            <wsse:Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{nonce_b64}</wsse:Nonce>
-            <wsu:Created>{created}</wsu:Created>
-          </wsse:UsernameToken>
-        </wsse:Security>"""
-    else:
-        security_header = ""
-
-    media_url = xaddr.replace("/device_service", "/media_service")
-
-    soap = f"""<?xml version="1.0" encoding="utf-8"?>
-    <soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"
-                   xmlns:trt="http://www.onvif.org/ver10/media/wsdl"
-                   xmlns:tt="http://www.onvif.org/ver10/schema">
-      <soap:Header>{security_header}</soap:Header>
-      <soap:Body>
+    soap_body = f"""
         <trt:GetStreamUri>
           <trt:StreamSetup>
             <tt:Stream>RTP-Unicast</tt:Stream>
             <tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport>
           </trt:StreamSetup>
           <trt:ProfileToken>{profile_token}</trt:ProfileToken>
-        </trt:GetStreamUri>
-      </soap:Body>
-    </soap:Envelope>"""
+        </trt:GetStreamUri>"""
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.post(media_url, content=soap.encode(),
-                                  headers={"Content-Type": "application/soap+xml; charset=utf-8"})
-        if resp.status_code == 401:
-            raise Exception("Authentication failed")
-        body = resp.text
+    try:
+        status, body = await _onvif_soap_request(media_url, soap_body, username, password, time_offset_ms)
+    except Exception as e:
+        if time_offset_ms == 0:
+            offset = await _get_device_time_offset(device_url)
+            if abs(offset) > 2000:
+                return await _fetch_onvif_stream_uri(device_url, username, password, profile_token, media_url, offset)
+        raise
 
-    import re
+    if status == 401 or "NotAuthorized" in body:
+        if time_offset_ms == 0:
+            offset = await _get_device_time_offset(device_url)
+            if abs(offset) > 2000:
+                return await _fetch_onvif_stream_uri(device_url, username, password, profile_token, media_url, offset)
+        raise Exception("AUTH_FAILED: Authentication failed")
+    
+    if status >= 400:
+        err = _classify_onvif_error(status, body)
+        raise Exception(f"{err['code']}: {err['message']}")
+
     uri_match = re.search(r'<[^>]*Uri[^>]*>(rtsp://[^<]+)</[^>]*Uri>', body)
     if uri_match:
         return uri_match.group(1)
-    raise Exception("Could not extract RTSP URI from ONVIF response")
+    raise Exception("PARSE_ERROR: Could not extract RTSP URI from ONVIF response")
 
 
 # ── WebSocket for realtime results ───────────────────────
