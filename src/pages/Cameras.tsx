@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
@@ -109,6 +110,7 @@ const StatusIndicator = ({ status, t }: { status: string; t: (k: string) => stri
 
 const Cameras = () => {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const { data: cameras = [], isLoading } = useCameras();
   const addCamera = useAddCamera();
   const deleteCamera = useDeleteCamera();
@@ -154,6 +156,11 @@ const Cameras = () => {
   const [rtspUrl, setRtspUrl] = useState("");
   const [manualOnvifUrl, setManualOnvifUrl] = useState("");
   const [scanDiagnostics, setScanDiagnostics] = useState<any>(null);
+  const [deviceServiceUrl, setDeviceServiceUrl] = useState("");
+  const [mediaServiceUrl, setMediaServiceUrl] = useState("");
+  const [fetchingProfiles, setFetchingProfiles] = useState(false);
+  const [fetchingStreamUri, setFetchingStreamUri] = useState(false);
+  const [onvifError, setOnvifError] = useState<string | null>(null);
   const { data: profileCmd } = usePollCommand(profileCommandId);
   const { data: testCmd } = usePollCommand(testCommandId);
 
@@ -293,6 +300,11 @@ const Cameras = () => {
     setProfiles([]);
     setSelectedProfile("");
     setRtspUrl("");
+    setDeviceServiceUrl("");
+    setMediaServiceUrl("");
+    setOnvifError(null);
+    setFetchingProfiles(false);
+    setFetchingStreamUri(false);
     setProfileCommandId(null);
     setTestCommandId(null);
   };
@@ -316,20 +328,81 @@ const Cameras = () => {
     }
   };
 
+  const _parseOnvifError = (res: Response, data: any): string => {
+    if (!res.ok) {
+      const detail = data?.detail || data;
+      if (typeof detail === "string") return detail;
+      const code = detail?.code || "";
+      const message = detail?.message || JSON.stringify(detail);
+      if (code === "AUTH_FAILED" || res.status === 401) return "Authentication failed — wrong username or password";
+      if (code === "ENDPOINT_NOT_FOUND" || res.status === 404) return "ONVIF service not found on device — check IP/port";
+      if (code === "TIMEOUT" || res.status === 504) return "Connection timed out — device unreachable";
+      if (code === "SOAP_FAULT") return message;
+      return message || `HTTP ${res.status}`;
+    }
+    return "";
+  };
+
   const handleFetchProfiles = async () => {
     if (!addingDevice) return;
+    setOnvifError(null);
+    setFetchingProfiles(true);
+    setProfiles([]);
+    setSelectedProfile("");
+    setRtspUrl("");
+
     if (isOfflineMode) {
       try {
-        const res = await fetch(`${API_BASE}/api/onvif/profiles`, {
+        // Step 1: Resolve device service URL via getDeviceInfo
+        let resolvedDeviceUrl = deviceServiceUrl;
+        if (!resolvedDeviceUrl) {
+          const infoRes = await fetch(`${API_BASE}/api/onvif/getDeviceInfo`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ip: addingDevice.ip, port: addingDevice.port, xaddr: addingDevice.xaddr, username: onvifCreds.username, password: onvifCreds.password }),
+          });
+          const infoData = await infoRes.json();
+          if (!infoRes.ok) {
+            const errMsg = _parseOnvifError(infoRes, infoData);
+            setOnvifError(errMsg);
+            toast.error(errMsg);
+            setFetchingProfiles(false);
+            return;
+          }
+          resolvedDeviceUrl = infoData.deviceServiceUrl;
+          setDeviceServiceUrl(resolvedDeviceUrl);
+          toast.success(`Connected: ${infoData.manufacturer || ""} ${infoData.model || ""}`);
+        }
+
+        // Step 2: Get profiles using resolved URL
+        const profRes = await fetch(`${API_BASE}/api/onvif/getProfiles`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ xaddr: addingDevice.xaddr, username: onvifCreds.username, password: onvifCreds.password }),
+          body: JSON.stringify({ deviceServiceUrl: resolvedDeviceUrl, username: onvifCreds.username, password: onvifCreds.password }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || data.error || "Failed to get profiles");
-        setProfiles(data.profiles || []);
-        if (data.profiles?.length > 0) setSelectedProfile(data.profiles[0].token);
-      } catch (err: any) { toast.error(err.message); }
+        const profData = await profRes.json();
+        if (!profRes.ok) {
+          const errMsg = _parseOnvifError(profRes, profData);
+          setOnvifError(errMsg);
+          toast.error(errMsg);
+          setFetchingProfiles(false);
+          return;
+        }
+        setMediaServiceUrl(profData.mediaServiceUrl || "");
+        const fetchedProfiles = profData.profiles || [];
+        setProfiles(fetchedProfiles);
+        if (fetchedProfiles.length > 0) {
+          setSelectedProfile(fetchedProfiles[0].token);
+          toast.success(`Found ${fetchedProfiles.length} profile(s)`);
+        } else {
+          setOnvifError("No media profiles found on device");
+          toast.warning("No media profiles found");
+        }
+      } catch (err: any) {
+        setOnvifError(err.message);
+        toast.error(err.message);
+      }
+      setFetchingProfiles(false);
       return;
     }
     if (!selectedGatewayId) return;
@@ -341,21 +414,35 @@ const Cameras = () => {
       });
       setProfileCommandId(cmd.id);
     } catch {}
+    setFetchingProfiles(false);
   };
 
   const handleGetStreamUri = async () => {
     if (!addingDevice || !selectedProfile) return;
+    setOnvifError(null);
+    setFetchingStreamUri(true);
+
     if (isOfflineMode) {
       try {
-        const res = await fetch(`${API_BASE}/api/onvif/stream-uri`, {
+        const mUrl = mediaServiceUrl || deviceServiceUrl.replace("/device_service", "/media_service");
+        const res = await fetch(`${API_BASE}/api/onvif/getStreamUri`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ xaddr: addingDevice.xaddr, username: onvifCreds.username, password: onvifCreds.password, profileToken: selectedProfile }),
+          body: JSON.stringify({ mediaServiceUrl: mUrl, username: onvifCreds.username, password: onvifCreds.password, profileToken: selectedProfile }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || data.error || "Failed to get stream URI");
-        setRtspUrl(data.rtspUrl || data.stream_uri || "");
-      } catch (err: any) { toast.error(err.message); }
+        if (!res.ok) {
+          const errMsg = _parseOnvifError(res, data);
+          setOnvifError(errMsg);
+          toast.error(errMsg);
+        } else {
+          setRtspUrl(data.rtspUrl || "");
+        }
+      } catch (err: any) {
+        setOnvifError(err.message);
+        toast.error(err.message);
+      }
+      setFetchingStreamUri(false);
       return;
     }
     if (!selectedGatewayId) return;
@@ -383,6 +470,7 @@ const Cameras = () => {
         } catch { clearInterval(poll); }
       }, 1500);
     } catch {}
+    setFetchingStreamUri(false);
   };
 
   const handleTestFromDiscovery = async () => {
@@ -417,43 +505,59 @@ const Cameras = () => {
 
   const handleSaveFromDiscovery = async () => {
     if (!addingDevice) return;
+    setOnvifError(null);
 
-    // For ONVIF cameras in offline mode, try to confirm credentials first (non-blocking)
-    if (isOfflineMode && addingDevice) {
+    const cameraName = addForm.name.trim() || `${addingDevice.manufacturer} ${addingDevice.model}`;
+
+    // In offline mode, use the new addFromOnvif endpoint
+    if (isOfflineMode) {
       setConfirmingConnection(true);
       setConfirmResult(null);
       try {
-        const res = await fetch(`${API_BASE}/api/onvif/confirm`, {
+        const res = await fetch(`${API_BASE}/api/cameras/addFromOnvif`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            ip: addingDevice.ip,
-            port: addingDevice.port,
-            xaddr: addingDevice.xaddr,
+            name: cameraName,
+            deviceServiceUrl: deviceServiceUrl || addingDevice.xaddr,
+            mediaServiceUrl: mediaServiceUrl,
+            profileToken: selectedProfile,
+            rtspUrl: rtspUrl,
             username: onvifCreds.username,
             password: onvifCreds.password,
+            ip: addingDevice.ip,
           }),
         });
         const data = await res.json();
         if (!res.ok) {
-          const detail = data.detail || data;
-          const msg = typeof detail === "string" ? detail
-            : detail.message || detail.error || JSON.stringify(detail);
-          setConfirmResult({ ok: false, error: msg });
-          // Show warning but don't block — proceed to save anyway
-          toast.warning(`Credential check failed: ${msg}. Saving anyway…`);
-        } else {
-          setConfirmResult({ ok: true, device: data.device });
-          toast.success(`Connected: ${data.device?.manufacturer || ""} ${data.device?.model || ""}`);
+          const errMsg = _parseOnvifError(res, data);
+          setOnvifError(errMsg);
+          if (res.status === 401) {
+            toast.error(errMsg);
+          } else if (res.status === 409) {
+            toast.warning("Camera already exists");
+          } else {
+            toast.error(`Failed to add camera: ${errMsg}`);
+          }
+          setConfirmingConnection(false);
+          return;
         }
+        toast.success("Camera added successfully");
+        setAddingDevice(null);
+        setShowAddModal(false);
+        setShowScanModal(false);
+        setConfirmResult(null);
+        // Invalidate camera list
+        queryClient.invalidateQueries({ queryKey: ["cameras"] });
       } catch (err: any) {
-        setConfirmResult({ ok: false, error: err.message });
-        toast.warning(`Credential check unavailable: ${err.message}. Saving anyway…`);
+        setOnvifError(err.message);
+        toast.error(`Failed to add camera: ${err.message}`);
       }
       setConfirmingConnection(false);
+      return;
     }
 
-    const cameraName = addForm.name.trim() || `${addingDevice.manufacturer} ${addingDevice.model}`;
+    // Online mode: use the existing addCamera hook
     try {
       await addCamera.mutateAsync({
         name: cameraName,
@@ -464,7 +568,7 @@ const Cameras = () => {
         onvif_password: onvifCreds.password,
         ...(rtspUrl ? { rtsp_url: rtspUrl } : {}),
         xaddr: addingDevice.xaddr,
-        gateway_id: (!isOfflineMode && selectedGatewayId) ? selectedGatewayId : undefined,
+        gateway_id: selectedGatewayId || undefined,
       });
       setAddingDevice(null);
       setShowAddModal(false);
@@ -612,7 +716,11 @@ const Cameras = () => {
             {addingDevice && (
               <div className="mb-6 p-5 border border-primary/20 rounded bg-primary/5 space-y-4">
                 <div className="flex items-center justify-between">
-                  <p className="text-sm text-foreground">{addingDevice.manufacturer} {addingDevice.model}</p>
+                  <div>
+                    <p className="text-sm text-foreground">{addingDevice.manufacturer} {addingDevice.model}</p>
+                    <p className="text-xs text-muted-foreground font-mono">{addingDevice.ip}:{addingDevice.port}</p>
+                    {deviceServiceUrl && <p className="text-[10px] text-success font-mono mt-1">✓ {deviceServiceUrl}</p>}
+                  </div>
                   <button onClick={() => setAddingDevice(null)}><X className="w-4 h-4 text-muted-foreground" /></button>
                 </div>
                 {addingDevice.authRequired && (
@@ -621,19 +729,28 @@ const Cameras = () => {
                     <StableInputField label="Password" value={onvifCreds.password} onChange={v => updateOnvifCredsField("password", v)} placeholder="••••••" />
                   </div>
                 )}
+                {onvifError && (
+                  <div className="text-xs p-3 rounded border border-destructive/30 bg-destructive/5 text-destructive">{onvifError}</div>
+                )}
                 <div className="flex gap-2 flex-wrap">
-                  <button onClick={handleFetchProfiles} disabled={profileCmd?.status === "IN_PROGRESS" || profileCmd?.status === "PENDING"}
+                  <button onClick={handleFetchProfiles} disabled={fetchingProfiles || profileCmd?.status === "IN_PROGRESS"}
                     className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors disabled:opacity-50">
-                    {profileCmd?.status === "IN_PROGRESS" || profileCmd?.status === "PENDING" ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : null}
+                    {fetchingProfiles ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : null}
                     Get Profiles
                   </button>
                   {profiles.length > 0 && (
                     <>
                       <select value={selectedProfile} onChange={e => setSelectedProfile(e.target.value)}
                         className="bg-background border border-border rounded px-2 py-1 text-xs text-foreground">
-                        {profiles.map((p: any) => <option key={p.token} value={p.token}>{p.name}</option>)}
+                        {profiles.map((p: any) => (
+                          <option key={p.token} value={p.token}>
+                            {p.name}{p.video?.width ? ` (${p.video.width}×${p.video.height})` : ""}{p.encoding ? ` · ${p.encoding}` : ""}
+                          </option>
+                        ))}
                       </select>
-                      <button onClick={handleGetStreamUri} className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">
+                      <button onClick={handleGetStreamUri} disabled={fetchingStreamUri}
+                        className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors disabled:opacity-50">
+                        {fetchingStreamUri ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : null}
                         Get Stream URI
                       </button>
                     </>
@@ -652,7 +769,7 @@ const Cameras = () => {
                       <button onClick={handleSaveFromDiscovery} disabled={addCamera.isPending || confirmingConnection}
                         className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50">
                         {(addCamera.isPending || confirmingConnection) ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : <Plus className="w-3 h-3 inline mr-1" />}
-                        {confirmingConnection ? "Verifying…" : "Save Camera"}
+                        {confirmingConnection ? "Saving…" : "Save Camera"}
                       </button>
                     </div>
                   </div>
@@ -816,6 +933,7 @@ const Cameras = () => {
                       <div>
                         <p className="text-sm text-foreground font-medium">{addingDevice.manufacturer} {addingDevice.model}</p>
                         <p className="text-xs text-muted-foreground font-mono">{addingDevice.ip}:{addingDevice.port}</p>
+                        {deviceServiceUrl && <p className="text-[10px] text-success font-mono mt-1">✓ {deviceServiceUrl}</p>}
                       </div>
                       <button type="button" onClick={() => setAddingDevice(null)} className="text-muted-foreground hover:text-foreground">
                         <X className="w-4 h-4" />
@@ -832,11 +950,16 @@ const Cameras = () => {
                       <StableInputField label="Password" value={onvifCreds.password} onChange={v => updateOnvifCredsField("password", v)} placeholder="••••••" />
                     </div>
 
+                    {/* Error display */}
+                    {onvifError && (
+                      <div className="text-xs p-3 rounded border border-destructive/30 bg-destructive/5 text-destructive">{onvifError}</div>
+                    )}
+
                     {/* Fetch profiles + stream URI */}
                     <div className="flex gap-2 flex-wrap items-center">
-                      <button type="button" onClick={handleFetchProfiles} disabled={profileCmd?.status === "IN_PROGRESS" || profileCmd?.status === "PENDING"}
+                      <button type="button" onClick={handleFetchProfiles} disabled={fetchingProfiles || profileCmd?.status === "IN_PROGRESS"}
                         className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors disabled:opacity-50">
-                        {profileCmd?.status === "IN_PROGRESS" || profileCmd?.status === "PENDING" ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : null}
+                        {fetchingProfiles ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : null}
                         Get Profiles
                       </button>
                       {profiles.length > 0 && (
@@ -844,11 +967,17 @@ const Cameras = () => {
                           <div className="relative">
                             <select value={selectedProfile} onChange={e => setSelectedProfile(e.target.value)}
                               className="appearance-none bg-background border border-border rounded px-2 py-1.5 pr-6 text-xs text-foreground">
-                              {profiles.map((p: any) => <option key={p.token} value={p.token}>{p.name}</option>)}
+                              {profiles.map((p: any) => (
+                                <option key={p.token} value={p.token}>
+                                  {p.name}{p.video?.width ? ` (${p.video.width}×${p.video.height})` : ""}{p.encoding ? ` · ${p.encoding}` : ""}
+                                </option>
+                              ))}
                             </select>
                             <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground pointer-events-none" />
                           </div>
-                          <button type="button" onClick={handleGetStreamUri} className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">
+                          <button type="button" onClick={handleGetStreamUri} disabled={fetchingStreamUri}
+                            className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors disabled:opacity-50">
+                            {fetchingStreamUri ? <Loader2 className="w-3 h-3 animate-spin inline mr-1" /> : null}
                             Get Stream URI
                           </button>
                         </>
@@ -871,7 +1000,7 @@ const Cameras = () => {
                     <button type="button" onClick={handleSaveFromDiscovery} disabled={addCamera.isPending || confirmingConnection}
                       className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
                       {(addCamera.isPending || confirmingConnection) ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                      {confirmingConnection ? "Verifying credentials…" : "Add Camera"}
+                      {confirmingConnection ? "Saving…" : "Add Camera"}
                     </button>
                   </div>
                 )}
