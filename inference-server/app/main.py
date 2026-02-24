@@ -1228,10 +1228,12 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
             raise HTTPException(status_code=409, detail={"error": "DUPLICATE", "details": f"Camera already exists (id={result['id']})"})
 
         camera_id = result["id"]
-        if rtsp_url:
+        # Use the credential-injected, &amp;-decoded URL for streaming
+        final_rtsp_url = _inject_rtsp_credentials(rtsp_url, req.username, req.password) if rtsp_url else ""
+        if final_rtsp_url:
             from .rtsp_stream import stream_manager
 
-            stream_manager.start_stream(camera_id, rtsp_url, 10)
+            stream_manager.start_stream(camera_id, final_rtsp_url, 10)
             db.update_camera_status(camera_id, "ONLINE")
             result["status"] = "ONLINE"
 
