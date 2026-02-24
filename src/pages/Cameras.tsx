@@ -100,10 +100,23 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
               </div>
             )}
           </>
+        ) : isOfflineMode && cam.status === "ONLINE" ? (
+          <>
+            <img
+              src={`${API_BASE}/api/cameras/${cam.id}/mjpeg`}
+              alt={`${cam.name} live stream`}
+              className="w-full h-full object-contain"
+            />
+            <div className="absolute top-2 left-2">
+              <span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">
+                <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" /> Live · RTSP
+              </span>
+            </div>
+          </>
         ) : (
           <div className="text-center">
             <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto mb-3" strokeWidth={1} />
-            <p className="text-sm text-muted-foreground">{t("cameras.liveStream")}</p>
+            <p className="text-sm text-muted-foreground">{cam.status === "ONLINE" ? t("cameras.liveStream") : "Camera offline"}</p>
             <p className="text-xs text-muted-foreground/50 mt-1">{cam.rtsp_url || cam.ip}</p>
           </div>
         )}
