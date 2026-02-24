@@ -1,8 +1,10 @@
 import { useRef, useEffect, useCallback, useState, memo } from "react";
 import {
   Maximize2, Camera, Image as ImageIcon, Circle,
+  RefreshCw, AlertTriangle, Wifi, WifiOff,
 } from "lucide-react";
 import type { AnalyticsFrame } from "@/types/verification";
+import type { CameraStreamHealth } from "@/hooks/useOfflineRecognition";
 import { drawFaceOverlays } from "@/lib/drawOverlay";
 import { getSettings } from "@/stores/settingsStore";
 import { isOfflineMode, getMjpegUrl } from "@/lib/offlineMode";
@@ -17,7 +19,16 @@ interface CameraTileProps {
   framesRef: React.MutableRefObject<Map<string, AnalyticsFrame>>;
   onFullscreen?: (cameraId: string) => void;
   onSnapshot?: (cameraId: string) => void;
+  streamHealth?: CameraStreamHealth;
 }
+
+const STATE_CONFIG: Record<string, { color: string; label: string; icon: typeof Wifi }> = {
+  CONNECTING: { color: "hsl(45, 80%, 55%)", label: "Connecting", icon: Wifi },
+  ONLINE: { color: "hsl(142, 70%, 45%)", label: "Live", icon: Wifi },
+  DEGRADED: { color: "hsl(35, 90%, 55%)", label: "Degraded", icon: AlertTriangle },
+  RECONNECTING: { color: "hsl(45, 80%, 55%)", label: "Reconnecting", icon: RefreshCw },
+  OFFLINE: { color: "hsl(0, 0%, 45%)", label: "Offline", icon: WifiOff },
+};
 
 const CameraTile = memo(function CameraTile({
   cameraId,
@@ -29,6 +40,7 @@ const CameraTile = memo(function CameraTile({
   framesRef,
   onFullscreen,
   onSnapshot,
+  streamHealth,
 }: CameraTileProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -69,11 +81,8 @@ const CameraTile = memo(function CameraTile({
 
     const frame = framesRef.current.get(cameraId);
     if (frame) {
-      // CameraTile uses mock/simulated data — pass container dims as video dims
-      // so the 1:1 mapping produces the same result as before.
       const s = getSettings();
       drawFaceOverlays(ctx, frame.faces, rect.width, rect.height, rect.width, rect.height, flashRef.current, undefined, null, { showLandmarks: s.showLandmarks, showBbox: s.showBbox });
-      // Update face count sparingly (every ~30 frames)
       if (frame.frameId % 30 === 0) {
         setFaceCount(frame.faces.length);
       }
@@ -90,18 +99,23 @@ const CameraTile = memo(function CameraTile({
   }, [draw]);
 
   const isOnline = status === "ONLINE";
+  const streamState = streamHealth?.state || (isOnline ? "ONLINE" : "OFFLINE");
+  const stateInfo = STATE_CONFIG[streamState] || STATE_CONFIG.OFFLINE;
+  const isReconnecting = streamState === "RECONNECTING";
+  const isDegraded = streamState === "DEGRADED";
+  const StateIcon = stateInfo.icon;
 
   return (
     <div
       ref={containerRef}
       className="relative w-full h-full bg-[hsl(0,0%,6%)] rounded overflow-hidden group border border-border/30"
     >
-      {/* Video feed background */}
-      {isOfflineMode && isOnline ? (
+      {/* Video feed background — keep visible even during reconnect (frozen frame) */}
+      {isOfflineMode && (isOnline || isReconnecting) ? (
         <img
           src={getMjpegUrl(cameraId)}
           alt={`${cameraName} live`}
-          className="absolute inset-0 w-full h-full object-contain bg-black"
+          className={`absolute inset-0 w-full h-full object-contain bg-black ${isReconnecting ? "opacity-60" : ""}`}
         />
       ) : (
         <div className="absolute inset-0 bg-gradient-to-br from-[hsl(0,0%,8%)] to-[hsl(0,0%,4%)]">
@@ -122,13 +136,18 @@ const CameraTile = memo(function CameraTile({
       <div className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between px-3 py-2 bg-gradient-to-b from-black/60 to-transparent">
         <div className="flex items-center gap-2">
           <Circle
-            className={`w-2 h-2 ${isOnline ? "text-[hsl(var(--success))] fill-[hsl(var(--success))]" : "text-muted-foreground fill-muted-foreground"}`}
+            className="w-2 h-2"
+            style={{ color: stateInfo.color, fill: stateInfo.color }}
           />
           <span className="text-[11px] text-white/90 font-medium tracking-wide">{cameraName}</span>
           {location && <span className="text-[9px] text-white/40 tracking-wider uppercase">{location}</span>}
         </div>
         <div className="flex items-center gap-3 text-[9px] text-white/40 tracking-wider uppercase">
-          {isOnline && <span>{fps} FPS</span>}
+          {streamHealth?.fpsIn ? (
+            <span>{streamHealth.fpsIn.toFixed(0)} FPS</span>
+          ) : isOnline ? (
+            <span>{fps} FPS</span>
+          ) : null}
           <span>{resolution}</span>
         </div>
       </div>
@@ -141,6 +160,16 @@ const CameraTile = memo(function CameraTile({
               {faceCount} face{faceCount !== 1 ? "s" : ""}
             </span>
           )}
+          {streamHealth && streamHealth.reconnectCount > 0 && (
+            <span className="text-[10px] text-amber-400/80 bg-amber-500/10 px-2 py-0.5 rounded">
+              ↻ {streamHealth.reconnectCount}
+            </span>
+          )}
+          {streamHealth?.decodeErrors ? (
+            <span className="text-[10px] text-red-400/70 bg-red-500/10 px-2 py-0.5 rounded">
+              {streamHealth.decodeErrors} err
+            </span>
+          ) : null}
         </div>
         <div className="flex items-center gap-1">
           <button
@@ -161,15 +190,51 @@ const CameraTile = memo(function CameraTile({
       </div>
 
       {/* Offline overlay */}
-      {!isOnline && (
+      {!isOnline && !isReconnecting && streamState === "OFFLINE" && (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-black/50">
           <Camera className="w-8 h-8 text-muted-foreground/30" strokeWidth={1} />
           <span className="text-[10px] text-muted-foreground tracking-widest uppercase">Offline</span>
         </div>
       )}
 
-      {/* Live indicator */}
-      {isOnline && (
+      {/* Reconnecting overlay — keeps last frame visible underneath */}
+      {isReconnecting && (
+        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-black/40">
+          <RefreshCw className="w-6 h-6 text-amber-400 animate-spin" strokeWidth={1.5} />
+          <span className="text-[10px] text-amber-400 tracking-widest uppercase font-medium">
+            Reconnecting…
+          </span>
+          {streamHealth?.lastFrameAgeMs != null && (
+            <span className="text-[9px] text-white/40">
+              Last frame {(streamHealth.lastFrameAgeMs / 1000).toFixed(1)}s ago
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Status pill (top-right) */}
+      {isOfflineMode && (
+        <div
+          className="absolute top-2 right-2 z-20 flex items-center gap-1.5 px-2 py-0.5 rounded text-[9px] text-white font-semibold tracking-wider uppercase"
+          style={{
+            backgroundColor: `${stateInfo.color}cc`,
+          }}
+        >
+          {isReconnecting ? (
+            <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+          ) : isDegraded ? (
+            <AlertTriangle className="w-2.5 h-2.5" />
+          ) : streamState === "ONLINE" ? (
+            <div className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+          ) : (
+            <StateIcon className="w-2.5 h-2.5" />
+          )}
+          {stateInfo.label}
+        </div>
+      )}
+
+      {/* Non-offline live indicator (original behavior) */}
+      {!isOfflineMode && isOnline && (
         <div className="absolute top-2 right-2 z-20 flex items-center gap-1.5 bg-[hsl(0,60%,45%)]/80 px-2 py-0.5 rounded text-[9px] text-white font-semibold tracking-wider uppercase">
           <div className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
           LIVE

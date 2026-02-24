@@ -1,6 +1,7 @@
 import { memo } from "react";
 import type { GridPreset, AnalyticsFrame, LiveDetection } from "@/types/verification";
 import type { RecognitionState } from "@/hooks/useWebcamRecognition";
+import type { CameraStreamHealth } from "@/hooks/useOfflineRecognition";
 import type { SidebarCamera } from "./CameraSidebar";
 import CameraTile from "./CameraTile";
 import WebcamTile from "./WebcamTile";
@@ -14,6 +15,7 @@ interface CameraGridProps {
   onRecognitionUpdate?: (state: RecognitionState) => void;
   webcamDetectionsRef?: React.MutableRefObject<LiveDetection[]>;
   webcamUnknownRecordsRef?: React.MutableRefObject<import("@/lib/faceProcessing").UnknownRecord[]>;
+  cameraHealth?: Record<string, CameraStreamHealth>;
 }
 
 const GRID_CLASSES: Record<GridPreset, string> = {
@@ -33,6 +35,7 @@ const CameraGrid = memo(function CameraGrid({
   onRecognitionUpdate,
   webcamDetectionsRef,
   webcamUnknownRecordsRef,
+  cameraHealth,
 }: CameraGridProps) {
   if (selectedCameraIds.length === 0) {
     return (
@@ -88,6 +91,7 @@ const CameraGrid = memo(function CameraGrid({
               location={cam.location}
               framesRef={framesRef}
               onFullscreen={onFullscreen}
+              streamHealth={cameraHealth?.[cam.id]}
             />
           </div>
         );
