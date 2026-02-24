@@ -418,7 +418,7 @@ const Cameras = () => {
   const handleSaveFromDiscovery = async () => {
     if (!addingDevice) return;
 
-    // For ONVIF cameras in offline mode, confirm credentials first
+    // For ONVIF cameras in offline mode, try to confirm credentials first (non-blocking)
     if (isOfflineMode && addingDevice) {
       setConfirmingConnection(true);
       setConfirmResult(null);
@@ -440,17 +440,15 @@ const Cameras = () => {
           const msg = typeof detail === "string" ? detail
             : detail.message || detail.error || JSON.stringify(detail);
           setConfirmResult({ ok: false, error: msg });
-          toast.error(`Connection failed: ${msg}`);
-          setConfirmingConnection(false);
-          return; // Do NOT proceed to add
+          // Show warning but don't block — proceed to save anyway
+          toast.warning(`Credential check failed: ${msg}. Saving anyway…`);
+        } else {
+          setConfirmResult({ ok: true, device: data.device });
+          toast.success(`Connected: ${data.device?.manufacturer || ""} ${data.device?.model || ""}`);
         }
-        setConfirmResult({ ok: true, device: data.device });
-        toast.success(`Connected: ${data.device?.manufacturer || ""} ${data.device?.model || ""}`);
       } catch (err: any) {
         setConfirmResult({ ok: false, error: err.message });
-        toast.error(`Connection failed: ${err.message}`);
-        setConfirmingConnection(false);
-        return; // Do NOT proceed to add
+        toast.warning(`Credential check unavailable: ${err.message}. Saving anyway…`);
       }
       setConfirmingConnection(false);
     }
