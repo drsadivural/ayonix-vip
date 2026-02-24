@@ -18,6 +18,67 @@ logger = logging.getLogger(__name__)
 
 _app = None
 _offline_sessions = None  # dict of onnxruntime sessions for offline mode
+_last_dump_at: dict[str, float] = {}
+
+
+def _debug_dump_enabled() -> bool:
+    return os.getenv("DUMP_DEBUG_FRAMES", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _maybe_dump_frame(image: np.ndarray, source: str):
+    if not _debug_dump_enabled():
+        return
+
+    interval = float(os.getenv("DUMP_DEBUG_INTERVAL_SEC", "5"))
+    now = time.time()
+    key = source or "unknown"
+    if now - _last_dump_at.get(key, 0.0) < interval:
+        return
+
+    dump_dir = os.getenv("DUMP_DEBUG_DIR", "/tmp/ayonix-frame-dumps")
+    os.makedirs(dump_dir, exist_ok=True)
+    ts = int(now * 1000)
+    safe_source = key.replace(":", "_").replace("/", "_")
+    path = os.path.join(dump_dir, f"{safe_source}_{ts}.jpg")
+    cv2.imwrite(path, image)
+    _last_dump_at[key] = now
+
+
+def preprocess_frame(image: np.ndarray, source: str = "unknown") -> np.ndarray:
+    """
+    Unified preprocessing for ALL inputs (webcam uploads + ONVIF/RTSP frames):
+    - Ensure 3-channel BGR
+    - Ensure uint8 contiguous memory
+    - Optional rotation/mirroring via env toggles
+    - Optional periodic debug frame dumps (dev only)
+    """
+    if image is None:
+        raise ValueError("preprocess_frame: image is None")
+
+    frame = image
+    if frame.ndim == 2:
+        frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+    elif frame.ndim == 3 and frame.shape[2] == 4:
+        frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+
+    if frame.dtype != np.uint8:
+        frame = np.clip(frame, 0, 255).astype(np.uint8)
+
+    # Optional orientation handling for problematic ONVIF streams
+    rotate_deg = int(os.getenv("FRAME_ROTATE_DEG", "0") or 0)
+    if rotate_deg == 90:
+        frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+    elif rotate_deg == 180:
+        frame = cv2.rotate(frame, cv2.ROTATE_180)
+    elif rotate_deg == 270:
+        frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+
+    if os.getenv("FRAME_MIRROR", "0").strip().lower() in {"1", "true", "yes", "on"}:
+        frame = cv2.flip(frame, 1)
+
+    frame = np.ascontiguousarray(frame)
+    _maybe_dump_frame(frame, source)
+    return frame
 
 
 def get_face_app(model_name: str = "buffalo_l", gpu: bool = True):
@@ -190,7 +251,6 @@ def _align_face(image: np.ndarray, landmarks_5: np.ndarray, output_size=(112, 11
     src = landmarks_5.astype(np.float32)
     M = cv2.estimateAffinePartial2D(src, dst)[0]
     if M is None:
-        # fallback: center crop
         h, w = image.shape[:2]
         cx, cy = w // 2, h // 2
         half = min(cx, cy, 56)
@@ -212,7 +272,6 @@ def _extract_embedding_offline(rec_session, aligned_face: np.ndarray) -> list:
     input_name = rec_session.get_inputs()[0].name
     output = rec_session.run(None, {input_name: img})[0]
 
-    # L2 normalize
     embedding = output.flatten()
     norm = np.linalg.norm(embedding)
     if norm > 0:
@@ -222,16 +281,16 @@ def _extract_embedding_offline(rec_session, aligned_face: np.ndarray) -> list:
 
 
 def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
-                         max_faces: int = 20, threshold: float = 0.5) -> list:
+                         max_faces: int = 20, threshold: float = 0.5, source: str = "offline") -> list:
     """
     Detect faces and extract embeddings using individual ONNX models (offline mode).
     Uses SCRFD detector → 5-point landmarks for alignment → ArcFace embedding.
     """
+    image = preprocess_frame(image, source=source)
     sessions = _get_offline_sessions(models_dir, gpu)
     t0 = time.time()
     h, w = image.shape[:2]
 
-    # ── Detection ──
     blob, scale = _preprocess_det(image)
     det_session = sessions["det"]
     input_name = det_session.get_inputs()[0].name
@@ -242,10 +301,7 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     if len(bboxes) == 0:
         return []
 
-    # Rescale bboxes to original image coordinates
     bboxes = bboxes / scale
-
-    # NMS
     keep = _nms(bboxes, scores)
     bboxes = bboxes[keep][:max_faces]
     scores = scores[keep][:max_faces]
@@ -253,7 +309,7 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     results = []
     rec_session = sessions["rec"]
 
-    for i, (bbox, score) in enumerate(zip(bboxes, scores)):
+    for bbox, score in zip(bboxes, scores):
         x1, y1, x2, y2 = bbox.astype(int)
         x1, y1 = max(0, x1), max(0, y1)
         x2, y2 = min(w, x2), min(h, y2)
@@ -261,19 +317,15 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
         if x2 - x1 < 10 or y2 - y1 < 10:
             continue
 
-        face_crop = image[y1:y2, x1:x2]
-
-        # Simple 5-point landmark estimation from bbox (approximate)
         bw, bh = x2 - x1, y2 - y1
         landmarks_5 = np.array([
-            [x1 + bw * 0.3, y1 + bh * 0.35],   # left eye
-            [x1 + bw * 0.7, y1 + bh * 0.35],   # right eye
-            [x1 + bw * 0.5, y1 + bh * 0.55],   # nose
-            [x1 + bw * 0.35, y1 + bh * 0.75],  # left mouth
-            [x1 + bw * 0.65, y1 + bh * 0.75],  # right mouth
+            [x1 + bw * 0.3, y1 + bh * 0.35],
+            [x1 + bw * 0.7, y1 + bh * 0.35],
+            [x1 + bw * 0.5, y1 + bh * 0.55],
+            [x1 + bw * 0.35, y1 + bh * 0.75],
+            [x1 + bw * 0.65, y1 + bh * 0.75],
         ], dtype=np.float32)
 
-        # Align and extract embedding
         aligned = _align_face(image, landmarks_5)
         embedding = _extract_embedding_offline(rec_session, aligned)
 
@@ -289,11 +341,12 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     return results
 
 
-def detect_faces(image: np.ndarray, max_faces: int = 20, threshold: float = 0.5) -> list:
+def detect_faces(image: np.ndarray, max_faces: int = 20, threshold: float = 0.5, source: str = "online") -> list:
     """
     Detect faces and extract embeddings from an image.
     Returns list of dicts with bbox, landmarks, confidence, embedding.
     """
+    image = preprocess_frame(image, source=source)
     app = get_face_app()
     t0 = time.time()
 
@@ -301,11 +354,11 @@ def detect_faces(image: np.ndarray, max_faces: int = 20, threshold: float = 0.5)
     elapsed_ms = (time.time() - t0) * 1000
 
     results = []
-    for i, face in enumerate(faces[:max_faces]):
+    for face in faces[:max_faces]:
         if face.det_score < threshold:
             continue
 
-        bbox = face.bbox.astype(float).tolist()  # [x1, y1, x2, y2]
+        bbox = face.bbox.astype(float).tolist()
         landmarks = face.kps.astype(float).tolist() if face.kps is not None else []
         embedding = face.normed_embedding.tolist() if face.normed_embedding is not None else []
 
@@ -332,6 +385,7 @@ def image_from_bytes(data: bytes) -> np.ndarray:
 def image_from_base64(b64: str) -> np.ndarray:
     """Decode base64 image to numpy array."""
     import base64
+
     if "," in b64:
         b64 = b64.split(",", 1)[1]
     data = base64.b64decode(b64)
