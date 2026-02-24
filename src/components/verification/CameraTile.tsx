@@ -5,6 +5,7 @@ import {
 import type { AnalyticsFrame } from "@/types/verification";
 import { drawFaceOverlays } from "@/lib/drawOverlay";
 import { getSettings } from "@/stores/settingsStore";
+import { isOfflineMode, getMjpegUrl } from "@/lib/offlineMode";
 
 interface CameraTileProps {
   cameraId: string;
@@ -95,18 +96,24 @@ const CameraTile = memo(function CameraTile({
       ref={containerRef}
       className="relative w-full h-full bg-[hsl(0,0%,6%)] rounded overflow-hidden group border border-border/30"
     >
-      {/* Simulated video feed background */}
-      <div className="absolute inset-0 bg-gradient-to-br from-[hsl(0,0%,8%)] to-[hsl(0,0%,4%)]">
-        {/* Noise texture */}
-        <div className="absolute inset-0 opacity-[0.03]" style={{
-          backgroundImage: `url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")`,
-          backgroundSize: "128px 128px",
-        }} />
-        {/* Scan lines */}
-        <div className="absolute inset-0 opacity-[0.04]" style={{
-          backgroundImage: "repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(255,255,255,0.03) 2px, rgba(255,255,255,0.03) 4px)",
-        }} />
-      </div>
+      {/* Video feed background */}
+      {isOfflineMode && isOnline ? (
+        <img
+          src={getMjpegUrl(cameraId)}
+          alt={`${cameraName} live`}
+          className="absolute inset-0 w-full h-full object-contain bg-black"
+        />
+      ) : (
+        <div className="absolute inset-0 bg-gradient-to-br from-[hsl(0,0%,8%)] to-[hsl(0,0%,4%)]">
+          <div className="absolute inset-0 opacity-[0.03]" style={{
+            backgroundImage: `url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")`,
+            backgroundSize: "128px 128px",
+          }} />
+          <div className="absolute inset-0 opacity-[0.04]" style={{
+            backgroundImage: "repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(255,255,255,0.03) 2px, rgba(255,255,255,0.03) 4px)",
+          }} />
+        </div>
+      )}
 
       {/* Canvas overlay for face detection */}
       <canvas ref={canvasRef} className="absolute inset-0 z-10 pointer-events-none" />
