@@ -81,10 +81,32 @@ function mapCategory(tags?: string[]): PersonCategory {
 let _idCounter = 0;
 
 function toDetectedFace(f: WsFaceResult, imgW: number, imgH: number): DetectedFace {
-  const bbox = Array.isArray(f.bbox) ? f.bbox : [];
-  const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = bbox as number[];
+  const rawBbox = f.bbox as unknown;
+  let x1 = 0;
+  let y1 = 0;
+  let x2 = 0;
+  let y2 = 0;
+
+  if (Array.isArray(rawBbox)) {
+    [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = rawBbox as number[];
+  } else if (rawBbox && typeof rawBbox === "object") {
+    const b = rawBbox as Record<string, number>;
+    x1 = Number(b.x1 ?? b.x ?? 0);
+    y1 = Number(b.y1 ?? b.y ?? 0);
+    x2 = Number(b.x2 ?? (b.x != null && b.w != null ? b.x + b.w : 0));
+    y2 = Number(b.y2 ?? (b.y != null && b.h != null ? b.y + b.h : 0));
+  }
+
   const safeW = imgW || 1;
   const safeH = imgH || 1;
+
+  // If backend sends normalized bbox, convert to absolute first
+  if (x2 <= 1 && y2 <= 1 && x1 >= 0 && y1 >= 0) {
+    x1 *= safeW;
+    x2 *= safeW;
+    y1 *= safeH;
+    y2 *= safeH;
+  }
 
   const normBbox: NormalizedBBox = {
     x: x1 / safeW,

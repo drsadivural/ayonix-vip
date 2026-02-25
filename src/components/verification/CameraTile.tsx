@@ -170,7 +170,7 @@ const CameraTile = memo(function CameraTile({
       </div>
 
       {/* Bottom bar */}
-      <div className="absolute bottom-0 left-0 right-0 z-20 flex items-center justify-between px-3 py-2 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300">
+      <div className="absolute bottom-0 left-0 right-0 z-20 pointer-events-auto flex items-center justify-between px-3 py-2 bg-gradient-to-t from-black/60 to-transparent opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity duration-300">
         <div className="flex items-center gap-2">
           {faceCount > 0 && (
             <span className="text-[10px] text-white/70 bg-white/10 px-2 py-0.5 rounded">
@@ -192,7 +192,7 @@ const CameraTile = memo(function CameraTile({
           {isOfflineMode && (
             <button
               onClick={() => setShowDebug((d) => !d)}
-              className={`p-1.5 rounded hover:bg-white/10 transition-colors ${showDebug ? "text-green-400" : "text-white/60 hover:text-white"}`}
+              className={`p-1.5 rounded hover:bg-white/10 transition-colors pointer-events-auto ${showDebug ? "text-green-400" : "text-white/60 hover:text-white"}`}
               title="Toggle debug overlay"
             >
               <Bug className="w-3.5 h-3.5" strokeWidth={1.5} />
