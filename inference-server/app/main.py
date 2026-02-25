@@ -1677,11 +1677,58 @@ async def get_events(tenant_id: str = "default", limit: int = 100):
 
 
 @app.get("/api/verification-logs")
-async def get_verification_logs(tenant_id: str = "default", limit: int = 100):
+async def get_verification_logs(tenant_id: str = "default", limit: int = 100, offset: int = 0):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
     db = _get_offline_db()
-    return db.get_verification_logs(tenant_id, limit)
+    logs = db.get_verification_logs(tenant_id, limit)
+
+    # Enrich with person display_name and map thumbnail_path → thumbnail_url
+    for log in logs:
+        if log.get("person_id"):
+            person = db.get_person(log["person_id"])
+            if person:
+                log["person_name"] = person["display_name"]
+                log["person_tags"] = json.loads(person.get("tags", "[]")) if isinstance(person.get("tags"), str) else (person.get("tags") or [])
+        # Map thumbnail_path to thumbnail_url for frontend consumption
+        if log.get("thumbnail_path"):
+            log["thumbnail_url"] = log["thumbnail_path"]
+        else:
+            log["thumbnail_url"] = None
+    return logs
+
+
+@app.get("/api/events/{event_id}/thumbnail")
+async def get_event_thumbnail(event_id: str):
+    """Serve a persisted face thumbnail JPEG."""
+    import os
+    from fastapi.responses import FileResponse
+
+    events_dir = os.environ.get("EVENTS_DIR", "/data/events")
+
+    # Search for the file across tenant/camera dirs
+    for root, dirs, files in os.walk(events_dir):
+        fname = f"{event_id}.jpg"
+        if fname in files:
+            fpath = os.path.join(root, fname)
+            return FileResponse(fpath, media_type="image/jpeg")
+
+    raise HTTPException(404, "Thumbnail not found")
+
+
+@app.get("/api/events/latest")
+async def get_latest_events(camera_id: str = "", tenant_id: str = "default", limit: int = 10):
+    """QA endpoint: returns last N events with thumbnail URLs."""
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+    db = _get_offline_db()
+    logs = db.get_verification_logs(tenant_id, limit)
+    if camera_id:
+        logs = [l for l in logs if l.get("camera_id") == camera_id]
+    for log in logs:
+        if log.get("thumbnail_path"):
+            log["thumbnail_url"] = log["thumbnail_path"]
+    return logs[:limit]
 
 
 # ── Export / Import ──────────────────────────────────────
