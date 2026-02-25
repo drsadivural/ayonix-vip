@@ -77,14 +77,7 @@ class OfflineDB:
                 mode TEXT DEFAULT 'identify',
                 thumbnail_path TEXT,
                 metadata TEXT,
-                created_at TEXT NOT NULL,
-                -- Tracking fields
-                track_id TEXT,
-                first_seen TEXT,
-                last_seen TEXT,
-                duration_seconds REAL DEFAULT 0,
-                frame_count INTEGER DEFAULT 1,
-                is_static INTEGER DEFAULT 0
+                created_at TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS event_logs (
@@ -121,11 +114,15 @@ class OfflineDB:
             CREATE INDEX IF NOT EXISTS idx_embeddings_tenant ON face_embeddings(tenant_id);
             CREATE INDEX IF NOT EXISTS idx_persons_tenant ON persons(tenant_id);
             CREATE INDEX IF NOT EXISTS idx_vlogs_tenant ON verification_logs(tenant_id);
-            CREATE INDEX IF NOT EXISTS idx_vlogs_track ON verification_logs(track_id);
             CREATE INDEX IF NOT EXISTS idx_events_tenant ON event_logs(tenant_id);
         """)
-        # Migrate existing tables: add columns if missing
+        # Migrate existing tables: add tracking columns if missing
         self._migrate_verification_logs(conn)
+        # Create tracking index AFTER migration ensures columns exist
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_vlogs_track ON verification_logs(track_id)")
+        except Exception:
+            pass  # Column may still not exist in edge cases
         conn.commit()
         conn.close()
         logger.info(f"Offline DB initialized at {self._path}")
