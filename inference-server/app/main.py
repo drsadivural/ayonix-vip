@@ -1500,12 +1500,31 @@ async def camera_ffmpeg_debug(camera_id: str):
 
     debug = stream_manager.get_ffmpeg_debug(camera_id)
     if debug is None:
-        raise HTTPException(404, f"Camera {camera_id} not managed")
+        return JSONResponse(status_code=404, content={
+            "error": "CAMERA_NOT_FOUND",
+            "cameraId": camera_id,
+            "running": False,
+            "pid": None,
+            "startedAtUtc": None,
+            "lastCmd": None,
+            "lastStderrLines": [],
+            "exitCode": None,
+            "restartCount": 0,
+        })
 
-    return debug
+    return {
+        "cameraId": camera_id,
+        "running": debug.get("running", False),
+        "pid": debug.get("pid"),
+        "startedAtUtc": debug.get("startedAtUtc"),
+        "lastCmd": debug.get("lastCmd", ""),
+        "lastStderrLines": debug.get("lastStderrLines", []),
+        "exitCode": debug.get("exitCode"),
+        "restartCount": debug.get("restartCount", 0),
+    }
 
 
-
+class FdOnceRequest(BaseModel):
     cameraId: Optional[str] = None
     imageBase64: Optional[str] = None
     threshold: float = 0.35

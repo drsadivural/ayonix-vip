@@ -314,12 +314,21 @@ class RTSPCapture:
         return self._proc is not None and self._proc.poll() is None
 
     def get_ffmpeg_debug(self) -> dict:
+        exit_code = None
+        if self._proc is not None and self._proc.poll() is not None:
+            exit_code = self._proc.returncode
+        started_utc = None
+        if self._ffmpeg_start_at:
+            import datetime
+            started_utc = datetime.datetime.utcfromtimestamp(self._ffmpeg_start_at).isoformat() + "Z"
         return {
             "running": self._is_ffmpeg_running(),
             "pid": self._proc.pid if self._proc else None,
-            "startAt": self._ffmpeg_start_at or None,
+            "startedAtUtc": started_utc,
             "lastStderrLines": self._get_last_stderr(30),
             "lastCmd": self._last_cmd,
+            "exitCode": exit_code,
+            "restartCount": self.metrics.reconnect_count,
         }
 
     def get_health(self) -> dict:
