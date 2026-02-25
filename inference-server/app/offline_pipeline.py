@@ -24,12 +24,36 @@ logger = logging.getLogger(__name__)
 # Connected WebSocket clients per camera
 _ws_clients: Dict[str, Set] = {}  # camera_id -> set of websocket objects
 
-# WS broadcast metrics
+# WS broadcast metrics (global + per-camera)
 _ws_messages_sent_total = 0
 _ws_messages_window_count = 0
 _ws_messages_window_start = time.time()
 _ws_messages_per_sec = 0.0
 _ws_last_message_at: float = 0.0
+
+_ws_per_camera: Dict[str, dict] = {}
+
+
+def _get_cam_metrics(camera_id: str) -> dict:
+    m = _ws_per_camera.get(camera_id)
+    if m is None:
+        m = {
+            "sent_total": 0,
+            "window_count": 0,
+            "window_start": time.time(),
+            "per_sec": 0.0,
+            "last_at": 0.0,
+        }
+        _ws_per_camera[camera_id] = m
+    return m
+
+
+def _update_rate(m: dict, now: float):
+    elapsed = now - m["window_start"]
+    if elapsed >= 2.0:
+        m["per_sec"] = m["window_count"] / elapsed if elapsed > 0 else 0.0
+        m["window_count"] = 0
+        m["window_start"] = now
 
 
 def register_ws(camera_id: str, ws):
@@ -44,8 +68,22 @@ def unregister_ws(camera_id: str, ws):
     logger.info(f"[Pipeline] WS client unregistered for camera {camera_id}")
 
 
-async def get_ws_stats() -> dict:
-    """Return WS broadcast statistics."""
+async def get_ws_stats(camera_id: str | None = None) -> dict:
+    """Return WS broadcast statistics (per-camera when camera_id is provided)."""
+    if camera_id:
+        m = _get_cam_metrics(camera_id)
+        clients = len(_ws_clients.get(camera_id, set()))
+        last_utc = (
+            datetime.fromtimestamp(m["last_at"], tz=timezone.utc).isoformat()
+            if m["last_at"]
+            else None
+        )
+        return {
+            "wsMessagesSentPerSec": round(m["per_sec"], 2),
+            "wsClientsConnected": clients,
+            "lastWsMessageAtUtc": last_utc,
+        }
+
     last_utc = None
     if _ws_last_message_at:
         last_utc = datetime.fromtimestamp(_ws_last_message_at, tz=timezone.utc).isoformat()
@@ -64,24 +102,31 @@ async def _broadcast(camera_id: str, data: dict):
         return
     msg = json.dumps(data)
     dead = []
+    cam_metrics = _get_cam_metrics(camera_id)
     for ws in clients:
         try:
             await ws.send_text(msg)
+            now = time.time()
             _ws_messages_sent_total += 1
             _ws_messages_window_count += 1
-            _ws_last_message_at = time.time()
+            _ws_last_message_at = now
+
+            cam_metrics["sent_total"] += 1
+            cam_metrics["window_count"] += 1
+            cam_metrics["last_at"] = now
         except Exception:
             dead.append(ws)
     for ws in dead:
         _ws_clients.get(camera_id, set()).discard(ws)
 
-    # Update per-sec rate
+    # Update per-sec rate (global + per-camera)
     now = time.time()
     elapsed = now - _ws_messages_window_start
     if elapsed >= 2.0:
         _ws_messages_per_sec = _ws_messages_window_count / elapsed
         _ws_messages_window_count = 0
         _ws_messages_window_start = now
+    _update_rate(cam_metrics, now)
 
 
 async def _broadcast_status(camera_id: str):
@@ -115,13 +160,13 @@ async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0)
 
         now = time.time()
 
-        # Periodic WS debug log every 5 seconds
+        # Periodic WS debug log every 5 seconds (per active camera)
         if now - last_ws_log >= 5.0:
-            total_clients = sum(len(s) for s in _ws_clients.values())
-            if total_clients > 0 or active_camera_ids:
+            for cid in active_camera_ids:
+                m = _get_cam_metrics(cid)
                 logger.info(
-                    f"[WS] clients={total_clients} sentPerSec={_ws_messages_per_sec:.1f} "
-                    f"totalSent={_ws_messages_sent_total} activeCameras={len(active_camera_ids)}"
+                    f"[WS] cameraId={cid} clients={len(_ws_clients.get(cid, set()))} "
+                    f"sentMsgsPerSec={m['per_sec']:.1f}"
                 )
             last_ws_log = now
 
@@ -232,14 +277,36 @@ async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0)
                     results.append(result_entry)
 
                 # ALWAYS broadcast — even with 0 faces so UI clears stale overlays
-                await _broadcast(camera_id, {
+                ws_faces = []
+                for r in results:
+                    top = r.get("match")
+                    ws_faces.append({
+                        "bbox": r.get("bbox", []),
+                        "name": (top or {}).get("display_name") if top else "Unknown",
+                        "score": float((top or {}).get("confidence", 0.0)) if top else 0.0,
+                        "confidence": float(r.get("confidence", 0.0)),
+                        "landmarks": r.get("landmarks", []),
+                        "match": top,
+                        "camera_id": camera_id,
+                        "timestamp": r.get("timestamp", time.time()),
+                        "inference_ms": r.get("inference_ms", round(elapsed_ms, 1)),
+                    })
+
+                payload = {
                     "type": "frame_result",
+                    # canonical fields
+                    "cameraId": camera_id,
+                    "frameWidth": frame_w,
+                    "frameHeight": frame_h,
+                    "ts": time.time(),
+                    "faces": ws_faces,
+                    # backward-compatible aliases
                     "camera_id": camera_id,
                     "frame_width": frame_w,
                     "frame_height": frame_h,
-                    "faces": results,
-                    "ts": time.time(),
-                })
+                }
+                await _broadcast(camera_id, payload)
+                logger.info(f"[WS] Emitting recognition result for cameraId={camera_id} faces={len(ws_faces)}")
 
                 # Keep active camera status fresh too (1s cadence)
                 if now - last_heartbeat.get(camera_id, 0) >= 1.0:

@@ -29,8 +29,10 @@ export interface CameraStreamHealth {
 }
 
 interface WsFaceResult {
-  bbox: [number, number, number, number];
-  confidence: number;
+  bbox: [number, number, number, number] | number[];
+  confidence?: number;
+  score?: number;
+  name?: string;
   landmarks?: [number, number][];
   match?: {
     person_id: string;
@@ -38,17 +40,21 @@ interface WsFaceResult {
     confidence: number;
     tags?: string[];
   } | null;
-  camera_id: string;
-  timestamp: number;
-  inference_ms: number;
+  camera_id?: string;
+  cameraId?: string;
+  timestamp?: number;
+  inference_ms?: number;
 }
 
 interface WsMessage {
   type: string;
-  camera_id: string;
+  camera_id?: string;
+  cameraId?: string;
   faces?: WsFaceResult[];
   frame_width?: number;
   frame_height?: number;
+  frameWidth?: number;
+  frameHeight?: number;
   ts?: number;
   state?: string;
   health?: CameraStreamHealth;
@@ -75,35 +81,49 @@ function mapCategory(tags?: string[]): PersonCategory {
 let _idCounter = 0;
 
 function toDetectedFace(f: WsFaceResult, imgW: number, imgH: number): DetectedFace {
-  const [x1, y1, x2, y2] = f.bbox;
-  const bbox: NormalizedBBox = {
-    x: x1 / (imgW || 1),
-    y: y1 / (imgH || 1),
-    w: (x2 - x1) / (imgW || 1),
-    h: (y2 - y1) / (imgH || 1),
+  const bbox = Array.isArray(f.bbox) ? f.bbox : [];
+  const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = bbox as number[];
+  const safeW = imgW || 1;
+  const safeH = imgH || 1;
+
+  const normBbox: NormalizedBBox = {
+    x: x1 / safeW,
+    y: y1 / safeH,
+    w: Math.max(0, (x2 - x1) / safeW),
+    h: Math.max(0, (y2 - y1) / safeH),
   };
 
   const defaultLandmarks: FaceLandmarks = {
-    leftEye: { x: bbox.x + bbox.w * 0.3, y: bbox.y + bbox.h * 0.35 },
-    rightEye: { x: bbox.x + bbox.w * 0.7, y: bbox.y + bbox.h * 0.35 },
-    noseTip: { x: bbox.x + bbox.w * 0.5, y: bbox.y + bbox.h * 0.55 },
-    mouthLeft: { x: bbox.x + bbox.w * 0.35, y: bbox.y + bbox.h * 0.75 },
-    mouthRight: { x: bbox.x + bbox.w * 0.65, y: bbox.y + bbox.h * 0.75 },
+    leftEye: { x: normBbox.x + normBbox.w * 0.3, y: normBbox.y + normBbox.h * 0.35 },
+    rightEye: { x: normBbox.x + normBbox.w * 0.7, y: normBbox.y + normBbox.h * 0.35 },
+    noseTip: { x: normBbox.x + normBbox.w * 0.5, y: normBbox.y + normBbox.h * 0.55 },
+    mouthLeft: { x: normBbox.x + normBbox.w * 0.35, y: normBbox.y + normBbox.h * 0.75 },
+    mouthRight: { x: normBbox.x + normBbox.w * 0.65, y: normBbox.y + normBbox.h * 0.75 },
   };
 
   const trackId = `off_${_idCounter++}`;
 
+  const fallbackName = f.name && f.name.trim().length > 0 && f.name !== "Unknown" ? f.name : null;
+  const fallbackScore = Number.isFinite(f.score) ? (f.score as number) : Number.isFinite(f.confidence) ? (f.confidence as number) : 0;
+
   return {
     trackId,
-    bbox,
+    bbox: normBbox,
     landmarks: defaultLandmarks,
-    quality: f.confidence,
+    quality: Number.isFinite(f.confidence) ? (f.confidence as number) : fallbackScore,
     recognition: f.match
       ? {
           personId: f.match.person_id,
           name: f.match.display_name,
           category: mapCategory(f.match.tags),
           confidence: f.match.confidence,
+        }
+      : fallbackName
+      ? {
+          personId: "unknown",
+          name: fallbackName,
+          category: "Guest",
+          confidence: fallbackScore,
         }
       : null,
   };
@@ -198,21 +218,28 @@ export function useOfflineRecognition({
         // Handle both "frame_result" (new) and "recognition_results" (legacy)
         if (msg.type !== "frame_result" && msg.type !== "recognition_results") return;
 
-        const faces = msg.faces || [];
+        const incomingCameraId = msg.cameraId || msg.camera_id || camId;
+        if (incomingCameraId !== camId) {
+          // strict camera scoping: ignore cross-camera payloads
+          return;
+        }
+
+        const faces = Array.isArray(msg.faces) ? msg.faces : [];
         const names = cameraNamesRef.current;
         const max = maxDetectionsRef.current;
         const cb = onDetectionRef.current;
 
-        // Use actual frame dimensions from backend
-        const imgW = msg.frame_width || 960;
-        const imgH = msg.frame_height || 540;
+        // Use backend-provided frame dimensions (supports snake_case + camelCase)
+        const imgW = msg.frameWidth ?? msg.frame_width ?? 960;
+        const imgH = msg.frameHeight ?? msg.frame_height ?? 540;
+        const nowMs = Date.now();
 
         // Update debug info
         wsDebugRef.current.set(camId, {
           frameWidth: imgW,
           frameHeight: imgH,
           facesCount: faces.length,
-          lastMessageTs: Date.now(),
+          lastMessageTs: nowMs,
           wsConnected: true,
         });
 
@@ -228,7 +255,7 @@ export function useOfflineRecognition({
             cameraId: camId,
             cameraName: names[camId] || camId,
             face,
-            timestamp: f.timestamp * 1000,
+            timestamp: (f.timestamp ?? msg.ts ?? Date.now() / 1000) * 1000,
           };
 
           detectionsRef.current = [det, ...detectionsRef.current].slice(0, max);
@@ -238,7 +265,7 @@ export function useOfflineRecognition({
         // ALWAYS update framesRef — even with 0 faces to clear stale overlays
         framesRef.current.set(camId, {
           cameraId: camId,
-          timestamp: Date.now(),
+          timestamp: nowMs,
           frameId: _idCounter,
           faces: detectedFaces,
         });
