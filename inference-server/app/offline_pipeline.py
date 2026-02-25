@@ -7,13 +7,16 @@ Features:
   - Latest-frame-only semantics (no frame backlog)
   - Per-camera state broadcasting
   - Always broadcasts frame results (even 0 faces) so UI can clear stale overlays
+  - Persists face thumbnails to disk for event history
 """
 import asyncio
 import json
 import logging
+import os
 import time
 import base64
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, Set
 
 import cv2
@@ -24,21 +27,20 @@ from .rtsp_stream import stream_manager
 
 logger = logging.getLogger(__name__)
 
+# Thumbnail persistence directory
+_EVENTS_DIR = os.environ.get("EVENTS_DIR", "/data/events")
 
-def _make_face_thumbnail(frame, bbox, size: int = 112, quality: int = 60) -> str | None:
-    """Create lightweight JPEG data URL thumbnail from face bbox."""
+
+def _crop_face(frame, bbox, pad_pct: float = 0.25):
+    """Crop face region from frame with padding. Returns (crop, coords) or (None, None)."""
     if frame is None:
-        logger.warning("[Thumbnail] frame is None")
-        return None
+        return None, None
     try:
         h, w = frame.shape[:2]
         raw = [float(v) for v in bbox]
         if len(raw) < 4:
-            logger.warning(f"[Thumbnail] bbox too short: {bbox}")
-            return None
+            return None, None
         x1f, y1f, x2f, y2f = raw[0], raw[1], raw[2], raw[3]
-
-        logger.debug(f"[Thumbnail] raw bbox={raw} frame={w}x{h}")
 
         # Detect if coordinates are normalized (all in 0..1)
         all_unit = all(0 <= v <= 1.0 for v in (x1f, y1f, x2f, y2f))
@@ -59,8 +61,8 @@ def _make_face_thumbnail(frame, bbox, size: int = 112, quality: int = 60) -> str
 
         bw = max(1, x2 - x1)
         bh = max(1, y2 - y1)
-        pad_x = int(bw * 0.25)
-        pad_y = int(bh * 0.25)
+        pad_x = int(bw * pad_pct)
+        pad_y = int(bh * pad_pct)
 
         x1 = max(0, x1 - pad_x)
         y1 = max(0, y1 - pad_y)
@@ -68,26 +70,50 @@ def _make_face_thumbnail(frame, bbox, size: int = 112, quality: int = 60) -> str
         y2 = min(h, y2 + pad_y)
 
         if x2 <= x1 or y2 <= y1:
-            logger.warning(f"[Thumbnail] degenerate crop after padding: x1={x1} y1={y1} x2={x2} y2={y2}")
-            return None
+            return None, None
 
         crop = frame[y1:y2, x1:x2]
         if crop.size == 0:
-            logger.warning(f"[Thumbnail] empty crop region")
-            return None
+            return None, None
+        return crop, (x1, y1, x2, y2)
+    except Exception:
+        return None, None
 
+
+def _make_face_thumbnail(frame, bbox, size: int = 112, quality: int = 60) -> str | None:
+    """Create lightweight JPEG data URL thumbnail from face bbox."""
+    crop, _ = _crop_face(frame, bbox)
+    if crop is None:
+        return None
+    try:
         thumb = cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA)
         ok, enc = cv2.imencode(".jpg", thumb, [cv2.IMWRITE_JPEG_QUALITY, quality])
         if not ok:
-            logger.warning("[Thumbnail] imencode failed")
             return None
-
         b64 = base64.b64encode(enc.tobytes()).decode("ascii")
-        result = f"data:image/jpeg;base64,{b64}"
-        logger.debug(f"[Thumbnail] OK, {len(b64)} bytes b64")
-        return result
+        return f"data:image/jpeg;base64,{b64}"
+    except Exception:
+        return None
+
+
+def _persist_face_thumbnail(frame, bbox, tenant_id: str, camera_id: str, event_id: str, quality: int = 80) -> str | None:
+    """Save face crop to disk and return the serving URL path."""
+    crop, _ = _crop_face(frame, bbox, pad_pct=0.25)
+    if crop is None:
+        return None
+    try:
+        out_dir = Path(_EVENTS_DIR) / tenant_id / camera_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        fpath = out_dir / f"{event_id}.jpg"
+        ok, enc = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        if not ok:
+            return None
+        fpath.write_bytes(enc.tobytes())
+        url = f"/api/events/{event_id}/thumbnail"
+        logger.info(f"[Thumbnail] Persisted {fpath} ({len(enc.tobytes())} bytes)")
+        return url
     except Exception as exc:
-        logger.exception(f"[Thumbnail] unexpected error: {exc}")
+        logger.exception(f"[Thumbnail] persist error: {exc}")
         return None
 
 # Connected WebSocket clients per camera
@@ -308,10 +334,6 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                 results = []
                 for face in faces:
                     thumb = _make_face_thumbnail(frame, face["bbox"])
-                    if thumb:
-                        logger.info(f"[Pipeline] Thumbnail OK for camera {camera_id}, bbox={face['bbox'][:4]}")
-                    else:
-                        logger.warning(f"[Pipeline] Thumbnail FAILED for camera {camera_id}, bbox={face['bbox'][:4]}, frame={frame.shape if frame is not None else 'None'}")
 
                     result_entry = {
                         "bbox": face["bbox"],
@@ -323,6 +345,9 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                         "inference_ms": round(elapsed_ms, 1),
                         "detected_face_thumbnail": thumb,
                     }
+
+                    matched = False
+                    top = None
 
                     if face.get("embedding"):
                         try:
@@ -339,26 +364,33 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                             continue
 
                         top = match_result.get("top_match")
-
                         if top:
-                            pid = top["person_id"]
-                            t_now = time.time()
-                            if t_now - last_match_time.get(pid, 0) < cooldown_sec:
-                                result_entry["match"] = top
-                                results.append(result_entry)
-                                continue
-                            last_match_time[pid] = t_now
-
-                            db.log_verification({
-                                "tenant_id": "default",
-                                "person_id": pid,
-                                "camera_id": camera_id,
-                                "confidence": top["confidence"],
-                                "matched": True,
-                                "mode": "identify",
-                            })
-
+                            matched = True
                             result_entry["match"] = top
+
+                    # Log ALL detections (matched + unknown) with persisted thumbnail
+                    # Use per-person cooldown only for matched faces to avoid spam
+                    pid = (top["person_id"] if top else None) or f"unknown_{camera_id}"
+                    t_now = time.time()
+                    if t_now - last_match_time.get(pid, 0) >= cooldown_sec:
+                        last_match_time[pid] = t_now
+                        import uuid as _uuid
+                        event_id = str(_uuid.uuid4())
+                        thumb_url = _persist_face_thumbnail(frame, face["bbox"], "default", camera_id, event_id)
+                        db.log_verification({
+                            "tenant_id": "default",
+                            "person_id": top["person_id"] if top else None,
+                            "camera_id": camera_id,
+                            "confidence": top["confidence"] if top else face["confidence"],
+                            "matched": matched,
+                            "mode": "identify",
+                            "thumbnail_path": thumb_url,
+                            "metadata": {
+                                "camera_name": camera_id,
+                                "source": "onvif",
+                                "event_id": event_id,
+                            },
+                        })
 
                     results.append(result_entry)
 
