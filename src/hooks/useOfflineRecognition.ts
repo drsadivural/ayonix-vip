@@ -250,11 +250,15 @@ export function useOfflineRecognition({
         }
 
         // Handle both "frame_result" (new) and "recognition_results" (legacy)
-        if (msg.type !== "frame_result" && msg.type !== "recognition_results") return;
+        if (msg.type !== "frame_result" && msg.type !== "recognition_results") {
+          console.warn(`[OfflineRecognition] Skipping unknown type="${msg.type}" for cam=${camId.slice(0,8)}`);
+          return;
+        }
 
         const incomingCameraId = msg.cameraId || msg.camera_id || camId;
+        console.log(`[OfflineRecognition] CamID check: incoming="${incomingCameraId}" socket="${camId}" match=${incomingCameraId === camId}`);
         if (incomingCameraId !== camId) {
-          // strict camera scoping: ignore cross-camera payloads
+          console.warn(`[OfflineRecognition] Camera ID MISMATCH — dropping frame`);
           return;
         }
 
