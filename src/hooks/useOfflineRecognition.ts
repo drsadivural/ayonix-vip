@@ -1,7 +1,7 @@
 /**
  * Connects to the inference server's WebSocket at /ws/recognition/{cameraId}
  * for each active camera in offline mode, and converts recognition results
- * into LiveDetection format for the LiveMatchesPanel.
+ * into LiveDetection + AnalyticsFrame format for overlays and LiveMatchesPanel.
  *
  * This version prevents WS open/close loops by:
  * - separating active-camera diffing from unmount cleanup
@@ -49,8 +49,18 @@ interface WsMessage {
   faces?: WsFaceResult[];
   frame_width?: number;
   frame_height?: number;
+  ts?: number;
   state?: string;
   health?: CameraStreamHealth;
+}
+
+/** Per-camera debug info exposed via framesRef for debug HUD */
+export interface OfflineWsDebug {
+  frameWidth: number;
+  frameHeight: number;
+  facesCount: number;
+  lastMessageTs: number;
+  wsConnected: boolean;
 }
 
 function mapCategory(tags?: string[]): PersonCategory {
@@ -107,6 +117,7 @@ export function useOfflineRecognition({
 }: UseOfflineRecognitionOptions) {
   const detectionsRef = useRef<LiveDetection[]>([]);
   const framesRef = useRef<Map<string, AnalyticsFrame>>(new Map());
+  const wsDebugRef = useRef<Map<string, OfflineWsDebug>>(new Map());
   const socketsRef = useRef<Map<string, WebSocket>>(new Map());
   const reconnectTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const suppressReconnectRef = useRef<Set<string>>(new Set());
@@ -164,6 +175,13 @@ export function useOfflineRecognition({
 
     ws.onopen = () => {
       console.log(`[OfflineRecognition] WS OPEN for camera ${camId}`);
+      wsDebugRef.current.set(camId, {
+        frameWidth: 0,
+        frameHeight: 0,
+        facesCount: 0,
+        lastMessageTs: 0,
+        wsConnected: true,
+      });
     };
 
     ws.onmessage = (ev) => {
@@ -177,8 +195,10 @@ export function useOfflineRecognition({
           return;
         }
 
-        if (msg.type !== "recognition_results" || !msg.faces) return;
+        // Handle both "frame_result" (new) and "recognition_results" (legacy)
+        if (msg.type !== "frame_result" && msg.type !== "recognition_results") return;
 
+        const faces = msg.faces || [];
         const names = cameraNamesRef.current;
         const max = maxDetectionsRef.current;
         const cb = onDetectionRef.current;
@@ -187,9 +207,18 @@ export function useOfflineRecognition({
         const imgW = msg.frame_width || 960;
         const imgH = msg.frame_height || 540;
 
+        // Update debug info
+        wsDebugRef.current.set(camId, {
+          frameWidth: imgW,
+          frameHeight: imgH,
+          facesCount: faces.length,
+          lastMessageTs: Date.now(),
+          wsConnected: true,
+        });
+
         const detectedFaces: DetectedFace[] = [];
 
-        for (const f of msg.faces) {
+        for (const f of faces) {
           const face = toDetectedFace(f, imgW, imgH);
           detectedFaces.push(face);
 
@@ -206,7 +235,7 @@ export function useOfflineRecognition({
           cb?.(det);
         }
 
-        // Populate framesRef so CameraTile can draw overlays
+        // ALWAYS update framesRef — even with 0 faces to clear stale overlays
         framesRef.current.set(camId, {
           cameraId: camId,
           timestamp: Date.now(),
@@ -225,6 +254,10 @@ export function useOfflineRecognition({
     ws.onclose = (ev) => {
       console.warn(`[OfflineRecognition] WS CLOSED for camera ${camId} (code=${ev.code}, reason=${ev.reason || "-"})`);
       currentSockets.delete(camId);
+
+      // Update debug
+      const dbg = wsDebugRef.current.get(camId);
+      if (dbg) dbg.wsConnected = false;
 
       // Do not reconnect if this was intentional/unmounted/inactive
       if (!mountedRef.current) return;
@@ -303,5 +336,5 @@ export function useOfflineRecognition({
     };
   }, [closeSocket]);
 
-  return { detectionsRef, framesRef, cameraHealth };
+  return { detectionsRef, framesRef, wsDebugRef, cameraHealth };
 }

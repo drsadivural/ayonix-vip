@@ -1,10 +1,10 @@
 import { useRef, useEffect, useCallback, useState, memo } from "react";
 import {
   Maximize2, Camera, Image as ImageIcon, Circle,
-  RefreshCw, AlertTriangle, Wifi, WifiOff,
+  RefreshCw, AlertTriangle, Wifi, WifiOff, Bug,
 } from "lucide-react";
 import type { AnalyticsFrame } from "@/types/verification";
-import type { CameraStreamHealth } from "@/hooks/useOfflineRecognition";
+import type { CameraStreamHealth, OfflineWsDebug } from "@/hooks/useOfflineRecognition";
 import { drawFaceOverlays } from "@/lib/drawOverlay";
 import { getSettings } from "@/stores/settingsStore";
 import { isOfflineMode, getMjpegUrl } from "@/lib/offlineMode";
@@ -20,6 +20,7 @@ interface CameraTileProps {
   onFullscreen?: (cameraId: string) => void;
   onSnapshot?: (cameraId: string) => void;
   streamHealth?: CameraStreamHealth;
+  wsDebug?: OfflineWsDebug;
 }
 
 const STATE_CONFIG: Record<string, { color: string; label: string; icon: typeof Wifi }> = {
@@ -41,12 +42,15 @@ const CameraTile = memo(function CameraTile({
   onFullscreen,
   onSnapshot,
   streamHealth,
+  wsDebug,
 }: CameraTileProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
   const rafRef = useRef<number>(0);
   const flashRef = useRef(false);
   const [faceCount, setFaceCount] = useState(0);
+  const [showDebug, setShowDebug] = useState(false);
 
   // Flash toggle for blacklist alerts
   useEffect(() => {
@@ -81,9 +85,19 @@ const CameraTile = memo(function CameraTile({
 
     const frame = framesRef.current.get(cameraId);
     if (frame) {
+      // Get actual video dimensions from the MJPEG img element or fallback
+      const img = imgRef.current;
+      const videoW = img?.naturalWidth || rect.width;
+      const videoH = img?.naturalHeight || rect.height;
+
       const s = getSettings();
-      drawFaceOverlays(ctx, frame.faces, rect.width, rect.height, rect.width, rect.height, flashRef.current, undefined, null, { showLandmarks: s.showLandmarks, showBbox: s.showBbox });
-      if (frame.frameId % 30 === 0) {
+      drawFaceOverlays(
+        ctx, frame.faces, rect.width, rect.height, videoW, videoH,
+        flashRef.current, undefined, null,
+        { showLandmarks: s.showLandmarks, showBbox: s.showBbox }
+      );
+      // Update face count less frequently to avoid React churn
+      if (frame.frameId % 15 === 0) {
         setFaceCount(frame.faces.length);
       }
     } else {
@@ -110,12 +124,13 @@ const CameraTile = memo(function CameraTile({
       ref={containerRef}
       className="relative w-full h-full bg-[hsl(0,0%,6%)] rounded overflow-hidden group border border-border/30"
     >
-      {/* Video feed background — keep visible even during reconnect (frozen frame) */}
+      {/* Video feed background — use object-cover to match computeCoverMapping */}
       {isOfflineMode && (isOnline || isReconnecting) ? (
         <img
+          ref={imgRef}
           src={getMjpegUrl(cameraId)}
           alt={`${cameraName} live`}
-          className={`absolute inset-0 w-full h-full object-contain bg-black ${isReconnecting ? "opacity-60" : ""}`}
+          className={`absolute inset-0 w-full h-full object-cover bg-black ${isReconnecting ? "opacity-60" : ""}`}
         />
       ) : (
         <div className="absolute inset-0 bg-gradient-to-br from-[hsl(0,0%,8%)] to-[hsl(0,0%,4%)]">
@@ -129,7 +144,7 @@ const CameraTile = memo(function CameraTile({
         </div>
       )}
 
-      {/* Canvas overlay for face detection */}
+      {/* Canvas overlay for face detection — z-10 above video */}
       <canvas ref={canvasRef} className="absolute inset-0 z-10 pointer-events-none" />
 
       {/* Top info bar */}
@@ -172,6 +187,15 @@ const CameraTile = memo(function CameraTile({
           ) : null}
         </div>
         <div className="flex items-center gap-1">
+          {isOfflineMode && (
+            <button
+              onClick={() => setShowDebug((d) => !d)}
+              className={`p-1.5 rounded hover:bg-white/10 transition-colors ${showDebug ? "text-green-400" : "text-white/60 hover:text-white"}`}
+              title="Toggle debug overlay"
+            >
+              <Bug className="w-3.5 h-3.5" strokeWidth={1.5} />
+            </button>
+          )}
           <button
             onClick={() => onSnapshot?.(cameraId)}
             className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white"
@@ -188,6 +212,11 @@ const CameraTile = memo(function CameraTile({
           </button>
         </div>
       </div>
+
+      {/* Debug HUD overlay */}
+      {showDebug && isOfflineMode && (
+        <DebugHUD cameraId={cameraId} wsDebug={wsDebug} containerRef={containerRef} imgRef={imgRef} />
+      )}
 
       {/* Offline overlay */}
       {!isOnline && !isReconnecting && streamState === "OFFLINE" && (
@@ -243,5 +272,55 @@ const CameraTile = memo(function CameraTile({
     </div>
   );
 });
+
+/** Debug HUD — shows WS and rendering diagnostics */
+function DebugHUD({
+  cameraId,
+  wsDebug,
+  containerRef,
+  imgRef,
+}: {
+  cameraId: string;
+  wsDebug?: OfflineWsDebug;
+  containerRef: React.RefObject<HTMLDivElement>;
+  imgRef: React.RefObject<HTMLImageElement>;
+}) {
+  const [info, setInfo] = useState("");
+
+  useEffect(() => {
+    const iv = setInterval(() => {
+      const container = containerRef.current;
+      const img = imgRef.current;
+      const cw = container ? Math.round(container.clientWidth) : 0;
+      const ch = container ? Math.round(container.clientHeight) : 0;
+      const nw = img?.naturalWidth || 0;
+      const nh = img?.naturalHeight || 0;
+
+      const age = wsDebug?.lastMessageTs
+        ? `${((Date.now() - wsDebug.lastMessageTs) / 1000).toFixed(1)}s ago`
+        : "never";
+
+      const lines = [
+        `cam: ${cameraId.slice(0, 8)}…`,
+        `faces: ${wsDebug?.facesCount ?? "?"}`,
+        `frame: ${wsDebug?.frameWidth ?? "?"}×${wsDebug?.frameHeight ?? "?"}`,
+        `img natural: ${nw}×${nh}`,
+        `canvas: ${cw}×${ch}`,
+        `ws: ${wsDebug?.wsConnected ? "✓" : "✗"}`,
+        `last msg: ${age}`,
+      ];
+      setInfo(lines.join("\n"));
+    }, 500);
+    return () => clearInterval(iv);
+  }, [cameraId, wsDebug, containerRef, imgRef]);
+
+  return (
+    <div className="absolute bottom-10 left-2 z-30 pointer-events-none">
+      <pre className="text-[9px] leading-[13px] text-green-400 bg-black/80 px-2 py-1.5 rounded font-mono whitespace-pre">
+        {info}
+      </pre>
+    </div>
+  );
+}
 
 export default CameraTile;
