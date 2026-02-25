@@ -672,8 +672,9 @@ class RTSPCapture:
                             logger.info(f"[RTSP:{self.camera_id}] Stream ONLINE (tcp, profile={active_profile})")
                         self.metrics.state = StreamState.ONLINE
 
-                    if self.target_fps > 0:
-                        time.sleep(max(0.0, 1.0 / self.target_fps))
+                    # NO sleep here — drain the pipe as fast as possible
+                    # to keep only the latest frame and avoid buffer backlog.
+                    # Throttling happens in the consumer (pipeline / MJPEG).
 
         finally:
             # Fully terminate ffmpeg and close all handles to prevent fd leaks

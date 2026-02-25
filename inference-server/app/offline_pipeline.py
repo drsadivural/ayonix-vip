@@ -140,13 +140,16 @@ async def _broadcast_status(camera_id: str):
     })
 
 
-async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0):
+async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
     """
     Main recognition loop.
     - Continuously processes latest frame from active RTSP streams.
     - Sends 1s heartbeats for reconnecting/offline streams.
     - Always broadcasts frame_result (even with 0 faces).
+    - Inference runs in a thread executor so MJPEG/WS aren't blocked.
     """
+    import concurrent.futures
+    _infer_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="infer")
     interval = 1.0 / recognition_fps
     last_match_time: Dict[str, float] = {}
     last_heartbeat: Dict[str, float] = {}
@@ -195,23 +198,30 @@ async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0)
                 # Unified preprocessing now happens inside detect_faces[_offline]
                 stream_manager.mark_frame_delivered(camera_id)
 
-                # Stage: FD/LM/FR (inside shared engine)
+                # Stage: FD/LM/FR — run in thread pool to avoid blocking async loop
+                loop = asyncio.get_event_loop()
                 try:
                     if settings.offline_mode:
-                        faces = detect_faces_offline(
-                            frame,
-                            models_dir=settings.models_dir,
-                            gpu=settings.gpu_enabled,
-                            max_faces=settings.max_faces,
-                            threshold=settings.detection_threshold,
-                            source=f"rtsp:{camera_id}",
+                        faces = await loop.run_in_executor(
+                            _infer_pool,
+                            lambda: detect_faces_offline(
+                                frame,
+                                models_dir=settings.models_dir,
+                                gpu=settings.gpu_enabled,
+                                max_faces=settings.max_faces,
+                                threshold=settings.detection_threshold,
+                                source=f"rtsp:{camera_id}",
+                            ),
                         )
                     else:
-                        faces = detect_faces(
-                            frame,
-                            max_faces=settings.max_faces,
-                            threshold=settings.detection_threshold,
-                            source=f"rtsp:{camera_id}",
+                        faces = await loop.run_in_executor(
+                            _infer_pool,
+                            lambda: detect_faces(
+                                frame,
+                                max_faces=settings.max_faces,
+                                threshold=settings.detection_threshold,
+                                source=f"rtsp:{camera_id}",
+                            ),
                         )
                 except Exception as e:
                     stream_manager.mark_inference_error(camera_id, "FD", str(e))
