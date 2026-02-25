@@ -1490,7 +1490,22 @@ async def camera_streams_debug(camera_id: str):
     }
 
 
-class FdOnceRequest(BaseModel):
+@app.get("/api/cameras/{camera_id}/debug/ffmpeg")
+async def camera_ffmpeg_debug(camera_id: str):
+    """Returns ffmpeg process state and last stderr lines for debugging startup failures."""
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+
+    from .rtsp_stream import stream_manager
+
+    debug = stream_manager.get_ffmpeg_debug(camera_id)
+    if debug is None:
+        raise HTTPException(404, f"Camera {camera_id} not managed")
+
+    return debug
+
+
+
     cameraId: Optional[str] = None
     imageBase64: Optional[str] = None
     threshold: float = 0.35
