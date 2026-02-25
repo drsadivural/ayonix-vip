@@ -1408,9 +1408,12 @@ async def camera_stats(camera_id: str):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
     from .rtsp_stream import stream_manager
+    from .offline_pipeline import get_ws_stats
     stats = stream_manager.get_camera_stats(camera_id)
     if stats is None:
         raise HTTPException(404, f"Camera {camera_id} not managed")
+    ws_stats = await get_ws_stats()
+    stats.update(ws_stats)
     return stats
 
 
