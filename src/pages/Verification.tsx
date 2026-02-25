@@ -95,7 +95,7 @@ const Verification = () => {
     () => isOfflineMode ? selectedCameraIds.filter((id) => id !== "webcam") : [],
     [selectedCameraIds]
   );
-  const { detectionsRef: offlineDetectionsRef, framesRef: offlineFramesRef, cameraHealth } = useOfflineRecognition({
+  const { detectionsRef: offlineDetectionsRef, framesRef: offlineFramesRef, wsDebugRef, cameraHealth } = useOfflineRecognition({
     activeCameraIds: offlineCameraIds,
     cameraNames,
     onDetection: handleBlacklistDetection,
@@ -197,6 +197,7 @@ const Verification = () => {
                 webcamDetectionsRef={hasWebcam ? webcamDetectionsRef : undefined}
                 webcamUnknownRecordsRef={hasWebcam ? webcamUnknownRecordsRef : undefined}
                 cameraHealth={cameraHealth}
+                wsDebugRef={wsDebugRef}
               />
             </div>
           </ResizablePanel>

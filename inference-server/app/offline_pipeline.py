@@ -6,12 +6,13 @@ Features:
   - Status heartbeats so WS stays open during reconnects
   - Latest-frame-only semantics (no frame backlog)
   - Per-camera state broadcasting
-  - Unified frame preprocessing before detection
+  - Always broadcasts frame results (even 0 faces) so UI can clear stale overlays
 """
 import asyncio
 import json
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Dict, Set
 
 from .config import settings
@@ -22,6 +23,13 @@ logger = logging.getLogger(__name__)
 
 # Connected WebSocket clients per camera
 _ws_clients: Dict[str, Set] = {}  # camera_id -> set of websocket objects
+
+# WS broadcast metrics
+_ws_messages_sent_total = 0
+_ws_messages_window_count = 0
+_ws_messages_window_start = time.time()
+_ws_messages_per_sec = 0.0
+_ws_last_message_at: float = 0.0
 
 
 def register_ws(camera_id: str, ws):
@@ -36,6 +44,45 @@ def unregister_ws(camera_id: str, ws):
     logger.info(f"[Pipeline] WS client unregistered for camera {camera_id}")
 
 
+async def get_ws_stats() -> dict:
+    """Return WS broadcast statistics."""
+    last_utc = None
+    if _ws_last_message_at:
+        last_utc = datetime.fromtimestamp(_ws_last_message_at, tz=timezone.utc).isoformat()
+    return {
+        "wsMessagesSentTotal": _ws_messages_sent_total,
+        "wsMessagesSentPerSec": round(_ws_messages_per_sec, 2),
+        "wsClientsConnected": sum(len(s) for s in _ws_clients.values()),
+        "lastWsMessageAtUtc": last_utc,
+    }
+
+
+async def _broadcast(camera_id: str, data: dict):
+    global _ws_messages_sent_total, _ws_messages_window_count, _ws_messages_window_start, _ws_messages_per_sec, _ws_last_message_at
+    clients = _ws_clients.get(camera_id, set()).copy()
+    if not clients:
+        return
+    msg = json.dumps(data)
+    dead = []
+    for ws in clients:
+        try:
+            await ws.send_text(msg)
+            _ws_messages_sent_total += 1
+            _ws_messages_window_count += 1
+            _ws_last_message_at = time.time()
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        _ws_clients.get(camera_id, set()).discard(ws)
+
+    # Update per-sec rate
+    now = time.time()
+    elapsed = now - _ws_messages_window_start
+    if elapsed >= 2.0:
+        _ws_messages_per_sec = _ws_messages_window_count / elapsed
+        _ws_messages_window_count = 0
+        _ws_messages_window_start = now
+
 
 async def _broadcast_status(camera_id: str):
     health = stream_manager.get_camera_health(camera_id)
@@ -48,43 +95,17 @@ async def _broadcast_status(camera_id: str):
     })
 
 
-async def get_ws_stats() -> dict:
-    """Return WS broadcast statistics."""
-    return {
-        "wsMessagesSentTotal": _ws_messages_sent_total,
-        "wsClientsConnected": sum(len(s) for s in _ws_clients.values()),
-    }
-
-
-_ws_messages_sent_total = 0
-
-
-async def _broadcast(camera_id: str, data: dict):
-    global _ws_messages_sent_total
-    clients = _ws_clients.get(camera_id, set()).copy()
-    if not clients:
-        return
-    msg = json.dumps(data)
-    dead = []
-    for ws in clients:
-        try:
-            await ws.send_text(msg)
-            _ws_messages_sent_total += 1
-        except Exception:
-            dead.append(ws)
-    for ws in dead:
-        _ws_clients.get(camera_id, set()).discard(ws)
-
-
 async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0):
     """
     Main recognition loop.
     - Continuously processes latest frame from active RTSP streams.
     - Sends 1s heartbeats for reconnecting/offline streams.
+    - Always broadcasts frame_result (even with 0 faces).
     """
     interval = 1.0 / recognition_fps
     last_match_time: Dict[str, float] = {}
     last_heartbeat: Dict[str, float] = {}
+    last_ws_log: float = 0.0
 
     logger.info(f"[Pipeline] Starting offline recognition loop at {recognition_fps} FPS")
 
@@ -93,6 +114,16 @@ async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0)
         active_camera_ids = stream_manager.active_camera_ids()
 
         now = time.time()
+
+        # Periodic WS debug log every 5 seconds
+        if now - last_ws_log >= 5.0:
+            total_clients = sum(len(s) for s in _ws_clients.values())
+            if total_clients > 0 or active_camera_ids:
+                logger.info(
+                    f"[WS] clients={total_clients} sentPerSec={_ws_messages_per_sec:.1f} "
+                    f"totalSent={_ws_messages_sent_total} activeCameras={len(active_camera_ids)}"
+                )
+            last_ws_log = now
 
         # Always send heartbeat every 1s for non-active cameras (CONNECTING/RECONNECTING/OFFLINE)
         for camera_id in all_camera_ids:
@@ -200,16 +231,15 @@ async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0)
 
                     results.append(result_entry)
 
-                # Always broadcast when we have faces (even unrecognized)
-                if results:
-                    logger.debug(f"[WS] Emitting recognition result for cameraId={camera_id} faces={len(results)}")
-                    await _broadcast(camera_id, {
-                        "type": "recognition_results",
-                        "camera_id": camera_id,
-                        "frame_width": frame_w,
-                        "frame_height": frame_h,
-                        "faces": results,
-                    })
+                # ALWAYS broadcast — even with 0 faces so UI clears stale overlays
+                await _broadcast(camera_id, {
+                    "type": "frame_result",
+                    "camera_id": camera_id,
+                    "frame_width": frame_w,
+                    "frame_height": frame_h,
+                    "faces": results,
+                    "ts": time.time(),
+                })
 
                 # Keep active camera status fresh too (1s cadence)
                 if now - last_heartbeat.get(camera_id, 0) >= 1.0:
