@@ -33,7 +33,18 @@ export function useCameras() {
     queryFn: async () => {
       if (isOfflineMode) {
         const res = await fetch(`${API_BASE}/api/cameras/status`);
-        if (!res.ok) throw new Error("Failed to fetch cameras");
+        const contentType = res.headers.get("content-type") || "";
+        if (!contentType.includes("application/json")) {
+          const text = await res.text();
+          console.error("[Cameras] Non-JSON response:", res.status, contentType, text.substring(0, 300));
+          throw new Error(
+            `Backend returned ${res.status} instead of JSON. Check that the inference server is running.`
+          );
+        }
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.detail || errData.error || `HTTP ${res.status}`);
+        }
         const data = await res.json();
         // Backend returns array of camera objects from DB
         const list = Array.isArray(data) ? data : (data.cameras ?? []);

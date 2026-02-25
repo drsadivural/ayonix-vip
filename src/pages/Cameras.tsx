@@ -255,11 +255,21 @@ const Cameras = () => {
       scanTimerRef.current = setInterval(() => setScanElapsed(prev => prev + 1), 1000);
 
       try {
-        const res = await fetch(`${API_BASE}/api/onvif/scan`, {
+        const scanUrl = `${API_BASE}/api/onvif/scan`;
+        const res = await fetch(scanUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ mode }),
         });
+        const contentType = res.headers.get("content-type") || "";
+        if (!contentType.includes("application/json")) {
+          const text = await res.text();
+          console.error("[Scan] Non-JSON response:", res.status, contentType, text.substring(0, 300));
+          throw new Error(
+            `Backend returned ${res.status} (${contentType || "no content-type"}). ` +
+            `Check that the inference server is running and reachable.`
+          );
+        }
         const data = await res.json();
         const normalized = (data.found || []).map((dev: any) => ({
           ...dev,
