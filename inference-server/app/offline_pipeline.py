@@ -98,8 +98,9 @@ def _make_face_thumbnail(frame, bbox, size: int = 112, quality: int = 60) -> str
 
 def _persist_face_thumbnail(frame, bbox, tenant_id: str, camera_id: str, event_id: str, quality: int = 80) -> str | None:
     """Save face crop to disk and return the serving URL path."""
-    crop, _ = _crop_face(frame, bbox, pad_pct=0.25)
+    crop, coords = _crop_face(frame, bbox, pad_pct=0.25)
     if crop is None:
+        logger.warning(f"[Thumbnail] _crop_face returned None for bbox={bbox} frame_shape={frame.shape if frame is not None else None}")
         return None
     try:
         out_dir = Path(_EVENTS_DIR) / tenant_id / camera_id
@@ -376,7 +377,9 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                         last_match_time[pid] = t_now
                         import uuid as _uuid
                         event_id = str(_uuid.uuid4())
+                        logger.info(f"[Pipeline] Persisting thumbnail: event_id={event_id} bbox={face['bbox']} frame={frame.shape}")
                         thumb_url = _persist_face_thumbnail(frame, face["bbox"], "default", camera_id, event_id)
+                        logger.info(f"[Pipeline] Thumbnail result: event_id={event_id} thumb_url={thumb_url}")
                         db.log_verification({
                             "tenant_id": "default",
                             "person_id": top["person_id"] if top else None,

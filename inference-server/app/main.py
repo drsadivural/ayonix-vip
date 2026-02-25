@@ -1691,10 +1691,12 @@ async def get_verification_logs(tenant_id: str = "default", limit: int = 100, of
                 log["person_name"] = person["display_name"]
                 log["person_tags"] = json.loads(person.get("tags", "[]")) if isinstance(person.get("tags"), str) else (person.get("tags") or [])
         # Map thumbnail_path to thumbnail_url for frontend consumption
-        if log.get("thumbnail_path"):
-            log["thumbnail_url"] = log["thumbnail_path"]
+        tp = log.get("thumbnail_path")
+        if tp:
+            log["thumbnail_url"] = tp
         else:
             log["thumbnail_url"] = None
+    logger.info(f"[API] GET /api/verification-logs: {len(logs)} logs, with_thumbnails={sum(1 for l in logs if l.get('thumbnail_url'))}")
     return logs
 
 
