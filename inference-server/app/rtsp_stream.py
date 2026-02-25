@@ -55,6 +55,10 @@ class StreamMetrics:
     last_frame_info: dict = field(default_factory=dict)
     stream_probe: dict = field(default_factory=dict)
 
+    # Stdout pipe metrics
+    stdout_bytes_read_total: int = 0
+    frames_assembled_total: int = 0
+
     # Internal rolling windows
     _in_count: int = 0
     _in_window_start: float = 0.0
@@ -376,6 +380,8 @@ class RTSPCapture:
             "sourceFps": round(self.metrics.source_fps, 2),
             "state": self.metrics.state.value,
             "lastError": self.metrics.last_error,
+            "stdoutBytesReadTotal": self.metrics.stdout_bytes_read_total,
+            "framesAssembledTotal": self.metrics.frames_assembled_total,
         }
 
     def _run_loop(self):
@@ -557,20 +563,22 @@ class RTSPCapture:
             "audioDisabled": probe.get("audioDisabled", True),
         }
 
-        # Compute expected output dimensions (scale=960:-2)
+        # Compute expected output dimensions matching ffmpeg scale=960:-2 exactly
+        # ffmpeg formula: out_h = trunc(960/src_w * src_h / 2) * 2
         target_w = 960
         if src_w <= target_w:
             out_w = src_w
             out_h = src_h
         else:
-            scale = target_w / float(src_w)
             out_w = target_w
-            out_h = int(round(src_h * scale))
+            out_h = int(int(target_w * src_h / src_w) // 2 * 2)
         if out_h % 2 == 1:
             out_h += 1
         out_w = max(2, out_w)
         out_h = max(2, out_h)
         self.metrics.resolution = f"{out_w}x{out_h}"
+
+        logger.info(f"[RTSP:{self.camera_id}] Source {src_w}x{src_h} → output {out_w}x{out_h}, frameBytes={out_w*out_h*3}")
 
         proc, active_profile, _, _ = self._spawn_ffmpeg()
         self._start_stderr_reader(proc)
@@ -597,8 +605,17 @@ class RTSPCapture:
                         stderr_tail = "\n".join(self._get_last_stderr(5))
                         raise ConnectionError(f"No frames for {age:.1f}s (stall). stderr: {stderr_tail}"[:500])
                 elif now > first_frame_deadline:
-                    stderr_tail = "\n".join(self._get_last_stderr(15))
-                    raise ConnectionError(f"NO_FIRST_FRAME after {self.FIRST_FRAME_DEADLINE_SEC}s. stderr: {stderr_tail}"[:500])
+                    # Only trigger NO_FIRST_FRAME if no bytes at all came through
+                    if self.metrics.stdout_bytes_read_total == 0:
+                        stderr_tail = "\n".join(self._get_last_stderr(15))
+                        raise ConnectionError(f"NO_FIRST_FRAME: 0 bytes from stdout after {self.FIRST_FRAME_DEADLINE_SEC}s. stderr: {stderr_tail}"[:500])
+                    else:
+                        # Bytes are flowing but frames not assembling — frame size mismatch
+                        stderr_tail = "\n".join(self._get_last_stderr(10))
+                        raise ConnectionError(
+                            f"FRAME_SIZE_MISMATCH: {self.metrics.stdout_bytes_read_total} bytes received but 0 frames assembled. "
+                            f"Expected frameBytes={frame_bytes} ({out_w}x{out_h}x3). stderr: {stderr_tail}"[:500]
+                        )
 
                 if proc.stdout is None:
                     raise ConnectionError("ffmpeg stdout not available")
@@ -616,6 +633,7 @@ class RTSPCapture:
                     continue
 
                 empty_reads = 0
+                self.metrics.stdout_bytes_read_total += len(chunk)
                 buffer.extend(chunk)
 
                 while len(buffer) >= frame_bytes:
@@ -623,6 +641,7 @@ class RTSPCapture:
                     del buffer[:frame_bytes]
 
                     frame = np.frombuffer(raw, dtype=np.uint8).reshape((out_h, out_w, 3)).copy()
+                    self.metrics.frames_assembled_total += 1
                     with self._frame_lock:
                         self._frame = frame
 
