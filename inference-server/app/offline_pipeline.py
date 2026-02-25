@@ -27,34 +27,40 @@ logger = logging.getLogger(__name__)
 
 def _make_face_thumbnail(frame, bbox, size: int = 112, quality: int = 60) -> str | None:
     """Create lightweight JPEG data URL thumbnail from face bbox."""
+    if frame is None:
+        logger.warning("[Thumbnail] frame is None")
+        return None
     try:
         h, w = frame.shape[:2]
-        x1f, y1f, x2f, y2f = [float(v) for v in bbox]
+        raw = [float(v) for v in bbox]
+        if len(raw) < 4:
+            logger.warning(f"[Thumbnail] bbox too short: {bbox}")
+            return None
+        x1f, y1f, x2f, y2f = raw[0], raw[1], raw[2], raw[3]
 
-        # Support both bbox formats:
-        # - [x1, y1, x2, y2]
-        # - [x, y, w, h]
-        # for both normalized (0..1) and absolute pixel coordinates.
-        is_normalized = 0 <= x1f <= 1 and 0 <= y1f <= 1 and 0 <= x2f <= 1 and 0 <= y2f <= 1
+        logger.debug(f"[Thumbnail] raw bbox={raw} frame={w}x{h}")
 
-        # If right/bottom are not greater than left/top, interpret as width/height.
+        # Detect if coordinates are normalized (all in 0..1)
+        all_unit = all(0 <= v <= 1.0 for v in (x1f, y1f, x2f, y2f))
+
+        # If x2/y2 look like width/height rather than absolute x2/y2
         if x2f <= x1f or y2f <= y1f:
             x2f = x1f + max(0.0, x2f)
             y2f = y1f + max(0.0, y2f)
 
-        # If bbox is normalized, convert to absolute BEFORE integer rounding
-        if is_normalized:
-            x1f *= w
-            x2f *= w
-            y1f *= h
-            y2f *= h
+        # Convert normalized → absolute pixels
+        if all_unit:
+            x1f *= w; x2f *= w; y1f *= h; y2f *= h
 
-        x1, y1, x2, y2 = [int(round(v)) for v in (x1f, y1f, x2f, y2f)]
+        x1 = int(round(max(0.0, x1f)))
+        y1 = int(round(max(0.0, y1f)))
+        x2 = int(round(min(float(w), x2f)))
+        y2 = int(round(min(float(h), y2f)))
 
         bw = max(1, x2 - x1)
         bh = max(1, y2 - y1)
-        pad_x = int(bw * 0.2)
-        pad_y = int(bh * 0.2)
+        pad_x = int(bw * 0.25)
+        pad_y = int(bh * 0.25)
 
         x1 = max(0, x1 - pad_x)
         y1 = max(0, y1 - pad_y)
@@ -62,20 +68,26 @@ def _make_face_thumbnail(frame, bbox, size: int = 112, quality: int = 60) -> str
         y2 = min(h, y2 + pad_y)
 
         if x2 <= x1 or y2 <= y1:
+            logger.warning(f"[Thumbnail] degenerate crop after padding: x1={x1} y1={y1} x2={x2} y2={y2}")
             return None
 
         crop = frame[y1:y2, x1:x2]
         if crop.size == 0:
+            logger.warning(f"[Thumbnail] empty crop region")
             return None
 
         thumb = cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA)
         ok, enc = cv2.imencode(".jpg", thumb, [cv2.IMWRITE_JPEG_QUALITY, quality])
         if not ok:
+            logger.warning("[Thumbnail] imencode failed")
             return None
 
         b64 = base64.b64encode(enc.tobytes()).decode("ascii")
-        return f"data:image/jpeg;base64,{b64}"
-    except Exception:
+        result = f"data:image/jpeg;base64,{b64}"
+        logger.debug(f"[Thumbnail] OK, {len(b64)} bytes b64")
+        return result
+    except Exception as exc:
+        logger.exception(f"[Thumbnail] unexpected error: {exc}")
         return None
 
 # Connected WebSocket clients per camera
@@ -295,6 +307,12 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
 
                 results = []
                 for face in faces:
+                    thumb = _make_face_thumbnail(frame, face["bbox"])
+                    if thumb:
+                        logger.info(f"[Pipeline] Thumbnail OK for camera {camera_id}, bbox={face['bbox'][:4]}")
+                    else:
+                        logger.warning(f"[Pipeline] Thumbnail FAILED for camera {camera_id}, bbox={face['bbox'][:4]}, frame={frame.shape if frame is not None else 'None'}")
+
                     result_entry = {
                         "bbox": face["bbox"],
                         "confidence": face["confidence"],
@@ -303,7 +321,7 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                         "camera_id": camera_id,
                         "timestamp": time.time(),
                         "inference_ms": round(elapsed_ms, 1),
-                        "detected_face_thumbnail": _make_face_thumbnail(frame, face["bbox"]),
+                        "detected_face_thumbnail": thumb,
                     }
 
                     if face.get("embedding"):
