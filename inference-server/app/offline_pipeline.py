@@ -3,10 +3,11 @@ Offline recognition pipeline — runs face detection + matching on RTSP frames
 and pushes results via WebSocket.
 
 Features:
+  - FaceTracker-based event deduplication (one face = one event)
+  - Static face detection (posters/photos don't generate repeated events)
+  - Track lifecycle: TRACK_CREATED → TRACK_UPDATED → TRACK_CLOSED
   - Status heartbeats so WS stays open during reconnects
   - Latest-frame-only semantics (no frame backlog)
-  - Per-camera state broadcasting
-  - Always broadcasts frame results (even 0 faces) so UI can clear stale overlays
   - Persists face thumbnails to disk for event history
 """
 import asyncio
@@ -23,6 +24,7 @@ import cv2
 
 from .config import settings
 from .face_engine import detect_faces_offline, detect_faces, get_last_inference_debug
+from .face_tracker import FaceTracker, TrackerConfig
 from .rtsp_stream import stream_manager
 
 logger = logging.getLogger(__name__)
@@ -236,22 +238,44 @@ async def _broadcast_status(camera_id: str):
     })
 
 
-async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
+async def run_pipeline(db, recognition_fps: int = 5):
     """
-    Main recognition loop.
-    - Continuously processes latest frame from active RTSP streams.
-    - Sends 1s heartbeats for reconnecting/offline streams.
-    - Always broadcasts frame_result (even with 0 faces).
-    - Inference runs in a thread executor so MJPEG/WS aren't blocked.
+    Main recognition loop with face tracking and event deduplication.
+
+    - Uses FaceTracker to maintain persistent track_ids across frames
+    - Creates events only when a track matures (>1s duration)
+    - Updates existing events instead of creating duplicates
+    - Detects static faces (posters/photos) and suppresses repeated events
+    - Always broadcasts frame_result (even with 0 faces) so UI can clear stale overlays
     """
     import concurrent.futures
     _infer_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="infer")
     interval = 1.0 / recognition_fps
-    last_match_time: Dict[str, float] = {}
     last_heartbeat: Dict[str, float] = {}
     last_ws_log: float = 0.0
 
-    logger.info(f"[Pipeline] Starting offline recognition loop at {recognition_fps} FPS")
+    # Initialize tracker with production config
+    tracker_config = TrackerConfig(
+        iou_threshold=0.25,
+        embedding_sim_threshold=0.55,
+        max_lost_frames=30,  # ~6s at 5fps
+        min_event_duration_sec=1.0,
+        reappearance_window_sec=15.0,
+        static_movement_threshold=0.01,
+        static_frames_threshold=150,  # ~30s at 5fps
+        static_auto_close_sec=300.0,
+        max_active_tracks=100,
+        history_retention_sec=120.0,
+    )
+    tracker = FaceTracker(tracker_config)
+
+    # Map: track_id -> event_id (to know which DB row to update)
+    track_event_map: Dict[str, str] = {}
+    # Track update throttle: don't update DB every frame
+    last_event_update: Dict[str, float] = {}
+    EVENT_UPDATE_INTERVAL = 2.0  # seconds between DB updates for same event
+
+    logger.info(f"[Pipeline] Starting tracked recognition loop at {recognition_fps} FPS")
 
     while True:
         all_camera_ids = stream_manager.all_managed_camera_ids()
@@ -263,13 +287,14 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
         if now - last_ws_log >= 5.0:
             for cid in active_camera_ids:
                 m = _get_cam_metrics(cid)
+                active_tracks = tracker.get_tracks(cid)
                 logger.info(
                     f"[WS] cameraId={cid} clients={len(_ws_clients.get(cid, set()))} "
-                    f"sentMsgsPerSec={m['per_sec']:.1f}"
+                    f"sentMsgsPerSec={m['per_sec']:.1f} activeTracks={len(active_tracks)}"
                 )
             last_ws_log = now
 
-        # Always send heartbeat every 1s for non-active cameras (CONNECTING/RECONNECTING/OFFLINE)
+        # Always send heartbeat every 1s for non-active cameras
         for camera_id in all_camera_ids:
             if camera_id not in active_camera_ids and now - last_heartbeat.get(camera_id, 0) >= 1.0:
                 await _broadcast_status(camera_id)
@@ -283,18 +308,14 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                     last_heartbeat[camera_id] = now
                 continue
 
-            # Get frame dimensions for coordinate normalization
             frame_h, frame_w = frame.shape[:2]
 
             try:
                 t0 = time.time()
-                # Always set stage to FD when we have a frame (not NONE)
                 stream_manager.set_last_model_stage(camera_id, "FD")
-
-                # Unified preprocessing now happens inside detect_faces[_offline]
                 stream_manager.mark_frame_delivered(camera_id)
 
-                # Stage: FD/LM/FR — run in thread pool to avoid blocking async loop
+                # Run detection in thread pool
                 loop = asyncio.get_event_loop()
                 try:
                     if settings.offline_mode:
@@ -332,23 +353,21 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
 
                 elapsed_ms = (time.time() - t0) * 1000
 
-                results = []
-                for face in faces:
-                    thumb = _make_face_thumbnail(frame, face["bbox"])
+                # ── Run matching for each detected face ──
+                detections_for_tracker = []
+                face_thumbnails = {}  # index -> thumbnail data url
 
-                    result_entry = {
+                for fi, face in enumerate(faces):
+                    thumb = _make_face_thumbnail(frame, face["bbox"])
+                    face_thumbnails[fi] = thumb
+
+                    det = {
                         "bbox": face["bbox"],
                         "confidence": face["confidence"],
-                        "landmarks": face.get("landmarks", []),
+                        "embedding": face.get("embedding"),
                         "match": None,
-                        "camera_id": camera_id,
-                        "timestamp": time.time(),
-                        "inference_ms": round(elapsed_ms, 1),
-                        "detected_face_thumbnail": thumb,
+                        "landmarks": face.get("landmarks", []),
                     }
-
-                    matched = False
-                    top = None
 
                     if face.get("embedding"):
                         try:
@@ -361,75 +380,111 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                         except Exception as e:
                             stream_manager.mark_inference_error(camera_id, "MATCH", str(e))
                             logger.exception(f"[Pipeline] MATCH stage failed for camera {camera_id}")
-                            results.append(result_entry)
+                            detections_for_tracker.append(det)
                             continue
 
                         top = match_result.get("top_match")
                         if top:
-                            matched = True
-                            result_entry["match"] = top
+                            det["match"] = top
 
-                    # Log ALL detections (matched + unknown) with persisted thumbnail
-                    # Use per-person cooldown only for matched faces to avoid spam
-                    pid = (top["person_id"] if top else None) or f"unknown_{camera_id}"
-                    t_now = time.time()
-                    if t_now - last_match_time.get(pid, 0) >= cooldown_sec:
-                        last_match_time[pid] = t_now
+                    detections_for_tracker.append(det)
+
+                # ── Update tracker ──
+                active_tracks = tracker.update(camera_id, detections_for_tracker, frame_w, frame_h)
+
+                # ── Event creation/update based on track state ──
+                now_iso = datetime.utcnow().isoformat()
+                for track in active_tracks:
+                    # Skip static faces for new event creation (but still update existing)
+                    if track.is_static and not track.event_created:
+                        continue
+
+                    # Only create event after track has matured
+                    if not track.event_created and track.duration_sec >= tracker_config.min_event_duration_sec:
+                        # CREATE new event
                         import uuid as _uuid
                         event_id = str(_uuid.uuid4())
-                        logger.info(f"[Pipeline] Persisting thumbnail: event_id={event_id} bbox={face['bbox']} frame={frame.shape}")
-                        thumb_url = _persist_face_thumbnail(frame, face["bbox"], "default", camera_id, event_id)
-                        logger.info(f"[Pipeline] Thumbnail result: event_id={event_id} thumb_url={thumb_url}")
+                        track.event_id = event_id
+                        track.event_created = True
+                        track_event_map[track.track_id] = event_id
+
+                        # Persist thumbnail
+                        thumb_url = _persist_face_thumbnail(frame, track.bbox, "default", camera_id, event_id)
+                        track.thumbnail_url = thumb_url
+
+                        matched = track.identity_id is not None
                         db.log_verification({
                             "tenant_id": "default",
-                            "person_id": top["person_id"] if top else None,
+                            "person_id": track.identity_id,
                             "camera_id": camera_id,
-                            "confidence": top["confidence"] if top else face["confidence"],
+                            "confidence": track.best_confidence if matched else 0,
                             "matched": matched,
                             "mode": "identify",
                             "thumbnail_path": thumb_url,
+                            "track_id": track.track_id,
+                            "first_seen": now_iso,
+                            "last_seen": now_iso,
+                            "duration_seconds": track.duration_sec,
+                            "frame_count": track.frame_count,
+                            "is_static": track.is_static,
                             "metadata": {
                                 "camera_name": camera_id,
                                 "source": "onvif",
                                 "event_id": event_id,
+                                "track_id": track.track_id,
                             },
                         })
+                        logger.info(
+                            f"EVENT_CREATED event={event_id[:8]} track={track.track_id[:8]} "
+                            f"cam={camera_id[:8]} identity={track.identity_name or 'unknown'}"
+                        )
 
-                    results.append(result_entry)
+                    elif track.event_created and track.event_id:
+                        # UPDATE existing event (throttled)
+                        last_upd = last_event_update.get(track.event_id, 0)
+                        if now - last_upd >= EVENT_UPDATE_INTERVAL:
+                            last_event_update[track.event_id] = now
+                            matched = track.identity_id is not None
+                            db.update_tracked_event(
+                                event_id=track.event_id,
+                                last_seen=now_iso,
+                                duration_seconds=track.duration_sec,
+                                frame_count=track.frame_count,
+                                confidence=track.best_confidence if matched else None,
+                                person_id=track.identity_id,
+                                is_static=track.is_static,
+                            )
 
-                # ALWAYS broadcast — even with 0 faces so UI clears stale overlays
+                # ── ALWAYS broadcast WS (even with 0 faces) ──
                 ws_faces = []
-                for r in results:
-                    top = r.get("match")
+                for fi, det in enumerate(detections_for_tracker):
+                    top = det.get("match")
                     ws_faces.append({
-                        "bbox": r.get("bbox", []),
+                        "bbox": det.get("bbox", []),
                         "name": (top or {}).get("display_name") if top else "Unknown",
                         "score": float((top or {}).get("confidence", 0.0)) if top else 0.0,
-                        "confidence": float(r.get("confidence", 0.0)),
-                        "landmarks": r.get("landmarks", []),
+                        "confidence": float(det.get("confidence", 0.0)),
+                        "landmarks": det.get("landmarks", []),
                         "match": top,
                         "camera_id": camera_id,
-                        "timestamp": r.get("timestamp", time.time()),
-                        "inference_ms": r.get("inference_ms", round(elapsed_ms, 1)),
-                        "detectedFaceThumbnail": r.get("detected_face_thumbnail"),
-                        "detected_face_thumbnail": r.get("detected_face_thumbnail"),
+                        "timestamp": time.time(),
+                        "inference_ms": round(elapsed_ms, 1),
+                        "detectedFaceThumbnail": face_thumbnails.get(fi),
+                        "detected_face_thumbnail": face_thumbnails.get(fi),
                     })
 
                 payload = {
                     "type": "frame_result",
-                    # canonical fields
                     "cameraId": camera_id,
                     "frameWidth": frame_w,
                     "frameHeight": frame_h,
                     "ts": time.time(),
                     "faces": ws_faces,
-                    # backward-compatible aliases
                     "camera_id": camera_id,
                     "frame_width": frame_w,
                     "frame_height": frame_h,
                 }
                 await _broadcast(camera_id, payload)
-                logger.info(f"[WS] Emitting recognition result for cameraId={camera_id} faces={len(ws_faces)}")
 
                 # Keep active camera status fresh too (1s cadence)
                 if now - last_heartbeat.get(camera_id, 0) >= 1.0:

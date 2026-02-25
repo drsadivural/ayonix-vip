@@ -77,7 +77,14 @@ class OfflineDB:
                 mode TEXT DEFAULT 'identify',
                 thumbnail_path TEXT,
                 metadata TEXT,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                -- Tracking fields
+                track_id TEXT,
+                first_seen TEXT,
+                last_seen TEXT,
+                duration_seconds REAL DEFAULT 0,
+                frame_count INTEGER DEFAULT 1,
+                is_static INTEGER DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS event_logs (
@@ -114,11 +121,34 @@ class OfflineDB:
             CREATE INDEX IF NOT EXISTS idx_embeddings_tenant ON face_embeddings(tenant_id);
             CREATE INDEX IF NOT EXISTS idx_persons_tenant ON persons(tenant_id);
             CREATE INDEX IF NOT EXISTS idx_vlogs_tenant ON verification_logs(tenant_id);
+            CREATE INDEX IF NOT EXISTS idx_vlogs_track ON verification_logs(track_id);
             CREATE INDEX IF NOT EXISTS idx_events_tenant ON event_logs(tenant_id);
         """)
+        # Migrate existing tables: add columns if missing
+        self._migrate_verification_logs(conn)
         conn.commit()
         conn.close()
         logger.info(f"Offline DB initialized at {self._path}")
+
+    def _migrate_verification_logs(self, conn):
+        """Add tracking columns to existing verification_logs table."""
+        cursor = conn.execute("PRAGMA table_info(verification_logs)")
+        existing_cols = {row[1] for row in cursor.fetchall()}
+        migrations = {
+            "track_id": "ALTER TABLE verification_logs ADD COLUMN track_id TEXT",
+            "first_seen": "ALTER TABLE verification_logs ADD COLUMN first_seen TEXT",
+            "last_seen": "ALTER TABLE verification_logs ADD COLUMN last_seen TEXT",
+            "duration_seconds": "ALTER TABLE verification_logs ADD COLUMN duration_seconds REAL DEFAULT 0",
+            "frame_count": "ALTER TABLE verification_logs ADD COLUMN frame_count INTEGER DEFAULT 1",
+            "is_static": "ALTER TABLE verification_logs ADD COLUMN is_static INTEGER DEFAULT 0",
+        }
+        for col, sql in migrations.items():
+            if col not in existing_cols:
+                try:
+                    conn.execute(sql)
+                    logger.info(f"[DB Migration] Added column {col} to verification_logs")
+                except Exception as e:
+                    logger.warning(f"[DB Migration] Failed to add {col}: {e}")
 
     # ── Cameras ──
 
@@ -332,23 +362,56 @@ class OfflineDB:
             "display_name": display_name,
         }
 
-    # ── Event Logging ──
+    # ── Event Logging (with tracking support) ──
 
     def log_verification(self, data: Dict) -> Dict:
         conn = self._connect()
         vid = str(uuid.uuid4())
         now = datetime.utcnow().isoformat()
+        first_seen = data.get("first_seen", now)
+        last_seen = data.get("last_seen", now)
         conn.execute(
-            """INSERT INTO verification_logs (id, tenant_id, person_id, camera_id, confidence, matched, mode, thumbnail_path, metadata, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            """INSERT INTO verification_logs
+               (id, tenant_id, person_id, camera_id, confidence, matched, mode,
+                thumbnail_path, metadata, created_at, track_id, first_seen, last_seen,
+                duration_seconds, frame_count, is_static)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (vid, data["tenant_id"], data.get("person_id"), data.get("camera_id"),
              data.get("confidence", 0), 1 if data.get("matched") else 0,
              data.get("mode", "identify"), data.get("thumbnail_path"),
-             json.dumps(data.get("metadata", {})), now)
+             json.dumps(data.get("metadata", {})), now,
+             data.get("track_id"), first_seen, last_seen,
+             data.get("duration_seconds", 0), data.get("frame_count", 1),
+             1 if data.get("is_static") else 0)
         )
         conn.commit()
         conn.close()
         return {"id": vid, "created_at": now}
+
+    def update_tracked_event(self, event_id: str, last_seen: str, duration_seconds: float,
+                              frame_count: int, confidence: float = None,
+                              person_id: str = None, is_static: bool = False) -> bool:
+        """Update an existing tracked event instead of creating a new one."""
+        conn = self._connect()
+        if confidence is not None and person_id is not None:
+            conn.execute(
+                """UPDATE verification_logs SET last_seen = ?, duration_seconds = ?,
+                   frame_count = ?, confidence = ?, person_id = ?, is_static = ?
+                   WHERE id = ?""",
+                (last_seen, duration_seconds, frame_count, confidence,
+                 person_id, 1 if is_static else 0, event_id)
+            )
+        else:
+            conn.execute(
+                """UPDATE verification_logs SET last_seen = ?, duration_seconds = ?,
+                   frame_count = ?, is_static = ? WHERE id = ?""",
+                (last_seen, duration_seconds, frame_count,
+                 1 if is_static else 0, event_id)
+            )
+        conn.commit()
+        conn.close()
+        logger.debug(f"EVENT_UPDATED id={event_id} duration={duration_seconds:.1f}s frames={frame_count}")
+        return True
 
     def log_event(self, data: Dict) -> Dict:
         conn = self._connect()
