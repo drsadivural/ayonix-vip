@@ -31,8 +31,19 @@ def _make_face_thumbnail(frame, bbox, size: int = 112, quality: int = 60) -> str
         h, w = frame.shape[:2]
         x1f, y1f, x2f, y2f = [float(v) for v in bbox]
 
+        # Support both bbox formats:
+        # - [x1, y1, x2, y2]
+        # - [x, y, w, h]
+        # for both normalized (0..1) and absolute pixel coordinates.
+        is_normalized = 0 <= x1f <= 1 and 0 <= y1f <= 1 and 0 <= x2f <= 1 and 0 <= y2f <= 1
+
+        # If right/bottom are not greater than left/top, interpret as width/height.
+        if x2f <= x1f or y2f <= y1f:
+            x2f = x1f + max(0.0, x2f)
+            y2f = y1f + max(0.0, y2f)
+
         # If bbox is normalized, convert to absolute BEFORE integer rounding
-        if 0 <= x1f <= 1 and 0 <= y1f <= 1 and 0 <= x2f <= 1 and 0 <= y2f <= 1:
+        if is_normalized:
             x1f *= w
             x2f *= w
             y1f *= h
