@@ -395,7 +395,7 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     det_session = sessions["det"]
     rec_session = sessions["rec"]
 
-    default_det = 320 if is_rtsp_source else 640
+    default_det = 640  # Use full resolution for all sources
     det_size_env = os.getenv("OFFLINE_DET_SIZE", str(default_det))
     try:
         det_size = int(det_size_env)
@@ -406,14 +406,14 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     model_h, model_w = _resolve_fd_input_size(det_session, fallback=det_size)
     input_size = (model_h, model_w)
 
-    primary_thresh = threshold
-    if is_rtsp_source:
-        primary_thresh = max(0.30, min(threshold, 0.45))
+    primary_thresh = max(0.25, min(threshold, 0.40)) if is_rtsp_source else threshold
 
     tensor, prep_meta = preprocess_for_fd(image, input_size=input_size)
     input_name = det_session.get_inputs()[0].name
     det_outputs = det_session.run(None, {input_name: tensor})
     bboxes, scores = postprocess_fd(det_outputs, prep_meta, score_thresh=primary_thresh)
+
+    logger.info(f"[FD] source={source} detSize={input_size} thresh={primary_thresh:.2f} rawDetections={len(bboxes)} frameShape={h}x{w}")
 
     # Fallback pass for challenging ONVIF streams (contrast/lighting artifacts).
     if len(bboxes) == 0 and is_rtsp_source:
