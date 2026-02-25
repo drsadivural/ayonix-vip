@@ -161,8 +161,8 @@ class RTSPCapture:
     and exponential backoff reconnection.
     """
 
-    STALL_TIMEOUT = 2.0
-    EMPTY_READ_LIMIT = 10
+    STALL_TIMEOUT = 5.0
+    EMPTY_READ_LIMIT = 20
     ERROR_RATE_LIMIT = 30
 
     def __init__(self, camera_id: str, rtsp_url: str, target_fps: int = 10):
@@ -270,6 +270,7 @@ class RTSPCapture:
             "decodeErrors": self.metrics.decode_errors,
             "reconnectCount": self.metrics.reconnect_count,
             "lastError": self.metrics.last_error,
+            "ffmpegRunning": self._thread is not None and self._thread.is_alive(),
         }
 
     def get_stats(self) -> dict:
@@ -302,6 +303,7 @@ class RTSPCapture:
 
     def _run_loop(self):
         attempt = 0
+        stable_since: float = 0.0
         while self._running:
             try:
                 self._connect_and_capture()
@@ -316,6 +318,8 @@ class RTSPCapture:
 
             self.metrics.state = StreamState.RECONNECTING
             self.metrics.reconnect_count += 1
+            # Reset FPS counters while reconnecting
+            self.metrics.fps_in = 0.0
             delay = _backoff_delay(attempt - 1)
             logger.info(f"[RTSP:{self.camera_id}] Reconnecting in {delay}s (attempt {attempt})")
 
@@ -345,13 +349,15 @@ class RTSPCapture:
         self._stderr_thread.start()
 
     def _build_ffmpeg_cmd_profiles(self, width: int, height: int) -> list[tuple[str, list[str]]]:
-        base_tail = [
-            "-i", self.rtsp_url,
-            "-vf", f"scale={width}:{height}",
+        # Output args MUST always be: -f rawvideo -pix_fmt bgr24 pipe:1
+        # NEVER a filename, directory, or malformed pipe reference.
+        output_args = [
             "-f", "rawvideo",
             "-pix_fmt", "bgr24",
             "pipe:1",
         ]
+        input_args = ["-i", self.rtsp_url]
+        scale_args = ["-vf", f"scale={width}:{height}"]
 
         return [
             (
@@ -364,12 +370,13 @@ class RTSPCapture:
                     "-rtsp_flags", "prefer_tcp",
                     "-fflags", "+nobuffer+discardcorrupt",
                     "-flags", "low_delay",
-                    "-analyzeduration", "0",
-                    "-probesize", "32",
+                    "-analyzeduration", "500000",
+                    "-probesize", "262144",
                     "-rw_timeout", "5000000",
                     "-max_delay", "0",
-                    "-err_detect", "ignore_err",
-                    *base_tail,
+                    *input_args,
+                    *scale_args,
+                    *output_args,
                 ],
             ),
             (
@@ -382,9 +389,11 @@ class RTSPCapture:
                     "-rtsp_flags", "prefer_tcp",
                     "-fflags", "+nobuffer+discardcorrupt",
                     "-flags", "low_delay",
-                    "-analyzeduration", "0",
-                    "-probesize", "32",
-                    *base_tail,
+                    "-analyzeduration", "500000",
+                    "-probesize", "262144",
+                    *input_args,
+                    *scale_args,
+                    *output_args,
                 ],
             ),
             (
@@ -394,7 +403,11 @@ class RTSPCapture:
                     "-hide_banner",
                     "-loglevel", "warning",
                     "-rtsp_transport", "tcp",
-                    *base_tail,
+                    "-analyzeduration", "1000000",
+                    "-probesize", "524288",
+                    *input_args,
+                    *scale_args,
+                    *output_args,
                 ],
             ),
         ]
@@ -413,10 +426,11 @@ class RTSPCapture:
                 bufsize=0,
             )
 
-            # Startup probe: if ffmpeg exits immediately (e.g. unsupported option),
-            # capture stderr and try the next compatibility profile.
-            time.sleep(0.35)
+            # Startup probe: wait up to 1.5s for ffmpeg to either exit or stabilize.
+            # Longer wait because higher probesize needs more time to analyze stream.
+            time.sleep(1.5)
             if proc.poll() is None:
+                logger.info(f"[RTSP:{self.camera_id}] ffmpeg profile '{profile_name}' started successfully (pid={proc.pid})")
                 return proc, profile_name
 
             stderr_text = ""
@@ -433,13 +447,18 @@ class RTSPCapture:
                 f"[RTSP:{self.camera_id}] ffmpeg profile '{profile_name}' failed during startup: {last_error}"
             )
 
+            # Clean up handles to prevent fd leak
             try:
                 if proc.stdout:
                     proc.stdout.close()
                 if proc.stderr:
                     proc.stderr.close()
+                proc.wait(timeout=2)
             except Exception:
-                pass
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
         raise ConnectionError(last_error)
 
@@ -449,7 +468,7 @@ class RTSPCapture:
 
         probe = _probe_rtsp(self.rtsp_url)
         if not probe.get("ok"):
-            raise ConnectionError(f"ffprobe failed: {probe.get('error', 'unknown')}" )
+            raise ConnectionError(f"ffprobe failed: {probe.get('error', 'unknown')}")
 
         src_w = int(probe["width"])
         src_h = int(probe["height"])
@@ -464,7 +483,8 @@ class RTSPCapture:
 
         frame_bytes = out_w * out_h * 3
         buffer = bytearray()
-        first_frame_deadline = time.time() + self.STALL_TIMEOUT
+        # Give ffmpeg more time for initial frames (probesize is larger now)
+        first_frame_deadline = time.time() + 8.0
         empty_reads = 0
 
         self.metrics._in_count = 0
@@ -473,14 +493,14 @@ class RTSPCapture:
         try:
             while self._running:
                 if proc.poll() is not None:
-                    raise ConnectionError("ffmpeg process exited")
+                    raise ConnectionError(f"ffmpeg process exited (code={proc.returncode})")
 
                 if self.metrics.last_frame_at:
                     age = time.time() - self.metrics.last_frame_at
                     if age > self.STALL_TIMEOUT:
                         raise ConnectionError(f"No frames for {age:.1f}s (stall detected)")
                 elif time.time() > first_frame_deadline:
-                    raise ConnectionError("No frames decoded after connect")
+                    raise ConnectionError("No frames decoded after connect (timeout)")
 
                 if proc.stdout is None:
                     raise ConnectionError("ffmpeg stdout not available")
@@ -528,21 +548,33 @@ class RTSPCapture:
                         self.metrics.state = StreamState.DEGRADED
                     else:
                         if self.metrics.state != StreamState.ONLINE:
-                            logger.info(f"[RTSP:{self.camera_id}] Reconnect success — stream ONLINE (tcp)")
+                            logger.info(f"[RTSP:{self.camera_id}] Stream ONLINE (tcp, profile={active_profile})")
                         self.metrics.state = StreamState.ONLINE
 
                     if self.target_fps > 0:
                         time.sleep(max(0.0, 1.0 / self.target_fps))
 
         finally:
+            # Fully terminate ffmpeg and close all handles to prevent fd leaks
             try:
                 proc.terminate()
-                proc.wait(timeout=2)
+                proc.wait(timeout=3)
             except Exception:
                 try:
                     proc.kill()
+                    proc.wait(timeout=2)
                 except Exception:
                     pass
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:
+                pass
+            try:
+                if proc.stderr:
+                    proc.stderr.close()
+            except Exception:
+                pass
 
     
 class RTSPStreamManager:

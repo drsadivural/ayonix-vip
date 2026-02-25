@@ -96,14 +96,14 @@ async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0)
 
             try:
                 t0 = time.time()
-                stream_manager.set_last_model_stage(camera_id, "NONE")
+                # Always set stage to FD when we have a frame (not NONE)
+                stream_manager.set_last_model_stage(camera_id, "FD")
 
                 # Unified preprocessing now happens inside detect_faces[_offline]
                 stream_manager.mark_frame_delivered(camera_id)
 
                 # Stage: FD/LM/FR (inside shared engine)
                 try:
-                    stream_manager.set_last_model_stage(camera_id, "FD")
                     if settings.offline_mode:
                         faces = detect_faces_offline(
                             frame,
