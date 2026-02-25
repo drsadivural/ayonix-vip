@@ -230,6 +230,16 @@ export function useOfflineRecognition({
       try {
         const msg: WsMessage = JSON.parse(ev.data);
 
+        // Log every message type for debugging
+        if (msg.type === "frame_result" || msg.type === "recognition_results") {
+          const fCount = Array.isArray(msg.faces) ? msg.faces.length : 0;
+          const dims = `${msg.frameWidth ?? msg.frame_width ?? "?"}x${msg.frameHeight ?? msg.frame_height ?? "?"}`;
+          console.log(`[OfflineRecognition] ${msg.type} cam=${camId.slice(0,8)} faces=${fCount} dims=${dims}`);
+          if (fCount > 0 && msg.faces) {
+            console.log(`[OfflineRecognition] First face bbox:`, msg.faces[0].bbox, `match:`, msg.faces[0].match || msg.faces[0].name || "none");
+          }
+        }
+
         if (msg.type === "status" || msg.type === "pong") {
           if (msg.health) {
             setCameraHealth((prev) => ({ ...prev, [camId]: msg.health! }));
