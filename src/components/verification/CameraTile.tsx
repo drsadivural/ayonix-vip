@@ -50,7 +50,7 @@ const CameraTile = memo(function CameraTile({
   const rafRef = useRef<number>(0);
   const flashRef = useRef(false);
   const [faceCount, setFaceCount] = useState(0);
-  const [showDebug, setShowDebug] = useState(false);
+  const [showDebug, setShowDebug] = useState(isOfflineMode); // auto-show in offline mode
 
   // Flash toggle for blacklist alerts
   useEffect(() => {
@@ -84,7 +84,7 @@ const CameraTile = memo(function CameraTile({
     ctx.scale(dpr, dpr);
 
     const frame = framesRef.current.get(cameraId);
-    if (frame) {
+    if (frame && frame.faces.length > 0) {
       // Prefer backend frame dimensions from WS payload for precise overlay scaling
       const wsFrameW = wsDebug?.frameWidth || 0;
       const wsFrameH = wsDebug?.frameHeight || 0;
@@ -92,16 +92,22 @@ const CameraTile = memo(function CameraTile({
       const videoW = wsFrameW || img?.naturalWidth || rect.width;
       const videoH = wsFrameH || img?.naturalHeight || rect.height;
 
+      // Log first draw for debugging
+      if (frame.frameId % 50 === 1) {
+        console.log(`[CameraTile] Drawing ${frame.faces.length} faces on ${cameraId.slice(0,8)} — videoW=${videoW} videoH=${videoH} containerW=${Math.round(rect.width)} containerH=${Math.round(rect.height)} bbox0=`, frame.faces[0]?.bbox);
+      }
+
       const s = getSettings();
       drawFaceOverlays(
         ctx, frame.faces, rect.width, rect.height, videoW, videoH,
         flashRef.current, undefined, null,
         { showLandmarks: s.showLandmarks, showBbox: s.showBbox }
       );
-      // Update face count less frequently to avoid React churn
-      if (frame.frameId % 15 === 0) {
-        setFaceCount(frame.faces.length);
-      }
+      // Update face count on every frame with faces
+      setFaceCount(frame.faces.length);
+    } else if (frame) {
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      if (faceCount !== 0) setFaceCount(0);
     } else {
       ctx.clearRect(0, 0, rect.width, rect.height);
     }
