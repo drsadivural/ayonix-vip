@@ -1412,7 +1412,7 @@ async def camera_stats(camera_id: str):
     stats = stream_manager.get_camera_stats(camera_id)
     if stats is None:
         raise HTTPException(404, f"Camera {camera_id} not managed")
-    ws_stats = await get_ws_stats()
+    ws_stats = await get_ws_stats(camera_id)
     stats.update(ws_stats)
     return stats
 

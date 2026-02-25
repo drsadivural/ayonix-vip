@@ -85,10 +85,12 @@ const CameraTile = memo(function CameraTile({
 
     const frame = framesRef.current.get(cameraId);
     if (frame) {
-      // Get actual video dimensions from the MJPEG img element or fallback
+      // Prefer backend frame dimensions from WS payload for precise overlay scaling
+      const wsFrameW = wsDebug?.frameWidth || 0;
+      const wsFrameH = wsDebug?.frameHeight || 0;
       const img = imgRef.current;
-      const videoW = img?.naturalWidth || rect.width;
-      const videoH = img?.naturalHeight || rect.height;
+      const videoW = wsFrameW || img?.naturalWidth || rect.width;
+      const videoH = wsFrameH || img?.naturalHeight || rect.height;
 
       const s = getSettings();
       drawFaceOverlays(
@@ -105,7 +107,7 @@ const CameraTile = memo(function CameraTile({
     }
 
     rafRef.current = requestAnimationFrame(draw);
-  }, [cameraId, framesRef]);
+  }, [cameraId, framesRef, wsDebug]);
 
   useEffect(() => {
     rafRef.current = requestAnimationFrame(draw);
