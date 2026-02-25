@@ -34,6 +34,8 @@ interface WsFaceResult {
   score?: number;
   name?: string;
   landmarks?: [number, number][];
+  detectedFaceThumbnail?: string;
+  detected_face_thumbnail?: string;
   match?: {
     person_id: string;
     display_name: string;
@@ -288,6 +290,7 @@ export function useOfflineRecognition({
             cameraName: names[camId] || camId,
             face,
             timestamp: (f.timestamp ?? msg.ts ?? Date.now() / 1000) * 1000,
+            detectedFaceThumbnail: f.detectedFaceThumbnail ?? f.detected_face_thumbnail,
           };
 
           detectionsRef.current = [det, ...detectionsRef.current].slice(0, max);

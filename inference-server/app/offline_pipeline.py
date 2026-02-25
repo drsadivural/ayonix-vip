@@ -12,14 +12,58 @@ import asyncio
 import json
 import logging
 import time
+import base64
 from datetime import datetime, timezone
 from typing import Dict, Set
+
+import cv2
 
 from .config import settings
 from .face_engine import detect_faces_offline, detect_faces, get_last_inference_debug
 from .rtsp_stream import stream_manager
 
 logger = logging.getLogger(__name__)
+
+
+def _make_face_thumbnail(frame, bbox, size: int = 112, quality: int = 60) -> str | None:
+    """Create lightweight JPEG data URL thumbnail from face bbox."""
+    try:
+        h, w = frame.shape[:2]
+        x1, y1, x2, y2 = [int(v) for v in bbox]
+
+        # If bbox is normalized, convert to absolute
+        if 0 <= x1 <= 1 and 0 <= y1 <= 1 and 0 <= x2 <= 1 and 0 <= y2 <= 1:
+            x1 = int(x1 * w)
+            x2 = int(x2 * w)
+            y1 = int(y1 * h)
+            y2 = int(y2 * h)
+
+        bw = max(1, x2 - x1)
+        bh = max(1, y2 - y1)
+        pad_x = int(bw * 0.2)
+        pad_y = int(bh * 0.2)
+
+        x1 = max(0, x1 - pad_x)
+        y1 = max(0, y1 - pad_y)
+        x2 = min(w, x2 + pad_x)
+        y2 = min(h, y2 + pad_y)
+
+        if x2 <= x1 or y2 <= y1:
+            return None
+
+        crop = frame[y1:y2, x1:x2]
+        if crop.size == 0:
+            return None
+
+        thumb = cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA)
+        ok, enc = cv2.imencode(".jpg", thumb, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        if not ok:
+            return None
+
+        b64 = base64.b64encode(enc.tobytes()).decode("ascii")
+        return f"data:image/jpeg;base64,{b64}"
+    except Exception:
+        return None
 
 # Connected WebSocket clients per camera
 _ws_clients: Dict[str, Set] = {}  # camera_id -> set of websocket objects
@@ -246,6 +290,7 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                         "camera_id": camera_id,
                         "timestamp": time.time(),
                         "inference_ms": round(elapsed_ms, 1),
+                        "detected_face_thumbnail": _make_face_thumbnail(frame, face["bbox"]),
                     }
 
                     if face.get("embedding"):
@@ -300,6 +345,8 @@ async def run_pipeline(db, recognition_fps: int = 5, cooldown_sec: float = 5.0):
                         "camera_id": camera_id,
                         "timestamp": r.get("timestamp", time.time()),
                         "inference_ms": r.get("inference_ms", round(elapsed_ms, 1)),
+                        "detectedFaceThumbnail": r.get("detected_face_thumbnail"),
+                        "detected_face_thumbnail": r.get("detected_face_thumbnail"),
                     })
 
                 payload = {
