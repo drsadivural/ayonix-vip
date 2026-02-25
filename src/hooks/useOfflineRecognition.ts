@@ -279,7 +279,10 @@ export function useOfflineRecognition({
 
         const detectedFaces: DetectedFace[] = [];
 
-        for (const f of faces) {
+        console.log(`[OfflineRecognition] Entering face loop, faces.length=${faces.length}`);
+        for (let fi = 0; fi < faces.length; fi++) {
+          const f = faces[fi];
+          console.log(`[OfflineRecognition] Face[${fi}] keys=`, Object.keys(f), `has detectedFaceThumbnail=`, !!f.detectedFaceThumbnail, `has detected_face_thumbnail=`, !!f.detected_face_thumbnail);
           const face = toDetectedFace(f, imgW, imgH);
           detectedFaces.push(face);
 
