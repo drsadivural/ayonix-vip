@@ -16,6 +16,13 @@ export interface RealEvent {
   thumbnailUrl: string | null;
   matched: boolean;
   metadata: Record<string, unknown> | null;
+  // Tracking fields
+  trackId?: string | null;
+  firstSeen?: string | null;
+  lastSeen?: string | null;
+  durationSeconds?: number;
+  frameCount?: number;
+  isStatic?: boolean;
 }
 
 const PAGE_SIZE = 50;
@@ -76,6 +83,12 @@ function mapOfflineRow(row: any): RealEvent {
     thumbnailUrl,
     matched,
     metadata: meta,
+    trackId: row.track_id ?? null,
+    firstSeen: row.first_seen ?? null,
+    lastSeen: row.last_seen ?? null,
+    durationSeconds: row.duration_seconds ?? 0,
+    frameCount: row.frame_count ?? 1,
+    isStatic: !!row.is_static,
   };
 }
 

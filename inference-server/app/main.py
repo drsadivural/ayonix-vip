@@ -1696,6 +1696,13 @@ async def get_verification_logs(tenant_id: str = "default", limit: int = 100, of
             log["thumbnail_url"] = tp
         else:
             log["thumbnail_url"] = None
+        # Expose tracking fields
+        log["track_id"] = log.get("track_id")
+        log["first_seen"] = log.get("first_seen")
+        log["last_seen"] = log.get("last_seen")
+        log["duration_seconds"] = log.get("duration_seconds", 0)
+        log["frame_count"] = log.get("frame_count", 1)
+        log["is_static"] = bool(log.get("is_static", 0))
     logger.info(f"[API] GET /api/verification-logs: {len(logs)} logs, with_thumbnails={sum(1 for l in logs if l.get('thumbnail_url'))}")
     return logs
 

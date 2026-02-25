@@ -169,8 +169,14 @@ const EventHistory = () => {
                 {event.personName && <p>Person: {event.personName}</p>}
                 {event.personTags.length > 0 && <p>Tags: {event.personTags.join(", ")}</p>}
                 {event.confidence > 0 && <p>Confidence: {(event.confidence * 100).toFixed(2)}%</p>}
+                {(event.durationSeconds ?? 0) > 0 && (
+                  <p>Duration: {(event.durationSeconds ?? 0).toFixed(1)}s ({event.frameCount ?? 1} frames)</p>
+                )}
+                {event.isStatic && (
+                  <p className="text-amber-500">⚠ Static face (poster/photo detected)</p>
+                )}
                 {event.metadata?.source && <p>Source: {String(event.metadata.source)}</p>}
-                {event.metadata?.track_id && <p>Track ID: {String(event.metadata.track_id)}</p>}
+                {event.trackId && <p className="font-mono text-xs">Track: {event.trackId}</p>}
               </div>
             )}
           </div>
