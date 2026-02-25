@@ -283,6 +283,13 @@ export function useOfflineRecognition({
           const face = toDetectedFace(f, imgW, imgH);
           detectedFaces.push(face);
 
+          const thumbnail = f.detectedFaceThumbnail ?? f.detected_face_thumbnail;
+          if (thumbnail) {
+            console.log(`[OfflineRecognition] Thumbnail received for cam=${camId.slice(0,8)}, len=${thumbnail.length}`);
+          } else {
+            console.warn(`[OfflineRecognition] NO thumbnail for cam=${camId.slice(0,8)}, keys=`, Object.keys(f));
+          }
+
           const det: LiveDetection = {
             id: `off_${Date.now()}_${face.trackId}`,
             trackId: face.trackId,
@@ -290,7 +297,7 @@ export function useOfflineRecognition({
             cameraName: names[camId] || camId,
             face,
             timestamp: (f.timestamp ?? msg.ts ?? Date.now() / 1000) * 1000,
-            detectedFaceThumbnail: f.detectedFaceThumbnail ?? f.detected_face_thumbnail,
+            detectedFaceThumbnail: thumbnail,
           };
 
           detectionsRef.current = [det, ...detectionsRef.current].slice(0, max);
