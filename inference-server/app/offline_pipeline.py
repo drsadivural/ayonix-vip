@@ -29,14 +29,16 @@ def _make_face_thumbnail(frame, bbox, size: int = 112, quality: int = 60) -> str
     """Create lightweight JPEG data URL thumbnail from face bbox."""
     try:
         h, w = frame.shape[:2]
-        x1, y1, x2, y2 = [int(v) for v in bbox]
+        x1f, y1f, x2f, y2f = [float(v) for v in bbox]
 
-        # If bbox is normalized, convert to absolute
-        if 0 <= x1 <= 1 and 0 <= y1 <= 1 and 0 <= x2 <= 1 and 0 <= y2 <= 1:
-            x1 = int(x1 * w)
-            x2 = int(x2 * w)
-            y1 = int(y1 * h)
-            y2 = int(y2 * h)
+        # If bbox is normalized, convert to absolute BEFORE integer rounding
+        if 0 <= x1f <= 1 and 0 <= y1f <= 1 and 0 <= x2f <= 1 and 0 <= y2f <= 1:
+            x1f *= w
+            x2f *= w
+            y1f *= h
+            y2f *= h
+
+        x1, y1, x2, y2 = [int(round(v)) for v in (x1f, y1f, x2f, y2f)]
 
         bw = max(1, x2 - x1)
         bh = max(1, y2 - y1)
