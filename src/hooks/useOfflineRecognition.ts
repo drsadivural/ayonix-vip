@@ -10,7 +10,7 @@
  */
 import { useRef, useEffect, useState, useCallback } from "react";
 import { getRecognitionWsUrl } from "@/lib/offlineMode";
-import type { LiveDetection, DetectedFace, NormalizedBBox, FaceLandmarks, PersonCategory } from "@/types/verification";
+import type { LiveDetection, DetectedFace, NormalizedBBox, FaceLandmarks, PersonCategory, AnalyticsFrame } from "@/types/verification";
 
 interface UseOfflineRecognitionOptions {
   activeCameraIds: string[];
@@ -47,6 +47,8 @@ interface WsMessage {
   type: string;
   camera_id: string;
   faces?: WsFaceResult[];
+  frame_width?: number;
+  frame_height?: number;
   state?: string;
   health?: CameraStreamHealth;
 }
@@ -104,6 +106,7 @@ export function useOfflineRecognition({
   maxDetections = 50,
 }: UseOfflineRecognitionOptions) {
   const detectionsRef = useRef<LiveDetection[]>([]);
+  const framesRef = useRef<Map<string, AnalyticsFrame>>(new Map());
   const socketsRef = useRef<Map<string, WebSocket>>(new Map());
   const reconnectTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const suppressReconnectRef = useRef<Set<string>>(new Set());
@@ -180,8 +183,16 @@ export function useOfflineRecognition({
         const max = maxDetectionsRef.current;
         const cb = onDetectionRef.current;
 
+        // Use actual frame dimensions from backend
+        const imgW = msg.frame_width || 960;
+        const imgH = msg.frame_height || 540;
+
+        const detectedFaces: DetectedFace[] = [];
+
         for (const f of msg.faces) {
-          const face = toDetectedFace(f, 1920, 1080);
+          const face = toDetectedFace(f, imgW, imgH);
+          detectedFaces.push(face);
+
           const det: LiveDetection = {
             id: `off_${Date.now()}_${face.trackId}`,
             trackId: face.trackId,
@@ -194,6 +205,14 @@ export function useOfflineRecognition({
           detectionsRef.current = [det, ...detectionsRef.current].slice(0, max);
           cb?.(det);
         }
+
+        // Populate framesRef so CameraTile can draw overlays
+        framesRef.current.set(camId, {
+          cameraId: camId,
+          timestamp: Date.now(),
+          frameId: _idCounter,
+          faces: detectedFaces,
+        });
       } catch (err) {
         console.warn(`[OfflineRecognition] Parse error for camera ${camId}:`, err);
       }
@@ -284,5 +303,5 @@ export function useOfflineRecognition({
     };
   }, [closeSocket]);
 
-  return { detectionsRef, cameraHealth };
+  return { detectionsRef, framesRef, cameraHealth };
 }

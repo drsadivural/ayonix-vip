@@ -36,20 +36,6 @@ def unregister_ws(camera_id: str, ws):
     logger.info(f"[Pipeline] WS client unregistered for camera {camera_id}")
 
 
-async def _broadcast(camera_id: str, data: dict):
-    clients = _ws_clients.get(camera_id, set()).copy()
-    if not clients:
-        return
-    msg = json.dumps(data)
-    dead = []
-    for ws in clients:
-        try:
-            await ws.send_text(msg)
-        except Exception:
-            dead.append(ws)
-    for ws in dead:
-        _ws_clients.get(camera_id, set()).discard(ws)
-
 
 async def _broadcast_status(camera_id: str):
     health = stream_manager.get_camera_health(camera_id)
@@ -60,6 +46,34 @@ async def _broadcast_status(camera_id: str):
         "state": state.value,
         "health": health,
     })
+
+
+async def get_ws_stats() -> dict:
+    """Return WS broadcast statistics."""
+    return {
+        "wsMessagesSentTotal": _ws_messages_sent_total,
+        "wsClientsConnected": sum(len(s) for s in _ws_clients.values()),
+    }
+
+
+_ws_messages_sent_total = 0
+
+
+async def _broadcast(camera_id: str, data: dict):
+    global _ws_messages_sent_total
+    clients = _ws_clients.get(camera_id, set()).copy()
+    if not clients:
+        return
+    msg = json.dumps(data)
+    dead = []
+    for ws in clients:
+        try:
+            await ws.send_text(msg)
+            _ws_messages_sent_total += 1
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        _ws_clients.get(camera_id, set()).discard(ws)
 
 
 async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0):
@@ -93,6 +107,9 @@ async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0)
                     await _broadcast_status(camera_id)
                     last_heartbeat[camera_id] = now
                 continue
+
+            # Get frame dimensions for coordinate normalization
+            frame_h, frame_w = frame.shape[:2]
 
             try:
                 t0 = time.time()
@@ -135,53 +152,62 @@ async def run_pipeline(db, recognition_fps: int = 10, cooldown_sec: float = 5.0)
 
                 results = []
                 for face in faces:
-                    if not face.get("embedding"):
-                        continue
-
-                    try:
-                        stream_manager.set_last_model_stage(camera_id, "MATCH")
-                        match_result = db.identify(
-                            tenant_id="default",
-                            embedding=face["embedding"],
-                            threshold=settings.recognition_threshold,
-                        )
-                    except Exception as e:
-                        stream_manager.mark_inference_error(camera_id, "MATCH", str(e))
-                        logger.exception(f"[Pipeline] MATCH stage failed for camera {camera_id}")
-                        continue
-
-                    top = match_result.get("top_match")
-
-                    if top:
-                        pid = top["person_id"]
-                        t_now = time.time()
-                        if t_now - last_match_time.get(pid, 0) < cooldown_sec:
-                            continue
-                        last_match_time[pid] = t_now
-
-                        db.log_verification({
-                            "tenant_id": "default",
-                            "person_id": pid,
-                            "camera_id": camera_id,
-                            "confidence": top["confidence"],
-                            "matched": True,
-                            "mode": "identify",
-                        })
-
-                    results.append({
+                    result_entry = {
                         "bbox": face["bbox"],
                         "confidence": face["confidence"],
                         "landmarks": face.get("landmarks", []),
-                        "match": top,
+                        "match": None,
                         "camera_id": camera_id,
                         "timestamp": time.time(),
                         "inference_ms": round(elapsed_ms, 1),
-                    })
+                    }
 
+                    if face.get("embedding"):
+                        try:
+                            stream_manager.set_last_model_stage(camera_id, "MATCH")
+                            match_result = db.identify(
+                                tenant_id="default",
+                                embedding=face["embedding"],
+                                threshold=settings.recognition_threshold,
+                            )
+                        except Exception as e:
+                            stream_manager.mark_inference_error(camera_id, "MATCH", str(e))
+                            logger.exception(f"[Pipeline] MATCH stage failed for camera {camera_id}")
+                            results.append(result_entry)
+                            continue
+
+                        top = match_result.get("top_match")
+
+                        if top:
+                            pid = top["person_id"]
+                            t_now = time.time()
+                            if t_now - last_match_time.get(pid, 0) < cooldown_sec:
+                                result_entry["match"] = top
+                                results.append(result_entry)
+                                continue
+                            last_match_time[pid] = t_now
+
+                            db.log_verification({
+                                "tenant_id": "default",
+                                "person_id": pid,
+                                "camera_id": camera_id,
+                                "confidence": top["confidence"],
+                                "matched": True,
+                                "mode": "identify",
+                            })
+
+                            result_entry["match"] = top
+
+                    results.append(result_entry)
+
+                # Always broadcast when we have faces (even unrecognized)
                 if results:
+                    logger.debug(f"[WS] Emitting recognition result for cameraId={camera_id} faces={len(results)}")
                     await _broadcast(camera_id, {
                         "type": "recognition_results",
                         "camera_id": camera_id,
+                        "frame_width": frame_w,
+                        "frame_height": frame_h,
                         "faces": results,
                     })
 

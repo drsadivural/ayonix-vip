@@ -95,11 +95,25 @@ const Verification = () => {
     () => isOfflineMode ? selectedCameraIds.filter((id) => id !== "webcam") : [],
     [selectedCameraIds]
   );
-  const { detectionsRef: offlineDetectionsRef, cameraHealth } = useOfflineRecognition({
+  const { detectionsRef: offlineDetectionsRef, framesRef: offlineFramesRef, cameraHealth } = useOfflineRecognition({
     activeCameraIds: offlineCameraIds,
     cameraNames,
     onDetection: handleBlacklistDetection,
   });
+
+  // Merge pipeline + offline frames into a single ref for CameraTile overlays
+  const mergedFramesRef = useRef<Map<string, import("@/types/verification").AnalyticsFrame>>(new Map());
+  useEffect(() => {
+    const iv = setInterval(() => {
+      const merged = new Map(framesRef.current);
+      // Offline frames override analytics (which are empty for offline cameras anyway)
+      for (const [k, v] of offlineFramesRef.current) {
+        merged.set(k, v);
+      }
+      mergedFramesRef.current = merged;
+    }, 50);
+    return () => clearInterval(iv);
+  }, [framesRef, offlineFramesRef]);
 
   // Merge pipeline detections + webcam detections + offline detections
   const mergedDetectionsRef = useRef<LiveDetection[]>([]);
@@ -177,7 +191,7 @@ const Verification = () => {
                 selectedCameraIds={selectedCameraIds}
                 cameras={sidebarCameras}
                 preset={gridPreset}
-                framesRef={framesRef}
+                framesRef={mergedFramesRef}
                 onFullscreen={handleFullscreen}
                 onRecognitionUpdate={hasWebcam ? setWebcamRecState : undefined}
                 webcamDetectionsRef={hasWebcam ? webcamDetectionsRef : undefined}
