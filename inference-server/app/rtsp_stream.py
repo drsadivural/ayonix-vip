@@ -191,6 +191,8 @@ class RTSPCapture:
     EMPTY_READ_LIMIT = 20
     ERROR_RATE_LIMIT = 30
     ONLINE_READY_FRAMES = 5
+    FIRST_FRAME_DEADLINE_SEC = 8.0
+    STDERR_RING_SIZE = 200
 
     def __init__(self, camera_id: str, rtsp_url: str, target_fps: int = 10):
         self.camera_id = camera_id
@@ -204,6 +206,12 @@ class RTSPCapture:
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._stderr_thread: Optional[threading.Thread] = None
+
+        # Stderr ring buffer for diagnostics
+        self._stderr_lines: deque = deque(maxlen=self.STDERR_RING_SIZE)
+        self._stderr_lock = threading.Lock()
+        self._last_cmd: str = ""
+        self._ffmpeg_start_at: float = 0.0
 
         self.metrics = StreamMetrics()
 
@@ -250,6 +258,11 @@ class RTSPCapture:
         cutoff = now - 60.0
         while self.metrics._decode_err_timestamps and self.metrics._decode_err_timestamps[0] < cutoff:
             self.metrics._decode_err_timestamps.popleft()
+
+    def _get_last_stderr(self, n: int = 30) -> list[str]:
+        with self._stderr_lock:
+            lines = list(self._stderr_lines)
+        return lines[-n:]
 
     def mark_frame_delivered(self):
         now = time.time()
@@ -299,6 +312,15 @@ class RTSPCapture:
 
     def _is_ffmpeg_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
+
+    def get_ffmpeg_debug(self) -> dict:
+        return {
+            "running": self._is_ffmpeg_running(),
+            "pid": self._proc.pid if self._proc else None,
+            "startAt": self._ffmpeg_start_at or None,
+            "lastStderrLines": self._get_last_stderr(30),
+            "lastCmd": self._last_cmd,
+        }
 
     def get_health(self) -> dict:
         now = time.time()
@@ -354,7 +376,15 @@ class RTSPCapture:
             try:
                 self._connect_and_capture()
             except Exception as e:
-                self.metrics.last_error = str(e)
+                err_msg = str(e)
+                self.metrics.last_error = err_msg
+                # If no first frame and no decode error yet, surface stderr
+                if not self.metrics.last_decode_error or self.metrics.last_decode_error == "null":
+                    stderr_tail = "\n".join(self._get_last_stderr(10))
+                    if stderr_tail:
+                        self.metrics.last_decode_error = f"NO_FIRST_FRAME: {stderr_tail}"[:300]
+                    else:
+                        self.metrics.last_decode_error = f"NO_FIRST_FRAME: {err_msg}"[:300]
                 logger.warning(f"[RTSP:{self.camera_id}] Capture exception: {e}")
 
             if not self._running:
@@ -391,89 +421,93 @@ class RTSPCapture:
                     txt = line.decode("utf-8", errors="ignore").strip()
                     if not txt:
                         continue
+                    with self._stderr_lock:
+                        self._stderr_lines.append(txt)
                     lower = txt.lower()
-                    if any(k in lower for k in ["error", "invalid", "corrupt", "bad cseq", "decode"]):
+                    if any(k in lower for k in ["error", "invalid", "corrupt", "bad cseq", "decode", "unrecognized"]):
                         self._on_decode_error(txt)
             except Exception:
-                return
+                pass
+            # Drain remaining stderr after process ends
+            try:
+                if proc.stderr and not proc.stderr.closed:
+                    remaining = proc.stderr.read()
+                    if remaining:
+                        for line in remaining.decode("utf-8", errors="ignore").splitlines():
+                            txt = line.strip()
+                            if txt:
+                                with self._stderr_lock:
+                                    self._stderr_lines.append(txt)
+            except Exception:
+                pass
 
         self._stderr_thread = threading.Thread(target=_reader, daemon=True, name=f"rtsp-stderr-{self.camera_id}")
         self._stderr_thread.start()
 
-    def _build_ffmpeg_cmd_profiles(self, width: int, height: int) -> list[tuple[str, list[str]]]:
-        # Output args MUST always be: -f rawvideo -pix_fmt bgr24 pipe:1
-        # NEVER a filename, directory, or malformed pipe reference.
-        output_args = [
-            "-f", "rawvideo",
-            "-pix_fmt", "bgr24",
-            "pipe:1",
-        ]
-        input_args = ["-i", self.rtsp_url]
-        scale_args = ["-vf", f"scale={width}:{height}"]
+    def _build_ffmpeg_cmd(self) -> tuple[str, list[str]]:
+        """Build a single stable universal ffmpeg command.
+        Uses scale=960:-2 and fps=15 to reduce load from high-res ONVIF streams.
+        """
+        return (
+            "stable_tcp",
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel", "warning",
+                "-rtsp_transport", "tcp",
+                "-rtsp_flags", "prefer_tcp",
+                "-fflags", "+nobuffer+discardcorrupt",
+                "-flags", "low_delay",
+                "-probesize", "1M",
+                "-analyzeduration", "1500000",
+                "-i", self.rtsp_url,
+                "-map", "0:v:0",
+                "-an",
+                "-dn",
+                "-sn",
+                "-vf", "scale=960:-2,fps=15",
+                "-f", "rawvideo",
+                "-pix_fmt", "bgr24",
+                "pipe:1",
+            ],
+        )
 
-        # Single stable universal profile — no build-specific options
-        # Removed: -stimeout, -rw_timeout, -max_delay, -reorder_queue_size,
-        #          -use_wallclock_as_timestamps, -fpsprobesize, -nostdin
-        return [
-            (
-                "stable_tcp",
-                [
-                    "ffmpeg",
-                    "-hide_banner",
-                    "-loglevel", "warning",
-                    "-rtsp_transport", "tcp",
-                    "-rtsp_flags", "prefer_tcp",
-                    "-fflags", "+nobuffer+discardcorrupt",
-                    "-flags", "low_delay",
-                    "-probesize", "1M",
-                    "-analyzeduration", "1500000",
-                    *input_args,
-                    "-map", "0:v:0",
-                    "-an",
-                    "-dn",
-                    "-sn",
-                    *scale_args,
-                    *output_args,
-                ],
-            ),
-        ]
+    def _spawn_ffmpeg(self) -> tuple[subprocess.Popen, str, int, int]:
+        """Start ffmpeg, return (proc, profile_name, out_w, out_h)."""
+        profile_name, cmd = self._build_ffmpeg_cmd()
 
-    def _spawn_ffmpeg_with_fallback(self, width: int, height: int) -> tuple[subprocess.Popen, str]:
-        last_error = "ffmpeg startup failed"
+        masked_cmd = [(_mask_rtsp_url(v) if i > 0 and cmd[i - 1] == "-i" else v) for i, v in enumerate(cmd)]
+        self._last_cmd = " ".join(shlex.quote(v) for v in masked_cmd)
+        logger.info(f"[RTSP:{self.camera_id}] Starting ffmpeg ingest ({profile_name}): {self._last_cmd}")
 
-        for profile_name, cmd in self._build_ffmpeg_cmd_profiles(width, height):
-            masked_cmd = [(_mask_rtsp_url(v) if i > 0 and cmd[i - 1] == "-i" else v) for i, v in enumerate(cmd)]
-            logger.info(f"[RTSP:{self.camera_id}] Starting ffmpeg ingest ({profile_name}): {' '.join(shlex.quote(v) for v in masked_cmd)}")
+        # Clear stderr buffer for this attempt
+        with self._stderr_lock:
+            self._stderr_lines.clear()
 
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                bufsize=0,
-            )
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+        )
+        self._proc = proc
+        self._ffmpeg_start_at = time.time()
 
-            # Startup probe: wait up to 2s for ffmpeg to either exit or stabilize.
-            time.sleep(2.0)
-            if proc.poll() is None:
-                self._proc = proc
-                logger.info(f"[RTSP:{self.camera_id}] ffmpeg profile '{profile_name}' started successfully (pid={proc.pid})")
-                return proc, profile_name
-
+        # Give ffmpeg 2s to either crash or stabilize
+        time.sleep(2.0)
+        if proc.poll() is not None:
+            # Process already exited — drain stderr
             stderr_text = ""
             try:
-                if proc.stderr is not None:
+                if proc.stderr:
                     stderr_text = (proc.stderr.read() or b"").decode("utf-8", errors="ignore").strip()
             except Exception:
-                stderr_text = ""
+                pass
+            err = (stderr_text or f"ffmpeg exited with code {proc.returncode}")[-500:]
+            self.metrics.last_error = err
+            self.metrics.last_decode_error = err[:300]
+            logger.warning(f"[RTSP:{self.camera_id}] ffmpeg failed during startup: {err}")
 
-            last_error = (stderr_text or f"ffmpeg exited with code {proc.returncode}")[-500:]
-            self.metrics.last_error = last_error
-            self.metrics.last_decode_error = last_error[:300]
-            logger.warning(
-                f"[RTSP:{self.camera_id}] ffmpeg profile '{profile_name}' failed during startup: {last_error}"
-            )
-
-            # Clean up handles to prevent fd leak
             try:
                 if proc.stdout:
                     proc.stdout.close()
@@ -485,8 +519,16 @@ class RTSPCapture:
                     proc.kill()
                 except Exception:
                     pass
+            self._proc = None
+            raise ConnectionError(err)
 
-        raise ConnectionError(last_error)
+        logger.info(f"[RTSP:{self.camera_id}] ffmpeg started (pid={proc.pid})")
+
+        # Determine output dimensions from probe or default
+        # scale=960:-2 means width=960, height=auto (even). We need to know
+        # the actual output size. We'll read it from the first frame.
+        # For now, return 0,0 and detect from first frame bytes.
+        return proc, profile_name, 0, 0
 
     def _connect_and_capture(self):
         self.metrics.state = StreamState.CONNECTING
@@ -498,23 +540,35 @@ class RTSPCapture:
 
         src_w = int(probe["width"])
         src_h = int(probe["height"])
-        out_w, out_h = _scaled_dims(src_w, src_h, target_width=640)
         self.metrics.codec = probe.get("codec", "unknown")
         self.metrics.source_fps = float(probe.get("fps") or 0.0)
-        self.metrics.resolution = f"{out_w}x{out_h}"
         self.metrics.stream_probe = {
             "streams": probe.get("streams", []),
             "selectedMap": probe.get("selectedMap", "0:v:0"),
             "audioDisabled": probe.get("audioDisabled", True),
         }
 
-        proc, active_profile = self._spawn_ffmpeg_with_fallback(out_w, out_h)
-        logger.info(f"[RTSP:{self.camera_id}] ffmpeg startup success using profile={active_profile}")
+        # Compute expected output dimensions (scale=960:-2)
+        target_w = 960
+        if src_w <= target_w:
+            out_w = src_w
+            out_h = src_h
+        else:
+            scale = target_w / float(src_w)
+            out_w = target_w
+            out_h = int(round(src_h * scale))
+        if out_h % 2 == 1:
+            out_h += 1
+        out_w = max(2, out_w)
+        out_h = max(2, out_h)
+        self.metrics.resolution = f"{out_w}x{out_h}"
+
+        proc, active_profile, _, _ = self._spawn_ffmpeg()
         self._start_stderr_reader(proc)
 
         frame_bytes = out_w * out_h * 3
         buffer = bytearray()
-        first_frame_deadline = time.time() + 8.0
+        first_frame_deadline = time.time() + self.FIRST_FRAME_DEADLINE_SEC
         empty_reads = 0
         valid_frame_streak = 0
 
@@ -524,14 +578,18 @@ class RTSPCapture:
         try:
             while self._running:
                 if proc.poll() is not None:
-                    raise ConnectionError(f"ffmpeg process exited (code={proc.returncode})")
+                    stderr_tail = "\n".join(self._get_last_stderr(10))
+                    raise ConnectionError(f"ffmpeg exited (code={proc.returncode}): {stderr_tail}"[:500])
 
+                now = time.time()
                 if self.metrics.last_frame_at:
-                    age = time.time() - self.metrics.last_frame_at
+                    age = now - self.metrics.last_frame_at
                     if age > self.STALL_TIMEOUT:
-                        raise ConnectionError(f"No frames for {age:.1f}s (stall detected)")
-                elif time.time() > first_frame_deadline:
-                    raise ConnectionError("No frames decoded after connect (timeout)")
+                        stderr_tail = "\n".join(self._get_last_stderr(5))
+                        raise ConnectionError(f"No frames for {age:.1f}s (stall). stderr: {stderr_tail}"[:500])
+                elif now > first_frame_deadline:
+                    stderr_tail = "\n".join(self._get_last_stderr(15))
+                    raise ConnectionError(f"NO_FIRST_FRAME after {self.FIRST_FRAME_DEADLINE_SEC}s. stderr: {stderr_tail}"[:500])
 
                 if proc.stdout is None:
                     raise ConnectionError("ffmpeg stdout not available")
@@ -740,6 +798,12 @@ class RTSPStreamManager:
 
     def get_all_health(self) -> Dict[str, dict]:
         return {cid: cap.get_health() for cid, cap in self._captures.items()}
+
+    def get_ffmpeg_debug(self, camera_id: str) -> Optional[dict]:
+        cap = self._captures.get(camera_id)
+        if not cap:
+            return None
+        return cap.get_ffmpeg_debug()
 
 
 # Backward-compatible alias
