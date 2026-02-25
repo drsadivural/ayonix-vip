@@ -10,6 +10,7 @@ import os
 import json
 import cv2
 import time
+import shlex
 import select
 import logging
 import threading
@@ -52,6 +53,7 @@ class StreamMetrics:
     last_inference_error: Optional[str] = None
     last_model_stage: str = "NONE"
     last_frame_info: dict = field(default_factory=dict)
+    stream_probe: dict = field(default_factory=dict)
 
     # Internal rolling windows
     _in_count: int = 0
@@ -88,12 +90,14 @@ def _mask_rtsp_url(rtsp_url: str) -> str:
 
 
 def _probe_rtsp(rtsp_url: str, timeout_sec: int = 5) -> dict:
+    """
+    Probe RTSP once and collect all streams while deriving the primary video stream.
+    """
     cmd = [
         "ffprobe",
         "-v", "error",
         "-rtsp_transport", "tcp",
-        "-select_streams", "v:0",
-        "-show_entries", "stream=codec_name,width,height,r_frame_rate",
+        "-show_entries", "stream=index,codec_type,codec_name,width,height,r_frame_rate",
         "-of", "json",
         rtsp_url,
     ]
@@ -114,20 +118,39 @@ def _probe_rtsp(rtsp_url: str, timeout_sec: int = 5) -> dict:
             }
 
         data = json.loads(proc.stdout or "{}")
-        stream = (data.get("streams") or [{}])[0]
-        width = int(stream.get("width") or 0)
-        height = int(stream.get("height") or 0)
-        codec = stream.get("codec_name") or "unknown"
+        streams = data.get("streams") or []
+        parsed_streams = []
+        primary_video = None
 
-        fps_raw = stream.get("r_frame_rate") or "0/1"
+        for s in streams:
+            stream_type = (s.get("codec_type") or "unknown").lower()
+            stream_info = {
+                "index": s.get("index"),
+                "type": stream_type,
+                "codec": s.get("codec_name") or "unknown",
+            }
+            if stream_type == "video":
+                stream_info["w"] = int(s.get("width") or 0)
+                stream_info["h"] = int(s.get("height") or 0)
+
+            parsed_streams.append(stream_info)
+
+            if stream_type == "video" and primary_video is None and (s.get("width") or 0) and (s.get("height") or 0):
+                primary_video = s
+
+        if primary_video is None:
+            return {"ok": False, "error": "ffprobe found no usable primary video stream"}
+
+        width = int(primary_video.get("width") or 0)
+        height = int(primary_video.get("height") or 0)
+        codec = primary_video.get("codec_name") or "unknown"
+
+        fps_raw = primary_video.get("r_frame_rate") or "0/1"
         try:
             num, den = fps_raw.split("/")
             fps = float(num) / float(den) if float(den) else 0.0
         except Exception:
             fps = 0.0
-
-        if width <= 0 or height <= 0:
-            return {"ok": False, "error": "ffprobe returned invalid dimensions"}
 
         return {
             "ok": True,
@@ -135,6 +158,9 @@ def _probe_rtsp(rtsp_url: str, timeout_sec: int = 5) -> dict:
             "height": height,
             "codec": codec,
             "fps": fps,
+            "streams": parsed_streams,
+            "selectedMap": "0:v:0",
+            "audioDisabled": True,
         }
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"ffprobe timeout after {timeout_sec}s"}
@@ -161,9 +187,10 @@ class RTSPCapture:
     and exponential backoff reconnection.
     """
 
-    STALL_TIMEOUT = 5.0
+    STALL_TIMEOUT = 2.5
     EMPTY_READ_LIMIT = 20
     ERROR_RATE_LIMIT = 30
+    ONLINE_READY_FRAMES = 5
 
     def __init__(self, camera_id: str, rtsp_url: str, target_fps: int = 10):
         self.camera_id = camera_id
@@ -172,6 +199,7 @@ class RTSPCapture:
 
         self._frame: Optional[np.ndarray] = None
         self._frame_lock = threading.Lock()
+        self._proc: Optional[subprocess.Popen] = None
 
         self._running = False
         self._thread: Optional[threading.Thread] = None
@@ -261,6 +289,17 @@ class RTSPCapture:
     def get_last_frame_info(self) -> dict:
         return self.metrics.last_frame_info or {}
 
+    def get_stream_probe_info(self) -> dict:
+        probe = self.metrics.stream_probe or {}
+        return {
+            "streams": probe.get("streams", []),
+            "selectedMap": probe.get("selectedMap", "0:v:0"),
+            "audioDisabled": probe.get("audioDisabled", True),
+        }
+
+    def _is_ffmpeg_running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
     def get_health(self) -> dict:
         now = time.time()
         return {
@@ -270,7 +309,8 @@ class RTSPCapture:
             "decodeErrors": self.metrics.decode_errors,
             "reconnectCount": self.metrics.reconnect_count,
             "lastError": self.metrics.last_error,
-            "ffmpegRunning": self._thread is not None and self._thread.is_alive(),
+            "lastDecodeError": self.metrics.last_decode_error,
+            "ffmpegRunning": self._is_ffmpeg_running(),
         }
 
     def get_stats(self) -> dict:
@@ -281,13 +321,19 @@ class RTSPCapture:
         while self.metrics._inference_err_timestamps and self.metrics._inference_err_timestamps[0] < cutoff:
             self.metrics._inference_err_timestamps.popleft()
 
+        frame_age = (now - self.metrics.last_frame_at) if self.metrics.last_frame_at else None
+        stale = frame_age is None or frame_age > 2.0
+        frame_fps = 0.0 if stale else self.metrics.fps_in
+        infer_fps = 0.0 if stale else self.metrics.fps_out
+        faces_fps = 0.0 if stale else self.metrics.faces_detected_per_sec
+
         return {
             "transport": self.metrics.transport,
-            "framesDecodedPerSec": round(self.metrics.fps_in, 2),
-            "framesDeliveredToInferencePerSec": round(self.metrics.fps_out, 2),
-            "facesDetectedPerSec": round(self.metrics.faces_detected_per_sec, 2),
+            "framesDecodedPerSec": round(frame_fps, 2),
+            "framesDeliveredToInferencePerSec": round(infer_fps, 2),
+            "facesDetectedPerSec": round(faces_fps, 2),
             "lastFacesCount": self.metrics.last_faces_count,
-            "lastFrameAgeMs": round((now - self.metrics.last_frame_at) * 1000) if self.metrics.last_frame_at else None,
+            "lastFrameAgeMs": round(frame_age * 1000) if frame_age is not None else None,
             "decodeErrorsPerMin": len(self.metrics._decode_err_timestamps),
             "inferenceErrorsPerMin": len(self.metrics._inference_err_timestamps),
             "reconnectCount": self.metrics.reconnect_count,
@@ -303,24 +349,30 @@ class RTSPCapture:
 
     def _run_loop(self):
         attempt = 0
-        stable_since: float = 0.0
         while self._running:
+            started_at = time.time()
             try:
                 self._connect_and_capture()
-                attempt = 0
             except Exception as e:
                 self.metrics.last_error = str(e)
-                attempt += 1
                 logger.warning(f"[RTSP:{self.camera_id}] Capture exception: {e}")
 
             if not self._running:
                 break
 
+            stable_runtime = time.time() - started_at
+            if stable_runtime >= 3.0:
+                attempt = 0
+            else:
+                attempt += 1
+
             self.metrics.state = StreamState.RECONNECTING
             self.metrics.reconnect_count += 1
-            # Reset FPS counters while reconnecting
             self.metrics.fps_in = 0.0
-            delay = _backoff_delay(attempt - 1)
+            self.metrics.fps_out = 0.0
+            self.metrics.faces_detected_per_sec = 0.0
+
+            delay = _backoff_delay(max(0, attempt - 1))
             logger.info(f"[RTSP:{self.camera_id}] Reconnecting in {delay}s (attempt {attempt})")
 
             deadline = time.time() + delay
@@ -358,53 +410,78 @@ class RTSPCapture:
         ]
         input_args = ["-i", self.rtsp_url]
         scale_args = ["-vf", f"scale={width}:{height}"]
+        common_args = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel", "warning",
+            "-nostdin",
+            "-rtsp_transport", "tcp",
+            "-rtsp_flags", "prefer_tcp",
+            "-rw_timeout", "5000000",
+            "-reorder_queue_size", "0",
+            "-fflags", "+nobuffer+discardcorrupt+genpts",
+            "-flags", "low_delay",
+            "-use_wallclock_as_timestamps", "1",
+            "-an",
+            "-dn",
+            "-sn",
+            "-map", "0:v:0",
+            "-fpsprobesize", "20",
+            "-analyzeduration", "1500000",
+            "-probesize", "1M",
+        ]
 
         return [
             (
-                "low_latency_tcp",
+                "rtsp_tcp_rw_timeout",
                 [
-                    "ffmpeg",
-                    "-hide_banner",
-                    "-loglevel", "warning",
-                    "-rtsp_transport", "tcp",
-                    "-rtsp_flags", "prefer_tcp",
-                    "-fflags", "+nobuffer+discardcorrupt",
-                    "-flags", "low_delay",
-                    "-analyzeduration", "500000",
-                    "-probesize", "262144",
-                    "-rw_timeout", "5000000",
-                    "-max_delay", "0",
+                    *common_args,
                     *input_args,
                     *scale_args,
                     *output_args,
                 ],
             ),
             (
-                "compat_tcp",
+                "rtsp_tcp_stimeout_fallback",
                 [
                     "ffmpeg",
                     "-hide_banner",
                     "-loglevel", "warning",
+                    "-nostdin",
                     "-rtsp_transport", "tcp",
                     "-rtsp_flags", "prefer_tcp",
-                    "-fflags", "+nobuffer+discardcorrupt",
+                    "-stimeout", "5000000",
+                    "-reorder_queue_size", "0",
+                    "-fflags", "+nobuffer+discardcorrupt+genpts",
                     "-flags", "low_delay",
-                    "-analyzeduration", "500000",
-                    "-probesize", "262144",
+                    "-use_wallclock_as_timestamps", "1",
+                    "-an",
+                    "-dn",
+                    "-sn",
+                    "-map", "0:v:0",
+                    "-fpsprobesize", "20",
+                    "-analyzeduration", "1500000",
+                    "-probesize", "1M",
                     *input_args,
                     *scale_args,
                     *output_args,
                 ],
             ),
             (
-                "minimal_tcp",
+                "rtsp_tcp_minimal_fallback",
                 [
                     "ffmpeg",
                     "-hide_banner",
                     "-loglevel", "warning",
+                    "-nostdin",
                     "-rtsp_transport", "tcp",
-                    "-analyzeduration", "1000000",
-                    "-probesize", "524288",
+                    "-rtsp_flags", "prefer_tcp",
+                    "-an",
+                    "-dn",
+                    "-sn",
+                    "-map", "0:v:0",
+                    "-analyzeduration", "1500000",
+                    "-probesize", "1M",
                     *input_args,
                     *scale_args,
                     *output_args,
@@ -417,7 +494,7 @@ class RTSPCapture:
 
         for profile_name, cmd in self._build_ffmpeg_cmd_profiles(width, height):
             masked_cmd = [(_mask_rtsp_url(v) if i > 0 and cmd[i - 1] == "-i" else v) for i, v in enumerate(cmd)]
-            logger.info(f"[RTSP:{self.camera_id}] Starting ffmpeg ingest ({profile_name}): {' '.join(masked_cmd)}")
+            logger.info(f"[RTSP:{self.camera_id}] Starting ffmpeg ingest ({profile_name}): {' '.join(shlex.quote(v) for v in masked_cmd)}")
 
             proc = subprocess.Popen(
                 cmd,
@@ -426,10 +503,10 @@ class RTSPCapture:
                 bufsize=0,
             )
 
-            # Startup probe: wait up to 1.5s for ffmpeg to either exit or stabilize.
-            # Longer wait because higher probesize needs more time to analyze stream.
-            time.sleep(1.5)
+            # Startup probe: wait up to 2s for ffmpeg to either exit or stabilize.
+            time.sleep(2.0)
             if proc.poll() is None:
+                self._proc = proc
                 logger.info(f"[RTSP:{self.camera_id}] ffmpeg profile '{profile_name}' started successfully (pid={proc.pid})")
                 return proc, profile_name
 
@@ -476,6 +553,11 @@ class RTSPCapture:
         self.metrics.codec = probe.get("codec", "unknown")
         self.metrics.source_fps = float(probe.get("fps") or 0.0)
         self.metrics.resolution = f"{out_w}x{out_h}"
+        self.metrics.stream_probe = {
+            "streams": probe.get("streams", []),
+            "selectedMap": probe.get("selectedMap", "0:v:0"),
+            "audioDisabled": probe.get("audioDisabled", True),
+        }
 
         proc, active_profile = self._spawn_ffmpeg_with_fallback(out_w, out_h)
         logger.info(f"[RTSP:{self.camera_id}] ffmpeg startup success using profile={active_profile}")
@@ -483,9 +565,9 @@ class RTSPCapture:
 
         frame_bytes = out_w * out_h * 3
         buffer = bytearray()
-        # Give ffmpeg more time for initial frames (probesize is larger now)
         first_frame_deadline = time.time() + 8.0
         empty_reads = 0
+        valid_frame_streak = 0
 
         self.metrics._in_count = 0
         self.metrics._in_window_start = time.time()
@@ -539,8 +621,12 @@ class RTSPCapture:
                         self.metrics._in_count = 0
                         self.metrics._in_window_start = now
 
+                    valid_frame_streak += 1
                     decode_per_sec = len([t for t in self.metrics._decode_err_timestamps if t >= now - 1.0])
-                    if decode_per_sec > self.ERROR_RATE_LIMIT:
+
+                    if valid_frame_streak < self.ONLINE_READY_FRAMES:
+                        self.metrics.state = StreamState.CONNECTING
+                    elif decode_per_sec > self.ERROR_RATE_LIMIT:
                         if self.metrics.state != StreamState.DEGRADED:
                             logger.warning(
                                 f"[RTSP:{self.camera_id}] High decode error rate ({decode_per_sec}/s) — DEGRADED"
@@ -557,7 +643,8 @@ class RTSPCapture:
         finally:
             # Fully terminate ffmpeg and close all handles to prevent fd leaks
             try:
-                proc.terminate()
+                if proc.poll() is None:
+                    proc.terminate()
                 proc.wait(timeout=3)
             except Exception:
                 try:
@@ -575,6 +662,7 @@ class RTSPCapture:
                     proc.stderr.close()
             except Exception:
                 pass
+            self._proc = None
 
     
 class RTSPStreamManager:
@@ -633,6 +721,12 @@ class RTSPStreamManager:
         if not cap:
             return None
         return cap.get_last_frame_info()
+
+    def get_camera_streams_debug(self, camera_id: str) -> Optional[dict]:
+        cap = self._captures.get(camera_id)
+        if not cap:
+            return None
+        return cap.get_stream_probe_info()
 
     def get_frame(self, camera_id: str) -> Optional[np.ndarray]:
         cap = self._captures.get(camera_id)

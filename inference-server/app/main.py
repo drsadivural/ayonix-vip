@@ -1471,6 +1471,25 @@ async def camera_last_frame_info(camera_id: str):
     }
 
 
+@app.get("/api/cameras/{camera_id}/debug/streams")
+async def camera_streams_debug(camera_id: str):
+    """Returns ffprobe stream map and selected ffmpeg mapping for this camera."""
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+
+    from .rtsp_stream import stream_manager
+
+    stream_info = stream_manager.get_camera_streams_debug(camera_id)
+    if stream_info is None:
+        raise HTTPException(404, f"Camera {camera_id} not managed")
+
+    return {
+        "streams": stream_info.get("streams", []),
+        "selectedMap": stream_info.get("selectedMap", "0:v:0"),
+        "audioDisabled": bool(stream_info.get("audioDisabled", True)),
+    }
+
+
 class FdOnceRequest(BaseModel):
     cameraId: Optional[str] = None
     imageBase64: Optional[str] = None
