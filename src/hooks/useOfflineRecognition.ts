@@ -238,7 +238,12 @@ export function useOfflineRecognition({
           const dims = `${msg.frameWidth ?? msg.frame_width ?? "?"}x${msg.frameHeight ?? msg.frame_height ?? "?"}`;
           console.log(`[OfflineRecognition] ${msg.type} cam=${camId.slice(0,8)} faces=${fCount} dims=${dims}`);
           if (fCount > 0 && msg.faces) {
-            console.log(`[OfflineRecognition] First face bbox:`, msg.faces[0].bbox, `match:`, msg.faces[0].match || msg.faces[0].name || "none");
+            const f0 = msg.faces[0];
+            const f0keys = Object.keys(f0);
+            const hasThumbnail = !!(f0.detectedFaceThumbnail || f0.detected_face_thumbnail);
+            const thumbLen = (f0.detectedFaceThumbnail || f0.detected_face_thumbnail || "").length;
+            console.log(`[OfflineRecognition] Face[0] keys=[${f0keys.join(",")}] hasThumbnail=${hasThumbnail} thumbLen=${thumbLen}`);
+            console.log(`[OfflineRecognition] First face bbox:`, f0.bbox, `match:`, f0.match || f0.name || "none");
           }
         }
 
