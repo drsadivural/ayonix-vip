@@ -79,6 +79,10 @@ export function useCreatePerson() {
   return useMutation({
     mutationFn: async (person: {
       display_name: string;
+      surname?: string;
+      email?: string | null;
+      phone?: string | null;
+      notes?: string | null;
       external_id?: string;
       tags?: string[];
     }) => {
@@ -87,6 +91,10 @@ export function useCreatePerson() {
         .insert([{
           tenant_id: tenantId,
           display_name: person.display_name,
+          surname: person.surname || "",
+          email: person.email || null,
+          phone: person.phone || null,
+          notes: person.notes || null,
           external_id: person.external_id || null,
           tags: (person.tags || []) as ("Employee" | "VIP" | "Visitor" | "Blacklist")[],
           status: "pending",
