@@ -184,37 +184,35 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
   }, [enrollmentSet]);
 
   /**
-   * Preprocess face crop for ArcFace: ensure generous padding, minimum size, proper format.
-   * Returns a new Blob with the preprocessed face crop.
+   * Preprocess face crop for ArcFace: ensure minimum size only.
+   * Face crops from detection already include generous padding (50%),
+   * so we must NOT add artificial padding which corrupts embeddings.
    */
   const preprocessFaceCrop = useCallback(async (blob: Blob): Promise<Blob> => {
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
-        // Ensure minimum 112x112 and add padding if needed
         const minSize = 112;
-        const w = Math.max(img.naturalWidth, minSize);
-        const h = Math.max(img.naturalHeight, minSize);
+        // If already large enough, return as-is
+        if (img.naturalWidth >= minSize && img.naturalHeight >= minSize) {
+          resolve(blob);
+          URL.revokeObjectURL(img.src);
+          return;
+        }
 
-        // Add 20% padding around the crop to give ArcFace more context
-        const padW = Math.round(w * 0.2);
-        const padH = Math.round(h * 0.2);
-        const totalW = w + padW * 2;
-        const totalH = h + padH * 2;
+        // Only upscale small crops to minimum size, no artificial padding
+        const scale = Math.max(minSize / img.naturalWidth, minSize / img.naturalHeight);
+        const w = Math.round(img.naturalWidth * scale);
+        const h = Math.round(img.naturalHeight * scale);
 
         const canvas = document.createElement("canvas");
-        canvas.width = totalW;
-        canvas.height = totalH;
+        canvas.width = w;
+        canvas.height = h;
         const ctx = canvas.getContext("2d")!;
-
-        // Fill with skin-like neutral color to avoid black borders
-        ctx.fillStyle = "#8B7D6B";
-        ctx.fillRect(0, 0, totalW, totalH);
-
-        // Draw the face centered with padding
-        ctx.drawImage(img, padW, padH, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
 
         canvas.toBlob(b => {
+          URL.revokeObjectURL(img.src);
           if (b) resolve(b);
           else reject(new Error("Failed to create preprocessed blob"));
         }, "image/jpeg", 0.95);
