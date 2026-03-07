@@ -452,21 +452,17 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
           tags: [category as "Employee" | "VIP" | "Visitor" | "Blacklist"],
         });
       } else {
-        // Create mode
+        // Create mode — save all fields in one call
         const person = await createPerson.mutateAsync({
           display_name: displayName,
-          external_id: externalId.trim() || undefined,
-          tags: [category],
-        });
-        personId = person.id;
-
-        // Update additional fields
-        await supabase.from("persons").update({
           surname: surname.trim(),
           email: email.trim() || null,
           phone: phone.trim() || null,
           notes: notes.trim() || null,
-        }).eq("id", personId).eq("tenant_id", tenantId);
+          external_id: externalId.trim() || undefined,
+          tags: [category],
+        });
+        personId = person.id;
       }
 
       // 6. Upload best thumbnail image
