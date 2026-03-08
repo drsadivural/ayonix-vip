@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/hooks/use-toast";
-import { StableInputField } from "@/components/StableInputField";
+import StableInputField from "@/components/StableInputField";
 import { Search, Upload, FileCheck, AlertTriangle, Loader2 } from "lucide-react";
 
 interface OnnxFile {
