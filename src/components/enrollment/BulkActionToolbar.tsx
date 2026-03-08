@@ -137,6 +137,10 @@ export default function BulkActionToolbar({ selectedIds, filteredPersons, allFil
           </button>
         )}
         <div className="h-4 w-px bg-border" />
+        <button onClick={onToggleAll}
+          className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-foreground/70 hover:text-foreground transition-colors">
+          {allSelected ? "Deselect All" : "Select All"}
+        </button>
         <button onClick={() => { setDeleteAll(true); setDeleteOpen(true); }}
           className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-destructive/70 hover:text-destructive transition-colors">
           Delete All
