@@ -75,7 +75,7 @@ const SettingsPage = () => {
     <div className="space-y-10">
       <div>
         <h1 className="text-4xl font-display tracking-wide text-foreground">{t("settings.title")}</h1>
-        <p className="text-muted-foreground text-sm mt-2 tracking-wide">{currentTenant?.name} · {t("settings.systemConfig")}</p>
+        <p className="text-muted-foreground text-sm mt-2 tracking-wide">{currentTenant?.company_name} · {t("settings.systemConfig")}</p>
       </div>
 
       <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl">

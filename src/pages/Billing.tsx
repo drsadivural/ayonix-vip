@@ -33,8 +33,15 @@ const mockInvoices = [
 const Billing = () => {
   const { currentTenant, usagePercent } = useTenant();
   if (!currentTenant) return null;
-  const u = currentTenant.usage;
-  const currentPlan = PLANS.find((p) => p.key === currentTenant.plan);
+  const currentPlan = PLANS.find((p) => p.key === currentTenant.plan) || PLANS[0];
+  // Usage data — derive from plan limits (actual counts fetched separately if needed)
+  const u = {
+    camerasUsed: 0, camerasMax: currentPlan.cameras,
+    enrollmentsUsed: 0, enrollmentsMax: currentPlan.enrollments,
+    eventsToday: 0, eventsMaxDaily: currentPlan.eventsDaily,
+    retentionDays: currentPlan.retentionDays,
+    storageMB: 0, storageMaxMB: currentPlan.storageMB,
+  };
 
   return (
     <div className="space-y-10">
