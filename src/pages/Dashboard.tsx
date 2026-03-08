@@ -238,13 +238,13 @@ const Dashboard = () => {
 
       {/* Recent Activity */}
       <div>
-        <h2 className="text-2xl font-display text-foreground mb-6">Recent Activity</h2>
+        <h2 className="text-2xl font-display text-foreground mb-6">{t("dashboard.liveActivity")}</h2>
         <div className="glass-card rounded overflow-hidden">
           <div className="grid grid-cols-[100px_1fr_100px_80px] gap-4 px-6 py-3 text-xs text-muted-foreground tracking-widest uppercase border-b border-border/50">
-            <span>Time</span><span>Result</span><span>Confidence</span><span>Mode</span>
+            <span>{t("dashboard.time")}</span><span>{t("dashboard.identity")}</span><span>{t("dashboard.confidence")}</span><span>{t("audit.mode")}</span>
           </div>
           {recentEvents.length === 0 ? (
-            <div className="p-8 text-center text-muted-foreground text-sm">No events recorded yet. Start a verification session to see activity.</div>
+            <div className="p-8 text-center text-muted-foreground text-sm">{t("common.noData")}</div>
           ) : (
             recentEvents.map((event, i) => (
               <div key={event.id} className="grid grid-cols-[100px_1fr_100px_80px] gap-4 px-6 py-4 border-b border-border/30 last:border-0 hover:bg-accent/30 transition-colors duration-300 opacity-0 animate-fade-in" style={{ animationDelay: `${i * 40}ms` }}>
