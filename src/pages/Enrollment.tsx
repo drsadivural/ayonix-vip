@@ -351,8 +351,10 @@ const Enrollment = () => {
                 className={`flex items-center gap-4 px-5 py-3 hover:bg-accent/10 transition-colors group cursor-pointer ${isSelected ? "bg-primary/5" : ""}`}>
                 <Checkbox
                   checked={isSelected}
-                  onCheckedChange={() => toggleOne(person.id)}
-                  onClick={(e) => { e.stopPropagation(); toggleOne(person.id, (e as any).shiftKey); }}
+                  onCheckedChange={(checked) => {
+                    // handled via onClick for shift-key support
+                  }}
+                  onClick={(e) => { e.stopPropagation(); e.preventDefault(); toggleOne(person.id, (e as any).shiftKey); }}
                 />
                 <div className="w-10 h-10 rounded bg-background border border-border flex items-center justify-center flex-shrink-0 overflow-hidden">
                   {thumb ? (
