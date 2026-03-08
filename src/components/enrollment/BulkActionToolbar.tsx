@@ -255,6 +255,42 @@ export default function BulkActionToolbar({ selectedIds, filteredPersons, allFil
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Reassign Tenant (Super Admin) */}
+      <Dialog open={reassignOpen} onOpenChange={(open) => { if (!reassignBusy) setReassignOpen(open); }}>
+        <DialogContent className="bg-card border-border">
+          <DialogHeader>
+            <DialogTitle className="font-display text-2xl flex items-center gap-2">
+              <ArrowRightLeft className="w-5 h-5" /> Move {count} Person(s) to Another Tenant
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              This will move the selected person records, their face embeddings, enrollment images, and related logs to the target tenant.
+              They will no longer be visible or matchable in the current tenant.
+            </p>
+            <div className="space-y-2">
+              <Label className="text-xs text-muted-foreground flex items-center gap-1">
+                <Building2 className="w-3 h-3" /> Target Tenant
+              </Label>
+              <Select value={reassignTenantId} onValueChange={setReassignTenantId}>
+                <SelectTrigger className="bg-background border-border"><SelectValue placeholder="Select tenant" /></SelectTrigger>
+                <SelectContent>
+                  {tenants.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>{t.company_name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setReassignOpen(false)}>Cancel</Button>
+            <Button onClick={handleReassign} disabled={reassignBusy || !reassignTenantId}>
+              {reassignBusy ? "Moving…" : `Move ${count} Person(s)`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
