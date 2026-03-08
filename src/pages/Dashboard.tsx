@@ -115,14 +115,14 @@ const Dashboard = () => {
   }, [tenantId]);
 
   const recognitionState = !settings.recognitionEnabled
-    ? "Disabled"
-    : "Running";
+    ? t("common.disabled")
+    : t("common.active");
 
   const kpis: KPI[] = [
-    { label: "Enrolled People", value: enrolled ?? "—", icon: Users, sub: "Total identities" },
-    { label: "Cameras", value: cameras ?? "—", icon: Camera, sub: "Registered devices" },
-    { label: "Matches Today", value: matchesToday ?? "—", icon: ShieldCheck, sub: "Verified", color: "text-success" },
-    { label: "Unknown Today", value: unknownToday ?? "—", icon: AlertTriangle, sub: "Unidentified", color: "text-warning" },
+    { label: t("dashboard.totalCameras"), value: enrolled ?? "—", icon: Users, sub: t("enrollment.registeredIdentities") },
+    { label: t("dashboard.camerasOnline"), value: cameras ?? "—", icon: Camera, sub: t("cameras.title") },
+    { label: t("dashboard.matchesToday"), value: matchesToday ?? "—", icon: ShieldCheck, sub: t("verification.match"), color: "text-success" },
+    { label: t("dashboard.unknown"), value: unknownToday ?? "—", icon: AlertTriangle, sub: t("dashboard.unknown"), color: "text-warning" },
   ];
 
   return (
@@ -131,9 +131,9 @@ const Dashboard = () => {
       <div>
         <h1 className="text-4xl font-display tracking-wide text-foreground">{t("dashboard.title")}</h1>
         <p className="text-muted-foreground text-sm mt-2 font-body tracking-wide">
-          Welcome back{user?.fullName ? `, ${user.fullName}` : ""}
+          {t("dashboard.subtitle")}
           {currentTenant && (
-            <span className="ml-2 inline-flex items-center gap-1 text-primary">
+            <span className="ms-2 inline-flex items-center gap-1 text-primary">
               <Building2 className="w-3 h-3" /> {currentTenant.company_name}
             </span>
           )}
@@ -146,17 +146,17 @@ const Dashboard = () => {
           <div className="flex items-center gap-3">
             <AlertTriangle className="w-5 h-5 text-warning flex-shrink-0" strokeWidth={1.5} />
             <div>
-              <p className="text-sm text-foreground font-medium">License {license.status === "expired" ? "Expired" : "Not Activated"}</p>
+             <p className="text-sm text-foreground font-medium">{t("settings.license")} {license.status === "expired" ? t("settings.licenseExpired") : t("settings.licenseNotActivated")}</p>
               <p className="text-xs text-muted-foreground mt-0.5">
                 {license.status === "expired"
-                  ? "Your license has expired. Some features may be limited."
-                  : "No active license found. Please activate to ensure full functionality."}
+                  ? t("errors.activationFailed")
+                  : t("settings.licenseNotActivated")}
               </p>
             </div>
           </div>
           <Button variant="outline" size="sm" className="gap-2 border-warning/40 text-warning hover:bg-warning/10" onClick={() => navigate("/license")}>
             <Key className="w-3.5 h-3.5" />
-            Activate License
+            {t("settings.openLicenseManagement")}
           </Button>
         </div>
       )}
@@ -198,7 +198,7 @@ const Dashboard = () => {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Chart */}
         <div className="lg:col-span-2 glass-card rounded p-6">
-          <h2 className="text-lg font-display text-foreground mb-4">Matches Over Time</h2>
+          <h2 className="text-lg font-display text-foreground mb-4">{t("dashboard.matchesToday")}</h2>
           {chartData.length > 0 ? (
             <ResponsiveContainer width="100%" height={200}>
               <AreaChart data={chartData}>
@@ -215,22 +215,22 @@ const Dashboard = () => {
               </AreaChart>
             </ResponsiveContainer>
           ) : (
-            <div className="h-[200px] flex items-center justify-center text-muted-foreground text-sm">No match data yet</div>
+            <div className="h-[200px] flex items-center justify-center text-muted-foreground text-sm">{t("common.noData")}</div>
           )}
         </div>
 
         {/* Quick Actions */}
         <div className="glass-card rounded p-6 space-y-4">
-          <h2 className="text-lg font-display text-foreground">Quick Actions</h2>
+          <h2 className="text-lg font-display text-foreground">{t("common.actions")}</h2>
           <div className="space-y-2">
             <Button variant="outline" className="w-full justify-start gap-3 text-sm" onClick={() => navigate("/verification")}>
-              <Video className="w-4 h-4" /> Start Webcam
+              <Video className="w-4 h-4" /> {t("verification.title")}
             </Button>
             <Button variant="outline" className="w-full justify-start gap-3 text-sm" onClick={() => navigate("/enrollment")}>
-              <UserPlus className="w-4 h-4" /> Enroll Person
+              <UserPlus className="w-4 h-4" /> {t("enrollment.enrollPerson")}
             </Button>
             <Button variant="outline" className="w-full justify-start gap-3 text-sm" onClick={() => navigate("/users")}>
-              <Users className="w-4 h-4" /> Manage Users
+              <Users className="w-4 h-4" /> {t("nav.userManagement")}
             </Button>
           </div>
         </div>
@@ -238,13 +238,13 @@ const Dashboard = () => {
 
       {/* Recent Activity */}
       <div>
-        <h2 className="text-2xl font-display text-foreground mb-6">Recent Activity</h2>
+        <h2 className="text-2xl font-display text-foreground mb-6">{t("dashboard.liveActivity")}</h2>
         <div className="glass-card rounded overflow-hidden">
           <div className="grid grid-cols-[100px_1fr_100px_80px] gap-4 px-6 py-3 text-xs text-muted-foreground tracking-widest uppercase border-b border-border/50">
-            <span>Time</span><span>Result</span><span>Confidence</span><span>Mode</span>
+            <span>{t("dashboard.time")}</span><span>{t("dashboard.identity")}</span><span>{t("dashboard.confidence")}</span><span>{t("audit.mode")}</span>
           </div>
           {recentEvents.length === 0 ? (
-            <div className="p-8 text-center text-muted-foreground text-sm">No events recorded yet. Start a verification session to see activity.</div>
+            <div className="p-8 text-center text-muted-foreground text-sm">{t("common.noData")}</div>
           ) : (
             recentEvents.map((event, i) => (
               <div key={event.id} className="grid grid-cols-[100px_1fr_100px_80px] gap-4 px-6 py-4 border-b border-border/30 last:border-0 hover:bg-accent/30 transition-colors duration-300 opacity-0 animate-fade-in" style={{ animationDelay: `${i * 40}ms` }}>
@@ -252,7 +252,7 @@ const Dashboard = () => {
                   {new Date(event.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
                 </span>
                 <span className={`text-sm ${event.matched ? "text-foreground" : "text-muted-foreground italic"}`}>
-                  {event.matched ? "Matched" : "Unknown"}
+                  {event.matched ? t("dashboard.match") : t("dashboard.unknown")}
                 </span>
                 <span className="text-sm text-muted-foreground">
                   {event.confidence > 0 ? `${(event.confidence * 100).toFixed(1)}%` : "—"}

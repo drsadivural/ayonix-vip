@@ -157,6 +157,7 @@ const ar: Record<string, string> = {
   "nav.menuConfig": "إعدادات القائمة",
 
   "topbar.switchOrg": "تبديل المنظمة",
+  "topbar.profile": "الملف الشخصي",
 
   // Dashboard
   "dashboard.title": "لوحة التحكم",
