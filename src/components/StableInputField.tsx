@@ -21,9 +21,11 @@ const StableInputField = memo(function StableInputField({
 }: StableInputFieldProps) {
   return (
     <div className={className}>
-      <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">
-        {label}
-      </label>
+      {label && (
+        <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">
+          {label}
+        </label>
+      )}
       <input
         type={type}
         value={value}
