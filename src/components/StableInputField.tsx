@@ -1,7 +1,7 @@
 import React, { memo } from "react";
 
 interface StableInputFieldProps {
-  label: string;
+  label?: string;
   value: string | number;
   onChange: (v: string) => void;
   placeholder?: string;
