@@ -787,6 +787,7 @@ export type Database = {
           id: string
           is_platform_admin: boolean
           last_login_at: string | null
+          preferred_language: string
           status: string
           tenant_id: string | null
           updated_at: string
@@ -799,6 +800,7 @@ export type Database = {
           id: string
           is_platform_admin?: boolean
           last_login_at?: string | null
+          preferred_language?: string
           status?: string
           tenant_id?: string | null
           updated_at?: string
@@ -811,6 +813,7 @@ export type Database = {
           id?: string
           is_platform_admin?: boolean
           last_login_at?: string | null
+          preferred_language?: string
           status?: string
           tenant_id?: string | null
           updated_at?: string
