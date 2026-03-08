@@ -32,7 +32,8 @@ const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 const Enrollment = () => {
   const { t } = useI18n();
   const { data: persons = [], isLoading } = usePersons();
-  const { currentTenant } = useTenant();
+  const { isPlatformAdmin } = useAuth();
+  const { currentTenant, tenants, switchTenant } = useTenant();
   const deletePerson = useDeletePerson();
 
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
