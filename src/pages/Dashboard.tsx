@@ -1,12 +1,13 @@
 import { useState, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { useTenant } from "@/contexts/TenantContext";
 import { useI18n } from "@/contexts/I18nContext";
 import { useSettings } from "@/stores/settingsStore";
 import { useNavigate } from "react-router-dom";
 import {
   Activity, Camera, ScanFace, ShieldCheck, AlertTriangle,
-  Users, Zap, Video, UserPlus, Download, Upload, Eye, Key,
+  Users, Zap, Video, UserPlus, Download, Upload, Eye, Key, Building2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -24,6 +25,8 @@ interface KPI {
 const Dashboard = () => {
   const { t } = useI18n();
   const { user } = useAuth();
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
   const { settings } = useSettings();
   const navigate = useNavigate();
   const { isLicensed, license } = useLicense();
@@ -36,32 +39,59 @@ const Dashboard = () => {
   const [chartData, setChartData] = useState<{ time: string; matches: number }[]>([]);
 
   useEffect(() => {
+    if (!tenantId) return;
+
     const fetchData = async () => {
-      // Enrolled count
-      const { count: pCount } = await supabase.from("persons").select("*", { count: "exact", head: true });
+      // Enrolled count (RLS enforces tenant scoping)
+      const { count: pCount } = await supabase
+        .from("persons")
+        .select("*", { count: "exact", head: true })
+        .eq("tenant_id", tenantId);
       setEnrolled(pCount ?? 0);
 
       // Camera count
-      const { count: cCount } = await supabase.from("cameras").select("*", { count: "exact", head: true });
+      const { count: cCount } = await supabase
+        .from("cameras")
+        .select("*", { count: "exact", head: true })
+        .eq("tenant_id", tenantId);
       setCameras(cCount ?? 0);
 
       // Today's matches
       const todayStart = new Date();
       todayStart.setHours(0, 0, 0, 0);
-      const { count: mCount } = await supabase.from("verification_logs").select("*", { count: "exact", head: true }).eq("matched", true).gte("created_at", todayStart.toISOString());
+      const { count: mCount } = await supabase
+        .from("verification_logs")
+        .select("*", { count: "exact", head: true })
+        .eq("tenant_id", tenantId)
+        .eq("matched", true)
+        .gte("created_at", todayStart.toISOString());
       setMatchesToday(mCount ?? 0);
 
       // Today's unknowns
-      const { count: uCount } = await supabase.from("verification_logs").select("*", { count: "exact", head: true }).eq("matched", false).gte("created_at", todayStart.toISOString());
+      const { count: uCount } = await supabase
+        .from("verification_logs")
+        .select("*", { count: "exact", head: true })
+        .eq("tenant_id", tenantId)
+        .eq("matched", false)
+        .gte("created_at", todayStart.toISOString());
       setUnknownToday(uCount ?? 0);
 
       // Recent events
-      const { data: events } = await supabase.from("verification_logs").select("id, created_at, matched, confidence, person_id, camera_id, mode").order("created_at", { ascending: false }).limit(20);
+      const { data: events } = await supabase
+        .from("verification_logs")
+        .select("id, created_at, matched, confidence, person_id, camera_id, mode")
+        .eq("tenant_id", tenantId)
+        .order("created_at", { ascending: false })
+        .limit(20);
       setRecentEvents(events ?? []);
 
       // Chart: last 24h grouped by hour
       const past24 = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      const { data: chartEvents } = await supabase.from("verification_logs").select("created_at, matched").gte("created_at", past24);
+      const { data: chartEvents } = await supabase
+        .from("verification_logs")
+        .select("created_at, matched")
+        .eq("tenant_id", tenantId)
+        .gte("created_at", past24);
       if (chartEvents) {
         const buckets: Record<string, number> = {};
         for (let i = 23; i >= 0; i--) {
@@ -73,7 +103,6 @@ const Dashboard = () => {
           if (e.matched) {
             const h = new Date(e.created_at);
             const key = h.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-            // Find nearest bucket
             const keys = Object.keys(buckets);
             const nearest = keys.reduce((prev, curr) => Math.abs(keys.indexOf(curr) - keys.indexOf(key)) < Math.abs(keys.indexOf(prev) - keys.indexOf(key)) ? curr : prev);
             buckets[nearest] = (buckets[nearest] || 0) + 1;
@@ -83,7 +112,7 @@ const Dashboard = () => {
       }
     };
     fetchData();
-  }, []);
+  }, [tenantId]);
 
   const recognitionState = !settings.recognitionEnabled
     ? "Disabled"
@@ -103,6 +132,11 @@ const Dashboard = () => {
         <h1 className="text-4xl font-display tracking-wide text-foreground">{t("dashboard.title")}</h1>
         <p className="text-muted-foreground text-sm mt-2 font-body tracking-wide">
           Welcome back{user?.fullName ? `, ${user.fullName}` : ""}
+          {currentTenant && (
+            <span className="ml-2 inline-flex items-center gap-1 text-primary">
+              <Building2 className="w-3 h-3" /> {currentTenant.company_name}
+            </span>
+          )}
         </p>
       </div>
 

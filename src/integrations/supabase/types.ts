@@ -455,8 +455,10 @@ export type Database = {
           email: string
           full_name: string
           id: string
+          is_platform_admin: boolean
           last_login_at: string | null
           status: string
+          tenant_id: string | null
           updated_at: string
         }
         Insert: {
@@ -465,8 +467,10 @@ export type Database = {
           email?: string
           full_name?: string
           id: string
+          is_platform_admin?: boolean
           last_login_at?: string | null
           status?: string
+          tenant_id?: string | null
           updated_at?: string
         }
         Update: {
@@ -475,7 +479,56 @@ export type Database = {
           email?: string
           full_name?: string
           id?: string
+          is_platform_admin?: boolean
           last_login_at?: string | null
+          status?: string
+          tenant_id?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "profiles_tenant_id_fkey"
+            columns: ["tenant_id"]
+            isOneToOne: false
+            referencedRelation: "tenants"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tenants: {
+        Row: {
+          company_name: string
+          created_at: string
+          created_by: string | null
+          id: string
+          industry: string
+          normalized_company_name: string
+          plan: string
+          region: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          company_name: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          industry?: string
+          normalized_company_name: string
+          plan?: string
+          region?: string
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          company_name?: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          industry?: string
+          normalized_company_name?: string
+          plan?: string
+          region?: string
           status?: string
           updated_at?: string
         }
@@ -561,11 +614,17 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      check_tenant_name_available: {
+        Args: { p_company_name: string }
+        Returns: boolean
+      }
       cosine_similarity: { Args: { a: number[]; b: number[] }; Returns: number }
+      get_tenant_user_ids: { Args: { _tenant_id: string }; Returns: string[] }
       get_user_role: {
         Args: { _user_id: string }
         Returns: Database["public"]["Enums"]["app_role"]
       }
+      get_user_tenant_id: { Args: { _user_id: string }; Returns: string }
       has_role: {
         Args: {
           _role: Database["public"]["Enums"]["app_role"]
@@ -587,6 +646,7 @@ export type Database = {
           tags: string[]
         }[]
       }
+      is_platform_admin: { Args: { _user_id: string }; Returns: boolean }
       verify_face: {
         Args: {
           p_embedding: number[]

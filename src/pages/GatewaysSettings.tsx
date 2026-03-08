@@ -83,7 +83,7 @@ const GatewaysSettings = () => {
     <div className="space-y-10">
       <div>
         <h1 className="text-4xl font-display tracking-wide text-foreground">Gateway</h1>
-        <p className="text-muted-foreground text-sm mt-2 tracking-wide">{currentTenant?.name} · Download, pair, and manage camera gateways</p>
+        <p className="text-muted-foreground text-sm mt-2 tracking-wide">{currentTenant?.company_name} · Download, pair, and manage camera gateways</p>
       </div>
 
       {/* Downloads */}
