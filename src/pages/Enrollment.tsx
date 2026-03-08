@@ -1,11 +1,13 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
-import { User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, LayoutGrid, List, FolderOpen, Search, ImageIcon } from "lucide-react";
+import { User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, LayoutGrid, List, FolderOpen, Search, ImageIcon, Building2 } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { usePersons, useDeletePerson, type PersonRow } from "@/hooks/useEnrollment";
 import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
+import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import BatchEnrollDialog from "@/components/enrollment/BatchEnrollDialog";
 import CreatePersonDialog from "@/components/enrollment/CreatePersonDialog";
 import BulkActionToolbar from "@/components/enrollment/BulkActionToolbar";
