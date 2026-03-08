@@ -62,7 +62,6 @@ export default function MenuVisibility() {
   const [dirty, setDirty] = useState(false);
 
   const isAdmin = currentRole === "admin";
-  if (!isPlatformAdmin && !isAdmin) return <AccessDenied />;
 
   // Non-platform admins can only manage their own tenant
   const effectiveScopeType = isPlatformAdmin ? scopeType : "tenant";
