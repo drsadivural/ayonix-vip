@@ -89,13 +89,13 @@ const ProtectedRoute = ({ children }: { children: React.ReactNode }) => (
 );
 
 const App = () => (
+  <I18nProvider>
   <QueryClientProvider client={queryClient}>
     <TooltipProvider>
       <Toaster />
       <Sonner />
       <AuthProvider>
         <TenantProvider>
-          <I18nProvider>
           <LicenseProvider>
           <BrowserRouter>
             <Routes>
@@ -128,11 +128,11 @@ const App = () => (
             </Routes>
           </BrowserRouter>
           </LicenseProvider>
-          </I18nProvider>
         </TenantProvider>
       </AuthProvider>
     </TooltipProvider>
   </QueryClientProvider>
+  </I18nProvider>
 );
 
 export default App;
