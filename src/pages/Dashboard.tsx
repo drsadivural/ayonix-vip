@@ -252,7 +252,7 @@ const Dashboard = () => {
                   {new Date(event.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
                 </span>
                 <span className={`text-sm ${event.matched ? "text-foreground" : "text-muted-foreground italic"}`}>
-                  {event.matched ? "Matched" : "Unknown"}
+                  {event.matched ? t("dashboard.match") : t("dashboard.unknown")}
                 </span>
                 <span className="text-sm text-muted-foreground">
                   {event.confidence > 0 ? `${(event.confidence * 100).toFixed(1)}%` : "—"}
