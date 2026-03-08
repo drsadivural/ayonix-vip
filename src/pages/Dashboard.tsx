@@ -221,16 +221,16 @@ const Dashboard = () => {
 
         {/* Quick Actions */}
         <div className="glass-card rounded p-6 space-y-4">
-          <h2 className="text-lg font-display text-foreground">Quick Actions</h2>
+          <h2 className="text-lg font-display text-foreground">{t("common.actions")}</h2>
           <div className="space-y-2">
             <Button variant="outline" className="w-full justify-start gap-3 text-sm" onClick={() => navigate("/verification")}>
-              <Video className="w-4 h-4" /> Start Webcam
+              <Video className="w-4 h-4" /> {t("verification.title")}
             </Button>
             <Button variant="outline" className="w-full justify-start gap-3 text-sm" onClick={() => navigate("/enrollment")}>
-              <UserPlus className="w-4 h-4" /> Enroll Person
+              <UserPlus className="w-4 h-4" /> {t("enrollment.enrollPerson")}
             </Button>
             <Button variant="outline" className="w-full justify-start gap-3 text-sm" onClick={() => navigate("/users")}>
-              <Users className="w-4 h-4" /> Manage Users
+              <Users className="w-4 h-4" /> {t("nav.userManagement")}
             </Button>
           </div>
         </div>
