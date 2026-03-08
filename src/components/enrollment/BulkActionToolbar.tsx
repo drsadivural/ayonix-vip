@@ -130,6 +130,12 @@ export default function BulkActionToolbar({ selectedIds, filteredPersons, allFil
           className="flex items-center gap-1.5 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent/20 transition-colors disabled:opacity-40 disabled:pointer-events-none">
           <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} /> Resync
         </button>
+        {isPlatformAdmin && (
+          <button onClick={() => setReassignOpen(true)} disabled={count === 0}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent/20 transition-colors disabled:opacity-40 disabled:pointer-events-none">
+            <ArrowRightLeft className="w-3.5 h-3.5" strokeWidth={1.5} /> Move Tenant
+          </button>
+        )}
         <div className="h-4 w-px bg-border" />
         <button onClick={() => { setDeleteAll(true); setDeleteOpen(true); }}
           className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-destructive/70 hover:text-destructive transition-colors">
