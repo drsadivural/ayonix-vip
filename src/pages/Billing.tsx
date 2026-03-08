@@ -280,7 +280,7 @@ const Billing = () => {
               <div className="space-y-2 text-xs text-muted-foreground border-t border-border pt-4">
                 <div className="flex justify-between">
                   <span>Tenant</span>
-                  <span className="text-foreground font-medium">{currentTenant.name}</span>
+                  <span className="text-foreground font-medium">{currentTenant.company_name}</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Price</span>
