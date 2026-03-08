@@ -64,6 +64,7 @@ const es: Record<string, string> = {
   "nav.userManagement": "Gestión de usuarios", "nav.menuConfig": "Config. del menú",
 
   "topbar.switchOrg": "Cambiar organización",
+  "topbar.profile": "Perfil",
 
   "dashboard.title": "Panel", "dashboard.subtitle": "Resumen del sistema · Monitoreo en tiempo real",
   "dashboard.totalCameras": "Total de cámaras", "dashboard.camerasOnline": "Cámaras en línea",

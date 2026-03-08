@@ -158,6 +158,7 @@ const ja: Record<string, string> = {
 
   // TopBar
   "topbar.switchOrg": "組織を切り替え",
+  "topbar.profile": "プロフィール",
 
   // Dashboard
   "dashboard.title": "ダッシュボード",

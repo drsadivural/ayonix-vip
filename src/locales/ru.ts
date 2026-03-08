@@ -65,6 +65,7 @@ const ru: Record<string, string> = {
   "nav.userManagement": "Управление пользователями", "nav.menuConfig": "Настройка меню",
 
   "topbar.switchOrg": "Сменить организацию",
+  "topbar.profile": "Профиль",
 
   "dashboard.title": "Панель", "dashboard.subtitle": "Обзор системы · Мониторинг в реальном времени",
   "dashboard.totalCameras": "Всего камер", "dashboard.camerasOnline": "Камер онлайн",

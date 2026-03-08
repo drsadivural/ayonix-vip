@@ -158,6 +158,7 @@ const en: Record<string, string> = {
 
   // TopBar
   "topbar.switchOrg": "Switch Organization",
+  "topbar.profile": "Profile",
 
   // Dashboard
   "dashboard.title": "Dashboard",
