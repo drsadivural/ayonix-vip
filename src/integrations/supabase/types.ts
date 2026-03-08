@@ -59,6 +59,119 @@ export type Database = {
         }
         Relationships: []
       }
+      billing_event_logs: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          event_type: string
+          id: string
+          metadata_json: Json | null
+          new_plan_code: string | null
+          new_status: string | null
+          old_plan_code: string | null
+          old_status: string | null
+          subscription_id: string | null
+          tenant_id: string
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          event_type: string
+          id?: string
+          metadata_json?: Json | null
+          new_plan_code?: string | null
+          new_status?: string | null
+          old_plan_code?: string | null
+          old_status?: string | null
+          subscription_id?: string | null
+          tenant_id: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          event_type?: string
+          id?: string
+          metadata_json?: Json | null
+          new_plan_code?: string | null
+          new_status?: string | null
+          old_plan_code?: string | null
+          old_status?: string | null
+          subscription_id?: string | null
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "billing_event_logs_subscription_id_fkey"
+            columns: ["subscription_id"]
+            isOneToOne: false
+            referencedRelation: "tenant_subscriptions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      billing_plans: {
+        Row: {
+          active: boolean
+          billing_type: string
+          camera_limit: number | null
+          code: string
+          created_at: string
+          currency: string
+          daily_event_limit: number | null
+          display_order: number
+          features: Json
+          id: string
+          identity_limit: number | null
+          name: string
+          price_monthly: number | null
+          retention_days: number | null
+          storage_limit_mb: number | null
+          tools_limit: number | null
+          updated_at: string
+          valid_days_max: number | null
+        }
+        Insert: {
+          active?: boolean
+          billing_type?: string
+          camera_limit?: number | null
+          code: string
+          created_at?: string
+          currency?: string
+          daily_event_limit?: number | null
+          display_order?: number
+          features?: Json
+          id?: string
+          identity_limit?: number | null
+          name: string
+          price_monthly?: number | null
+          retention_days?: number | null
+          storage_limit_mb?: number | null
+          tools_limit?: number | null
+          updated_at?: string
+          valid_days_max?: number | null
+        }
+        Update: {
+          active?: boolean
+          billing_type?: string
+          camera_limit?: number | null
+          code?: string
+          created_at?: string
+          currency?: string
+          daily_event_limit?: number | null
+          display_order?: number
+          features?: Json
+          id?: string
+          identity_limit?: number | null
+          name?: string
+          price_monthly?: number | null
+          retention_days?: number | null
+          storage_limit_mb?: number | null
+          tools_limit?: number | null
+          updated_at?: string
+          valid_days_max?: number | null
+        }
+        Relationships: []
+      }
       cameras: {
         Row: {
           created_at: string
@@ -856,6 +969,68 @@ export type Database = {
             columns: ["service_config_id"]
             isOneToOne: false
             referencedRelation: "external_service_configs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tenant_subscriptions: {
+        Row: {
+          billing_plan_id: string
+          cancel_at_period_end: boolean
+          cancelled_at: string | null
+          created_at: string
+          created_by: string | null
+          current_period_end: string | null
+          current_period_start: string | null
+          custom_terms_json: Json | null
+          id: string
+          status: string
+          tenant_id: string
+          trial_end_at: string | null
+          trial_start_at: string | null
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          billing_plan_id: string
+          cancel_at_period_end?: boolean
+          cancelled_at?: string | null
+          created_at?: string
+          created_by?: string | null
+          current_period_end?: string | null
+          current_period_start?: string | null
+          custom_terms_json?: Json | null
+          id?: string
+          status?: string
+          tenant_id: string
+          trial_end_at?: string | null
+          trial_start_at?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          billing_plan_id?: string
+          cancel_at_period_end?: boolean
+          cancelled_at?: string | null
+          created_at?: string
+          created_by?: string | null
+          current_period_end?: string | null
+          current_period_start?: string | null
+          custom_terms_json?: Json | null
+          id?: string
+          status?: string
+          tenant_id?: string
+          trial_end_at?: string | null
+          trial_start_at?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tenant_subscriptions_billing_plan_id_fkey"
+            columns: ["billing_plan_id"]
+            isOneToOne: false
+            referencedRelation: "billing_plans"
             referencedColumns: ["id"]
           },
         ]
