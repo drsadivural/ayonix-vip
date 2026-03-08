@@ -172,6 +172,86 @@ export type Database = {
         }
         Relationships: []
       }
+      billing_provider_plan_map: {
+        Row: {
+          active: boolean
+          created_at: string
+          id: string
+          internal_plan_code: string
+          provider: string
+          provider_price_id: string | null
+          provider_product_id: string | null
+          updated_at: string
+        }
+        Insert: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          internal_plan_code: string
+          provider: string
+          provider_price_id?: string | null
+          provider_product_id?: string | null
+          updated_at?: string
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          internal_plan_code?: string
+          provider?: string
+          provider_price_id?: string | null
+          provider_product_id?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      billing_webhook_events: {
+        Row: {
+          created_at: string
+          event_id: string
+          event_type: string
+          id: string
+          payload_hash: string | null
+          processed: boolean
+          processed_at: string | null
+          provider: string
+          subscription_id: string | null
+          tenant_id: string | null
+        }
+        Insert: {
+          created_at?: string
+          event_id: string
+          event_type: string
+          id?: string
+          payload_hash?: string | null
+          processed?: boolean
+          processed_at?: string | null
+          provider: string
+          subscription_id?: string | null
+          tenant_id?: string | null
+        }
+        Update: {
+          created_at?: string
+          event_id?: string
+          event_type?: string
+          id?: string
+          payload_hash?: string | null
+          processed?: boolean
+          processed_at?: string | null
+          provider?: string
+          subscription_id?: string | null
+          tenant_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "billing_webhook_events_subscription_id_fkey"
+            columns: ["subscription_id"]
+            isOneToOne: false
+            referencedRelation: "tenant_subscriptions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       cameras: {
         Row: {
           created_at: string
@@ -846,6 +926,62 @@ export type Database = {
         }
         Relationships: []
       }
+      payment_transactions: {
+        Row: {
+          amount: number
+          created_at: string
+          currency: string
+          failure_reason: string | null
+          id: string
+          payment_type: string
+          provider: string
+          provider_invoice_id: string | null
+          provider_transaction_id: string | null
+          status: string
+          subscription_id: string | null
+          tenant_id: string
+          updated_at: string
+        }
+        Insert: {
+          amount?: number
+          created_at?: string
+          currency?: string
+          failure_reason?: string | null
+          id?: string
+          payment_type?: string
+          provider: string
+          provider_invoice_id?: string | null
+          provider_transaction_id?: string | null
+          status?: string
+          subscription_id?: string | null
+          tenant_id: string
+          updated_at?: string
+        }
+        Update: {
+          amount?: number
+          created_at?: string
+          currency?: string
+          failure_reason?: string | null
+          id?: string
+          payment_type?: string
+          provider?: string
+          provider_invoice_id?: string | null
+          provider_transaction_id?: string | null
+          status?: string
+          subscription_id?: string | null
+          tenant_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payment_transactions_subscription_id_fkey"
+            columns: ["subscription_id"]
+            isOneToOne: false
+            referencedRelation: "tenant_subscriptions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       persons: {
         Row: {
           created_at: string
@@ -984,6 +1120,10 @@ export type Database = {
           current_period_start: string | null
           custom_terms_json: Json | null
           id: string
+          payment_provider: string | null
+          provider_customer_id: string | null
+          provider_price_id: string | null
+          provider_subscription_id: string | null
           status: string
           tenant_id: string
           trial_end_at: string | null
@@ -1001,6 +1141,10 @@ export type Database = {
           current_period_start?: string | null
           custom_terms_json?: Json | null
           id?: string
+          payment_provider?: string | null
+          provider_customer_id?: string | null
+          provider_price_id?: string | null
+          provider_subscription_id?: string | null
           status?: string
           tenant_id: string
           trial_end_at?: string | null
@@ -1018,6 +1162,10 @@ export type Database = {
           current_period_start?: string | null
           custom_terms_json?: Json | null
           id?: string
+          payment_provider?: string | null
+          provider_customer_id?: string | null
+          provider_price_id?: string | null
+          provider_subscription_id?: string | null
           status?: string
           tenant_id?: string
           trial_end_at?: string | null
