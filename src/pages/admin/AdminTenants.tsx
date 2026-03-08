@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import {
-  Building2, AlertCircle, Check, Ban, Plus, Pencil, Trash2, X,
+  Building2, AlertCircle, Check, Ban, Plus, Pencil, Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,6 +23,100 @@ interface TenantRow {
   status: string;
   created_at: string;
   updated_at: string;
+}
+
+interface TenantFormProps {
+  formName: string;
+  setFormName: (v: string) => void;
+  formPlan: string;
+  setFormPlan: (v: string) => void;
+  formRegion: string;
+  setFormRegion: (v: string) => void;
+  formIndustry: string;
+  setFormIndustry: (v: string) => void;
+  formStatus: string;
+  setFormStatus: (v: string) => void;
+  isPlatformAdmin: boolean;
+  isEditMode: boolean;
+  busy: boolean;
+  onSubmit: () => void;
+  onCancel: () => void;
+  submitLabel: string;
+}
+
+/* Extracted OUTSIDE the parent component so React identity is stable */
+function TenantForm({
+  formName, setFormName,
+  formPlan, setFormPlan,
+  formRegion, setFormRegion,
+  formIndustry, setFormIndustry,
+  formStatus, setFormStatus,
+  isPlatformAdmin, isEditMode,
+  busy, onSubmit, onCancel, submitLabel,
+}: TenantFormProps) {
+  return (
+    <div className="space-y-4">
+      <div className="space-y-2">
+        <Label className="text-xs text-muted-foreground">Company Name</Label>
+        <Input
+          value={formName}
+          onChange={(e) => setFormName(e.target.value)}
+          placeholder="Acme Corp"
+          className="bg-background border-border"
+          disabled={!isPlatformAdmin && isEditMode}
+        />
+      </div>
+      <div className="grid grid-cols-2 gap-4">
+        <div className="space-y-2">
+          <Label className="text-xs text-muted-foreground">Plan</Label>
+          <Select value={formPlan} onValueChange={setFormPlan} disabled={!isPlatformAdmin}>
+            <SelectTrigger className="bg-background border-border"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="starter">Starter</SelectItem>
+              <SelectItem value="pro">Pro</SelectItem>
+              <SelectItem value="business">Business</SelectItem>
+              <SelectItem value="enterprise">Enterprise</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-2">
+          <Label className="text-xs text-muted-foreground">Status</Label>
+          <Select value={formStatus} onValueChange={setFormStatus} disabled={!isPlatformAdmin}>
+            <SelectTrigger className="bg-background border-border"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="active">Active</SelectItem>
+              <SelectItem value="trial">Trial</SelectItem>
+              <SelectItem value="suspended">Suspended</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-4">
+        <div className="space-y-2">
+          <Label className="text-xs text-muted-foreground">Region</Label>
+          <Input
+            value={formRegion}
+            onChange={(e) => setFormRegion(e.target.value)}
+            placeholder="EU-West"
+            className="bg-background border-border"
+          />
+        </div>
+        <div className="space-y-2">
+          <Label className="text-xs text-muted-foreground">Industry</Label>
+          <Input
+            value={formIndustry}
+            onChange={(e) => setFormIndustry(e.target.value)}
+            placeholder="Finance"
+            className="bg-background border-border"
+          />
+        </div>
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={onCancel}>Cancel</Button>
+        <Button onClick={onSubmit} disabled={busy}>{busy ? "Saving…" : submitLabel}</Button>
+      </DialogFooter>
+    </div>
+  );
 }
 
 const AdminTenants = () => {
@@ -140,7 +234,6 @@ const AdminTenants = () => {
   const handleDelete = async () => {
     if (!deleteTenant) return;
     setBusy(true);
-    // Soft delete: set status to suspended
     const { error } = await (supabase as any)
       .from("tenants")
       .update({ status: "suspended" })
@@ -155,53 +248,8 @@ const AdminTenants = () => {
     setBusy(false);
   };
 
-  const TenantForm = ({ onSubmit, submitLabel }: { onSubmit: () => void; submitLabel: string }) => (
-    <div className="space-y-4">
-      <div className="space-y-2">
-        <Label className="text-xs text-muted-foreground">Company Name</Label>
-        <Input value={formName} onChange={(e) => setFormName(e.target.value)} placeholder="Acme Corp" className="bg-background border-border" disabled={!isPlatformAdmin && !!editTenant} />
-      </div>
-      <div className="grid grid-cols-2 gap-4">
-        <div className="space-y-2">
-          <Label className="text-xs text-muted-foreground">Plan</Label>
-          <Select value={formPlan} onValueChange={setFormPlan} disabled={!isPlatformAdmin}>
-            <SelectTrigger className="bg-background border-border"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="starter">Starter</SelectItem>
-              <SelectItem value="pro">Pro</SelectItem>
-              <SelectItem value="business">Business</SelectItem>
-              <SelectItem value="enterprise">Enterprise</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="space-y-2">
-          <Label className="text-xs text-muted-foreground">Status</Label>
-          <Select value={formStatus} onValueChange={setFormStatus} disabled={!isPlatformAdmin}>
-            <SelectTrigger className="bg-background border-border"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="active">Active</SelectItem>
-              <SelectItem value="trial">Trial</SelectItem>
-              <SelectItem value="suspended">Suspended</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-      <div className="grid grid-cols-2 gap-4">
-        <div className="space-y-2">
-          <Label className="text-xs text-muted-foreground">Region</Label>
-          <Input value={formRegion} onChange={(e) => setFormRegion(e.target.value)} placeholder="EU-West" className="bg-background border-border" />
-        </div>
-        <div className="space-y-2">
-          <Label className="text-xs text-muted-foreground">Industry</Label>
-          <Input value={formIndustry} onChange={(e) => setFormIndustry(e.target.value)} placeholder="Finance" className="bg-background border-border" />
-        </div>
-      </div>
-      <DialogFooter>
-        <Button variant="outline" onClick={() => { setCreateOpen(false); setEditTenant(null); }}>Cancel</Button>
-        <Button onClick={onSubmit} disabled={busy}>{busy ? "Saving…" : submitLabel}</Button>
-      </DialogFooter>
-    </div>
-  );
+  const closeCreate = () => setCreateOpen(false);
+  const closeEdit = () => setEditTenant(null);
 
   return (
     <div className="space-y-10">
@@ -278,22 +326,46 @@ const AdminTenants = () => {
           <DialogHeader>
             <DialogTitle className="font-display text-2xl">Create Tenant</DialogTitle>
           </DialogHeader>
-          <TenantForm onSubmit={handleCreate} submitLabel="Create Tenant" />
+          <TenantForm
+            formName={formName} setFormName={setFormName}
+            formPlan={formPlan} setFormPlan={setFormPlan}
+            formRegion={formRegion} setFormRegion={setFormRegion}
+            formIndustry={formIndustry} setFormIndustry={setFormIndustry}
+            formStatus={formStatus} setFormStatus={setFormStatus}
+            isPlatformAdmin={isPlatformAdmin}
+            isEditMode={false}
+            busy={busy}
+            onSubmit={handleCreate}
+            onCancel={closeCreate}
+            submitLabel="Create Tenant"
+          />
         </DialogContent>
       </Dialog>
 
       {/* Edit Dialog */}
-      <Dialog open={!!editTenant} onOpenChange={() => setEditTenant(null)}>
+      <Dialog open={!!editTenant} onOpenChange={(open) => { if (!open) setEditTenant(null); }}>
         <DialogContent className="bg-card border-border">
           <DialogHeader>
             <DialogTitle className="font-display text-2xl">Edit Tenant</DialogTitle>
           </DialogHeader>
-          <TenantForm onSubmit={handleUpdate} submitLabel="Save Changes" />
+          <TenantForm
+            formName={formName} setFormName={setFormName}
+            formPlan={formPlan} setFormPlan={setFormPlan}
+            formRegion={formRegion} setFormRegion={setFormRegion}
+            formIndustry={formIndustry} setFormIndustry={setFormIndustry}
+            formStatus={formStatus} setFormStatus={setFormStatus}
+            isPlatformAdmin={isPlatformAdmin}
+            isEditMode={true}
+            busy={busy}
+            onSubmit={handleUpdate}
+            onCancel={closeEdit}
+            submitLabel="Save Changes"
+          />
         </DialogContent>
       </Dialog>
 
       {/* Delete Confirmation */}
-      <Dialog open={!!deleteTenant} onOpenChange={() => setDeleteTenant(null)}>
+      <Dialog open={!!deleteTenant} onOpenChange={(open) => { if (!open) setDeleteTenant(null); }}>
         <DialogContent className="bg-card border-border">
           <DialogHeader>
             <DialogTitle className="font-display text-2xl text-destructive">Suspend Tenant</DialogTitle>
