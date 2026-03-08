@@ -2,10 +2,13 @@ import { useState, useEffect, useCallback } from "react";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useI18n } from "@/contexts/I18nContext";
-import { listPlans, getSubscription, getUsage, startTrial, changePlan, cancelSubscription } from "@/hooks/useBillingApi";
-import { Check, CreditCard, AlertTriangle, Crown, Zap, Building2, Rocket, Star, ArrowUpRight, X, Shield, Mail } from "lucide-react";
+import { listPlans, getSubscription, getUsage, startTrial, cancelSubscription } from "@/hooks/useBillingApi";
+import { supabase } from "@/integrations/supabase/client";
+import { Check, CreditCard, AlertTriangle, Crown, Zap, Building2, Rocket, Star, ArrowUpRight, X, Shield, Mail, Lock } from "lucide-react";
 import { toast } from "sonner";
 import { Progress } from "@/components/ui/progress";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { useSearchParams } from "react-router-dom";
 
 interface BillingPlan {
   id: string;
@@ -53,6 +56,8 @@ const PLAN_ICONS: Record<string, React.ReactNode> = {
 
 const PLAN_ORDER = ["trial", "starter", "pro", "business", "enterprise"];
 
+const PAID_PLANS = ["starter", "pro", "business"];
+
 const UsageBar = ({ label, used, max, unit, resetLabel }: { label: string; used: number; max: number | null; unit?: string; resetLabel?: string }) => {
   const unlimited = max === null;
   const pct = unlimited ? 0 : max <= 0 ? 0 : Math.min(100, Math.round((used / max) * 100));
@@ -70,10 +75,7 @@ const UsageBar = ({ label, used, max, unit, resetLabel }: { label: string; used:
           </span>
         </div>
       </div>
-      <Progress
-        value={unlimited ? 0 : pct}
-        className="h-2"
-      />
+      <Progress value={unlimited ? 0 : pct} className="h-2" />
       {resetLabel && <p className="text-[10px] text-muted-foreground">{resetLabel}</p>}
       {isOver && <p className="text-[10px] text-destructive font-medium">Over limit — new actions may be blocked</p>}
       {isHigh && !isOver && <p className="text-[10px] text-warning">Approaching limit — consider upgrading</p>}
@@ -90,17 +92,159 @@ const FeatureRow = ({ label, included }: { label: string; included: boolean }) =
   </li>
 );
 
+// ===== Checkout Dialog =====
+const CheckoutDialog = ({
+  open,
+  onOpenChange,
+  plan,
+  tenantName,
+  t,
+  featureLabels,
+  onSuccess,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  plan: BillingPlan | null;
+  tenantName: string;
+  t: (key: string) => string;
+  featureLabels: Record<string, string>;
+  onSuccess: () => void;
+}) => {
+  const [checkoutLoading, setCheckoutLoading] = useState(false);
+
+  if (!plan) return null;
+
+  const handleStripeCheckout = async () => {
+    setCheckoutLoading(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("create-checkout", {
+        body: { plan_code: plan.code },
+      });
+      if (error) throw error;
+      if (data?.url) {
+        toast.info(t("billing.checkout.redirecting"));
+        window.location.href = data.url;
+      } else {
+        throw new Error("No checkout URL returned");
+      }
+    } catch (err: any) {
+      console.error("Checkout error:", err);
+      toast.error(err.message || t("billing.checkout.error"));
+      setCheckoutLoading(false);
+    }
+  };
+
+  const enabledFeatures = Object.entries(featureLabels).filter(([key]) => plan.features?.[key]);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg" onPointerDownOutside={(e) => e.preventDefault()}>
+        <DialogHeader>
+          <DialogTitle className="text-xl font-display">{t("billing.checkout.title")}</DialogTitle>
+          <DialogDescription className="text-muted-foreground text-sm">
+            {t("billing.checkout.monthlyBilling")}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-5 mt-2">
+          {/* Plan Summary */}
+          <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
+                  {PLAN_ICONS[plan.code]}
+                </div>
+                <div>
+                  <p className="font-display text-lg text-foreground">{plan.name}</p>
+                  <p className="text-xs text-muted-foreground">{t("billing.checkout.selectedPlan")}</p>
+                </div>
+              </div>
+              <div className="text-right">
+                <p className="text-2xl font-display text-foreground">${plan.price_monthly}</p>
+                <p className="text-[10px] text-muted-foreground">{t("billing.checkout.perMonth")}</p>
+              </div>
+            </div>
+
+            <div className="border-t border-border/50 pt-2 space-y-1 text-xs text-muted-foreground">
+              <div className="flex justify-between">
+                <span>{t("billing.checkout.tenant")}</span>
+                <span className="text-foreground font-medium">{tenantName}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>{t("billing.cameras")}</span>
+                <span className="text-foreground">{plan.camera_limit === null ? "∞" : plan.camera_limit}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Identities</span>
+                <span className="text-foreground">{plan.identity_limit === null ? "∞" : plan.identity_limit.toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Daily Events</span>
+                <span className="text-foreground">{plan.daily_event_limit === null ? "∞" : plan.daily_event_limit.toLocaleString()}</span>
+              </div>
+            </div>
+
+            {enabledFeatures.length > 0 && (
+              <div className="border-t border-border/50 pt-2">
+                <p className="text-[10px] text-muted-foreground tracking-widest uppercase mb-1">{t("billing.checkout.features")}</p>
+                <ul className="space-y-0.5">
+                  {enabledFeatures.map(([key, label]) => (
+                    <li key={key} className="text-xs text-foreground flex items-center gap-1.5">
+                      <Check className="w-3 h-3 text-primary" strokeWidth={2} />
+                      {label}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          {/* Pay Button */}
+          <button
+            onClick={handleStripeCheckout}
+            disabled={checkoutLoading}
+            className="w-full py-3 text-sm rounded-lg bg-primary text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 font-medium flex items-center justify-center gap-2"
+          >
+            <CreditCard className="w-4 h-4" />
+            {checkoutLoading ? t("billing.checkout.processing") : t("billing.checkout.payWithCard")}
+          </button>
+
+          {/* Security Notice */}
+          <div className="flex items-start gap-2 p-3 rounded-lg bg-muted/50 border border-border/50">
+            <Lock className="w-4 h-4 text-muted-foreground mt-0.5 flex-shrink-0" />
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              {t("billing.checkout.securePayment")}
+            </p>
+          </div>
+
+          {/* Cancel */}
+          <button
+            onClick={() => onOpenChange(false)}
+            disabled={checkoutLoading}
+            className="w-full py-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
+          >
+            {t("billing.checkout.close")}
+          </button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+};
+
+// ===== Main Billing Component =====
 const Billing = () => {
   const { currentTenant } = useTenant();
   const { hasPermission } = useAuth();
   const { t } = useI18n();
   const canManage = hasPermission("manage_billing");
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [plans, setPlans] = useState<BillingPlan[]>([]);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [checkoutPlan, setCheckoutPlan] = useState<BillingPlan | null>(null);
 
   const fetchAll = useCallback(async () => {
     if (!currentTenant) return;
@@ -122,6 +266,30 @@ const Billing = () => {
   }, [currentTenant]);
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
+
+  // Handle checkout return
+  useEffect(() => {
+    const checkoutStatus = searchParams.get("checkout");
+    if (checkoutStatus === "success") {
+      toast.success(t("billing.checkout.success"));
+      // Sync subscription from Stripe
+      supabase.functions.invoke("check-subscription").then(() => {
+        fetchAll();
+      });
+      setSearchParams({}, { replace: true });
+    } else if (checkoutStatus === "cancelled") {
+      toast.info(t("billing.checkout.cancelled"));
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams, t, fetchAll]);
+
+  // Periodic subscription sync (every 60s)
+  useEffect(() => {
+    const interval = setInterval(() => {
+      supabase.functions.invoke("check-subscription").catch(() => {});
+    }, 60000);
+    return () => clearInterval(interval);
+  }, []);
 
   if (!currentTenant) return null;
 
@@ -149,17 +317,19 @@ const Billing = () => {
     setActionLoading(null);
   };
 
-  const handleChangePlan = async (code: string) => {
-    if (code === "enterprise") return;
-    setActionLoading(code);
-    try {
-      await changePlan(code);
-      toast.success(t("billing.planChanged"));
-      await fetchAll();
-    } catch (err: any) {
-      toast.error(err.message);
+  const handlePlanClick = (plan: BillingPlan) => {
+    if (plan.code === "enterprise") {
+      window.open("mailto:sales@ayonix.com?subject=Enterprise Plan Inquiry", "_blank");
+      return;
     }
-    setActionLoading(null);
+    if (!subscription && plan.code === "trial") {
+      handleStartTrial();
+      return;
+    }
+    // For paid plans, open checkout dialog
+    if (PAID_PLANS.includes(plan.code)) {
+      setCheckoutPlan(plan);
+    }
   };
 
   const handleCancel = async () => {
@@ -194,6 +364,7 @@ const Billing = () => {
       trialing: "bg-warning/10 text-warning",
       cancelled: "bg-destructive/10 text-destructive",
       expired: "bg-destructive/10 text-destructive",
+      past_due: "bg-destructive/10 text-destructive",
     };
     return (
       <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full uppercase tracking-wider ${colors[status] || "bg-muted text-muted-foreground"}`}>
@@ -204,6 +375,17 @@ const Billing = () => {
 
   return (
     <div className="space-y-8 max-w-[1400px]">
+      {/* Checkout Dialog */}
+      <CheckoutDialog
+        open={!!checkoutPlan}
+        onOpenChange={(open) => !open && setCheckoutPlan(null)}
+        plan={checkoutPlan}
+        tenantName={currentTenant.company_name}
+        t={t}
+        featureLabels={featureLabels}
+        onSuccess={fetchAll}
+      />
+
       {/* Header */}
       <div>
         <h1 className="text-3xl font-display tracking-wide text-foreground">{t("billing.title")}</h1>
@@ -412,7 +594,7 @@ const Billing = () => {
           <div>
             <h2 className="text-xl font-display text-foreground mb-5">{t("billing.availablePlans")}</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-              {plans.map((plan, i) => {
+              {plans.map((plan) => {
                 const isCurrent = plan.code === currentCode;
                 const currentIdx = PLAN_ORDER.indexOf(currentCode);
                 const planIdx = PLAN_ORDER.indexOf(plan.code);
@@ -476,15 +658,7 @@ const Billing = () => {
                     {canManage && (
                       <button
                         data-testid={`plan-cta-${plan.code}`}
-                        onClick={() => {
-                          if (plan.code === "enterprise") {
-                            window.open("mailto:sales@ayonix.com?subject=Enterprise Plan Inquiry", "_blank");
-                          } else if (!subscription && plan.code === "trial") {
-                            handleStartTrial();
-                          } else {
-                            handleChangePlan(plan.code);
-                          }
-                        }}
+                        onClick={() => handlePlanClick(plan)}
                         disabled={isCurrent || !!actionLoading}
                         className={`w-full py-2 text-sm rounded-lg font-medium transition-all ${
                           isCurrent
@@ -530,7 +704,6 @@ const Billing = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {/* Limits rows */}
                   {[
                     { label: t("billing.cameras"), key: "camera_limit" },
                     { label: "Identities", key: "identity_limit" },
@@ -551,7 +724,6 @@ const Billing = () => {
                       })}
                     </tr>
                   ))}
-                  {/* Feature rows */}
                   {Object.entries(featureLabels).map(([key, label]) => (
                     <tr key={key} className="border-b border-border/50">
                       <td className="p-3 text-muted-foreground">{label}</td>
