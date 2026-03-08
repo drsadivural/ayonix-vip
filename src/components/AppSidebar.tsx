@@ -2,11 +2,12 @@ import { NavLink, useLocation } from "react-router-dom";
 import { useI18n } from "@/contexts/I18nContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
+import { useMenuVisibility } from "@/hooks/useMenuVisibility";
 import {
   LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
   ChevronLeft, ChevronRight, Scan, CreditCard, Key, Server,
   Building2, Activity, FileText, Sliders, Workflow, Box, FlaskConical,
-  Database, ClipboardCheck, Users,
+  Database, ClipboardCheck, Users, Menu,
 } from "lucide-react";
 import type { Permission } from "@/contexts/AuthContext";
 
@@ -15,38 +16,40 @@ interface NavItem {
   path: string;
   icon: React.ElementType;
   permission?: Permission;
+  menuKey: string;
 }
 
 const coreNav: NavItem[] = [
-  { titleKey: "nav.dashboard", path: "/", icon: LayoutDashboard, permission: "view_dashboard" },
-  { titleKey: "nav.cameras", path: "/cameras", icon: Camera, permission: "view_cameras" },
-  { titleKey: "nav.enrollment", path: "/enrollment", icon: UserPlus, permission: "view_enrollment" },
-  { titleKey: "nav.verification", path: "/verification", icon: ShieldCheck },
-  { titleKey: "nav.eventHistory", path: "/events", icon: Clock, permission: "view_events" },
-  { titleKey: "nav.gateway", path: "/gateway", icon: Server, permission: "manage_settings" },
-  { titleKey: "nav.billing", path: "/billing", icon: CreditCard, permission: "manage_billing" },
-  { titleKey: "nav.integrations", path: "/integrations", icon: Key, permission: "manage_integrations" },
-  { titleKey: "nav.settings", path: "/settings", icon: Settings, permission: "manage_settings" },
+  { titleKey: "nav.dashboard", path: "/", icon: LayoutDashboard, permission: "view_dashboard", menuKey: "dashboard" },
+  { titleKey: "nav.cameras", path: "/cameras", icon: Camera, permission: "view_cameras", menuKey: "cameras" },
+  { titleKey: "nav.enrollment", path: "/enrollment", icon: UserPlus, permission: "view_enrollment", menuKey: "enrollment" },
+  { titleKey: "nav.verification", path: "/verification", icon: ShieldCheck, menuKey: "verification" },
+  { titleKey: "nav.eventHistory", path: "/events", icon: Clock, permission: "view_events", menuKey: "events" },
+  { titleKey: "nav.gateway", path: "/gateway", icon: Server, permission: "manage_settings", menuKey: "gateway" },
+  { titleKey: "nav.billing", path: "/billing", icon: CreditCard, permission: "manage_billing", menuKey: "billing" },
+  { titleKey: "nav.integrations", path: "/integrations", icon: Key, permission: "manage_integrations", menuKey: "integrations" },
+  { titleKey: "nav.settings", path: "/settings", icon: Settings, permission: "manage_settings", menuKey: "settings" },
 ];
 
 const newNav: NavItem[] = [
-  { titleKey: "nav.userManagement", path: "/users", icon: Users, permission: "manage_users" },
+  { titleKey: "nav.userManagement", path: "/users", icon: Users, permission: "manage_users", menuKey: "users" },
 ];
 
 const pipelineNav: NavItem[] = [
-  { titleKey: "nav.pipelineConfig", path: "/pipeline", icon: Workflow, permission: "manage_settings" },
-  { titleKey: "nav.models", path: "/models", icon: Box, permission: "manage_settings" },
-  { titleKey: "nav.evaluation", path: "/evaluation", icon: FlaskConical, permission: "manage_settings" },
-  { titleKey: "nav.index", path: "/index", icon: Database, permission: "manage_settings" },
-  { titleKey: "nav.pipelineAudit", path: "/pipeline-audit", icon: ClipboardCheck, permission: "view_events" },
+  { titleKey: "nav.pipelineConfig", path: "/pipeline", icon: Workflow, permission: "manage_settings", menuKey: "pipeline" },
+  { titleKey: "nav.models", path: "/models", icon: Box, permission: "manage_settings", menuKey: "models" },
+  { titleKey: "nav.evaluation", path: "/evaluation", icon: FlaskConical, permission: "manage_settings", menuKey: "evaluation" },
+  { titleKey: "nav.index", path: "/index", icon: Database, permission: "manage_settings", menuKey: "index" },
+  { titleKey: "nav.pipelineAudit", path: "/pipeline-audit", icon: ClipboardCheck, permission: "view_events", menuKey: "pipeline-audit" },
 ];
 
 const adminNav: NavItem[] = [
-  { titleKey: "nav.tenants", path: "/admin/tenants", icon: Building2, permission: "admin_tenants" },
-  { titleKey: "nav.platformHealth", path: "/admin/health", icon: Activity, permission: "admin_platform" },
-  { titleKey: "nav.auditLogs", path: "/admin/audit", icon: FileText, permission: "admin_platform" },
-  { titleKey: "nav.systemDesign", path: "/admin/system", icon: Server, permission: "admin_platform" },
-  { titleKey: "nav.platformSettings", path: "/admin/settings", icon: Sliders, permission: "admin_platform" },
+  { titleKey: "nav.tenants", path: "/admin/tenants", icon: Building2, permission: "admin_tenants", menuKey: "admin-tenants" },
+  { titleKey: "nav.platformHealth", path: "/admin/health", icon: Activity, permission: "admin_platform", menuKey: "admin-health" },
+  { titleKey: "nav.auditLogs", path: "/admin/audit", icon: FileText, permission: "admin_platform", menuKey: "admin-audit" },
+  { titleKey: "nav.systemDesign", path: "/admin/system", icon: Server, permission: "admin_platform", menuKey: "admin-system" },
+  { titleKey: "nav.platformSettings", path: "/admin/settings", icon: Sliders, permission: "admin_platform", menuKey: "admin-settings" },
+  { titleKey: "nav.menuConfig", path: "/admin/menu", icon: Menu, permission: "admin_platform", menuKey: "admin-menu" },
 ];
 
 export function AppSidebar() {
@@ -54,9 +57,14 @@ export function AppSidebar() {
   const location = useLocation();
   const { hasPermission } = useAuth();
   const { t } = useI18n();
+  const { isMenuItemVisible } = useMenuVisibility();
 
   const renderNav = (items: NavItem[], labelKey?: string) => {
-    const visible = items.filter((i) => !i.permission || hasPermission(i.permission));
+    const visible = items.filter((i) => {
+      if (i.permission && !hasPermission(i.permission)) return false;
+      if (!isMenuItemVisible(i.menuKey)) return false;
+      return true;
+    });
     if (visible.length === 0) return null;
 
     return (

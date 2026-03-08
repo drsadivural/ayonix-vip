@@ -136,7 +136,9 @@ export default function MenuVisibility() {
   const visibleCount = Object.values(visibilityMap).filter(Boolean).length;
   const hiddenCount = ALL_MENU_ITEMS.length - visibleCount;
 
-  return (
+  if (!isPlatformAdmin && !isAdmin) return <AccessDenied />;
+
+
     <div className="space-y-10">
       <div className="flex items-center justify-between">
         <div>
