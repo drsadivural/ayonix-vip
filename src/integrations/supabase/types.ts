@@ -220,6 +220,92 @@ export type Database = {
           },
         ]
       }
+      external_service_configs: {
+        Row: {
+          config_json: Json
+          created_at: string
+          created_by: string | null
+          id: string
+          service_type_id: string
+          status: string
+          tenant_id: string | null
+          title: string
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          config_json?: Json
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          service_type_id: string
+          status?: string
+          tenant_id?: string | null
+          title: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          config_json?: Json
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          service_type_id?: string
+          status?: string
+          tenant_id?: string | null
+          title?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "external_service_configs_service_type_id_fkey"
+            columns: ["service_type_id"]
+            isOneToOne: false
+            referencedRelation: "external_service_types"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      external_service_types: {
+        Row: {
+          active: boolean
+          built_in: boolean
+          category: string
+          code: string
+          config_schema: Json | null
+          created_at: string
+          icon_name: string | null
+          id: string
+          name: string
+          updated_at: string
+        }
+        Insert: {
+          active?: boolean
+          built_in?: boolean
+          category?: string
+          code: string
+          config_schema?: Json | null
+          created_at?: string
+          icon_name?: string | null
+          id?: string
+          name: string
+          updated_at?: string
+        }
+        Update: {
+          active?: boolean
+          built_in?: boolean
+          category?: string
+          code?: string
+          config_schema?: Json | null
+          created_at?: string
+          icon_name?: string | null
+          id?: string
+          name?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       face_embeddings: {
         Row: {
           created_at: string
@@ -668,6 +754,38 @@ export type Database = {
           },
         ]
       }
+      service_event_subscriptions: {
+        Row: {
+          created_at: string
+          enabled: boolean
+          event_code: string
+          id: string
+          service_config_id: string
+        }
+        Insert: {
+          created_at?: string
+          enabled?: boolean
+          event_code: string
+          id?: string
+          service_config_id: string
+        }
+        Update: {
+          created_at?: string
+          enabled?: boolean
+          event_code?: string
+          id?: string
+          service_config_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "service_event_subscriptions_service_config_id_fkey"
+            columns: ["service_config_id"]
+            isOneToOne: false
+            referencedRelation: "external_service_configs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       tenants: {
         Row: {
           company_name: string
@@ -703,6 +821,92 @@ export type Database = {
           plan?: string
           region?: string
           status?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      tool_configurations: {
+        Row: {
+          config_json: Json | null
+          created_at: string
+          created_by: string | null
+          enabled: boolean
+          id: string
+          tenant_id: string | null
+          tool_id: string
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          config_json?: Json | null
+          created_at?: string
+          created_by?: string | null
+          enabled?: boolean
+          id?: string
+          tenant_id?: string | null
+          tool_id: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          config_json?: Json | null
+          created_at?: string
+          created_by?: string | null
+          enabled?: boolean
+          id?: string
+          tenant_id?: string | null
+          tool_id?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tool_configurations_tool_id_fkey"
+            columns: ["tool_id"]
+            isOneToOne: false
+            referencedRelation: "tool_registry"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tool_registry: {
+        Row: {
+          active: boolean
+          built_in: boolean
+          category: string
+          code: string
+          created_at: string
+          description: string | null
+          icon_name: string | null
+          id: string
+          name: string
+          requires_service: string | null
+          updated_at: string
+        }
+        Insert: {
+          active?: boolean
+          built_in?: boolean
+          category?: string
+          code: string
+          created_at?: string
+          description?: string | null
+          icon_name?: string | null
+          id?: string
+          name: string
+          requires_service?: string | null
+          updated_at?: string
+        }
+        Update: {
+          active?: boolean
+          built_in?: boolean
+          category?: string
+          code?: string
+          created_at?: string
+          description?: string | null
+          icon_name?: string | null
+          id?: string
+          name?: string
+          requires_service?: string | null
           updated_at?: string
         }
         Relationships: []
@@ -781,6 +985,96 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      voice_provider_configs: {
+        Row: {
+          active: boolean
+          config_json: Json
+          created_at: string
+          created_by: string | null
+          enabled: boolean
+          id: string
+          provider_code: string
+          tenant_id: string | null
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          active?: boolean
+          config_json?: Json
+          created_at?: string
+          created_by?: string | null
+          enabled?: boolean
+          id?: string
+          provider_code?: string
+          tenant_id?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          active?: boolean
+          config_json?: Json
+          created_at?: string
+          created_by?: string | null
+          enabled?: boolean
+          id?: string
+          provider_code?: string
+          tenant_id?: string | null
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
+      webhook_configs: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          event_subscriptions: string[] | null
+          headers_json: Json | null
+          id: string
+          method: string
+          retry_policy: Json | null
+          secret_token: string | null
+          status: string
+          tenant_id: string | null
+          title: string
+          updated_at: string
+          updated_by: string | null
+          url: string
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          event_subscriptions?: string[] | null
+          headers_json?: Json | null
+          id?: string
+          method?: string
+          retry_policy?: Json | null
+          secret_token?: string | null
+          status?: string
+          tenant_id?: string | null
+          title: string
+          updated_at?: string
+          updated_by?: string | null
+          url: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          event_subscriptions?: string[] | null
+          headers_json?: Json | null
+          id?: string
+          method?: string
+          retry_policy?: Json | null
+          secret_token?: string | null
+          status?: string
+          tenant_id?: string | null
+          title?: string
+          updated_at?: string
+          updated_by?: string | null
+          url?: string
+        }
+        Relationships: []
       }
     }
     Views: {
