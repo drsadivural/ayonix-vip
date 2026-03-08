@@ -1,11 +1,13 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
-import { User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, LayoutGrid, List, FolderOpen, Search, ImageIcon } from "lucide-react";
+import { User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, LayoutGrid, List, FolderOpen, Search, ImageIcon, Building2 } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { usePersons, useDeletePerson, type PersonRow } from "@/hooks/useEnrollment";
 import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
+import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import BatchEnrollDialog from "@/components/enrollment/BatchEnrollDialog";
 import CreatePersonDialog from "@/components/enrollment/CreatePersonDialog";
 import BulkActionToolbar from "@/components/enrollment/BulkActionToolbar";
@@ -30,7 +32,8 @@ const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 const Enrollment = () => {
   const { t } = useI18n();
   const { data: persons = [], isLoading } = usePersons();
-  const { currentTenant } = useTenant();
+  const { isPlatformAdmin } = useAuth();
+  const { currentTenant, tenants, switchTenant } = useTenant();
   const deletePerson = useDeletePerson();
 
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
@@ -183,12 +186,28 @@ const Enrollment = () => {
 
   return (
     <div className="space-y-10">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between flex-wrap gap-4">
         <div>
           <h1 className="text-4xl font-display tracking-wide text-foreground">{t("enrollment.title")}</h1>
-          <p className="text-muted-foreground text-sm mt-2 tracking-wide">{persons.length} {t("enrollment.registeredIdentities")}</p>
+          <p className="text-muted-foreground text-sm mt-2 tracking-wide">
+            {currentTenant?.company_name && <span className="text-foreground/70">{currentTenant.company_name} — </span>}
+            {persons.length} {t("enrollment.registeredIdentities")}
+          </p>
         </div>
         <div className="flex items-center gap-3">
+          {isPlatformAdmin && tenants.length > 1 && (
+            <Select value={currentTenant?.id ?? ""} onValueChange={switchTenant}>
+              <SelectTrigger className="w-[220px] bg-background border-border">
+                <Building2 className="w-4 h-4 mr-2 text-muted-foreground" />
+                <SelectValue placeholder="Select tenant" />
+              </SelectTrigger>
+              <SelectContent>
+                {tenants.map((t) => (
+                  <SelectItem key={t.id} value={t.id}>{t.company_name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <div className="flex items-center border border-border rounded overflow-hidden">
             <button onClick={() => setViewMode("grid")}
               className={`p-2 transition-colors ${viewMode === "grid" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}>
