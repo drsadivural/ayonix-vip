@@ -22,6 +22,7 @@ interface Props {
 }
 
 export default function BulkActionToolbar({ selectedIds, filteredPersons, allFilteredIds, onToggleAll, onClear }: Props) {
+  const { isPlatformAdmin } = useAuth();
   const count = selectedIds.size;
   const total = allFilteredIds.length;
   const allSelected = count > 0 && count === total;
@@ -38,11 +39,50 @@ export default function BulkActionToolbar({ selectedIds, filteredPersons, allFil
   const [resyncOpen, setResyncOpen] = useState(false);
   const [resyncProgress, setResyncProgress] = useState<ResyncProgress | null>(null);
 
+  // Tenant reassignment (super admin only)
+  const [reassignOpen, setReassignOpen] = useState(false);
+  const [reassignTenantId, setReassignTenantId] = useState("");
+  const [reassignBusy, setReassignBusy] = useState(false);
+  const [tenants, setTenants] = useState<{ id: string; company_name: string }[]>([]);
+
   const bulkDelete = useBulkDeletePersons();
   const bulkCategory = useBulkUpdateCategory();
   const bulkResync = useBulkResync();
 
   const selectedPersons = filteredPersons.filter(p => selectedIds.has(p.id));
+
+  useEffect(() => {
+    if (isPlatformAdmin && reassignOpen && tenants.length === 0) {
+      (async () => {
+        const { data } = await (supabase as any).from("tenants").select("id, company_name");
+        if (data) setTenants(data);
+      })();
+    }
+  }, [isPlatformAdmin, reassignOpen, tenants.length]);
+
+  const handleReassign = useCallback(async () => {
+    if (!reassignTenantId || selectedIds.size === 0) return;
+    setReassignBusy(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("admin-actions", {
+        body: {
+          action: "move_enrollments",
+          person_ids: Array.from(selectedIds),
+          new_tenant_id: reassignTenantId,
+        },
+      });
+      if (error || data?.error) {
+        toast({ title: "Error", description: error?.message || data?.error, variant: "destructive" });
+      } else {
+        toast({ title: "Enrollments moved", description: `${data.moved} person(s) moved to new tenant.` });
+        setReassignOpen(false);
+        onClear();
+      }
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    }
+    setReassignBusy(false);
+  }, [reassignTenantId, selectedIds, onClear]);
 
   const handleDelete = async () => {
     const ids = deleteAll ? allFilteredIds : Array.from(selectedIds);
