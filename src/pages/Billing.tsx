@@ -123,7 +123,7 @@ const CheckoutDialog = ({
       if (error) throw error;
       if (data?.url) {
         toast.info(t("billing.checkout.redirecting"));
-        window.location.href = data.url;
+        window.open(data.url, "_blank");
       } else {
         throw new Error("No checkout URL returned");
       }
