@@ -128,11 +128,11 @@ const App = () => (
             </Routes>
           </BrowserRouter>
           </LicenseProvider>
-          </I18nProvider>
         </TenantProvider>
       </AuthProvider>
     </TooltipProvider>
   </QueryClientProvider>
+  </I18nProvider>
 );
 
 export default App;
