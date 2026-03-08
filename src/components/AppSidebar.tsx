@@ -100,7 +100,6 @@ export function AppSidebar() {
       style={{ width: `${width}px`, [dir === "rtl" ? "right" : "left"]: 0 }}
       className="fixed top-0 h-screen bg-sidebar border-e border-sidebar-border flex flex-col z-50 transition-all duration-300 ease-in-out"
     >
-    >
       <div className={`flex items-center gap-3 h-14 border-b border-sidebar-border ${collapsed ? "justify-center px-2" : "px-5"}`}>
         <Scan className="w-6 h-6 text-primary flex-shrink-0" />
         {!collapsed && <span className="font-display text-lg tracking-widest text-foreground uppercase">Ayonix</span>}
