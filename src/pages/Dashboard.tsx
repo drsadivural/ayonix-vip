@@ -131,9 +131,9 @@ const Dashboard = () => {
       <div>
         <h1 className="text-4xl font-display tracking-wide text-foreground">{t("dashboard.title")}</h1>
         <p className="text-muted-foreground text-sm mt-2 font-body tracking-wide">
-          Welcome back{user?.fullName ? `, ${user.fullName}` : ""}
+          {t("dashboard.subtitle")}
           {currentTenant && (
-            <span className="ml-2 inline-flex items-center gap-1 text-primary">
+            <span className="ms-2 inline-flex items-center gap-1 text-primary">
               <Building2 className="w-3 h-3" /> {currentTenant.company_name}
             </span>
           )}
