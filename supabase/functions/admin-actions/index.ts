@@ -104,21 +104,26 @@ Deno.serve(async (req) => {
       if (!tenant) return json({ error: "Target tenant not found" }, 404);
 
       // Batch process in chunks to avoid URL length limits
-      const BATCH_SIZE = 50;
+      const BATCH_SIZE = 30;
       let movedCount = 0;
       let oldTenantId = "";
 
+      console.log(`[move_enrollments] Moving ${person_ids.length} persons to tenant ${new_tenant_id}`);
+
       for (let i = 0; i < person_ids.length; i += BATCH_SIZE) {
         const batch = person_ids.slice(i, i + BATCH_SIZE);
+        console.log(`[move_enrollments] Processing batch ${i / BATCH_SIZE + 1}, size ${batch.length}`);
 
         // Get old tenant from first batch
         if (i === 0) {
-          const { data: firstPerson } = await sb.from("persons").select("tenant_id").in("id", batch).limit(1).single();
+          const { data: firstPerson, error: fpErr } = await sb.from("persons").select("tenant_id").in("id", batch).limit(1).maybeSingle();
+          console.log(`[move_enrollments] First person lookup:`, firstPerson, fpErr?.message);
           oldTenantId = firstPerson?.tenant_id || "";
         }
 
         // Update persons
-        const { error: e1 } = await sb.from("persons").update({ tenant_id: new_tenant_id }).in("id", batch);
+        const { error: e1, count: c1 } = await sb.from("persons").update({ tenant_id: new_tenant_id }).in("id", batch);
+        console.log(`[move_enrollments] Persons updated: count=${c1}, error=${e1?.message}`);
         if (e1) return json({ error: e1.message }, 500);
 
         // Update face_embeddings
@@ -135,6 +140,8 @@ Deno.serve(async (req) => {
 
         movedCount += batch.length;
       }
+
+      console.log(`[move_enrollments] Done. Moved ${movedCount} persons.`);
 
       await writeAuditLog("enrollments_moved", "person", person_ids.slice(0, 10).join(","),
         { tenant_id: oldTenantId, count: person_ids.length },
