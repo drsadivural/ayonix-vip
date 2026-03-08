@@ -280,8 +280,10 @@ const Enrollment = () => {
                 <div className="flex flex-col items-center gap-2 flex-shrink-0">
                   <Checkbox
                     checked={isSelected}
-                    onCheckedChange={() => toggleOne(person.id)}
-                    onClick={(e) => { e.stopPropagation(); toggleOne(person.id, (e as any).shiftKey); }}
+                    onCheckedChange={(checked) => {
+                      // handled via onClick for shift-key support
+                    }}
+                    onClick={(e) => { e.stopPropagation(); e.preventDefault(); toggleOne(person.id, (e as any).shiftKey); }}
                     className="mt-0.5"
                   />
                   <div className="w-14 h-14 rounded bg-background border border-border flex items-center justify-center overflow-hidden">
