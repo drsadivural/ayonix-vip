@@ -146,17 +146,17 @@ const Dashboard = () => {
           <div className="flex items-center gap-3">
             <AlertTriangle className="w-5 h-5 text-warning flex-shrink-0" strokeWidth={1.5} />
             <div>
-              <p className="text-sm text-foreground font-medium">License {license.status === "expired" ? "Expired" : "Not Activated"}</p>
+             <p className="text-sm text-foreground font-medium">{t("settings.license")} {license.status === "expired" ? t("settings.licenseExpired") : t("settings.licenseNotActivated")}</p>
               <p className="text-xs text-muted-foreground mt-0.5">
                 {license.status === "expired"
-                  ? "Your license has expired. Some features may be limited."
-                  : "No active license found. Please activate to ensure full functionality."}
+                  ? t("errors.activationFailed")
+                  : t("settings.licenseNotActivated")}
               </p>
             </div>
           </div>
           <Button variant="outline" size="sm" className="gap-2 border-warning/40 text-warning hover:bg-warning/10" onClick={() => navigate("/license")}>
             <Key className="w-3.5 h-3.5" />
-            Activate License
+            {t("settings.openLicenseManagement")}
           </Button>
         </div>
       )}
