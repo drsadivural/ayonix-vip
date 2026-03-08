@@ -115,7 +115,8 @@
   }
 
   .nav-item-active {
-    @apply text-foreground bg-sidebar-accent border-l-2 border-primary;
+    @apply text-foreground bg-sidebar-accent;
+    border-inline-start: 2px solid hsl(var(--primary));
   }
 }
 
