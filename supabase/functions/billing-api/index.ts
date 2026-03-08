@@ -196,19 +196,33 @@ Deno.serve(async (req) => {
 
       const oldPlanCode = (currentSub?.billing_plans as any)?.code || null;
 
-      // Check usage for downgrade blocking
-      const { count: cameraCount } = await adminClient.from("cameras").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId);
-      const { count: identityCount } = await adminClient.from("persons").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId);
-      const { count: toolsCount } = await adminClient.from("tool_configurations").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId).eq("enabled", true);
+      // Only block downgrades (new limit < current limit) when usage exceeds new limit
+      const currentPlanData = currentSub?.billing_plans as any;
+      const isDowngrade = (field: string) => {
+        const currentLimit = currentPlanData?.[field];
+        const newLimit = newPlan[field];
+        if (newLimit === null) return false; // new plan unlimited
+        if (currentLimit === null) return true; // going from unlimited to limited
+        return newLimit < currentLimit;
+      };
 
-      if (newPlan.camera_limit !== null && (cameraCount || 0) > newPlan.camera_limit) {
-        return jsonResp({ error: "downgrade_blocked", message: `Current camera count (${cameraCount}) exceeds new plan limit (${newPlan.camera_limit}). Remove cameras first.` }, 400);
+      if (isDowngrade("camera_limit")) {
+        const { count: cameraCount } = await adminClient.from("cameras").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId);
+        if (newPlan.camera_limit !== null && (cameraCount || 0) > newPlan.camera_limit) {
+          return jsonResp({ error: "downgrade_blocked", message: `Current camera count (${cameraCount}) exceeds new plan limit (${newPlan.camera_limit}). Remove cameras first.` }, 400);
+        }
       }
-      if (newPlan.identity_limit !== null && (identityCount || 0) > newPlan.identity_limit) {
-        return jsonResp({ error: "downgrade_blocked", message: `Current identity count (${identityCount}) exceeds new plan limit (${newPlan.identity_limit}). Remove identities first.` }, 400);
+      if (isDowngrade("identity_limit")) {
+        const { count: identityCount } = await adminClient.from("persons").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId);
+        if (newPlan.identity_limit !== null && (identityCount || 0) > newPlan.identity_limit) {
+          return jsonResp({ error: "downgrade_blocked", message: `Current identity count (${identityCount}) exceeds new plan limit (${newPlan.identity_limit}). Remove identities first.` }, 400);
+        }
       }
-      if (newPlan.tools_limit !== null && (toolsCount || 0) > newPlan.tools_limit) {
-        return jsonResp({ error: "downgrade_blocked", message: `Current enabled tools (${toolsCount}) exceeds new plan limit (${newPlan.tools_limit}). Disable tools first.` }, 400);
+      if (isDowngrade("tools_limit")) {
+        const { count: toolsCount } = await adminClient.from("tool_configurations").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId).eq("enabled", true);
+        if (newPlan.tools_limit !== null && (toolsCount || 0) > newPlan.tools_limit) {
+          return jsonResp({ error: "downgrade_blocked", message: `Current enabled tools (${toolsCount}) exceeds new plan limit (${newPlan.tools_limit}). Disable tools first.` }, 400);
+        }
       }
 
       const now = new Date();
