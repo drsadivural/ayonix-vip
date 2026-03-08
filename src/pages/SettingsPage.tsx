@@ -134,10 +134,13 @@ const SettingsPage = () => {
         <SectionHeader id="language" title={t("settings.language")} subtitle={t("settings.languageSub")} />
         {openSection === "language" && (
           <div className="px-6 py-5 border-b border-border/30">
-            <div className="flex gap-3">
+            <div className="flex flex-wrap gap-3">
               {([
                 { key: "en" as Locale, label: "English", flag: "🇺🇸" },
                 { key: "ja" as Locale, label: "日本語", flag: "🇯🇵" },
+                { key: "ar" as Locale, label: "العربية", flag: "🇸🇦" },
+                { key: "es" as Locale, label: "Español", flag: "🇪🇸" },
+                { key: "ru" as Locale, label: "Русский", flag: "🇷🇺" },
               ]).map(lang => (
                 <button
                   key={lang.key}
