@@ -103,35 +103,46 @@ Deno.serve(async (req) => {
       const { data: tenant } = await sb.from("tenants").select("id, company_name").eq("id", new_tenant_id).single();
       if (!tenant) return json({ error: "Target tenant not found" }, 404);
 
-      // Get current tenant for the persons
-      const { data: persons } = await sb.from("persons").select("id, tenant_id, display_name").in("id", person_ids);
-      if (!persons?.length) return json({ error: "No persons found" }, 404);
+      // Batch process in chunks to avoid URL length limits
+      const BATCH_SIZE = 50;
+      let movedCount = 0;
+      let oldTenantId = "";
 
-      const oldTenantId = persons[0].tenant_id;
+      for (let i = 0; i < person_ids.length; i += BATCH_SIZE) {
+        const batch = person_ids.slice(i, i + BATCH_SIZE);
 
-      // Update persons
-      const { error: e1 } = await sb.from("persons").update({ tenant_id: new_tenant_id }).in("id", person_ids);
-      if (e1) return json({ error: e1.message }, 500);
+        // Get old tenant from first batch
+        if (i === 0) {
+          const { data: firstPerson } = await sb.from("persons").select("tenant_id").in("id", batch).limit(1).single();
+          oldTenantId = firstPerson?.tenant_id || "";
+        }
 
-      // Update face_embeddings
-      await sb.from("face_embeddings").update({ tenant_id: new_tenant_id }).in("person_id", person_ids);
+        // Update persons
+        const { error: e1 } = await sb.from("persons").update({ tenant_id: new_tenant_id }).in("id", batch);
+        if (e1) return json({ error: e1.message }, 500);
 
-      // Update enrollment_images
-      await sb.from("enrollment_images").update({ tenant_id: new_tenant_id }).in("person_id", person_ids);
+        // Update face_embeddings
+        await sb.from("face_embeddings").update({ tenant_id: new_tenant_id }).in("person_id", batch);
 
-      // Update verification_logs
-      await sb.from("verification_logs").update({ tenant_id: new_tenant_id }).in("person_id", person_ids);
+        // Update enrollment_images
+        await sb.from("enrollment_images").update({ tenant_id: new_tenant_id }).in("person_id", batch);
 
-      // Update event_logs
-      await sb.from("event_logs").update({ tenant_id: new_tenant_id }).in("person_id", person_ids);
+        // Update verification_logs
+        await sb.from("verification_logs").update({ tenant_id: new_tenant_id }).in("person_id", batch);
 
-      await writeAuditLog("enrollments_moved", "person", person_ids.join(","),
+        // Update event_logs
+        await sb.from("event_logs").update({ tenant_id: new_tenant_id }).in("person_id", batch);
+
+        movedCount += batch.length;
+      }
+
+      await writeAuditLog("enrollments_moved", "person", person_ids.slice(0, 10).join(","),
         { tenant_id: oldTenantId, count: person_ids.length },
         { tenant_id: new_tenant_id, tenant_name: tenant.company_name },
         new_tenant_id
       );
 
-      return json({ ok: true, moved: person_ids.length });
+      return json({ ok: true, moved: movedCount });
     }
 
     // ============ UPDATE USER DATA ============
