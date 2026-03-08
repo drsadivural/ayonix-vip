@@ -1,7 +1,7 @@
 import React, { memo } from "react";
 
 interface StableInputFieldProps {
-  label: string;
+  label?: string;
   value: string | number;
   onChange: (v: string) => void;
   placeholder?: string;
@@ -21,9 +21,11 @@ const StableInputField = memo(function StableInputField({
 }: StableInputFieldProps) {
   return (
     <div className={className}>
-      <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">
-        {label}
-      </label>
+      {label && (
+        <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">
+          {label}
+        </label>
+      )}
       <input
         type={type}
         value={value}
