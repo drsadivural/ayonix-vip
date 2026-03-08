@@ -33,6 +33,7 @@ import AdminTenants from "./pages/admin/AdminTenants";
 import PlatformHealth from "./pages/admin/PlatformHealth";
 import AdminAuditLogs from "./pages/admin/AdminAuditLogs";
 import SystemDesign from "./pages/admin/SystemDesign";
+import MenuVisibility from "./pages/admin/MenuVisibility";
 import UserManagement from "./pages/UserManagement";
 import LicensePage from "./pages/LicensePage";
 import NotFound from "./pages/NotFound";

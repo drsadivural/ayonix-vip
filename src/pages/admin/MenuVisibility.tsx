@@ -138,7 +138,7 @@ export default function MenuVisibility() {
 
   if (!isPlatformAdmin && !isAdmin) return <AccessDenied />;
 
-
+  return (
     <div className="space-y-10">
       <div className="flex items-center justify-between">
         <div>
