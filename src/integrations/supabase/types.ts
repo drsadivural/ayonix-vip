@@ -590,50 +590,121 @@ export type Database = {
       model_registry: {
         Row: {
           architecture: string
+          artifact_filename: string | null
           artifact_path: string
+          artifact_url: string | null
+          category: string
+          config_json: Json
           created_at: string
+          created_by: string | null
+          description: string
           embedding_dim: number
           id: string
           metadata: Json | null
           metrics: Json | null
           model_name: string
+          model_work_type: string | null
+          provider_type: string | null
+          source_mode: string
           status: string
           task_type: string
+          tenant_id: string | null
           training_dataset: string
           updated_at: string
+          updated_by: string | null
+          validation_status: string
           version: string
         }
         Insert: {
           architecture?: string
+          artifact_filename?: string | null
           artifact_path?: string
+          artifact_url?: string | null
+          category?: string
+          config_json?: Json
           created_at?: string
+          created_by?: string | null
+          description?: string
           embedding_dim?: number
           id?: string
           metadata?: Json | null
           metrics?: Json | null
           model_name: string
+          model_work_type?: string | null
+          provider_type?: string | null
+          source_mode?: string
           status?: string
           task_type?: string
+          tenant_id?: string | null
           training_dataset?: string
           updated_at?: string
+          updated_by?: string | null
+          validation_status?: string
           version?: string
         }
         Update: {
           architecture?: string
+          artifact_filename?: string | null
           artifact_path?: string
+          artifact_url?: string | null
+          category?: string
+          config_json?: Json
           created_at?: string
+          created_by?: string | null
+          description?: string
           embedding_dim?: number
           id?: string
           metadata?: Json | null
           metrics?: Json | null
           model_name?: string
+          model_work_type?: string | null
+          provider_type?: string | null
+          source_mode?: string
           status?: string
           task_type?: string
+          tenant_id?: string | null
           training_dataset?: string
           updated_at?: string
+          updated_by?: string | null
+          validation_status?: string
           version?: string
         }
         Relationships: []
+      }
+      model_secrets: {
+        Row: {
+          created_at: string
+          encrypted_value: string
+          id: string
+          model_id: string
+          secret_name: string
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          encrypted_value?: string
+          id?: string
+          model_id: string
+          secret_name: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          encrypted_value?: string
+          id?: string
+          model_id?: string
+          secret_name?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "model_secrets_model_id_fkey"
+            columns: ["model_id"]
+            isOneToOne: false
+            referencedRelation: "model_registry"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       pairing_codes: {
         Row: {
