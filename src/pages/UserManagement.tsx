@@ -1,16 +1,27 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant } from "@/contexts/TenantContext";
-import { Search, Plus, MoreHorizontal, Shield, Eye, Wrench, Trash2, Building2 } from "lucide-react";
+import {
+  Search, Plus, MoreHorizontal, Shield, Eye, Wrench, Trash2, Building2,
+  Pencil, KeyRound, ArrowRightLeft,
+} from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
+} from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from "@/components/ui/table";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/hooks/use-toast";
 
@@ -22,10 +33,163 @@ interface UserRow {
   created_at: string;
   role: string;
   tenant_id: string | null;
+  tenant_name?: string;
+}
+
+interface TenantOption {
+  id: string;
+  company_name: string;
 }
 
 const ROLE_ICONS: Record<string, React.ElementType> = { admin: Shield, operator: Wrench, viewer: Eye };
-const ROLE_COLORS: Record<string, string> = { admin: "bg-primary/20 text-primary", operator: "bg-accent text-accent-foreground", viewer: "bg-muted text-muted-foreground" };
+const ROLE_COLORS: Record<string, string> = {
+  admin: "bg-primary/20 text-primary",
+  operator: "bg-accent text-accent-foreground",
+  viewer: "bg-muted text-muted-foreground",
+};
+
+/* ─── Stable extracted form components ─── */
+
+interface CreateFormProps {
+  newName: string; setNewName: (v: string) => void;
+  newEmail: string; setNewEmail: (v: string) => void;
+  newPw: string; setNewPw: (v: string) => void;
+  newRole: string; setNewRole: (v: string) => void;
+  tenantName?: string;
+  busy: boolean;
+  onSubmit: () => void;
+  onCancel: () => void;
+}
+
+function CreateUserForm({
+  newName, setNewName, newEmail, setNewEmail, newPw, setNewPw,
+  newRole, setNewRole, tenantName, busy, onSubmit, onCancel,
+}: CreateFormProps) {
+  return (
+    <>
+      <div className="space-y-4">
+        {tenantName && (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground bg-muted/50 rounded px-3 py-2">
+            <Building2 className="w-3.5 h-3.5" />
+            User will be assigned to <span className="text-foreground font-medium">{tenantName}</span>
+          </div>
+        )}
+        <div className="space-y-2">
+          <Label className="text-xs text-muted-foreground">Full Name</Label>
+          <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="John Doe" className="bg-background border-border" />
+        </div>
+        <div className="space-y-2">
+          <Label className="text-xs text-muted-foreground">Email</Label>
+          <Input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="john@example.com" className="bg-background border-border" />
+        </div>
+        <div className="space-y-2">
+          <Label className="text-xs text-muted-foreground">Temporary Password</Label>
+          <Input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder="••••••••" minLength={6} className="bg-background border-border" />
+        </div>
+        <div className="space-y-2">
+          <Label className="text-xs text-muted-foreground">Role</Label>
+          <Select value={newRole} onValueChange={setNewRole}>
+            <SelectTrigger className="bg-background border-border"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="admin">Admin</SelectItem>
+              <SelectItem value="operator">Operator</SelectItem>
+              <SelectItem value="viewer">Viewer</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={onCancel}>Cancel</Button>
+        <Button onClick={onSubmit} disabled={busy}>{busy ? "Creating…" : "Create User"}</Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+interface EditFormProps {
+  editName: string; setEditName: (v: string) => void;
+  editEmail: string; setEditEmail: (v: string) => void;
+  editRole: string; setEditRole: (v: string) => void;
+  editStatus: string; setEditStatus: (v: string) => void;
+  editPassword: string; setEditPassword: (v: string) => void;
+  editTenantId: string; setEditTenantId: (v: string) => void;
+  isPlatformAdmin: boolean;
+  tenants: TenantOption[];
+  busy: boolean;
+  onSubmit: () => void;
+  onCancel: () => void;
+}
+
+function EditUserForm({
+  editName, setEditName, editEmail, setEditEmail,
+  editRole, setEditRole, editStatus, setEditStatus,
+  editPassword, setEditPassword, editTenantId, setEditTenantId,
+  isPlatformAdmin, tenants, busy, onSubmit, onCancel,
+}: EditFormProps) {
+  return (
+    <>
+      <div className="space-y-4">
+        <div className="space-y-2">
+          <Label className="text-xs text-muted-foreground">Full Name</Label>
+          <Input value={editName} onChange={(e) => setEditName(e.target.value)} className="bg-background border-border" />
+        </div>
+        <div className="space-y-2">
+          <Label className="text-xs text-muted-foreground">Email</Label>
+          <Input type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} className="bg-background border-border" />
+        </div>
+        <div className="space-y-2">
+          <Label className="text-xs text-muted-foreground">New Password (leave blank to keep current)</Label>
+          <Input type="password" value={editPassword} onChange={(e) => setEditPassword(e.target.value)} placeholder="••••••••" className="bg-background border-border" />
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <Label className="text-xs text-muted-foreground">Role</Label>
+            <Select value={editRole} onValueChange={setEditRole}>
+              <SelectTrigger className="bg-background border-border"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="admin">Admin</SelectItem>
+                <SelectItem value="operator">Operator</SelectItem>
+                <SelectItem value="viewer">Viewer</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-2">
+            <Label className="text-xs text-muted-foreground">Status</Label>
+            <Select value={editStatus} onValueChange={setEditStatus}>
+              <SelectTrigger className="bg-background border-border"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="active">Active</SelectItem>
+                <SelectItem value="disabled">Disabled</SelectItem>
+                <SelectItem value="suspended">Suspended</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        {isPlatformAdmin && (
+          <div className="space-y-2">
+            <Label className="text-xs text-muted-foreground flex items-center gap-1">
+              <ArrowRightLeft className="w-3 h-3" /> Tenant Assignment
+            </Label>
+            <Select value={editTenantId} onValueChange={setEditTenantId}>
+              <SelectTrigger className="bg-background border-border"><SelectValue placeholder="Select tenant" /></SelectTrigger>
+              <SelectContent>
+                {tenants.map((t) => (
+                  <SelectItem key={t.id} value={t.id}>{t.company_name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={onCancel}>Cancel</Button>
+        <Button onClick={onSubmit} disabled={busy}>{busy ? "Saving…" : "Save Changes"}</Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+/* ─── Main Component ─── */
 
 export default function UserManagement() {
   const { currentRole, isPlatformAdmin, user } = useAuth();
@@ -34,8 +198,11 @@ export default function UserManagement() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<string>("all");
+
+  // Dialog states
   const [createOpen, setCreateOpen] = useState(false);
-  const [editUser, setEditUser] = useState<UserRow | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editUserId, setEditUserId] = useState<string | null>(null);
   const [deleteUser, setDeleteUser] = useState<UserRow | null>(null);
 
   // Create form state
@@ -45,15 +212,33 @@ export default function UserManagement() {
   const [newPw, setNewPw] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const fetchUsers = async () => {
+  // Edit form state
+  const [editName, setEditName] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+  const [editRole, setEditRole] = useState("");
+  const [editStatus, setEditStatus] = useState("");
+  const [editPassword, setEditPassword] = useState("");
+  const [editTenantId, setEditTenantId] = useState("");
+
+  // Tenant list for super admin
+  const [allTenants, setAllTenants] = useState<TenantOption[]>([]);
+
+  const fetchUsers = useCallback(async () => {
     setLoading(true);
-    // Profiles RLS already filters by tenant for non-platform admins
     const { data: profiles } = await supabase.from("profiles").select("*").order("created_at", { ascending: false });
     if (!profiles) { setLoading(false); return; }
 
     const { data: roles } = await supabase.from("user_roles").select("user_id, role");
     const roleMap: Record<string, string> = {};
     roles?.forEach((r) => { roleMap[r.user_id] = r.role; });
+
+    // Fetch tenant names if platform admin
+    let tenantMap: Record<string, string> = {};
+    if (isPlatformAdmin) {
+      const { data: tenants } = await (supabase as any).from("tenants").select("id, company_name");
+      tenants?.forEach((t: any) => { tenantMap[t.id] = t.company_name; });
+      setAllTenants((tenants || []).map((t: any) => ({ id: t.id, company_name: t.company_name })));
+    }
 
     setUsers(profiles.map((p: any) => ({
       id: p.id,
@@ -63,11 +248,12 @@ export default function UserManagement() {
       created_at: p.created_at,
       role: roleMap[p.id] || "viewer",
       tenant_id: p.tenant_id || null,
+      tenant_name: p.tenant_id ? tenantMap[p.tenant_id] : undefined,
     })));
     setLoading(false);
-  };
+  }, [isPlatformAdmin]);
 
-  useEffect(() => { fetchUsers(); }, []);
+  useEffect(() => { fetchUsers(); }, [fetchUsers]);
 
   const filtered = users.filter((u) => {
     const matchesSearch = !search || u.full_name.toLowerCase().includes(search.toLowerCase()) || u.email.toLowerCase().includes(search.toLowerCase());
@@ -75,34 +261,16 @@ export default function UserManagement() {
     return matchesSearch && matchesRole;
   });
 
-  const handleCreate = async () => {
+  const handleCreate = useCallback(async () => {
     if (!newEmail || !newName || !newPw) return;
     setBusy(true);
-
     try {
-      // Use the create-user edge function to avoid session switching
       const { data, error } = await supabase.functions.invoke("create-user", {
-        body: {
-          email: newEmail,
-          password: newPw,
-          full_name: newName,
-          role: newRole,
-        },
+        body: { email: newEmail, password: newPw, full_name: newName, role: newRole },
       });
-
-      if (error) {
-        toast({ title: "Error", description: error.message, variant: "destructive" });
-        setBusy(false);
-        return;
-      }
-
-      if (data?.error) {
-        toast({ title: "Error", description: data.error, variant: "destructive" });
-        setBusy(false);
-        return;
-      }
-
-      toast({ title: "User created", description: `${newName} has been added to your organization.` });
+      if (error) { toast({ title: "Error", description: error.message, variant: "destructive" }); setBusy(false); return; }
+      if (data?.error) { toast({ title: "Error", description: data.error, variant: "destructive" }); setBusy(false); return; }
+      toast({ title: "User created", description: `${newName} has been added.` });
       setCreateOpen(false);
       setNewEmail(""); setNewName(""); setNewPw(""); setNewRole("viewer");
       fetchUsers();
@@ -110,28 +278,74 @@ export default function UserManagement() {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     }
     setBusy(false);
-  };
+  }, [newEmail, newName, newPw, newRole, fetchUsers]);
 
-  const handleUpdateRole = async (userId: string, role: string) => {
-    await supabase.from("user_roles").update({ role: role as any }).eq("user_id", userId);
-    toast({ title: "Role updated" });
-    fetchUsers();
-  };
+  const openEdit = useCallback((u: UserRow) => {
+    setEditUserId(u.id);
+    setEditName(u.full_name);
+    setEditEmail(u.email);
+    setEditRole(u.role);
+    setEditStatus(u.status);
+    setEditPassword("");
+    setEditTenantId(u.tenant_id || "");
+    setEditOpen(true);
+  }, []);
 
-  const handleToggleStatus = async (u: UserRow) => {
-    const newStatus = u.status === "active" ? "disabled" : "active";
-    await supabase.from("profiles").update({ status: newStatus }).eq("id", u.id);
-    toast({ title: `User ${newStatus}` });
-    fetchUsers();
-  };
+  const handleSaveEdit = useCallback(async () => {
+    if (!editUserId) return;
+    setBusy(true);
+    try {
+      // Find original user
+      const orig = users.find(u => u.id === editUserId);
 
-  const handleDelete = async () => {
+      // Update user data via edge function
+      const { data, error } = await supabase.functions.invoke("admin-actions", {
+        body: {
+          action: "update_user",
+          user_id: editUserId,
+          full_name: editName,
+          email: editEmail,
+          password: editPassword || undefined,
+          status: editStatus,
+        },
+      });
+      if (error || data?.error) {
+        toast({ title: "Error", description: error?.message || data?.error, variant: "destructive" });
+        setBusy(false);
+        return;
+      }
+
+      // Update role if changed
+      if (orig && editRole !== orig.role) {
+        await supabase.from("user_roles").update({ role: editRole as any }).eq("user_id", editUserId);
+      }
+
+      // Reassign tenant if changed (super admin only)
+      if (isPlatformAdmin && orig && editTenantId && editTenantId !== orig.tenant_id) {
+        const { data: reassignData, error: reassignErr } = await supabase.functions.invoke("admin-actions", {
+          body: { action: "reassign_user_tenant", user_id: editUserId, new_tenant_id: editTenantId },
+        });
+        if (reassignErr || reassignData?.error) {
+          toast({ title: "Tenant reassignment failed", description: reassignErr?.message || reassignData?.error, variant: "destructive" });
+        }
+      }
+
+      toast({ title: "User updated" });
+      setEditOpen(false);
+      fetchUsers();
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    }
+    setBusy(false);
+  }, [editUserId, editName, editEmail, editPassword, editStatus, editRole, editTenantId, isPlatformAdmin, users, fetchUsers]);
+
+  const handleDelete = useCallback(async () => {
     if (!deleteUser) return;
     await supabase.from("profiles").update({ status: "disabled" }).eq("id", deleteUser.id);
-    toast({ title: "User disabled", description: "User has been deactivated." });
+    toast({ title: "User disabled" });
     setDeleteUser(null);
     fetchUsers();
-  };
+  }, [deleteUser, fetchUsers]);
 
   if (currentRole !== "admin" && !isPlatformAdmin) {
     return (
@@ -165,9 +379,7 @@ export default function UserManagement() {
           <Input placeholder="Search users…" value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9 bg-card border-border" />
         </div>
         <Select value={roleFilter} onValueChange={setRoleFilter}>
-          <SelectTrigger className="w-36 bg-card border-border">
-            <SelectValue />
-          </SelectTrigger>
+          <SelectTrigger className="w-36 bg-card border-border"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Roles</SelectItem>
             <SelectItem value="admin">Admin</SelectItem>
@@ -195,6 +407,7 @@ export default function UserManagement() {
                 <TableHead className="text-xs tracking-widest uppercase text-muted-foreground">Name</TableHead>
                 <TableHead className="text-xs tracking-widest uppercase text-muted-foreground">Email</TableHead>
                 <TableHead className="text-xs tracking-widest uppercase text-muted-foreground">Role</TableHead>
+                {isPlatformAdmin && <TableHead className="text-xs tracking-widest uppercase text-muted-foreground">Tenant</TableHead>}
                 <TableHead className="text-xs tracking-widest uppercase text-muted-foreground">Status</TableHead>
                 <TableHead className="text-xs tracking-widest uppercase text-muted-foreground">Created</TableHead>
                 <TableHead className="text-xs tracking-widest uppercase text-muted-foreground w-12"></TableHead>
@@ -209,10 +422,12 @@ export default function UserManagement() {
                     <TableCell className="text-sm text-muted-foreground">{u.email}</TableCell>
                     <TableCell>
                       <Badge variant="secondary" className={`text-[10px] uppercase tracking-wider ${ROLE_COLORS[u.role] || ""}`}>
-                        <RoleIcon className="w-3 h-3 mr-1" />
-                        {u.role}
+                        <RoleIcon className="w-3 h-3 mr-1" />{u.role}
                       </Badge>
                     </TableCell>
+                    {isPlatformAdmin && (
+                      <TableCell className="text-xs text-muted-foreground">{u.tenant_name || "—"}</TableCell>
+                    )}
                     <TableCell>
                       <span className={`text-xs px-2 py-0.5 rounded ${u.status === "active" ? "bg-success/20 text-success" : "bg-destructive/20 text-destructive"}`}>
                         {u.status}
@@ -229,12 +444,11 @@ export default function UserManagement() {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={() => setEditUser(u)}>Edit Role</DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleToggleStatus(u)}>
-                            {u.status === "active" ? "Disable" : "Enable"}
+                          <DropdownMenuItem onClick={() => openEdit(u)}>
+                            <Pencil className="w-4 h-4 mr-1" /> Edit User
                           </DropdownMenuItem>
                           <DropdownMenuItem onClick={() => setDeleteUser(u)} className="text-destructive">
-                            <Trash2 className="w-4 h-4 mr-1" /> Delete
+                            <Trash2 className="w-4 h-4 mr-1" /> Deactivate
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
@@ -253,71 +467,34 @@ export default function UserManagement() {
           <DialogHeader>
             <DialogTitle className="font-display text-2xl">Create User</DialogTitle>
           </DialogHeader>
-          <div className="space-y-4">
-            {currentTenant && (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground bg-muted/50 rounded px-3 py-2">
-                <Building2 className="w-3.5 h-3.5" />
-                User will be assigned to <span className="text-foreground font-medium">{currentTenant.company_name}</span>
-              </div>
-            )}
-            <div className="space-y-2">
-              <Label className="text-xs text-muted-foreground">Full Name</Label>
-              <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="John Doe" className="bg-background border-border" />
-            </div>
-            <div className="space-y-2">
-              <Label className="text-xs text-muted-foreground">Email</Label>
-              <Input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="john@example.com" className="bg-background border-border" />
-            </div>
-            <div className="space-y-2">
-              <Label className="text-xs text-muted-foreground">Temporary Password</Label>
-              <Input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder="••••••••" minLength={6} className="bg-background border-border" />
-            </div>
-            <div className="space-y-2">
-              <Label className="text-xs text-muted-foreground">Role</Label>
-              <Select value={newRole} onValueChange={setNewRole}>
-                <SelectTrigger className="bg-background border-border">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="admin">Admin</SelectItem>
-                  <SelectItem value="operator">Operator</SelectItem>
-                  <SelectItem value="viewer">Viewer</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
-            <Button onClick={handleCreate} disabled={busy}>{busy ? "Creating…" : "Create User"}</Button>
-          </DialogFooter>
+          <CreateUserForm
+            newName={newName} setNewName={setNewName}
+            newEmail={newEmail} setNewEmail={setNewEmail}
+            newPw={newPw} setNewPw={setNewPw}
+            newRole={newRole} setNewRole={setNewRole}
+            tenantName={currentTenant?.company_name}
+            busy={busy} onSubmit={handleCreate} onCancel={() => setCreateOpen(false)}
+          />
         </DialogContent>
       </Dialog>
 
-      {/* Edit Role Dialog */}
-      <Dialog open={!!editUser} onOpenChange={() => setEditUser(null)}>
+      {/* Edit User Dialog */}
+      <Dialog open={editOpen} onOpenChange={(open) => { if (!open) setEditOpen(false); }}>
         <DialogContent className="bg-card border-border">
           <DialogHeader>
-            <DialogTitle className="font-display text-2xl">Edit Role</DialogTitle>
+            <DialogTitle className="font-display text-2xl">Edit User</DialogTitle>
           </DialogHeader>
-          {editUser && (
-            <div className="space-y-4">
-              <p className="text-sm text-muted-foreground">{editUser.full_name} ({editUser.email})</p>
-              <Select value={editUser.role} onValueChange={(v) => setEditUser({ ...editUser, role: v })}>
-                <SelectTrigger className="bg-background border-border">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="admin">Admin</SelectItem>
-                  <SelectItem value="operator">Operator</SelectItem>
-                  <SelectItem value="viewer">Viewer</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setEditUser(null)}>Cancel</Button>
-            <Button onClick={() => { if (editUser) { handleUpdateRole(editUser.id, editUser.role); setEditUser(null); } }}>Save</Button>
-          </DialogFooter>
+          <EditUserForm
+            editName={editName} setEditName={setEditName}
+            editEmail={editEmail} setEditEmail={setEditEmail}
+            editRole={editRole} setEditRole={setEditRole}
+            editStatus={editStatus} setEditStatus={setEditStatus}
+            editPassword={editPassword} setEditPassword={setEditPassword}
+            editTenantId={editTenantId} setEditTenantId={setEditTenantId}
+            isPlatformAdmin={isPlatformAdmin}
+            tenants={allTenants}
+            busy={busy} onSubmit={handleSaveEdit} onCancel={() => setEditOpen(false)}
+          />
         </DialogContent>
       </Dialog>
 
@@ -325,7 +502,7 @@ export default function UserManagement() {
       <Dialog open={!!deleteUser} onOpenChange={() => setDeleteUser(null)}>
         <DialogContent className="bg-card border-border">
           <DialogHeader>
-            <DialogTitle className="font-display text-2xl text-destructive">Confirm Deletion</DialogTitle>
+            <DialogTitle className="font-display text-2xl text-destructive">Confirm Deactivation</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
             This will deactivate <strong className="text-foreground">{deleteUser?.full_name}</strong>. This action can be reversed.

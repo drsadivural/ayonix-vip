@@ -1,13 +1,17 @@
-import { useState } from "react";
-import { Trash2, Tag, RefreshCw, X, AlertTriangle, Loader2, CheckCircle, XCircle } from "lucide-react";
+import { useState, useCallback, useEffect } from "react";
+import { Trash2, Tag, RefreshCw, X, AlertTriangle, Loader2, CheckCircle, XCircle, ArrowRightLeft, Building2 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Progress } from "@/components/ui/progress";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import type { PersonRow } from "@/hooks/useEnrollment";
 import { useBulkDeletePersons, useBulkUpdateCategory, useBulkResync, type ResyncProgress } from "@/hooks/useBulkEnrollment";
+import { useAuth } from "@/contexts/AuthContext";
+import { supabase } from "@/integrations/supabase/client";
+import { toast } from "@/hooks/use-toast";
 
 interface Props {
   selectedIds: Set<string>;
@@ -18,6 +22,7 @@ interface Props {
 }
 
 export default function BulkActionToolbar({ selectedIds, filteredPersons, allFilteredIds, onToggleAll, onClear }: Props) {
+  const { isPlatformAdmin } = useAuth();
   const count = selectedIds.size;
   const total = allFilteredIds.length;
   const allSelected = count > 0 && count === total;
@@ -34,11 +39,50 @@ export default function BulkActionToolbar({ selectedIds, filteredPersons, allFil
   const [resyncOpen, setResyncOpen] = useState(false);
   const [resyncProgress, setResyncProgress] = useState<ResyncProgress | null>(null);
 
+  // Tenant reassignment (super admin only)
+  const [reassignOpen, setReassignOpen] = useState(false);
+  const [reassignTenantId, setReassignTenantId] = useState("");
+  const [reassignBusy, setReassignBusy] = useState(false);
+  const [tenants, setTenants] = useState<{ id: string; company_name: string }[]>([]);
+
   const bulkDelete = useBulkDeletePersons();
   const bulkCategory = useBulkUpdateCategory();
   const bulkResync = useBulkResync();
 
   const selectedPersons = filteredPersons.filter(p => selectedIds.has(p.id));
+
+  useEffect(() => {
+    if (isPlatformAdmin && reassignOpen && tenants.length === 0) {
+      (async () => {
+        const { data } = await (supabase as any).from("tenants").select("id, company_name");
+        if (data) setTenants(data);
+      })();
+    }
+  }, [isPlatformAdmin, reassignOpen, tenants.length]);
+
+  const handleReassign = useCallback(async () => {
+    if (!reassignTenantId || selectedIds.size === 0) return;
+    setReassignBusy(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("admin-actions", {
+        body: {
+          action: "move_enrollments",
+          person_ids: Array.from(selectedIds),
+          new_tenant_id: reassignTenantId,
+        },
+      });
+      if (error || data?.error) {
+        toast({ title: "Error", description: error?.message || data?.error, variant: "destructive" });
+      } else {
+        toast({ title: "Enrollments moved", description: `${data.moved} person(s) moved to new tenant.` });
+        setReassignOpen(false);
+        onClear();
+      }
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    }
+    setReassignBusy(false);
+  }, [reassignTenantId, selectedIds, onClear]);
 
   const handleDelete = async () => {
     const ids = deleteAll ? allFilteredIds : Array.from(selectedIds);
@@ -86,6 +130,12 @@ export default function BulkActionToolbar({ selectedIds, filteredPersons, allFil
           className="flex items-center gap-1.5 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent/20 transition-colors disabled:opacity-40 disabled:pointer-events-none">
           <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} /> Resync
         </button>
+        {isPlatformAdmin && (
+          <button onClick={() => setReassignOpen(true)} disabled={count === 0}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent/20 transition-colors disabled:opacity-40 disabled:pointer-events-none">
+            <ArrowRightLeft className="w-3.5 h-3.5" strokeWidth={1.5} /> Move Tenant
+          </button>
+        )}
         <div className="h-4 w-px bg-border" />
         <button onClick={() => { setDeleteAll(true); setDeleteOpen(true); }}
           className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-destructive/70 hover:text-destructive transition-colors">
@@ -203,6 +253,42 @@ export default function BulkActionToolbar({ selectedIds, filteredPersons, allFil
               )}
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Reassign Tenant (Super Admin) */}
+      <Dialog open={reassignOpen} onOpenChange={(open) => { if (!reassignBusy) setReassignOpen(open); }}>
+        <DialogContent className="bg-card border-border">
+          <DialogHeader>
+            <DialogTitle className="font-display text-2xl flex items-center gap-2">
+              <ArrowRightLeft className="w-5 h-5" /> Move {count} Person(s) to Another Tenant
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              This will move the selected person records, their face embeddings, enrollment images, and related logs to the target tenant.
+              They will no longer be visible or matchable in the current tenant.
+            </p>
+            <div className="space-y-2">
+              <Label className="text-xs text-muted-foreground flex items-center gap-1">
+                <Building2 className="w-3 h-3" /> Target Tenant
+              </Label>
+              <Select value={reassignTenantId} onValueChange={setReassignTenantId}>
+                <SelectTrigger className="bg-background border-border"><SelectValue placeholder="Select tenant" /></SelectTrigger>
+                <SelectContent>
+                  {tenants.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>{t.company_name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setReassignOpen(false)}>Cancel</Button>
+            <Button onClick={handleReassign} disabled={reassignBusy || !reassignTenantId}>
+              {reassignBusy ? "Moving…" : `Move ${count} Person(s)`}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </>

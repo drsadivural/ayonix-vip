@@ -33,6 +33,7 @@ import AdminTenants from "./pages/admin/AdminTenants";
 import PlatformHealth from "./pages/admin/PlatformHealth";
 import AdminAuditLogs from "./pages/admin/AdminAuditLogs";
 import SystemDesign from "./pages/admin/SystemDesign";
+import MenuVisibility from "./pages/admin/MenuVisibility";
 import UserManagement from "./pages/UserManagement";
 import LicensePage from "./pages/LicensePage";
 import NotFound from "./pages/NotFound";
@@ -122,6 +123,7 @@ const App = () => (
               <Route path="/admin/audit" element={<ProtectedRoute><AdminAuditLogs /></ProtectedRoute>} />
               <Route path="/admin/system" element={<ProtectedRoute><SystemDesign /></ProtectedRoute>} />
               <Route path="/admin/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+              <Route path="/admin/menu" element={<ProtectedRoute><MenuVisibility /></ProtectedRoute>} />
               <Route path="*" element={<ProtectedRoute><NotFound /></ProtectedRoute>} />
             </Routes>
           </BrowserRouter>
