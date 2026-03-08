@@ -1,13 +1,17 @@
-import { useState } from "react";
-import { Trash2, Tag, RefreshCw, X, AlertTriangle, Loader2, CheckCircle, XCircle } from "lucide-react";
+import { useState, useCallback, useEffect } from "react";
+import { Trash2, Tag, RefreshCw, X, AlertTriangle, Loader2, CheckCircle, XCircle, ArrowRightLeft, Building2 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Progress } from "@/components/ui/progress";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import type { PersonRow } from "@/hooks/useEnrollment";
 import { useBulkDeletePersons, useBulkUpdateCategory, useBulkResync, type ResyncProgress } from "@/hooks/useBulkEnrollment";
+import { useAuth } from "@/contexts/AuthContext";
+import { supabase } from "@/integrations/supabase/client";
+import { toast } from "@/hooks/use-toast";
 
 interface Props {
   selectedIds: Set<string>;
