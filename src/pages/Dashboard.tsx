@@ -115,14 +115,14 @@ const Dashboard = () => {
   }, [tenantId]);
 
   const recognitionState = !settings.recognitionEnabled
-    ? "Disabled"
-    : "Running";
+    ? t("common.disabled")
+    : t("common.active");
 
   const kpis: KPI[] = [
-    { label: "Enrolled People", value: enrolled ?? "—", icon: Users, sub: "Total identities" },
-    { label: "Cameras", value: cameras ?? "—", icon: Camera, sub: "Registered devices" },
-    { label: "Matches Today", value: matchesToday ?? "—", icon: ShieldCheck, sub: "Verified", color: "text-success" },
-    { label: "Unknown Today", value: unknownToday ?? "—", icon: AlertTriangle, sub: "Unidentified", color: "text-warning" },
+    { label: t("dashboard.totalCameras"), value: enrolled ?? "—", icon: Users, sub: t("enrollment.registeredIdentities") },
+    { label: t("dashboard.camerasOnline"), value: cameras ?? "—", icon: Camera, sub: t("cameras.title") },
+    { label: t("dashboard.matchesToday"), value: matchesToday ?? "—", icon: ShieldCheck, sub: t("verification.match"), color: "text-success" },
+    { label: t("dashboard.unknown"), value: unknownToday ?? "—", icon: AlertTriangle, sub: t("dashboard.unknown"), color: "text-warning" },
   ];
 
   return (
