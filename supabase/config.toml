@@ -14,3 +14,6 @@ verify_jwt = false
 
 [functions.model-management]
 verify_jwt = false
+
+[functions.billing-api]
+verify_jwt = false

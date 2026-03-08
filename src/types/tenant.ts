@@ -5,7 +5,7 @@ export type AppRole = PlatformRole | TenantRole;
 export interface Tenant {
   id: string;
   name: string;
-  plan: "starter" | "pro" | "business" | "enterprise";
+  plan: "trial" | "starter" | "pro" | "business" | "enterprise";
   region: string;
   industry: string;
   status: "active" | "suspended" | "trial";
