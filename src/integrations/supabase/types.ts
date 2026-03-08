@@ -14,6 +14,51 @@ export type Database = {
   }
   public: {
     Tables: {
+      admin_audit_logs: {
+        Row: {
+          action: string
+          actor_email: string
+          actor_id: string
+          actor_role: string
+          created_at: string
+          entity_id: string
+          entity_type: string
+          id: string
+          ip_address: string | null
+          new_value: Json | null
+          old_value: Json | null
+          tenant_context: string | null
+        }
+        Insert: {
+          action: string
+          actor_email?: string
+          actor_id: string
+          actor_role?: string
+          created_at?: string
+          entity_id?: string
+          entity_type: string
+          id?: string
+          ip_address?: string | null
+          new_value?: Json | null
+          old_value?: Json | null
+          tenant_context?: string | null
+        }
+        Update: {
+          action?: string
+          actor_email?: string
+          actor_id?: string
+          actor_role?: string
+          created_at?: string
+          entity_id?: string
+          entity_type?: string
+          id?: string
+          ip_address?: string | null
+          new_value?: Json | null
+          old_value?: Json | null
+          tenant_context?: string | null
+        }
+        Relationships: []
+      }
       cameras: {
         Row: {
           created_at: string
@@ -373,6 +418,134 @@ export type Database = {
           tenant_id?: string
           updated_at?: string
           version?: string | null
+        }
+        Relationships: []
+      }
+      menu_visibility: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          display_order: number
+          id: string
+          menu_item: string
+          scope_id: string
+          updated_at: string
+          updated_by: string | null
+          visibility_scope: string
+          visible: boolean
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          display_order?: number
+          id?: string
+          menu_item: string
+          scope_id?: string
+          updated_at?: string
+          updated_by?: string | null
+          visibility_scope?: string
+          visible?: boolean
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          display_order?: number
+          id?: string
+          menu_item?: string
+          scope_id?: string
+          updated_at?: string
+          updated_by?: string | null
+          visibility_scope?: string
+          visible?: boolean
+        }
+        Relationships: []
+      }
+      model_assignments: {
+        Row: {
+          active: boolean
+          assigned_at: string
+          assigned_by: string | null
+          id: string
+          model_id: string
+          scope_id: string
+          scope_type: string
+          task_type: string
+        }
+        Insert: {
+          active?: boolean
+          assigned_at?: string
+          assigned_by?: string | null
+          id?: string
+          model_id: string
+          scope_id?: string
+          scope_type?: string
+          task_type?: string
+        }
+        Update: {
+          active?: boolean
+          assigned_at?: string
+          assigned_by?: string | null
+          id?: string
+          model_id?: string
+          scope_id?: string
+          scope_type?: string
+          task_type?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "model_assignments_model_id_fkey"
+            columns: ["model_id"]
+            isOneToOne: false
+            referencedRelation: "model_registry"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      model_registry: {
+        Row: {
+          architecture: string
+          artifact_path: string
+          created_at: string
+          embedding_dim: number
+          id: string
+          metadata: Json | null
+          metrics: Json | null
+          model_name: string
+          status: string
+          task_type: string
+          training_dataset: string
+          updated_at: string
+          version: string
+        }
+        Insert: {
+          architecture?: string
+          artifact_path?: string
+          created_at?: string
+          embedding_dim?: number
+          id?: string
+          metadata?: Json | null
+          metrics?: Json | null
+          model_name: string
+          status?: string
+          task_type?: string
+          training_dataset?: string
+          updated_at?: string
+          version?: string
+        }
+        Update: {
+          architecture?: string
+          artifact_path?: string
+          created_at?: string
+          embedding_dim?: number
+          id?: string
+          metadata?: Json | null
+          metrics?: Json | null
+          model_name?: string
+          status?: string
+          task_type?: string
+          training_dataset?: string
+          updated_at?: string
+          version?: string
         }
         Relationships: []
       }
