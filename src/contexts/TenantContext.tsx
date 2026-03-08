@@ -1,6 +1,31 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
-import type { Tenant, TenantUsage } from "@/types/tenant";
+import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/contexts/AuthContext";
 import { preloadTenantData } from "@/lib/preloader";
+import type { PlanConfig, PLANS } from "@/types/tenant";
+
+export interface Tenant {
+  id: string;
+  company_name: string;
+  plan: string;
+  region: string;
+  industry: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TenantUsage {
+  camerasUsed: number;
+  camerasMax: number;
+  enrollmentsUsed: number;
+  enrollmentsMax: number;
+  eventsToday: number;
+  eventsMaxDaily: number;
+  retentionDays: number;
+  storageMB: number;
+  storageMaxMB: number;
+}
 
 interface TenantContextValue {
   currentTenant: Tenant | null;
@@ -8,30 +33,52 @@ interface TenantContextValue {
   switchTenant: (id: string) => void;
   isLimitReached: (resource: keyof TenantUsage) => boolean;
   usagePercent: (used: number, max: number) => number;
+  loading: boolean;
+  refetchTenants: () => Promise<void>;
 }
-
-const mockTenants: Tenant[] = [
-  {
-    id: "t1", name: "Noir Industries", plan: "business", region: "EU-West", industry: "Finance",
-    status: "active", createdAt: "2024-06-15",
-    usage: { camerasUsed: 42, camerasMax: 128, enrollmentsUsed: 12840, enrollmentsMax: 50000, eventsToday: 184720, eventsMaxDaily: 500000, retentionDays: 365, storageMB: 48200, storageMaxMB: 102400 },
-  },
-  {
-    id: "t2", name: "Apex Security", plan: "pro", region: "US-East", industry: "Government",
-    status: "active", createdAt: "2024-09-22",
-    usage: { camerasUsed: 28, camerasMax: 32, enrollmentsUsed: 4120, enrollmentsMax: 5000, eventsToday: 41200, eventsMaxDaily: 50000, retentionDays: 90, storageMB: 18400, storageMaxMB: 25600 },
-  },
-  {
-    id: "t3", name: "Meridian Corp", plan: "starter", region: "APAC", industry: "Retail",
-    status: "trial", createdAt: "2025-01-10",
-    usage: { camerasUsed: 6, camerasMax: 8, enrollmentsUsed: 320, enrollmentsMax: 500, eventsToday: 3200, eventsMaxDaily: 5000, retentionDays: 30, storageMB: 1800, storageMaxMB: 5120 },
-  },
-];
 
 const TenantContext = createContext<TenantContextValue | null>(null);
 
 export function TenantProvider({ children }: { children: React.ReactNode }) {
-  const [currentTenant, setCurrentTenant] = useState<Tenant>(mockTenants[0]);
+  const { user, isPlatformAdmin } = useAuth();
+  const [currentTenant, setCurrentTenant] = useState<Tenant | null>(null);
+  const [tenants, setTenants] = useState<Tenant[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const fetchTenants = useCallback(async () => {
+    if (!user) {
+      setCurrentTenant(null);
+      setTenants([]);
+      setLoading(false);
+      return;
+    }
+
+    try {
+      if (isPlatformAdmin) {
+        // Platform admins can see all tenants
+        const { data } = await (supabase as any).from("tenants").select("*").order("created_at", { ascending: false });
+        const list = (data || []) as Tenant[];
+        setTenants(list);
+        // Set current tenant to user's own tenant, or first tenant
+        const own = user.tenantId ? list.find((t) => t.id === user.tenantId) : list[0];
+        setCurrentTenant(own || list[0] || null);
+      } else if (user.tenantId) {
+        // Regular users see only their own tenant
+        const { data } = await (supabase as any).from("tenants").select("*").eq("id", user.tenantId).single();
+        if (data) {
+          setCurrentTenant(data as Tenant);
+          setTenants([data as Tenant]);
+        }
+      }
+    } catch (err) {
+      console.error("Failed to fetch tenants:", err);
+    }
+    setLoading(false);
+  }, [user, isPlatformAdmin]);
+
+  useEffect(() => {
+    fetchTenants();
+  }, [fetchTenants]);
 
   // Preload enrolled persons for the active tenant
   useEffect(() => {
@@ -41,21 +88,17 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
   }, [currentTenant?.id]);
 
   const switchTenant = useCallback((id: string) => {
-    const t = mockTenants.find((t) => t.id === id);
+    const t = tenants.find((t) => t.id === id);
     if (t) setCurrentTenant(t);
-  }, []);
+  }, [tenants]);
 
   const isLimitReached = useCallback(
-    (resource: keyof TenantUsage) => {
-      if (!currentTenant) return false;
-      const u = currentTenant.usage;
-      if (resource === "camerasUsed") return u.camerasUsed >= u.camerasMax;
-      if (resource === "enrollmentsUsed") return u.enrollmentsUsed >= u.enrollmentsMax;
-      if (resource === "eventsToday") return u.eventsToday >= u.eventsMaxDaily;
-      if (resource === "storageMB") return u.storageMB >= u.storageMaxMB;
+    (_resource: keyof TenantUsage) => {
+      // Usage limits are computed dynamically based on plan
+      // For now, return false (limits not enforced client-side)
       return false;
     },
-    [currentTenant]
+    []
   );
 
   const usagePercent = useCallback((used: number, max: number) => {
@@ -64,7 +107,15 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <TenantContext.Provider value={{ currentTenant, tenants: mockTenants, switchTenant, isLimitReached, usagePercent }}>
+    <TenantContext.Provider value={{
+      currentTenant,
+      tenants,
+      switchTenant,
+      isLimitReached,
+      usagePercent,
+      loading,
+      refetchTenants: fetchTenants,
+    }}>
       {children}
     </TenantContext.Provider>
   );

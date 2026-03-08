@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { Navigate } from "react-router-dom";
-import { Scan, Eye, EyeOff } from "lucide-react";
+import { Scan, Eye, EyeOff, Building2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,6 +12,7 @@ export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
+  const [companyName, setCompanyName] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
@@ -28,13 +29,17 @@ export default function LoginPage() {
     setInfo("");
     setBusy(true);
     if (isSignup) {
-      const res = await signup(email, password, fullName);
+      if (!companyName.trim()) {
+        setError("Company Name is required.");
+        setBusy(false);
+        return;
+      }
+      const res = await signup(email, password, fullName, companyName.trim());
       if (res.error) setError(res.error);
       else setInfo("Check your email for a confirmation link.");
     } else {
       const res = await login(email, password);
       if (res.error) setError(res.error);
-      // On success, onAuthStateChange will set session → triggers redirect above
     }
     setBusy(false);
   };
@@ -52,10 +57,28 @@ export default function LoginPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {isSignup && (
-            <div className="space-y-2">
-              <Label htmlFor="name" className="text-xs text-muted-foreground tracking-wide">Full Name</Label>
-              <Input id="name" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Alexandra Noir" required className="bg-card border-border" />
-            </div>
+            <>
+              <div className="space-y-2">
+                <Label htmlFor="company" className="text-xs text-muted-foreground tracking-wide">
+                  Company Name <span className="text-destructive">*</span>
+                </Label>
+                <div className="relative">
+                  <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                  <Input
+                    id="company"
+                    value={companyName}
+                    onChange={(e) => setCompanyName(e.target.value)}
+                    placeholder="Acme Corporation"
+                    required
+                    className="bg-card border-border pl-10"
+                  />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="name" className="text-xs text-muted-foreground tracking-wide">Full Name</Label>
+                <Input id="name" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Alexandra Noir" required className="bg-card border-border" />
+              </div>
+            </>
           )}
           <div className="space-y-2">
             <Label htmlFor="email" className="text-xs text-muted-foreground tracking-wide">Email</Label>

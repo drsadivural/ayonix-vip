@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
-import type { User, Session } from "@supabase/supabase-js";
+import type { Session } from "@supabase/supabase-js";
 
 export type AppRole = "admin" | "operator" | "viewer";
 
@@ -43,6 +43,8 @@ export interface UserProfile {
   avatarUrl?: string;
   status: string;
   role: AppRole;
+  tenantId: string | null;
+  isPlatformAdmin: boolean;
 }
 
 interface AuthContextValue {
@@ -51,9 +53,10 @@ interface AuthContextValue {
   currentRole: AppRole;
   loading: boolean;
   login: (email: string, password: string) => Promise<{ error?: string }>;
-  signup: (email: string, password: string, fullName: string) => Promise<{ error?: string }>;
+  signup: (email: string, password: string, fullName: string, companyName: string) => Promise<{ error?: string }>;
   logout: () => Promise<void>;
   hasPermission: (p: Permission) => boolean;
+  isPlatformAdmin: boolean;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -71,13 +74,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ]);
 
       if (profileRes.data) {
+        const p = profileRes.data as any;
         setUserProfile({
-          id: profileRes.data.id,
-          email: profileRes.data.email,
-          fullName: profileRes.data.full_name,
-          avatarUrl: profileRes.data.avatar_url ?? undefined,
-          status: profileRes.data.status,
+          id: p.id,
+          email: p.email,
+          fullName: p.full_name,
+          avatarUrl: p.avatar_url ?? undefined,
+          status: p.status,
           role: (roleRes.data?.role as AppRole) ?? "viewer",
+          tenantId: p.tenant_id ?? null,
+          isPlatformAdmin: p.is_platform_admin ?? false,
         });
       }
     } catch {
@@ -90,7 +96,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       async (_event, sess) => {
         setSession(sess);
         if (sess?.user) {
-          // Defer profile fetch to avoid Supabase client deadlock
           setTimeout(() => fetchProfile(sess.user.id), 0);
         } else {
           setUserProfile(null);
@@ -111,10 +116,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [fetchProfile]);
 
   const currentRole = userProfile?.role ?? "viewer";
+  const isPlatformAdmin = userProfile?.isPlatformAdmin ?? false;
 
   const hasPermission = useCallback(
-    (p: Permission) => ROLE_PERMISSIONS[currentRole]?.includes(p) ?? false,
-    [currentRole]
+    (p: Permission) => {
+      // Platform admins have all permissions
+      if (isPlatformAdmin) return true;
+      return ROLE_PERMISSIONS[currentRole]?.includes(p) ?? false;
+    },
+    [currentRole, isPlatformAdmin]
   );
 
   const login = useCallback(async (email: string, password: string) => {
@@ -123,13 +133,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return {};
   }, []);
 
-  const signup = useCallback(async (email: string, password: string, fullName: string) => {
+  const signup = useCallback(async (email: string, password: string, fullName: string, companyName: string) => {
+    // Check company name availability first
+    if (companyName) {
+      const { data: available, error: rpcError } = await (supabase.rpc as any)(
+        "check_tenant_name_available",
+        { p_company_name: companyName }
+      );
+      if (rpcError) return { error: rpcError.message };
+      if (available === false) {
+        return { error: "Existing tenant found. Use your username and password." };
+      }
+    }
+
     const { error } = await supabase.auth.signUp({
       email,
       password,
       options: {
         emailRedirectTo: window.location.origin,
-        data: { full_name: fullName },
+        data: {
+          full_name: fullName,
+          company_name: companyName,
+        },
       },
     });
     if (error) return { error: error.message };
@@ -144,7 +169,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user: userProfile, session, currentRole, loading, login, signup, logout, hasPermission }}>
+    <AuthContext.Provider value={{
+      user: userProfile,
+      session,
+      currentRole,
+      loading,
+      login,
+      signup,
+      logout,
+      hasPermission,
+      isPlatformAdmin,
+    }}>
       {children}
     </AuthContext.Provider>
   );

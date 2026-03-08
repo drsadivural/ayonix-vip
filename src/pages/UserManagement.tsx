@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
-import { Search, Plus, MoreHorizontal, Shield, Eye, Wrench, Trash2 } from "lucide-react";
+import { useTenant } from "@/contexts/TenantContext";
+import { Search, Plus, MoreHorizontal, Shield, Eye, Wrench, Trash2, Building2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -20,13 +21,15 @@ interface UserRow {
   status: string;
   created_at: string;
   role: string;
+  tenant_id: string | null;
 }
 
 const ROLE_ICONS: Record<string, React.ElementType> = { admin: Shield, operator: Wrench, viewer: Eye };
 const ROLE_COLORS: Record<string, string> = { admin: "bg-primary/20 text-primary", operator: "bg-accent text-accent-foreground", viewer: "bg-muted text-muted-foreground" };
 
 export default function UserManagement() {
-  const { currentRole } = useAuth();
+  const { currentRole, isPlatformAdmin, user } = useAuth();
+  const { currentTenant } = useTenant();
   const [users, setUsers] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -44,6 +47,7 @@ export default function UserManagement() {
 
   const fetchUsers = async () => {
     setLoading(true);
+    // Profiles RLS already filters by tenant for non-platform admins
     const { data: profiles } = await supabase.from("profiles").select("*").order("created_at", { ascending: false });
     if (!profiles) { setLoading(false); return; }
 
@@ -51,13 +55,14 @@ export default function UserManagement() {
     const roleMap: Record<string, string> = {};
     roles?.forEach((r) => { roleMap[r.user_id] = r.role; });
 
-    setUsers(profiles.map((p) => ({
+    setUsers(profiles.map((p: any) => ({
       id: p.id,
       full_name: p.full_name,
       email: p.email,
       status: p.status,
       created_at: p.created_at,
       role: roleMap[p.id] || "viewer",
+      tenant_id: p.tenant_id || null,
     })));
     setLoading(false);
   };
@@ -73,27 +78,38 @@ export default function UserManagement() {
   const handleCreate = async () => {
     if (!newEmail || !newName || !newPw) return;
     setBusy(true);
-    // Use Supabase admin invite via edge function would be ideal,
-    // but for now create via signup and then update role
-    const { data, error } = await supabase.auth.signUp({
-      email: newEmail,
-      password: newPw,
-      options: { data: { full_name: newName } },
-    });
-    if (error) {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
-      setBusy(false);
-      return;
+
+    try {
+      // Use the create-user edge function to avoid session switching
+      const { data, error } = await supabase.functions.invoke("create-user", {
+        body: {
+          email: newEmail,
+          password: newPw,
+          full_name: newName,
+          role: newRole,
+        },
+      });
+
+      if (error) {
+        toast({ title: "Error", description: error.message, variant: "destructive" });
+        setBusy(false);
+        return;
+      }
+
+      if (data?.error) {
+        toast({ title: "Error", description: data.error, variant: "destructive" });
+        setBusy(false);
+        return;
+      }
+
+      toast({ title: "User created", description: `${newName} has been added to your organization.` });
+      setCreateOpen(false);
+      setNewEmail(""); setNewName(""); setNewPw(""); setNewRole("viewer");
+      fetchUsers();
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
     }
-    // Update role if not viewer
-    if (data.user && newRole !== "viewer") {
-      await supabase.from("user_roles").update({ role: newRole as any }).eq("user_id", data.user.id);
-    }
-    toast({ title: "User created", description: `${newName} has been invited.` });
-    setCreateOpen(false);
-    setNewEmail(""); setNewName(""); setNewPw(""); setNewRole("viewer");
     setBusy(false);
-    fetchUsers();
   };
 
   const handleUpdateRole = async (userId: string, role: string) => {
@@ -102,23 +118,22 @@ export default function UserManagement() {
     fetchUsers();
   };
 
-  const handleToggleStatus = async (user: UserRow) => {
-    const newStatus = user.status === "active" ? "disabled" : "active";
-    await supabase.from("profiles").update({ status: newStatus }).eq("id", user.id);
+  const handleToggleStatus = async (u: UserRow) => {
+    const newStatus = u.status === "active" ? "disabled" : "active";
+    await supabase.from("profiles").update({ status: newStatus }).eq("id", u.id);
     toast({ title: `User ${newStatus}` });
     fetchUsers();
   };
 
   const handleDelete = async () => {
     if (!deleteUser) return;
-    // We can't delete auth users from client, but we can disable them
     await supabase.from("profiles").update({ status: "disabled" }).eq("id", deleteUser.id);
     toast({ title: "User disabled", description: "User has been deactivated." });
     setDeleteUser(null);
     fetchUsers();
   };
 
-  if (currentRole !== "admin") {
+  if (currentRole !== "admin" && !isPlatformAdmin) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
         <div className="text-center space-y-4">
@@ -133,7 +148,14 @@ export default function UserManagement() {
     <div className="space-y-8">
       <div>
         <h1 className="text-4xl font-display tracking-wide text-foreground">User Management</h1>
-        <p className="text-muted-foreground text-sm mt-2 tracking-wide">{users.length} registered users</p>
+        <p className="text-muted-foreground text-sm mt-2 tracking-wide">
+          {users.length} registered users
+          {currentTenant && !isPlatformAdmin && (
+            <span className="ml-2 inline-flex items-center gap-1 text-primary">
+              <Building2 className="w-3 h-3" /> {currentTenant.company_name}
+            </span>
+          )}
+        </p>
       </div>
 
       {/* Toolbar */}
@@ -232,6 +254,12 @@ export default function UserManagement() {
             <DialogTitle className="font-display text-2xl">Create User</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
+            {currentTenant && (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground bg-muted/50 rounded px-3 py-2">
+                <Building2 className="w-3.5 h-3.5" />
+                User will be assigned to <span className="text-foreground font-medium">{currentTenant.company_name}</span>
+              </div>
+            )}
             <div className="space-y-2">
               <Label className="text-xs text-muted-foreground">Full Name</Label>
               <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="John Doe" className="bg-background border-border" />
