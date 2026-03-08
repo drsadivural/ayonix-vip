@@ -5,6 +5,10 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+function jsonResp(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
@@ -20,19 +24,18 @@ Deno.serve(async (req) => {
     const adminClient = createClient(supabaseUrl, serviceKey);
 
     const { data: { user } } = await userClient.auth.getUser();
-    if (!user) return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    if (!user) return jsonResp({ error: "Unauthorized" }, 401);
 
     const { action, ...params } = await req.json();
 
-    // Helper to get user profile
+    // Helpers
     async function getProfile() {
       const { data } = await adminClient.from("profiles").select("*").eq("id", user!.id).single();
       return data;
     }
 
     async function getTenantId() {
-      const p = await getProfile();
-      return p?.tenant_id;
+      return (await getProfile())?.tenant_id;
     }
 
     async function isAdmin() {
@@ -42,16 +45,30 @@ Deno.serve(async (req) => {
       return role?.role === "admin";
     }
 
+    async function writeAuditLog(eventType: string, details: Record<string, unknown>) {
+      const p = await getProfile();
+      await adminClient.from("admin_audit_logs").insert({
+        actor_id: user!.id,
+        actor_email: p?.email || user!.email || "",
+        actor_role: p?.is_platform_admin ? "super_admin" : "admin",
+        action: eventType,
+        entity_type: "billing",
+        entity_id: details.subscription_id as string || "",
+        tenant_context: details.tenant_id as string || "",
+        new_value: details,
+      });
+    }
+
     // ========== ACTIONS ==========
 
     if (action === "list_plans") {
       const { data } = await adminClient.from("billing_plans").select("*").eq("active", true).order("display_order");
-      return new Response(JSON.stringify({ plans: data || [] }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      return jsonResp({ plans: data || [] });
     }
 
     if (action === "get_subscription") {
       const tenantId = params.tenant_id || await getTenantId();
-      if (!tenantId) return new Response(JSON.stringify({ error: "No tenant" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (!tenantId) return jsonResp({ error: "No tenant" }, 400);
 
       const { data: sub } = await adminClient
         .from("tenant_subscriptions")
@@ -61,20 +78,16 @@ Deno.serve(async (req) => {
         .limit(1)
         .maybeSingle();
 
-      return new Response(JSON.stringify({ subscription: sub }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      return jsonResp({ subscription: sub });
     }
 
     if (action === "get_usage") {
       const tenantId = params.tenant_id || await getTenantId();
-      if (!tenantId) return new Response(JSON.stringify({ error: "No tenant" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (!tenantId) return jsonResp({ error: "No tenant" }, 400);
 
-      // Camera count
       const { count: cameraCount } = await adminClient.from("cameras").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId);
-
-      // Identity count
       const { count: identityCount } = await adminClient.from("persons").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId);
 
-      // Daily events
       const todayStart = new Date();
       todayStart.setUTCHours(0, 0, 0, 0);
       const { count: dailyEvents } = await adminClient
@@ -83,21 +96,19 @@ Deno.serve(async (req) => {
         .eq("tenant_id", tenantId)
         .gte("created_at", todayStart.toISOString());
 
-      // Tools enabled
       const { count: toolsEnabled } = await adminClient
         .from("tool_configurations")
         .select("*", { count: "exact", head: true })
         .eq("tenant_id", tenantId)
         .eq("enabled", true);
 
-      // Storage - approximate from enrollment images count * avg size
       const { count: imageCount } = await adminClient
         .from("enrollment_images")
         .select("*", { count: "exact", head: true })
         .eq("tenant_id", tenantId);
-      const storageMb = Math.round((imageCount || 0) * 0.2); // ~200KB per image
+      const storageMb = Math.round((imageCount || 0) * 0.2);
 
-      return new Response(JSON.stringify({
+      return jsonResp({
         usage: {
           cameras: cameraCount || 0,
           identities: identityCount || 0,
@@ -105,31 +116,28 @@ Deno.serve(async (req) => {
           storage_mb: storageMb,
           tools_enabled: toolsEnabled || 0,
         }
-      }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      });
     }
 
     if (action === "start_trial") {
       const admin = await isAdmin();
-      if (!admin) return new Response(JSON.stringify({ error: "forbidden" }), { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (!admin) return jsonResp({ error: "forbidden" }, 403);
 
       const tenantId = await getTenantId();
-      if (!tenantId) return new Response(JSON.stringify({ error: "No tenant" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (!tenantId) return jsonResp({ error: "No tenant" }, 400);
 
-      // Check no existing sub
       const { data: existing } = await adminClient
         .from("tenant_subscriptions")
         .select("id, status")
         .eq("tenant_id", tenantId)
-        .in("status", ["active", "trialing"])
         .limit(1);
 
       if (existing && existing.length > 0) {
-        return new Response(JSON.stringify({ error: "Active subscription already exists" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+        return jsonResp({ error: "A subscription already exists for this tenant. Cannot start a new trial." }, 400);
       }
 
-      // Get trial plan
       const { data: trialPlan } = await adminClient.from("billing_plans").select("*").eq("code", "trial").single();
-      if (!trialPlan) return new Response(JSON.stringify({ error: "Trial plan not found" }), { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (!trialPlan) return jsonResp({ error: "Trial plan not found" }, 500);
 
       const now = new Date();
       const trialEnd = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
@@ -146,9 +154,8 @@ Deno.serve(async (req) => {
         updated_by: user!.id,
       }).select("*").single();
 
-      if (error) return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (error) return jsonResp({ error: error.message }, 500);
 
-      // Log event
       await adminClient.from("billing_event_logs").insert({
         tenant_id: tenantId,
         subscription_id: sub.id,
@@ -158,24 +165,25 @@ Deno.serve(async (req) => {
         created_by: user!.id,
       });
 
-      // Update tenant plan
       await adminClient.from("tenants").update({ plan: "trial" }).eq("id", tenantId);
 
-      return new Response(JSON.stringify({ subscription: sub }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      await writeAuditLog("trial_started", { tenant_id: tenantId, subscription_id: sub.id, plan: "trial" });
+
+      return jsonResp({ subscription: sub });
     }
 
     if (action === "change_plan") {
       const admin = await isAdmin();
-      if (!admin) return new Response(JSON.stringify({ error: "forbidden" }), { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (!admin) return jsonResp({ error: "forbidden" }, 403);
 
       const tenantId = await getTenantId();
-      if (!tenantId) return new Response(JSON.stringify({ error: "No tenant" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (!tenantId) return jsonResp({ error: "No tenant" }, 400);
 
       const newPlanCode = params.plan_code;
-      if (!newPlanCode) return new Response(JSON.stringify({ error: "plan_code required" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (!newPlanCode) return jsonResp({ error: "plan_code required" }, 400);
 
       const { data: newPlan } = await adminClient.from("billing_plans").select("*").eq("code", newPlanCode).single();
-      if (!newPlan) return new Response(JSON.stringify({ error: "Plan not found" }), { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (!newPlan) return jsonResp({ error: "Plan not found" }, 404);
 
       // Get current sub
       const { data: currentSub } = await adminClient
@@ -188,26 +196,25 @@ Deno.serve(async (req) => {
 
       const oldPlanCode = (currentSub?.billing_plans as any)?.code || null;
 
-      // Check usage limits for downgrade
-      const { data: usageResp } = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/billing-api`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: authHeader, apikey: anonKey },
-        body: JSON.stringify({ action: "get_usage", tenant_id: tenantId }),
-      }).then(r => r.json()).catch(() => ({ data: null })) as any;
+      // Check usage for downgrade blocking
+      const { count: cameraCount } = await adminClient.from("cameras").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId);
+      const { count: identityCount } = await adminClient.from("persons").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId);
+      const { count: toolsCount } = await adminClient.from("tool_configurations").select("*", { count: "exact", head: true }).eq("tenant_id", tenantId).eq("enabled", true);
 
-      // Basic downgrade check
-      if (newPlan.camera_limit !== null && usageResp?.usage?.cameras > newPlan.camera_limit) {
-        return new Response(JSON.stringify({ error: "downgrade_blocked", message: "Current camera usage exceeds new plan limit. Remove cameras first." }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (newPlan.camera_limit !== null && (cameraCount || 0) > newPlan.camera_limit) {
+        return jsonResp({ error: "downgrade_blocked", message: `Current camera count (${cameraCount}) exceeds new plan limit (${newPlan.camera_limit}). Remove cameras first.` }, 400);
       }
-      if (newPlan.identity_limit !== null && usageResp?.usage?.identities > newPlan.identity_limit) {
-        return new Response(JSON.stringify({ error: "downgrade_blocked", message: "Current identity count exceeds new plan limit." }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (newPlan.identity_limit !== null && (identityCount || 0) > newPlan.identity_limit) {
+        return jsonResp({ error: "downgrade_blocked", message: `Current identity count (${identityCount}) exceeds new plan limit (${newPlan.identity_limit}). Remove identities first.` }, 400);
+      }
+      if (newPlan.tools_limit !== null && (toolsCount || 0) > newPlan.tools_limit) {
+        return jsonResp({ error: "downgrade_blocked", message: `Current enabled tools (${toolsCount}) exceeds new plan limit (${newPlan.tools_limit}). Disable tools first.` }, 400);
       }
 
       const now = new Date();
       const periodEnd = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
       if (currentSub) {
-        // Update existing
         await adminClient.from("tenant_subscriptions").update({
           billing_plan_id: newPlan.id,
           status: "active",
@@ -229,8 +236,12 @@ Deno.serve(async (req) => {
           new_status: "active",
           created_by: user!.id,
         });
+
+        await writeAuditLog("plan_changed", {
+          tenant_id: tenantId, subscription_id: currentSub.id,
+          old_plan: oldPlanCode, new_plan: newPlanCode,
+        });
       } else {
-        // Create new
         const { data: sub } = await adminClient.from("tenant_subscriptions").insert({
           tenant_id: tenantId,
           billing_plan_id: newPlan.id,
@@ -250,21 +261,25 @@ Deno.serve(async (req) => {
             new_status: "active",
             created_by: user!.id,
           });
+
+          await writeAuditLog("plan_changed", {
+            tenant_id: tenantId, subscription_id: sub.id,
+            old_plan: null, new_plan: newPlanCode,
+          });
         }
       }
 
-      // Update tenant plan field
       await adminClient.from("tenants").update({ plan: newPlanCode }).eq("id", tenantId);
 
-      return new Response(JSON.stringify({ success: true }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      return jsonResp({ success: true });
     }
 
     if (action === "cancel_subscription") {
       const admin = await isAdmin();
-      if (!admin) return new Response(JSON.stringify({ error: "forbidden" }), { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (!admin) return jsonResp({ error: "forbidden" }, 403);
 
       const tenantId = await getTenantId();
-      if (!tenantId) return new Response(JSON.stringify({ error: "No tenant" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (!tenantId) return jsonResp({ error: "No tenant" }, 400);
 
       const { data: currentSub } = await adminClient
         .from("tenant_subscriptions")
@@ -275,9 +290,7 @@ Deno.serve(async (req) => {
         .limit(1)
         .maybeSingle();
 
-      if (!currentSub) {
-        return new Response(JSON.stringify({ error: "No active subscription" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
-      }
+      if (!currentSub) return jsonResp({ error: "No active subscription" }, 400);
 
       await adminClient.from("tenant_subscriptions").update({
         status: "cancelled",
@@ -295,14 +308,18 @@ Deno.serve(async (req) => {
         created_by: user!.id,
       });
 
-      return new Response(JSON.stringify({ success: true }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      await writeAuditLog("subscription_cancelled", {
+        tenant_id: tenantId, subscription_id: currentSub.id,
+        plan: (currentSub.billing_plans as any)?.code,
+      });
+
+      return jsonResp({ success: true });
     }
 
     if (action === "check_entitlement") {
       const tenantId = params.tenant_id || await getTenantId();
-      if (!tenantId) return new Response(JSON.stringify({ error: "No tenant" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      if (!tenantId) return jsonResp({ error: "No tenant" }, 400);
 
-      // Get current sub with plan
       const { data: sub } = await adminClient
         .from("tenant_subscriptions")
         .select("*, billing_plans(*)")
@@ -312,27 +329,30 @@ Deno.serve(async (req) => {
         .limit(1)
         .maybeSingle();
 
-      if (!sub) {
-        return new Response(JSON.stringify({ entitled: false, reason: "no_subscription" }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
-      }
+      if (!sub) return jsonResp({ entitled: false, reason: "no_subscription" });
 
       const plan = sub.billing_plans as any;
 
-      // Check trial expiry
+      // Auto-expire trial
       if (sub.status === "trialing" && sub.trial_end_at) {
         if (new Date(sub.trial_end_at) < new Date()) {
-          // Auto-expire trial
           await adminClient.from("tenant_subscriptions").update({ status: "expired" }).eq("id", sub.id);
-          return new Response(JSON.stringify({ entitled: false, reason: "trial_expired" }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+          await adminClient.from("billing_event_logs").insert({
+            tenant_id: tenantId, subscription_id: sub.id,
+            event_type: "trial_expired", old_status: "trialing", new_status: "expired",
+          });
+          return jsonResp({ entitled: false, reason: "trial_expired" });
         }
       }
 
+      // Feature check
       const feature = params.feature;
       if (feature && plan.features) {
         const allowed = plan.features[feature] === true;
-        return new Response(JSON.stringify({ entitled: allowed, plan_code: plan.code, feature }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+        return jsonResp({ entitled: allowed, plan_code: plan.code, feature });
       }
 
+      // Resource check
       const resource = params.resource;
       const currentCount = params.current_count || 0;
       if (resource) {
@@ -347,18 +367,17 @@ Deno.serve(async (req) => {
         if (limitCol) {
           const limit = plan[limitCol];
           if (limit === null) {
-            // unlimited
-            return new Response(JSON.stringify({ entitled: true, unlimited: true, plan_code: plan.code }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+            return jsonResp({ entitled: true, unlimited: true, plan_code: plan.code });
           }
-          return new Response(JSON.stringify({ entitled: currentCount < limit, limit, current: currentCount, plan_code: plan.code }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+          return jsonResp({ entitled: currentCount < limit, limit, current: currentCount, plan_code: plan.code });
         }
       }
 
-      return new Response(JSON.stringify({ entitled: true, plan_code: plan.code, plan }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      return jsonResp({ entitled: true, plan_code: plan.code, plan });
     }
 
-    return new Response(JSON.stringify({ error: "Unknown action" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    return jsonResp({ error: "Unknown action" }, 400);
   } catch (err) {
-    return new Response(JSON.stringify({ error: err.message }), { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    return jsonResp({ error: err.message }, 500);
   }
 });
