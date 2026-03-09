@@ -383,6 +383,8 @@ Deno.serve(async (req) => {
     if (path === "/logs" && method === "GET") {
       const tenant_id = url.searchParams.get("tenant_id");
       if (!tenant_id) return err("tenant_id required");
+      const tenantErr = enforceTenant(tenant_id);
+      if (tenantErr) return tenantErr;
 
       const camera_id = url.searchParams.get("camera_id");
       const from = url.searchParams.get("from");
