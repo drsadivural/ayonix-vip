@@ -58,13 +58,66 @@ Deno.serve(async (req) => {
 
   const sb = createClient(supabaseUrl, serviceKey);
 
+  // --- Determine if this is a gateway-machine route (uses Bearer gateway token) ---
+  const gatewayMachineRoutes = [
+    /^\/gateways\/[^/]+\/heartbeat$/,
+    /^\/gateways\/[^/]+\/commands\/pull$/,
+    /^\/gateways\/[^/]+\/commands\/[^/]+\/result$/,
+    /^\/gateways\/[^/]+\/cameras\/upsert$/,
+  ];
+  const isGatewayMachineRoute = gatewayMachineRoutes.some((r) => r.test(path));
+  // Pairing is called by the gateway app before it has a user JWT
+  const isGatewayPairRoute = path === "/gateways/pair" && method === "POST";
+  // Release manifest is public
+  const isPublicRoute = path === "/gateway-releases/latest" && method === "GET";
+  // Release publish uses its own token auth
+  const isReleasePublish = path === "/gateway-releases" && method === "POST";
+
+  // --- Authenticate UI routes via user JWT ---
+  let uiUserTenantId: string | null = null;
+  let uiUserIsPlatformAdmin = false;
+
+  if (!isGatewayMachineRoute && !isGatewayPairRoute && !isPublicRoute && !isReleasePublish) {
+    const authHeader = req.headers.get("authorization");
+    if (!authHeader?.startsWith("Bearer ")) {
+      return err("Unauthorized", 401);
+    }
+    const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
+    const userClient = createClient(supabaseUrl, anonKey, {
+      global: { headers: { Authorization: authHeader } },
+    });
+    const { data: { user }, error: authError } = await userClient.auth.getUser();
+    if (authError || !user) {
+      return err("Unauthorized — invalid token", 401);
+    }
+    // Resolve caller's tenant
+    const { data: profile } = await sb
+      .from("profiles")
+      .select("tenant_id, is_platform_admin")
+      .eq("id", user.id)
+      .single();
+    uiUserTenantId = profile?.tenant_id ?? null;
+    uiUserIsPlatformAdmin = profile?.is_platform_admin ?? false;
+  }
+
+  // Helper: enforce tenant ownership for UI routes
+  function enforceUiTenant(requestedTenantId: string | null): Response | null {
+    if (!requestedTenantId) return err("tenant_id required");
+    if (uiUserIsPlatformAdmin) return null;
+    if (requestedTenantId !== uiUserTenantId) {
+      return err("Forbidden: tenant mismatch", 403);
+    }
+    return null;
+  }
+
   try {
     // ========================
     // PAIRING CODES (UI calls)
     // ========================
     if (path === "/pairing-codes" && method === "POST") {
       const { tenant_id } = await req.json();
-      if (!tenant_id) return err("tenant_id required");
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
 
       const code = generateCode();
       const expires_at = new Date(Date.now() + 10 * 60 * 1000).toISOString();
@@ -80,7 +133,8 @@ Deno.serve(async (req) => {
 
     if (path === "/pairing-codes" && method === "GET") {
       const tenant_id = url.searchParams.get("tenant_id");
-      if (!tenant_id) return err("tenant_id required");
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
       const { data, error } = await sb
         .from("pairing_codes")
         .select("*")
@@ -253,6 +307,8 @@ Deno.serve(async (req) => {
       const { tenant_id, gateway_id, command_type, params } = await req.json();
       if (!tenant_id || !gateway_id || !command_type)
         return err("tenant_id, gateway_id, command_type required");
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
 
       const { data, error } = await sb
         .from("gateway_commands")
@@ -272,6 +328,9 @@ Deno.serve(async (req) => {
         .eq("id", commandId)
         .single();
       if (error) return err(error.message, 404);
+      // Enforce tenant ownership on the returned command
+      const tErr = enforceUiTenant(data?.tenant_id);
+      if (tErr) return tErr;
       return json(data);
     }
 
@@ -280,7 +339,8 @@ Deno.serve(async (req) => {
     // ========================
     if (path === "/gateways" && method === "GET") {
       const tenant_id = url.searchParams.get("tenant_id");
-      if (!tenant_id) return err("tenant_id required");
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
       const { data, error } = await sb
         .from("gateways")
         .select("*")
@@ -293,6 +353,10 @@ Deno.serve(async (req) => {
     if (path.match(/^\/gateways\/([^/]+)$/) && method === "PATCH") {
       const gwId = path.split("/")[2];
       const body = await req.json();
+      // Verify gateway belongs to caller's tenant
+      const { data: gw } = await sb.from("gateways").select("tenant_id").eq("id", gwId).single();
+      const tErr = enforceUiTenant(gw?.tenant_id ?? null);
+      if (tErr) return tErr;
       const { data, error } = await sb
         .from("gateways")
         .update({ name: body.name })
@@ -305,7 +369,10 @@ Deno.serve(async (req) => {
 
     if (path.match(/^\/gateways\/([^/]+)\/revoke$/) && method === "POST") {
       const gwId = path.split("/")[2];
-      // Revoke all tokens
+      // Verify gateway belongs to caller's tenant
+      const { data: gwCheck } = await sb.from("gateways").select("tenant_id").eq("id", gwId).single();
+      const tErr = enforceUiTenant(gwCheck?.tenant_id ?? null);
+      if (tErr) return tErr;
       const { error: tkErr } = await sb
         .from("gateway_tokens")
         .update({ revoked_at: new Date().toISOString() })
@@ -464,7 +531,8 @@ Deno.serve(async (req) => {
     if (gwCamerasMatch && method === "GET") {
       const gwId = gwCamerasMatch[1];
       const tenant_id = url.searchParams.get("tenant_id");
-      if (!tenant_id) return err("tenant_id required");
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
 
       const { data, error } = await sb
         .from("cameras")
