@@ -505,7 +505,7 @@ Deno.serve(async (req) => {
         .eq("secret_name", "api_key")
         .maybeSingle();
 
-      const apiKey = secret?.encrypted_value || "";
+      const apiKey = secret?.encrypted_value ? await decryptSecret(secret.encrypted_value) : "";
       const config = model.config_json as any || {};
       const baseUrl = config.base_url || "";
       const modelCode = config.model_code || model.model_name;
