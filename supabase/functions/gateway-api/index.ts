@@ -58,6 +58,58 @@ Deno.serve(async (req) => {
 
   const sb = createClient(supabaseUrl, serviceKey);
 
+  // --- Determine if this is a gateway-machine route (uses Bearer gateway token) ---
+  const gatewayMachineRoutes = [
+    /^\/gateways\/[^/]+\/heartbeat$/,
+    /^\/gateways\/[^/]+\/commands\/pull$/,
+    /^\/gateways\/[^/]+\/commands\/[^/]+\/result$/,
+    /^\/gateways\/[^/]+\/cameras\/upsert$/,
+  ];
+  const isGatewayMachineRoute = gatewayMachineRoutes.some((r) => r.test(path));
+  // Pairing is called by the gateway app before it has a user JWT
+  const isGatewayPairRoute = path === "/gateways/pair" && method === "POST";
+  // Release manifest is public
+  const isPublicRoute = path === "/gateway-releases/latest" && method === "GET";
+  // Release publish uses its own token auth
+  const isReleasePublish = path === "/gateway-releases" && method === "POST";
+
+  // --- Authenticate UI routes via user JWT ---
+  let uiUserTenantId: string | null = null;
+  let uiUserIsPlatformAdmin = false;
+
+  if (!isGatewayMachineRoute && !isGatewayPairRoute && !isPublicRoute && !isReleasePublish) {
+    const authHeader = req.headers.get("authorization");
+    if (!authHeader?.startsWith("Bearer ")) {
+      return err("Unauthorized", 401);
+    }
+    const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
+    const userClient = createClient(supabaseUrl, anonKey, {
+      global: { headers: { Authorization: authHeader } },
+    });
+    const { data: { user }, error: authError } = await userClient.auth.getUser();
+    if (authError || !user) {
+      return err("Unauthorized — invalid token", 401);
+    }
+    // Resolve caller's tenant
+    const { data: profile } = await sb
+      .from("profiles")
+      .select("tenant_id, is_platform_admin")
+      .eq("id", user.id)
+      .single();
+    uiUserTenantId = profile?.tenant_id ?? null;
+    uiUserIsPlatformAdmin = profile?.is_platform_admin ?? false;
+  }
+
+  // Helper: enforce tenant ownership for UI routes
+  function enforceUiTenant(requestedTenantId: string | null): Response | null {
+    if (!requestedTenantId) return err("tenant_id required");
+    if (uiUserIsPlatformAdmin) return null;
+    if (requestedTenantId !== uiUserTenantId) {
+      return err("Forbidden: tenant mismatch", 403);
+    }
+    return null;
+  }
+
   try {
     // ========================
     // PAIRING CODES (UI calls)
