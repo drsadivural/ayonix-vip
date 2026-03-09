@@ -531,7 +531,8 @@ Deno.serve(async (req) => {
     if (gwCamerasMatch && method === "GET") {
       const gwId = gwCamerasMatch[1];
       const tenant_id = url.searchParams.get("tenant_id");
-      if (!tenant_id) return err("tenant_id required");
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
 
       const { data, error } = await sb
         .from("cameras")
