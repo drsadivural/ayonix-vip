@@ -292,8 +292,17 @@ export function useFinalizePerson() {
       if (imgErr) throw imgErr;
       if (!images || images.length === 0) throw new Error("No enrollment image found. Upload or capture a face image first.");
 
-      // 2. Fetch the image as base64
-      const imageUrl = images[0].image_url;
+      // 2. Fetch the image as base64 (use signed URL for private bucket)
+      const rawUrl = images[0].image_url;
+      let imageUrl = rawUrl;
+      if (!rawUrl.startsWith("http")) {
+        // It's a storage path — create a signed URL
+        const { data: signedData, error: signError } = await supabase.storage
+          .from("enrollment-images")
+          .createSignedUrl(rawUrl, 300); // 5 min TTL
+        if (signError || !signedData?.signedUrl) throw new Error("Failed to get signed URL for enrollment image");
+        imageUrl = signedData.signedUrl;
+      }
       const imgResponse = await fetch(imageUrl);
       const imgBlob = await imgResponse.blob();
       const base64 = await new Promise<string>((resolve) => {
