@@ -6,16 +6,23 @@ import { toast } from "sonner";
 const API_BASE = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/gateway-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
-function headers() {
-  return {
+async function getHeaders() {
+  const base: Record<string, string> = {
     "Content-Type": "application/json",
     apikey: ANON_KEY,
-    Authorization: `Bearer ${ANON_KEY}`,
   };
+  const { data: { session } } = await supabase.auth.getSession();
+  if (session?.access_token) {
+    base["Authorization"] = `Bearer ${session.access_token}`;
+  } else {
+    base["Authorization"] = `Bearer ${ANON_KEY}`;
+  }
+  return base;
 }
 
 async function api(path: string, opts: RequestInit = {}) {
-  const res = await fetch(`${API_BASE}${path}`, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } });
+  const hdrs = await getHeaders();
+  const res = await fetch(`${API_BASE}${path}`, { ...opts, headers: { ...hdrs, ...(opts.headers || {}) } });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Request failed");
   return data;
