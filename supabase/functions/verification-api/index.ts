@@ -317,6 +317,8 @@ Deno.serve(async (req) => {
       if (!tenant_id || !person_id || !embedding) {
         return err("tenant_id, person_id, embedding required");
       }
+      const tenantErr = enforceTenant(tenant_id);
+      if (tenantErr) return tenantErr;
 
       const { data, error } = await sb.rpc("verify_face", {
         p_tenant_id: tenant_id,
