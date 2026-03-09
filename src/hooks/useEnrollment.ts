@@ -312,9 +312,18 @@ export function useFinalizePerson() {
       });
 
       // 3. Extract ArcFace embedding via edge function
+      const { data: { session } } = await supabase.auth.getSession();
+      const authHeaders: Record<string, string> = {
+        "Content-Type": "application/json",
+        apikey: ANON_KEY,
+      };
+      if (session?.access_token) {
+        authHeaders["Authorization"] = `Bearer ${session.access_token}`;
+      }
+
       const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+        headers: authHeaders,
         body: JSON.stringify({ image: base64 }),
       });
 
