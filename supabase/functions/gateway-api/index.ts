@@ -369,7 +369,10 @@ Deno.serve(async (req) => {
 
     if (path.match(/^\/gateways\/([^/]+)\/revoke$/) && method === "POST") {
       const gwId = path.split("/")[2];
-      // Revoke all tokens
+      // Verify gateway belongs to caller's tenant
+      const { data: gwCheck } = await sb.from("gateways").select("tenant_id").eq("id", gwId).single();
+      const tErr = enforceUiTenant(gwCheck?.tenant_id ?? null);
+      if (tErr) return tErr;
       const { error: tkErr } = await sb
         .from("gateway_tokens")
         .update({ revoked_at: new Date().toISOString() })
