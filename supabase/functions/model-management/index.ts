@@ -431,10 +431,11 @@ Deno.serve(async (req) => {
       // Update API key if provided
       if (api_key !== undefined) {
         if (api_key) {
+          const encryptedKey = await encryptSecret(api_key);
           await sb.from("model_secrets").upsert({
             model_id,
             secret_name: "api_key",
-            encrypted_value: api_key,
+            encrypted_value: encryptedKey,
           }, { onConflict: "model_id,secret_name" });
         } else {
           await sb.from("model_secrets").delete().eq("model_id", model_id).eq("secret_name", "api_key");
