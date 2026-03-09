@@ -343,7 +343,7 @@ export function useFinalizePerson() {
       // 4. Register embedding via edge function
       const regRes = await fetch(`${FUNC_URL}/register`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+        headers: authHeaders,
         body: JSON.stringify({
           tenant_id: tenantId,
           person_id: personId,

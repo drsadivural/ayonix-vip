@@ -85,6 +85,28 @@ Deno.serve(async (req) => {
   const sb = createClient(supabaseUrl, serviceKey);
   const provider = getProvider();
 
+  // --- JWT Authentication ---
+  // Provider-status is a health-check endpoint, allow unauthenticated
+  // YouTube extract status is also a simple availability check
+  const publicPaths = ["/provider-status", "/youtube-extract-status"];
+  if (!publicPaths.includes(path)) {
+    const authHeader = req.headers.get("authorization");
+    if (!authHeader?.startsWith("Bearer ")) {
+      return err("Unauthorized — missing Authorization header", 401);
+    }
+    const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
+    const userClient = createClient(supabaseUrl, anonKey, {
+      global: { headers: { Authorization: authHeader } },
+    });
+    const { data: { user }, error: authError } = await userClient.auth.getUser();
+    if (authError || !user) {
+      return err("Unauthorized — invalid token", 401);
+    }
+
+    // For tenant-scoped operations, verify the user belongs to the requested tenant
+    // We'll check this per-route below where tenant_id is used
+  }
+
   try {
     // ========================
     // GET /provider-status — Check what inference backend is available

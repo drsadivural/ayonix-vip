@@ -58,7 +58,14 @@ export async function fetchPersonThumbnailUrl(
       .eq("person_id", personId)
       .order("created_at", { ascending: false })
       .limit(1);
-    const url = data?.[0]?.image_url ?? null;
+    let url = data?.[0]?.image_url ?? null;
+    // If it's a storage path, create a signed URL
+    if (url && !url.startsWith("http")) {
+      const { data: signedData } = await supabase.storage
+        .from("enrollment-images")
+        .createSignedUrl(url, 300);
+      url = signedData?.signedUrl ?? null;
+    }
     thumbnailCache.set(personId, { url, ts: Date.now() });
     return url;
   } catch {

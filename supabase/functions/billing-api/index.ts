@@ -339,8 +339,12 @@ Deno.serve(async (req) => {
     }
 
     if (action === "check_entitlement") {
-      const tenantId = params.tenant_id || await getTenantId();
+      const callerTenantId = await getTenantId();
+      const tenantId = params.tenant_id || callerTenantId;
       if (!tenantId) return jsonResp({ error: "No tenant" }, 400);
+      if (tenantId !== callerTenantId && !(await getProfile())?.is_platform_admin) {
+        return jsonResp({ error: "Forbidden: cannot access other tenant's data" }, 403);
+      }
 
       const { data: sub } = await adminClient
         .from("tenant_subscriptions")
