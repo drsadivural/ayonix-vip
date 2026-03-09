@@ -307,6 +307,8 @@ Deno.serve(async (req) => {
       const { tenant_id, gateway_id, command_type, params } = await req.json();
       if (!tenant_id || !gateway_id || !command_type)
         return err("tenant_id, gateway_id, command_type required");
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
 
       const { data, error } = await sb
         .from("gateway_commands")
