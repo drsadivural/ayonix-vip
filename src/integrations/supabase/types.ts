@@ -744,8 +744,13 @@ export type Database = {
           active: boolean
           assigned_at: string
           assigned_by: string | null
+          assignment_source: string | null
           id: string
+          llm_recommendation_id: string | null
           model_id: string
+          notes: string | null
+          override_flag: boolean | null
+          override_reason: string | null
           scope_id: string
           scope_type: string
           task_type: string
@@ -754,8 +759,13 @@ export type Database = {
           active?: boolean
           assigned_at?: string
           assigned_by?: string | null
+          assignment_source?: string | null
           id?: string
+          llm_recommendation_id?: string | null
           model_id: string
+          notes?: string | null
+          override_flag?: boolean | null
+          override_reason?: string | null
           scope_id?: string
           scope_type?: string
           task_type?: string
@@ -764,13 +774,25 @@ export type Database = {
           active?: boolean
           assigned_at?: string
           assigned_by?: string | null
+          assignment_source?: string | null
           id?: string
+          llm_recommendation_id?: string | null
           model_id?: string
+          notes?: string | null
+          override_flag?: boolean | null
+          override_reason?: string | null
           scope_id?: string
           scope_type?: string
           task_type?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "model_assignments_llm_recommendation_id_fkey"
+            columns: ["llm_recommendation_id"]
+            isOneToOne: false
+            referencedRelation: "tenant_model_recommendation"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "model_assignments_model_id_fkey"
             columns: ["model_id"]
@@ -799,6 +821,7 @@ export type Database = {
           model_work_type: string | null
           provider_type: string | null
           source_mode: string
+          specialization_json: Json | null
           status: string
           task_type: string
           tenant_id: string | null
@@ -826,6 +849,7 @@ export type Database = {
           model_work_type?: string | null
           provider_type?: string | null
           source_mode?: string
+          specialization_json?: Json | null
           status?: string
           task_type?: string
           tenant_id?: string | null
@@ -853,6 +877,7 @@ export type Database = {
           model_work_type?: string | null
           provider_type?: string | null
           source_mode?: string
+          specialization_json?: Json | null
           status?: string
           task_type?: string
           tenant_id?: string | null
@@ -1105,6 +1130,132 @@ export type Database = {
             columns: ["service_config_id"]
             isOneToOne: false
             referencedRelation: "external_service_configs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tenant_model_analytics_snapshot: {
+        Row: {
+          created_at: string
+          id: string
+          metrics_json: Json
+          snapshot_period_end: string | null
+          snapshot_period_start: string | null
+          tenant_id: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          metrics_json?: Json
+          snapshot_period_end?: string | null
+          snapshot_period_start?: string | null
+          tenant_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          metrics_json?: Json
+          snapshot_period_end?: string | null
+          snapshot_period_start?: string | null
+          tenant_id?: string
+        }
+        Relationships: []
+      }
+      tenant_model_profile: {
+        Row: {
+          assignment_mode: string
+          camera_profile_json: Json
+          created_at: string
+          created_by: string | null
+          environment_type: string
+          id: string
+          notes: string | null
+          tenant_id: string
+          updated_at: string
+          updated_by: string | null
+          use_case: string
+        }
+        Insert: {
+          assignment_mode?: string
+          camera_profile_json?: Json
+          created_at?: string
+          created_by?: string | null
+          environment_type?: string
+          id?: string
+          notes?: string | null
+          tenant_id: string
+          updated_at?: string
+          updated_by?: string | null
+          use_case?: string
+        }
+        Update: {
+          assignment_mode?: string
+          camera_profile_json?: Json
+          created_at?: string
+          created_by?: string | null
+          environment_type?: string
+          id?: string
+          notes?: string | null
+          tenant_id?: string
+          updated_at?: string
+          updated_by?: string | null
+          use_case?: string
+        }
+        Relationships: []
+      }
+      tenant_model_recommendation: {
+        Row: {
+          analytics_snapshot_id: string | null
+          auto_assign_eligible: boolean
+          confidence_score: number | null
+          created_at: string
+          created_by: string | null
+          id: string
+          llm_model_registry_id: string | null
+          recommendation_json: Json
+          status: string
+          summary: string | null
+          tenant_id: string
+        }
+        Insert: {
+          analytics_snapshot_id?: string | null
+          auto_assign_eligible?: boolean
+          confidence_score?: number | null
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          llm_model_registry_id?: string | null
+          recommendation_json?: Json
+          status?: string
+          summary?: string | null
+          tenant_id: string
+        }
+        Update: {
+          analytics_snapshot_id?: string | null
+          auto_assign_eligible?: boolean
+          confidence_score?: number | null
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          llm_model_registry_id?: string | null
+          recommendation_json?: Json
+          status?: string
+          summary?: string | null
+          tenant_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tenant_model_recommendation_analytics_snapshot_id_fkey"
+            columns: ["analytics_snapshot_id"]
+            isOneToOne: false
+            referencedRelation: "tenant_model_analytics_snapshot"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tenant_model_recommendation_llm_model_registry_id_fkey"
+            columns: ["llm_model_registry_id"]
+            isOneToOne: false
+            referencedRelation: "model_registry"
             referencedColumns: ["id"]
           },
         ]
