@@ -289,6 +289,8 @@ Deno.serve(async (req) => {
       if (!tenant_id || !person_id || !embedding) {
         return err("tenant_id, person_id, embedding required");
       }
+      const tenantErr = enforceTenant(tenant_id);
+      if (tenantErr) return tenantErr;
       if (!Array.isArray(embedding) || embedding.length < 64) {
         return err("embedding must be a float array of at least 64 dimensions");
       }
