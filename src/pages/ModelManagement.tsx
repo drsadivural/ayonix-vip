@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant } from "@/contexts/TenantContext";
-import { Plus, Zap, Brain, Eye } from "lucide-react";
+import { Plus, Zap, Brain, Eye, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -16,6 +16,7 @@ import ModelCard, { type ModelRow } from "@/components/models/ModelCard";
 import AddFaceModelDialog from "@/components/models/AddFaceModelDialog";
 import AddLlmModelDialog from "@/components/models/AddLlmModelDialog";
 import ActivateModelDialog from "@/components/models/ActivateModelDialog";
+import TenantModelAssignmentPanel from "@/components/models/TenantModelAssignmentPanel";
 
 interface TenantOption { id: string; company_name: string; }
 
@@ -100,8 +101,6 @@ const ModelManagement = () => {
   }, [fetchData]);
 
   const handleEdit = useCallback((m: ModelRow) => {
-    // For now, open the appropriate add dialog pre-filled
-    // TODO: Implement dedicated edit dialog
     toast({ title: "Edit", description: "Use remove + re-add to update model configuration." });
   }, []);
 
@@ -109,7 +108,6 @@ const ModelManagement = () => {
   const faceModels = models.filter(m => m.category === "face");
   const llmModels = models.filter(m => m.category === "llm");
 
-  // Active model summaries
   const activeFaceModels = faceModels.filter(m =>
     assignments.some(a => a.model_id === m.id && a.active)
   );
@@ -124,7 +122,7 @@ const ModelManagement = () => {
         <div>
           <h1 className="text-4xl font-display tracking-wide text-foreground">Model Management</h1>
           <p className="text-muted-foreground text-sm mt-2 tracking-wide">
-            Face recognition & LLM model registry, activation & deployment
+            Face recognition & LLM model registry, activation & tenant-specific deployment
           </p>
         </div>
       </div>
@@ -140,9 +138,15 @@ const ModelManagement = () => {
               <Brain className="w-4 h-4" />LLM Models
               <span className="text-xs text-muted-foreground">({llmModels.length})</span>
             </TabsTrigger>
+            {isPlatformAdmin && (
+              <TabsTrigger value="tenant_assignments" className="gap-2">
+                <Users className="w-4 h-4" />Tenant Assignments
+                <span className="text-xs text-muted-foreground">({tenants.length})</span>
+              </TabsTrigger>
+            )}
           </TabsList>
 
-          {isAdminOrAbove && (
+          {isAdminOrAbove && tab !== "tenant_assignments" && (
             <Button
               size="sm"
               onClick={() => tab === "face" ? setShowAddFace(true) : setShowAddLlm(true)}
@@ -233,6 +237,17 @@ const ModelManagement = () => {
             ))
           )}
         </TabsContent>
+
+        {/* Tenant Assignments Tab */}
+        {isPlatformAdmin && (
+          <TabsContent value="tenant_assignments" className="mt-4">
+            {loading ? (
+              <Skeleton className="h-64 w-full" />
+            ) : (
+              <TenantModelAssignmentPanel tenants={tenants} />
+            )}
+          </TabsContent>
+        )}
       </Tabs>
 
       {/* Dialogs */}
