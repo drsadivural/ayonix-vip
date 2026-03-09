@@ -116,7 +116,8 @@ Deno.serve(async (req) => {
     // ========================
     if (path === "/pairing-codes" && method === "POST") {
       const { tenant_id } = await req.json();
-      if (!tenant_id) return err("tenant_id required");
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
 
       const code = generateCode();
       const expires_at = new Date(Date.now() + 10 * 60 * 1000).toISOString();
