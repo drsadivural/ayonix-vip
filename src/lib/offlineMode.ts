@@ -8,6 +8,8 @@
  *   - No external CDN, font, or telemetry calls
  */
 
+import { supabase } from "@/integrations/supabase/client";
+
 export const isOfflineMode = import.meta.env.VITE_OFFLINE_MODE === "true";
 
 /**
@@ -21,15 +23,19 @@ export const API_BASE = isOfflineMode
 
 /**
  * Default headers for API calls.
- * - Online mode includes the Supabase anon key
+ * - Online mode includes the Supabase anon key and user's JWT
  * - Offline mode needs no auth headers
  */
-export function getApiHeaders(): Record<string, string> {
+export async function getApiHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
   if (!isOfflineMode) {
     headers["apikey"] = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session?.access_token) {
+      headers["Authorization"] = `Bearer ${session.access_token}`;
+    }
   }
   return headers;
 }
@@ -42,10 +48,11 @@ export async function callApi(path: string, options: RequestInit = {}) {
     ? `${API_BASE}/api${path}`
     : `${API_BASE}${path}`;
 
+  const apiHeaders = await getApiHeaders();
   const res = await fetch(url, {
     ...options,
     headers: {
-      ...getApiHeaders(),
+      ...apiHeaders,
       ...options.headers,
     },
   });
