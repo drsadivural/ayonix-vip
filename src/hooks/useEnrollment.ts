@@ -129,9 +129,8 @@ export function useUploadEnrollmentImage() {
         .upload(path, params.file, { contentType: params.file.type });
       if (uploadError) throw uploadError;
 
-      const { data: urlData } = supabase.storage
-        .from("enrollment-images")
-        .getPublicUrl(path);
+      // Store the storage path (not a public URL) so we use signed URLs for access
+      const storagePath = path;
 
       // Simple quality score based on file size (placeholder)
       const qualityScore = Math.min(100, Math.round((params.file.size / 500000) * 80 + 20));
@@ -142,7 +141,7 @@ export function useUploadEnrollmentImage() {
           tenant_id: tenantId,
           person_id: params.personId,
           source: "UPLOAD",
-          image_url: urlData.publicUrl,
+          image_url: storagePath,
           quality_score: qualityScore,
         })
         .select()
@@ -168,11 +167,17 @@ export function useDeleteEnrollmentImage() {
 
   return useMutation({
     mutationFn: async (params: { id: string; personId: string; imageUrl: string }) => {
-      // Delete from storage
-      const bucketUrl = supabase.storage.from("enrollment-images").getPublicUrl("").data.publicUrl;
-      const storagePath = params.imageUrl.replace(bucketUrl, "");
-      if (storagePath) {
+      // Delete from storage — imageUrl is now a storage path
+      const storagePath = params.imageUrl;
+      if (storagePath && !storagePath.startsWith("http")) {
         await supabase.storage.from("enrollment-images").remove([storagePath]);
+      } else if (storagePath) {
+        // Legacy: extract path from full URL
+        const bucketBase = `${import.meta.env.VITE_SUPABASE_URL}/storage/v1/object/public/enrollment-images/`;
+        const extracted = storagePath.replace(bucketBase, "");
+        if (extracted !== storagePath) {
+          await supabase.storage.from("enrollment-images").remove([extracted]);
+        }
       }
 
       const { error } = await supabase
@@ -287,8 +292,17 @@ export function useFinalizePerson() {
       if (imgErr) throw imgErr;
       if (!images || images.length === 0) throw new Error("No enrollment image found. Upload or capture a face image first.");
 
-      // 2. Fetch the image as base64
-      const imageUrl = images[0].image_url;
+      // 2. Fetch the image as base64 (use signed URL for private bucket)
+      const rawUrl = images[0].image_url;
+      let imageUrl = rawUrl;
+      if (!rawUrl.startsWith("http")) {
+        // It's a storage path — create a signed URL
+        const { data: signedData, error: signError } = await supabase.storage
+          .from("enrollment-images")
+          .createSignedUrl(rawUrl, 300); // 5 min TTL
+        if (signError || !signedData?.signedUrl) throw new Error("Failed to get signed URL for enrollment image");
+        imageUrl = signedData.signedUrl;
+      }
       const imgResponse = await fetch(imageUrl);
       const imgBlob = await imgResponse.blob();
       const base64 = await new Promise<string>((resolve) => {
@@ -298,9 +312,18 @@ export function useFinalizePerson() {
       });
 
       // 3. Extract ArcFace embedding via edge function
+      const { data: { session } } = await supabase.auth.getSession();
+      const authHeaders: Record<string, string> = {
+        "Content-Type": "application/json",
+        apikey: ANON_KEY,
+      };
+      if (session?.access_token) {
+        authHeaders["Authorization"] = `Bearer ${session.access_token}`;
+      }
+
       const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+        headers: authHeaders,
         body: JSON.stringify({ image: base64 }),
       });
 
@@ -320,7 +343,7 @@ export function useFinalizePerson() {
       // 4. Register embedding via edge function
       const regRes = await fetch(`${FUNC_URL}/register`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+        headers: authHeaders,
         body: JSON.stringify({
           tenant_id: tenantId,
           person_id: personId,

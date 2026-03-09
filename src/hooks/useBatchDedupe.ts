@@ -145,9 +145,8 @@ async function uploadImageToPerson(
     .upload(path, file, { contentType: file.type });
   if (uploadError) throw uploadError;
 
-  const { data: urlData } = supabase.storage
-    .from("enrollment-images")
-    .getPublicUrl(path);
+  // Store the storage path (not public URL) for private bucket
+  const storagePath = path;
 
   const qualityScore = Math.min(100, Math.round((file.size / 500000) * 80 + 20));
 
@@ -157,12 +156,12 @@ async function uploadImageToPerson(
       tenant_id: tenantId,
       person_id: personId,
       source: "UPLOAD" as const,
-      image_url: urlData.publicUrl,
+      image_url: storagePath,
       quality_score: qualityScore,
     });
   if (error) throw error;
 
-  return urlData.publicUrl;
+  return storagePath;
 }
 
 async function registerEmbedding(

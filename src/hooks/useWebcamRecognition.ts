@@ -112,8 +112,11 @@ async function uploadDetectedFace(tenantId: string, faceDataUrl: string): Promis
       console.warn("[Recognition] Thumbnail upload failed:", error.message);
       return null;
     }
-    const { data } = supabase.storage.from("enrollment-images").getPublicUrl(path);
-    return data.publicUrl;
+    const { data: signedData, error: signErr } = await supabase.storage
+      .from("enrollment-images")
+      .createSignedUrl(path, 600); // 10 min TTL
+    if (signErr || !signedData?.signedUrl) return null;
+    return signedData.signedUrl;
   } catch {
     return null;
   }

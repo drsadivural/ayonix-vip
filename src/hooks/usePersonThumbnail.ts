@@ -21,7 +21,16 @@ export function usePersonThumbnail(personId: string | null) {
         .order("created_at", { ascending: false })
         .limit(1);
       if (error) throw error;
-      return data?.[0]?.image_url ?? null;
+      const rawUrl = data?.[0]?.image_url ?? null;
+      if (!rawUrl) return null;
+      // If it's a storage path (not a full URL), create a signed URL
+      if (!rawUrl.startsWith("http")) {
+        const { data: signedData } = await supabase.storage
+          .from("enrollment-images")
+          .createSignedUrl(rawUrl, 300);
+        return signedData?.signedUrl ?? null;
+      }
+      return rawUrl;
     },
     enabled: !!tenantId && !!personId,
     staleTime: 5 * 60 * 1000, // cache for 5 min
@@ -49,7 +58,14 @@ export async function fetchPersonThumbnailUrl(
       .eq("person_id", personId)
       .order("created_at", { ascending: false })
       .limit(1);
-    const url = data?.[0]?.image_url ?? null;
+    let url = data?.[0]?.image_url ?? null;
+    // If it's a storage path, create a signed URL
+    if (url && !url.startsWith("http")) {
+      const { data: signedData } = await supabase.storage
+        .from("enrollment-images")
+        .createSignedUrl(url, 300);
+      url = signedData?.signedUrl ?? null;
+    }
     thumbnailCache.set(personId, { url, ts: Date.now() });
     return url;
   } catch {
