@@ -167,11 +167,17 @@ export function useDeleteEnrollmentImage() {
 
   return useMutation({
     mutationFn: async (params: { id: string; personId: string; imageUrl: string }) => {
-      // Delete from storage
-      const bucketUrl = supabase.storage.from("enrollment-images").getPublicUrl("").data.publicUrl;
-      const storagePath = params.imageUrl.replace(bucketUrl, "");
-      if (storagePath) {
+      // Delete from storage — imageUrl is now a storage path
+      const storagePath = params.imageUrl;
+      if (storagePath && !storagePath.startsWith("http")) {
         await supabase.storage.from("enrollment-images").remove([storagePath]);
+      } else if (storagePath) {
+        // Legacy: extract path from full URL
+        const bucketBase = `${import.meta.env.VITE_SUPABASE_URL}/storage/v1/object/public/enrollment-images/`;
+        const extracted = storagePath.replace(bucketBase, "");
+        if (extracted !== storagePath) {
+          await supabase.storage.from("enrollment-images").remove([extracted]);
+        }
       }
 
       const { error } = await supabase
