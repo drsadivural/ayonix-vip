@@ -353,6 +353,10 @@ Deno.serve(async (req) => {
     if (path.match(/^\/gateways\/([^/]+)$/) && method === "PATCH") {
       const gwId = path.split("/")[2];
       const body = await req.json();
+      // Verify gateway belongs to caller's tenant
+      const { data: gw } = await sb.from("gateways").select("tenant_id").eq("id", gwId).single();
+      const tErr = enforceUiTenant(gw?.tenant_id ?? null);
+      if (tErr) return tErr;
       const { data, error } = await sb
         .from("gateways")
         .update({ name: body.name })
