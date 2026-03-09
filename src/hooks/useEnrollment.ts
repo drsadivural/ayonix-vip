@@ -129,9 +129,8 @@ export function useUploadEnrollmentImage() {
         .upload(path, params.file, { contentType: params.file.type });
       if (uploadError) throw uploadError;
 
-      const { data: urlData } = supabase.storage
-        .from("enrollment-images")
-        .getPublicUrl(path);
+      // Store the storage path (not a public URL) so we use signed URLs for access
+      const storagePath = path;
 
       // Simple quality score based on file size (placeholder)
       const qualityScore = Math.min(100, Math.round((params.file.size / 500000) * 80 + 20));
@@ -142,7 +141,7 @@ export function useUploadEnrollmentImage() {
           tenant_id: tenantId,
           person_id: params.personId,
           source: "UPLOAD",
-          image_url: urlData.publicUrl,
+          image_url: storagePath,
           quality_score: qualityScore,
         })
         .select()
