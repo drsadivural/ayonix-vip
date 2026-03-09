@@ -339,7 +339,8 @@ Deno.serve(async (req) => {
     // ========================
     if (path === "/gateways" && method === "GET") {
       const tenant_id = url.searchParams.get("tenant_id");
-      if (!tenant_id) return err("tenant_id required");
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
       const { data, error } = await sb
         .from("gateways")
         .select("*")
