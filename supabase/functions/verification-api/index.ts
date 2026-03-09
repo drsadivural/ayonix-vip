@@ -414,6 +414,8 @@ Deno.serve(async (req) => {
       const tenant_id = url.searchParams.get("tenant_id");
       const q = url.searchParams.get("q");
       if (!tenant_id) return err("tenant_id required");
+      const tenantErr = enforceTenant(tenant_id);
+      if (tenantErr) return tenantErr;
 
       let query = sb
         .from("persons")
