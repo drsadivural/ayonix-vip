@@ -53,9 +53,24 @@ const TenantAnalyticsCard = memo(({ snapshot }: TenantAnalyticsCardProps) => {
   }
 
   const metrics = snapshot.metrics_json;
-  const enrollment = metrics.enrollment || {};
-  const verification = metrics.verification || {};
-  const cameras = metrics.cameras || {};
+  const enrollment = metrics.enrollment || {
+    person_count: 0,
+    image_count: 0,
+    avg_quality_score: 0,
+    sources: {},
+  };
+  const verification = metrics.verification || {
+    total_events: 0,
+    matched: 0,
+    unmatched: 0,
+    match_rate: 0,
+    avg_confidence: 0,
+    confidence_distribution: { high: 0, medium: 0, low: 0 },
+  };
+  const cameras = metrics.cameras || {
+    total: 0,
+    types: {},
+  };
   const signals = metrics.signals?.use_case_indicators || {};
 
   const periodStart = new Date(snapshot.snapshot_period_start).toLocaleDateString();
