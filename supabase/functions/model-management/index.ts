@@ -18,6 +18,40 @@ function maskSecret(value: string): string {
   return value.substring(0, 4) + "••••" + value.substring(value.length - 4);
 }
 
+// ==================== AES-256-GCM ENCRYPTION ====================
+async function getEncryptionKey(): Promise<CryptoKey> {
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+  const encoder = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw", encoder.encode(serviceKey), "HKDF", false, ["deriveKey"]
+  );
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: encoder.encode("model-secrets-v1"), info: encoder.encode("aes-key") },
+    keyMaterial, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
+  );
+}
+
+async function encryptSecret(plaintext: string): Promise<string> {
+  const key = await getEncryptionKey();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(plaintext);
+  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoded);
+  const combined = new Uint8Array(iv.length + new Uint8Array(ciphertext).length);
+  combined.set(iv);
+  combined.set(new Uint8Array(ciphertext), iv.length);
+  return "enc::" + btoa(String.fromCharCode(...combined));
+}
+
+async function decryptSecret(stored: string): Promise<string> {
+  if (!stored.startsWith("enc::")) return stored; // legacy plaintext fallback
+  const raw = Uint8Array.from(atob(stored.slice(5)), c => c.charCodeAt(0));
+  const iv = raw.slice(0, 12);
+  const ciphertext = raw.slice(12);
+  const key = await getEncryptionKey();
+  const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
+  return new TextDecoder().decode(decrypted);
+}
+
 // Parse HuggingFace URL to extract repo identifier
 function parseHfUrl(url: string): string | null {
   try {
