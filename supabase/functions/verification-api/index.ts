@@ -85,10 +85,12 @@ Deno.serve(async (req) => {
   const sb = createClient(supabaseUrl, serviceKey);
   const provider = getProvider();
 
-  // --- JWT Authentication ---
-  // Provider-status is a health-check endpoint, allow unauthenticated
-  // YouTube extract status is also a simple availability check
+  // --- JWT Authentication & Tenant Resolution ---
   const publicPaths = ["/provider-status", "/youtube-extract-status"];
+  let authenticatedUserId: string | null = null;
+  let userTenantId: string | null = null;
+  let userIsPlatformAdmin = false;
+
   if (!publicPaths.includes(path)) {
     const authHeader = req.headers.get("authorization");
     if (!authHeader?.startsWith("Bearer ")) {
@@ -102,9 +104,26 @@ Deno.serve(async (req) => {
     if (authError || !user) {
       return err("Unauthorized — invalid token", 401);
     }
+    authenticatedUserId = user.id;
 
-    // For tenant-scoped operations, verify the user belongs to the requested tenant
-    // We'll check this per-route below where tenant_id is used
+    // Resolve caller's tenant and admin status
+    const { data: profile } = await sb
+      .from("profiles")
+      .select("tenant_id, is_platform_admin")
+      .eq("id", user.id)
+      .single();
+    userTenantId = profile?.tenant_id ?? null;
+    userIsPlatformAdmin = profile?.is_platform_admin ?? false;
+  }
+
+  // Helper: enforce tenant ownership on a request-supplied tenant_id
+  function enforceTenant(requestedTenantId: string | null): Response | null {
+    if (!requestedTenantId) return err("tenant_id required");
+    if (userIsPlatformAdmin) return null; // platform admins can access any tenant
+    if (requestedTenantId !== userTenantId) {
+      return err("Forbidden: tenant mismatch", 403);
+    }
+    return null;
   }
 
   try {
