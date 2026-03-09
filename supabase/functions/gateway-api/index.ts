@@ -328,6 +328,9 @@ Deno.serve(async (req) => {
         .eq("id", commandId)
         .single();
       if (error) return err(error.message, 404);
+      // Enforce tenant ownership on the returned command
+      const tErr = enforceUiTenant(data?.tenant_id);
+      if (tErr) return tErr;
       return json(data);
     }
 
