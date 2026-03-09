@@ -376,12 +376,13 @@ Deno.serve(async (req) => {
 
       if (error) return json({ error: error.message }, 500);
 
-      // Store API key securely if provided
+      // Store API key encrypted
       if (api_key) {
+        const encryptedKey = await encryptSecret(api_key);
         await sb.from("model_secrets").upsert({
           model_id: model.id,
           secret_name: "api_key",
-          encrypted_value: api_key,
+          encrypted_value: encryptedKey,
         }, { onConflict: "model_id,secret_name" });
       }
 
