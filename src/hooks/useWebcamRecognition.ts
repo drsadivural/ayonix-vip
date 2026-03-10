@@ -262,9 +262,10 @@ export function useWebcamRecognition(
     let usedFallback = false;
 
     const tryExtractEmbedding = async (imageData: string): Promise<{ embedding: number[] | null; noFace: boolean }> => {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+        headers: authHeaders,
         body: JSON.stringify({ image: imageData }),
       });
 
