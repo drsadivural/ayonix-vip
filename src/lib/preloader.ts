@@ -4,6 +4,7 @@
  * starts matching instantly without cold-start delays.
  */
 import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
+import { supabase } from "@/integrations/supabase/client";
 import { isOfflineMode, API_BASE, getApiHeaders } from "@/lib/offlineMode";
 
 const FUNC_URL = isOfflineMode
@@ -105,8 +106,14 @@ export async function preloadEnrolledCount(tenantId: string): Promise<void> {
       const count = data.count ?? 0;
       enrolledCaches.set(tenantId, { count, ready: true });
     } else {
+      // Use authenticated call — /persons/search requires JWT
+      const headers: Record<string, string> = { apikey: ANON_KEY };
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.access_token) {
+        headers["Authorization"] = `Bearer ${session.access_token}`;
+      }
       const res = await fetch(`${FUNC_URL}/persons/search?tenant_id=${tenantId}`, {
-        headers: { apikey: ANON_KEY },
+        headers,
       });
       const data = await res.json();
       const count = Array.isArray(data) ? data.length : 0;
