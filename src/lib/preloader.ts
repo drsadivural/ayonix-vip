@@ -4,6 +4,7 @@
  * starts matching instantly without cold-start delays.
  */
 import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
+import { supabase } from "@/integrations/supabase/client";
 import { isOfflineMode, API_BASE, getApiHeaders } from "@/lib/offlineMode";
 
 const FUNC_URL = isOfflineMode
