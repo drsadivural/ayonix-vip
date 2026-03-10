@@ -22,6 +22,19 @@ import {
 // FUNC_URL and ANON_KEY used for per-face embedding/identify calls
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+/** Build headers with JWT for authenticated verification-api calls */
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: ANON_KEY,
+  };
+  const { data: { session } } = await supabase.auth.getSession();
+  if (session?.access_token) {
+    headers["Authorization"] = `Bearer ${session.access_token}`;
+  }
+  return headers;
+}
 const MAX_FACES_PER_TICK = 5;
 
 import { getCachedProvider, getCachedEnrolledCount, preloadEnrolledCount, type InferenceProvider } from "@/lib/preloader";
