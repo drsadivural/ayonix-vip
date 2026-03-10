@@ -314,9 +314,10 @@ export function useWebcamRecognition(
     embedding = embeddingStabilizer.add(trackId, embedding);
 
     // Identify against enrolled persons
+    const identHeaders = await getAuthHeaders();
     const identRes = await fetch(`${FUNC_URL}/identify`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+      headers: identHeaders,
       body: JSON.stringify({ tenant_id: tenantId, embedding, threshold, limit: 3 }),
     });
 
