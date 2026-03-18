@@ -68,16 +68,11 @@ export function usePersonImages(personId: string | null) {
       if (error) throw error;
       const images = (data ?? []) as EnrollmentImageRow[];
 
-      // Generate signed URLs for storage paths (private bucket)
+      // Resolve all image URLs (handles legacy public URLs + storage paths)
       const resolved = await Promise.all(
         images.map(async (img) => {
-          if (img.image_url && !img.image_url.startsWith("http")) {
-            const { data: signedData } = await supabase.storage
-              .from("enrollment-images")
-              .createSignedUrl(img.image_url, 600);
-            return { ...img, image_url: signedData?.signedUrl ?? img.image_url };
-          }
-          return img;
+          const signedUrl = await resolveEnrollmentImageUrl(img.image_url);
+          return { ...img, image_url: signedUrl ?? img.image_url };
         })
       );
       return resolved;
