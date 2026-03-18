@@ -22,22 +22,22 @@ Deno.serve(async (req) => {
     const body = await req.text();
     let event: Stripe.Event;
 
-    // Verify webhook signature if secret is set
-    if (webhookSecret) {
-      const sig = req.headers.get("stripe-signature");
-      if (!sig) {
-        logStep("Missing stripe-signature header");
-        return new Response("Missing signature", { status: 400 });
-      }
-      try {
-        event = await stripe.webhooks.constructEventAsync(body, sig, webhookSecret);
-      } catch (err) {
-        logStep("Signature verification failed", { error: (err as Error).message });
-        return new Response("Invalid signature", { status: 400 });
-      }
-    } else {
-      event = JSON.parse(body) as Stripe.Event;
-      logStep("WARNING: No STRIPE_WEBHOOK_SECRET set, skipping signature verification");
+    // Require webhook signature verification — reject all events if secret is not configured
+    if (!webhookSecret) {
+      logStep("ERROR: STRIPE_WEBHOOK_SECRET is not configured — rejecting event");
+      return new Response("Server misconfigured: webhook secret not set", { status: 500 });
+    }
+
+    const sig = req.headers.get("stripe-signature");
+    if (!sig) {
+      logStep("Missing stripe-signature header");
+      return new Response("Missing signature", { status: 400 });
+    }
+    try {
+      event = await stripe.webhooks.constructEventAsync(body, sig, webhookSecret);
+    } catch (err) {
+      logStep("Signature verification failed", { error: (err as Error).message });
+      return new Response("Invalid signature", { status: 400 });
     }
 
     logStep("Event received", { type: event.type, id: event.id });
