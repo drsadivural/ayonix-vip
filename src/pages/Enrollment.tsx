@@ -80,24 +80,11 @@ const Enrollment = () => {
         if (!pathMap[row.person_id]) pathMap[row.person_id] = row.image_url;
       }
 
-      // Generate signed URLs for storage paths
-      const map: Record<string, string> = {};
-      const entries = Object.entries(pathMap);
-      await Promise.all(
-        entries.map(async ([personId, rawUrl]) => {
-          if (rawUrl.startsWith("http")) {
-            map[personId] = rawUrl;
-          } else {
-            // It's a storage path — create a signed URL
-            const { data: signedData } = await supabase.storage
-              .from("enrollment-images")
-              .createSignedUrl(rawUrl, 600); // 10 min TTL
-            if (signedData?.signedUrl) {
-              map[personId] = signedData.signedUrl;
-            }
-          }
-        })
-      );
+      const entries = Object.entries(pathMap).map(([personId, rawUrl]) => ({
+        key: personId,
+        rawUrl,
+      }));
+      const map = await resolveEnrollmentImageUrls(entries);
 
       if (!cancelled) setPersonThumbnails(map);
     };
