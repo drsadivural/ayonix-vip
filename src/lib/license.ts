@@ -2,13 +2,16 @@
  * License verification & enforcement system.
  * Uses Ed25519 signatures — the app embeds only the PUBLIC key.
  * License format: base64url(payloadJSON) . base64url(signature)
+ * 
+ * License keys are stored per-tenant in the database (tenant_licenses table)
+ * so they persist across devices/browsers.
  */
 
 import nacl from "tweetnacl";
-import { decodeBase64, encodeBase64 } from "tweetnacl-util";
+import { decodeBase64 } from "tweetnacl-util";
+import { supabase } from "@/integrations/supabase/client";
 
 // ─── Ed25519 PUBLIC KEY (replace with your real one from the CLI tool) ──────
-// This is the verification-only key. The private key stays with the admin.
 const PUBLIC_KEY_B64 = "UWs3xTm4xiNAmCBHfH-bYZxOg2_FrQwKjnO9j_UQRco";
 
 // ─── Config ─────────────────────────────────────────────────────────────────
@@ -16,9 +19,7 @@ const REQUIRE_LICENSE = true;
 const CLOCK_ROLLBACK_TOLERANCE_MIN = 5;
 const LICENSE_GRACE_PERIOD_HOURS = 0;
 
-// ─── Storage keys ───────────────────────────────────────────────────────────
-const LS_LICENSE_KEY = "ayonix_license_key";
-const LS_LICENSE_DATA = "ayonix_license_data";
+// ─── Storage keys (only for clock anti-rollback, not license key) ───────────
 const LS_LAST_SEEN_UTC = "ayonix_last_seen_utc";
 const LS_MACHINE_ID = "ayonix_machine_id";
 
@@ -61,10 +62,6 @@ function base64urlToBase64(s: string): string {
   return b;
 }
 
-function base64ToBase64url(s: string): string {
-  return s.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
 function decodeBase64url(s: string): Uint8Array {
   return decodeBase64(base64urlToBase64(s));
 }
@@ -72,17 +69,12 @@ function decodeBase64url(s: string): Uint8Array {
 // ─── Machine fingerprint ────────────────────────────────────────────────────
 async function computeMachineId(): Promise<string> {
   const components: string[] = [];
-
-  // Screen
   components.push(`${screen.width}x${screen.height}x${screen.colorDepth}`);
-  // Timezone
   components.push(Intl.DateTimeFormat().resolvedOptions().timeZone);
-  // Platform + language
   components.push(navigator.platform || "");
   components.push(navigator.language || "");
   components.push(String(navigator.hardwareConcurrency || 0));
 
-  // Canvas fingerprint
   try {
     const canvas = document.createElement("canvas");
     canvas.width = 200;
@@ -99,7 +91,6 @@ async function computeMachineId(): Promise<string> {
     components.push("no-canvas");
   }
 
-  // WebGL renderer
   try {
     const gl = document.createElement("canvas").getContext("webgl");
     if (gl) {
@@ -155,12 +146,10 @@ function verifyLicenseSignature(licenseKey: string): LicensePayload | null {
 // ─── Anti-rollback check ────────────────────────────────────────────────────
 function checkClockRollback(): boolean {
   const lastSeenStr = localStorage.getItem(LS_LAST_SEEN_UTC);
-  if (!lastSeenStr) return true; // first run
-
+  if (!lastSeenStr) return true;
   const lastSeen = new Date(lastSeenStr).getTime();
   const now = Date.now();
   const diffMin = (lastSeen - now) / 60000;
-
   return diffMin <= CLOCK_ROLLBACK_TOLERANCE_MIN;
 }
 
@@ -170,13 +159,62 @@ function updateLastSeen(): void {
   if (lastSeenStr) {
     const lastSeen = new Date(lastSeenStr).getTime();
     const nowMs = Date.now();
-    // Store max(lastSeen, now)
     if (nowMs >= lastSeen) {
       localStorage.setItem(LS_LAST_SEEN_UTC, now);
     }
-    // else keep lastSeen (don't let rollback lower it)
   } else {
     localStorage.setItem(LS_LAST_SEEN_UTC, now);
+  }
+}
+
+// ─── DB helpers for license key ─────────────────────────────────────────────
+async function getStoredLicenseKeyFromDB(tenantId: string): Promise<string | null> {
+  try {
+    const { data, error } = await supabase
+      .from("tenant_licenses")
+      .select("license_key")
+      .eq("tenant_id", tenantId)
+      .maybeSingle();
+    if (error || !data) return null;
+    return data.license_key;
+  } catch {
+    return null;
+  }
+}
+
+async function saveLicenseKeyToDB(tenantId: string, licenseKey: string): Promise<void> {
+  // Upsert: insert or update if tenant already has a license
+  const { error } = await supabase
+    .from("tenant_licenses")
+    .upsert(
+      { tenant_id: tenantId, license_key: licenseKey, updated_at: new Date().toISOString() },
+      { onConflict: "tenant_id" }
+    );
+  if (error) {
+    console.error("Failed to save license to DB:", error.message);
+  }
+}
+
+async function removeLicenseKeyFromDB(tenantId: string): Promise<void> {
+  await supabase
+    .from("tenant_licenses")
+    .delete()
+    .eq("tenant_id", tenantId);
+}
+
+// ─── Get current user's tenant ID ───────────────────────────────────────────
+async function getCurrentTenantId(): Promise<string | null> {
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return null;
+    const { data } = await supabase
+      .from("profiles")
+      .select("tenant_id")
+      .eq("id", user.id)
+      .maybeSingle();
+    return data?.tenant_id ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -188,11 +226,37 @@ export async function checkLicense(): Promise<LicenseState> {
     return { status: "active", payload: null, daysRemaining: Infinity, expiryDate: null, machineId };
   }
 
-  const storedKey = localStorage.getItem(LS_LICENSE_KEY);
+  const tenantId = await getCurrentTenantId();
+  if (!tenantId) {
+    // No tenant context — can't check license, treat as not activated
+    // Also check localStorage as fallback for backwards compat
+    const legacyKey = localStorage.getItem("ayonix_license_key");
+    if (!legacyKey) {
+      return { status: "not_activated", payload: null, daysRemaining: 0, expiryDate: null, machineId };
+    }
+    // Validate the legacy key
+    return validateLicenseKey(legacyKey, machineId);
+  }
+
+  const storedKey = await getStoredLicenseKeyFromDB(tenantId);
+  
+  // Also check localStorage for migration
   if (!storedKey) {
+    const legacyKey = localStorage.getItem("ayonix_license_key");
+    if (legacyKey) {
+      // Migrate legacy localStorage key to DB
+      await saveLicenseKeyToDB(tenantId, legacyKey);
+      localStorage.removeItem("ayonix_license_key");
+      localStorage.removeItem("ayonix_license_data");
+      return validateLicenseKey(legacyKey, machineId);
+    }
     return { status: "not_activated", payload: null, daysRemaining: 0, expiryDate: null, machineId };
   }
 
+  return validateLicenseKey(storedKey, machineId);
+}
+
+function validateLicenseKey(storedKey: string, machineId: string): LicenseState {
   // Clock rollback check
   if (!checkClockRollback()) {
     return {
@@ -205,30 +269,17 @@ export async function checkLicense(): Promise<LicenseState> {
     };
   }
 
-  // Verify signature
   const payload = verifyLicenseSignature(storedKey);
   if (!payload) {
     return { status: "invalid", payload: null, daysRemaining: 0, expiryDate: null, machineId, errorMessage: "Invalid license key — signature verification failed." };
   }
 
-  // Product check
   if (payload.product !== "FRS") {
     return { status: "invalid", payload, daysRemaining: 0, expiryDate: null, machineId, errorMessage: "License is not valid for this product." };
   }
 
-  // Machine binding check
-  if (payload.machineBinding?.enabled && payload.machineBinding.machineId) {
-    if (payload.machineBinding.machineId !== machineId) {
-      return {
-        status: "machine_mismatch",
-        payload,
-        daysRemaining: 0,
-        expiryDate: payload.expiryUtc,
-        machineId,
-        errorMessage: "License is bound to a different machine.",
-      };
-    }
-  }
+  // Skip machine binding check — license is now account-based
+  // Machine binding is kept in the payload for display purposes only
 
   // Expiry check
   const expiryMs = new Date(payload.expiryUtc).getTime();
@@ -250,9 +301,6 @@ export async function checkLicense(): Promise<LicenseState> {
     };
   }
 
-  // Store parsed data for quick access
-  localStorage.setItem(LS_LICENSE_DATA, JSON.stringify(payload));
-
   return { status: "active", payload, daysRemaining, expiryDate: payload.expiryUtc, machineId };
 }
 
@@ -266,22 +314,37 @@ export async function activateLicense(licenseKey: string): Promise<LicenseState>
     return { status: "invalid", payload: null, daysRemaining: 0, expiryDate: null, machineId, errorMessage: "Invalid license key — signature verification failed." };
   }
 
-  // Store the key
-  localStorage.setItem(LS_LICENSE_KEY, trimmed);
+  // Save to DB
+  const tenantId = await getCurrentTenantId();
+  if (tenantId) {
+    await saveLicenseKeyToDB(tenantId, trimmed);
+  } else {
+    // Fallback to localStorage if no tenant context
+    localStorage.setItem("ayonix_license_key", trimmed);
+  }
+  
   localStorage.setItem(LS_LAST_SEEN_UTC, new Date().toISOString());
 
-  // Run full check (includes machine binding, expiry, etc.)
   return checkLicense();
 }
 
 // ─── Deactivation ───────────────────────────────────────────────────────────
-export function deactivateLicense(): void {
-  localStorage.removeItem(LS_LICENSE_KEY);
-  localStorage.removeItem(LS_LICENSE_DATA);
+export async function deactivateLicense(): Promise<void> {
+  const tenantId = await getCurrentTenantId();
+  if (tenantId) {
+    await removeLicenseKeyFromDB(tenantId);
+  }
+  // Also clean up any legacy localStorage
+  localStorage.removeItem("ayonix_license_key");
+  localStorage.removeItem("ayonix_license_data");
   localStorage.removeItem(LS_LAST_SEEN_UTC);
 }
 
 // ─── Get stored key ─────────────────────────────────────────────────────────
-export function getStoredLicenseKey(): string | null {
-  return localStorage.getItem(LS_LICENSE_KEY);
+export async function getStoredLicenseKey(): Promise<string | null> {
+  const tenantId = await getCurrentTenantId();
+  if (tenantId) {
+    return getStoredLicenseKeyFromDB(tenantId);
+  }
+  return localStorage.getItem("ayonix_license_key");
 }

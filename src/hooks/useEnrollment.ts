@@ -65,7 +65,21 @@ export function usePersonImages(personId: string | null) {
         .eq("person_id", personId!)
         .order("created_at", { ascending: false });
       if (error) throw error;
-      return (data ?? []) as EnrollmentImageRow[];
+      const images = (data ?? []) as EnrollmentImageRow[];
+
+      // Generate signed URLs for storage paths (private bucket)
+      const resolved = await Promise.all(
+        images.map(async (img) => {
+          if (img.image_url && !img.image_url.startsWith("http")) {
+            const { data: signedData } = await supabase.storage
+              .from("enrollment-images")
+              .createSignedUrl(img.image_url, 600);
+            return { ...img, image_url: signedData?.signedUrl ?? img.image_url };
+          }
+          return img;
+        })
+      );
+      return resolved;
     },
     enabled: !!tenantId && !!personId,
   });

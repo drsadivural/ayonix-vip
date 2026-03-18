@@ -4,7 +4,6 @@ import {
   activateLicense,
   deactivateLicense,
   type LicenseState,
-  type LicenseStatus,
 } from "@/lib/license";
 
 interface LicenseContextValue {
@@ -33,7 +32,6 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
   const recheck = useCallback(async () => {
     const state = await checkLicense();
     setLicense(state);
-    return;
   }, []);
 
   useEffect(() => {
@@ -42,7 +40,6 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
       setLoading(false);
     });
 
-    // Periodic recheck for expiry & anti-rollback
     const id = setInterval(() => {
       checkLicense().then(setLicense);
     }, RECHECK_INTERVAL_MS);
@@ -56,14 +53,15 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
     return state;
   }, []);
 
-  const deactivate = useCallback(() => {
-    deactivateLicense();
+  const deactivate = useCallback(async () => {
+    await deactivateLicense();
+    const machineId = license.machineId;
     setLicense({
       status: "not_activated",
       payload: null,
       daysRemaining: 0,
       expiryDate: null,
-      machineId: license.machineId,
+      machineId,
     });
   }, [license.machineId]);
 

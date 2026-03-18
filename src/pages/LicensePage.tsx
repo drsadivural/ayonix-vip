@@ -187,9 +187,9 @@ export default function LicensePage() {
             <div className="px-6 py-5 space-y-3">
               <p className="text-xs text-muted-foreground">Need to transfer this license to another machine?</p>
               <button
-                onClick={() => {
+                onClick={async () => {
                   if (confirm("Deactivate this license? You will need to re-enter the key.")) {
-                    deactivate();
+                    await deactivate();
                     toast("License deactivated");
                   }
                 }}
