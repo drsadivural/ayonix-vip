@@ -45,6 +45,7 @@ export interface UserProfile {
   role: AppRole;
   tenantId: string | null;
   isPlatformAdmin: boolean;
+  isTrial: boolean;
 }
 
 interface AuthContextValue {
