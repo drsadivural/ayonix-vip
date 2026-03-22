@@ -58,6 +58,7 @@ interface AuthContextValue {
   logout: () => Promise<void>;
   hasPermission: (p: Permission) => boolean;
   isPlatformAdmin: boolean;
+  isTrial: boolean;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
