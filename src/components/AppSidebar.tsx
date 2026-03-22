@@ -1,8 +1,10 @@
 import { NavLink, useLocation } from "react-router-dom";
+import { useEffect } from "react";
 import { useI18n } from "@/contexts/I18nContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
 import { useMenuVisibility } from "@/hooks/useMenuVisibility";
+import { supabase } from "@/integrations/supabase/client";
 import {
   LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
   ChevronLeft, ChevronRight, Scan, CreditCard, Key, Server,
