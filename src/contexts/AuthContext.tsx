@@ -45,6 +45,7 @@ export interface UserProfile {
   role: AppRole;
   tenantId: string | null;
   isPlatformAdmin: boolean;
+  isTrial: boolean;
 }
 
 interface AuthContextValue {
@@ -57,6 +58,7 @@ interface AuthContextValue {
   logout: () => Promise<void>;
   hasPermission: (p: Permission) => boolean;
   isPlatformAdmin: boolean;
+  isTrial: boolean;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -75,6 +77,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (profileRes.data) {
         const p = profileRes.data as any;
+        // Check if tenant is trial
+        let isTrial = false;
+        if (p.tenant_id) {
+          const { data: tenantData } = await (supabase as any)
+            .from("tenants")
+            .select("is_trial")
+            .eq("id", p.tenant_id)
+            .single();
+          isTrial = tenantData?.is_trial ?? false;
+        }
         setUserProfile({
           id: p.id,
           email: p.email,
@@ -84,6 +96,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           role: (roleRes.data?.role as AppRole) ?? "viewer",
           tenantId: p.tenant_id ?? null,
           isPlatformAdmin: p.is_platform_admin ?? false,
+          isTrial,
         });
       }
     } catch {
@@ -117,6 +130,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const currentRole = userProfile?.role ?? "viewer";
   const isPlatformAdmin = userProfile?.isPlatformAdmin ?? false;
+  const isTrial = userProfile?.isTrial ?? false;
 
   const hasPermission = useCallback(
     (p: Permission) => {
@@ -162,11 +176,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    // If trial user, mark tenant as expired
+    if (isTrial) {
+      try {
+        const { data: { session: s } } = await supabase.auth.getSession();
+        if (s?.access_token) {
+          await supabase.functions.invoke("trial-cleanup", {
+            body: { action: "mark_expired" },
+          });
+        }
+      } catch {}
+      sessionStorage.removeItem("ayonix_trial");
+      sessionStorage.removeItem("ayonix_trial_token");
+    }
     await supabase.auth.signOut();
     setUserProfile(null);
     setSession(null);
     window.location.href = "/login";
-  }, []);
+  }, [isTrial]);
 
   return (
     <AuthContext.Provider value={{
@@ -179,6 +206,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       hasPermission,
       isPlatformAdmin,
+      isTrial,
     }}>
       {children}
     </AuthContext.Provider>
