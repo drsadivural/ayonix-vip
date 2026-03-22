@@ -7,7 +7,7 @@ import { useRef, useCallback, useEffect, useState } from "react";
 import type { FaceDetector } from "@mediapipe/tasks-vision";
 import type { DetectedFace, NormalizedBBox, FaceLandmarks } from "@/types/verification";
 import { FaceTracker } from "@/lib/faceProcessing";
-import { getOrCreateDetector } from "@/lib/preloader";
+import { getOrCreateDetector, resetDetectorPromise } from "@/lib/preloader";
 
 interface UseMediaPipeFaceDetectionOptions {
   enabled?: boolean;
