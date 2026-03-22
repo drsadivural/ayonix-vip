@@ -22,10 +22,12 @@ interface OnnxFile {
 const WORK_TYPES = [
   { value: "fd", label: "FD Model – Face Detection" },
   { value: "fr", label: "FR Model – Face Recognition / Embedding" },
-  { value: "tracker", label: "Face Tracker Model" },
+  { value: "tracker", label: "Face Tracking Model" },
   { value: "expression", label: "Face Expression Model" },
   { value: "gender_age", label: "Gender/Age Model" },
   { value: "race", label: "Race Analysis Model" },
+  { value: "illumination", label: "Illumination Model" },
+  { value: "mask", label: "Mask Detection Model" },
 ];
 
 interface Props {
