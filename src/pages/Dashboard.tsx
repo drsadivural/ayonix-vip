@@ -24,12 +24,22 @@ interface KPI {
 
 const Dashboard = () => {
   const { t } = useI18n();
-  const { user } = useAuth();
+  const { user, isTrial } = useAuth();
   const { currentTenant } = useTenant();
   const tenantId = currentTenant?.id ?? "";
   const { settings } = useSettings();
   const navigate = useNavigate();
   const { isLicensed, license } = useLicense();
+
+  // Show trial data-deletion warning once on entry
+  useEffect(() => {
+    if (isTrial) {
+      toast.warning("Free Test Mode", {
+        description: "Your data (enrollments, cameras, matches) will be deleted when you close or leave the browser.",
+        duration: 10000,
+      });
+    }
+  }, [isTrial]);
 
   const [enrolled, setEnrolled] = useState<number | null>(null);
   const [cameras, setCameras] = useState<number | null>(null);
