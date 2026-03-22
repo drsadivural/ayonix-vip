@@ -203,7 +203,7 @@ export default function ImageMethodPanel({ onAddFaces }: Props) {
   const [diagnostics, setDiagnostics] = useState<DiagnosticInfo | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [showDebugOverlay, setShowDebugOverlay] = useState(false);
-  const [engineState, setEngineState] = useState<DetectorState>(_detectorState);
+  const [engineState, setEngineState] = useState(() => _detectorState());
   const [selfTestResult, setSelfTestResult] = useState<"idle" | "running" | "pass" | "fail">("idle");
   const fileRef = useRef<HTMLInputElement>(null);
   const debugCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -213,8 +213,8 @@ export default function ImageMethodPanel({ onAddFaces }: Props) {
   // Pre-load detector on mount
   useEffect(() => {
     getDetector()
-      .then(() => setEngineState({ ..._detectorState }))
-      .catch(() => setEngineState({ ..._detectorState }));
+      .then(() => setEngineState({ ..._detectorState() }))
+      .catch(() => setEngineState({ ..._detectorState() }));
   }, []);
 
   // Detect faces with adaptive thresholds
