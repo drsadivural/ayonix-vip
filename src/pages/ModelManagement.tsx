@@ -1,8 +1,8 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant } from "@/contexts/TenantContext";
-import { Plus, Zap, Brain, Eye, Users } from "lucide-react";
+import { Plus, Zap, Brain, Eye, Users, Video, Box } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -13,12 +13,27 @@ import {
 } from "@/components/ui/alert-dialog";
 import { toast } from "@/hooks/use-toast";
 import ModelCard, { type ModelRow } from "@/components/models/ModelCard";
+import { workTypeLabels } from "@/components/models/ModelCard";
 import AddFaceModelDialog from "@/components/models/AddFaceModelDialog";
 import AddLlmModelDialog from "@/components/models/AddLlmModelDialog";
 import ActivateModelDialog from "@/components/models/ActivateModelDialog";
 import TenantModelAssignmentPanel from "@/components/models/TenantModelAssignmentPanel";
 
 interface TenantOption { id: string; company_name: string; }
+
+/* Subcategory ordering for face models */
+const FACE_SUBCATEGORY_ORDER = ["fd", "fr", "illumination", "tracker", "expression", "race", "mask", "gender_age"];
+
+const FACE_SUBCATEGORY_LABELS: Record<string, string> = {
+  fd: "Face Detection Models",
+  fr: "Face Recognition Models",
+  illumination: "Illumination Models",
+  tracker: "Face Tracking Models",
+  expression: "Face Expression Models",
+  race: "Race Analysis Models",
+  mask: "Mask Detection Models",
+  gender_age: "Gender & Age Models",
+};
 
 const ModelManagement = () => {
   const { isPlatformAdmin, currentRole } = useAuth();
@@ -56,13 +71,6 @@ const ModelManagement = () => {
   }, [isPlatformAdmin]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
-
-  const getActiveModelId = useCallback((category: string, taskType: string) => {
-    const a = assignments.find(
-      (a: any) => a.task_type === taskType && a.active
-    );
-    return a?.model_id;
-  }, [assignments]);
 
   const handleRemove = useCallback(async () => {
     if (!removeModel) return;
@@ -107,6 +115,31 @@ const ModelManagement = () => {
   const isAdminOrAbove = isPlatformAdmin || currentRole === "admin";
   const faceModels = models.filter(m => m.category === "face");
   const llmModels = models.filter(m => m.category === "llm");
+  const videoModels = models.filter(m => m.category === "video_analytics");
+  const otherModels = models.filter(m => !["face", "llm", "video_analytics"].includes(m.category));
+
+  /* Group face models by subcategory (model_work_type) */
+  const faceSubcategories = useMemo(() => {
+    const groups: { key: string; label: string; models: ModelRow[] }[] = [];
+    const byType = new Map<string, ModelRow[]>();
+    for (const m of faceModels) {
+      const wt = m.model_work_type || "other";
+      if (!byType.has(wt)) byType.set(wt, []);
+      byType.get(wt)!.push(m);
+    }
+    // Ordered subcategories first
+    for (const key of FACE_SUBCATEGORY_ORDER) {
+      if (byType.has(key)) {
+        groups.push({ key, label: FACE_SUBCATEGORY_LABELS[key] || key, models: byType.get(key)! });
+        byType.delete(key);
+      }
+    }
+    // Any remaining
+    for (const [key, ms] of byType) {
+      groups.push({ key, label: workTypeLabels[key]?.label || key, models: ms });
+    }
+    return groups;
+  }, [faceModels]);
 
   const activeFaceModels = faceModels.filter(m =>
     assignments.some(a => a.model_id === m.id && a.active)
@@ -115,20 +148,34 @@ const ModelManagement = () => {
     assignments.some(a => a.model_id === m.id && a.active)
   );
 
+  const renderModelList = (list: ModelRow[], onTestFn?: (m: ModelRow) => void) =>
+    list.map((m, i) => (
+      <ModelCard
+        key={m.id}
+        model={m}
+        isActive={assignments.some(a => a.model_id === m.id && a.active)}
+        isAdmin={isAdminOrAbove}
+        index={i}
+        onActivate={setActivateModel}
+        onEdit={handleEdit}
+        onRemove={setRemoveModel}
+        onTest={onTestFn}
+      />
+    ));
+
   return (
     <div className="space-y-8">
-      {/* Header */}
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-4xl font-display tracking-wide text-foreground">Model Management</h1>
           <p className="text-muted-foreground text-sm mt-2 tracking-wide">
-            Face recognition & LLM model registry, activation & tenant-specific deployment
+            Face recognition & LLM model registry — only one model per subcategory can be active
           </p>
         </div>
       </div>
 
       <Tabs value={tab} onValueChange={setTab}>
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between flex-wrap gap-2">
           <TabsList>
             <TabsTrigger value="face" className="gap-2">
               <Eye className="w-4 h-4" />Face Models
@@ -138,6 +185,14 @@ const ModelManagement = () => {
               <Brain className="w-4 h-4" />LLM Models
               <span className="text-xs text-muted-foreground">({llmModels.length})</span>
             </TabsTrigger>
+            <TabsTrigger value="video" className="gap-2">
+              <Video className="w-4 h-4" />Video Analytics
+              <span className="text-xs text-muted-foreground">({videoModels.length})</span>
+            </TabsTrigger>
+            <TabsTrigger value="other" className="gap-2">
+              <Box className="w-4 h-4" />Others
+              <span className="text-xs text-muted-foreground">({otherModels.length})</span>
+            </TabsTrigger>
             {isPlatformAdmin && (
               <TabsTrigger value="tenant_assignments" className="gap-2">
                 <Users className="w-4 h-4" />Tenant Assignments
@@ -146,7 +201,7 @@ const ModelManagement = () => {
             )}
           </TabsList>
 
-          {isAdminOrAbove && tab !== "tenant_assignments" && (
+          {isAdminOrAbove && (tab === "face" || tab === "llm") && (
             <Button
               size="sm"
               onClick={() => tab === "face" ? setShowAddFace(true) : setShowAddLlm(true)}
@@ -187,8 +242,8 @@ const ModelManagement = () => {
           </div>
         )}
 
-        {/* Face Models Tab */}
-        <TabsContent value="face" className="space-y-4 mt-4">
+        {/* ─── Face Models Tab (grouped by subcategory) ─── */}
+        <TabsContent value="face" className="space-y-6 mt-4">
           {loading ? (
             Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-40 w-full" />)
           ) : faceModels.length === 0 ? (
@@ -197,22 +252,25 @@ const ModelManagement = () => {
               {isAdminOrAbove && " Click 'Add Face Model' to get started."}
             </div>
           ) : (
-            faceModels.map((m, i) => (
-              <ModelCard
-                key={m.id}
-                model={m}
-                isActive={assignments.some(a => a.model_id === m.id && a.active)}
-                isAdmin={isAdminOrAbove}
-                index={i}
-                onActivate={setActivateModel}
-                onEdit={handleEdit}
-                onRemove={setRemoveModel}
-              />
+            faceSubcategories.map(group => (
+              <div key={group.key} className="space-y-3">
+                <div className="flex items-center gap-3">
+                  <h3 className="text-sm font-semibold uppercase tracking-widest text-muted-foreground">
+                    {group.label}
+                  </h3>
+                  <span className="text-xs text-muted-foreground">
+                    ({group.models.length}) — 1 active max
+                  </span>
+                </div>
+                <div className="space-y-3">
+                  {renderModelList(group.models)}
+                </div>
+              </div>
             ))
           )}
         </TabsContent>
 
-        {/* LLM Models Tab */}
+        {/* ─── LLM Models Tab ─── */}
         <TabsContent value="llm" className="space-y-4 mt-4">
           {loading ? (
             Array.from({ length: 2 }).map((_, i) => <Skeleton key={i} className="h-40 w-full" />)
@@ -222,23 +280,37 @@ const ModelManagement = () => {
               {isAdminOrAbove && " Click 'Add LLM Provider' to get started."}
             </div>
           ) : (
-            llmModels.map((m, i) => (
-              <ModelCard
-                key={m.id}
-                model={m}
-                isActive={assignments.some(a => a.model_id === m.id && a.active)}
-                isAdmin={isAdminOrAbove}
-                index={i}
-                onActivate={setActivateModel}
-                onEdit={handleEdit}
-                onRemove={setRemoveModel}
-                onTest={handleTest}
-              />
-            ))
+            renderModelList(llmModels, handleTest)
           )}
         </TabsContent>
 
-        {/* Tenant Assignments Tab */}
+        {/* ─── Video Analytics Tab ─── */}
+        <TabsContent value="video" className="space-y-4 mt-4">
+          {loading ? (
+            <Skeleton className="h-40 w-full" />
+          ) : videoModels.length === 0 ? (
+            <div className="p-12 text-center text-muted-foreground">
+              No video analytics models registered.
+            </div>
+          ) : (
+            renderModelList(videoModels)
+          )}
+        </TabsContent>
+
+        {/* ─── Others Tab ─── */}
+        <TabsContent value="other" className="space-y-4 mt-4">
+          {loading ? (
+            <Skeleton className="h-40 w-full" />
+          ) : otherModels.length === 0 ? (
+            <div className="p-12 text-center text-muted-foreground">
+              No other models registered.
+            </div>
+          ) : (
+            renderModelList(otherModels)
+          )}
+        </TabsContent>
+
+        {/* ─── Tenant Assignments Tab ─── */}
         {isPlatformAdmin && (
           <TabsContent value="tenant_assignments" className="mt-4">
             {loading ? (
