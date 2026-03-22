@@ -253,9 +253,9 @@ export default function ImageMethodPanel({ onAddFaces }: Props) {
   const handleFiles = useCallback(async (files: FileList | null) => {
     if (!files || files.length === 0) return;
 
-    if (_detectorState.status === "error" || _detectorState.status === "idle") {
-      setError(`Face detector not loaded: ${_detectorState.error || "Not initialized"}. Cannot detect faces.`);
-      return;
+    const ds = _detectorState();
+    if (ds.status === "error" || ds.status === "idle") {
+      setError(`Face detector not loaded: ${ds.error || "Not initialized"}. Cannot detect faces.`);
     }
 
     setDetecting(true);
