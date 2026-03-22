@@ -77,6 +77,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (profileRes.data) {
         const p = profileRes.data as any;
+        // Check if tenant is trial
+        let isTrial = false;
+        if (p.tenant_id) {
+          const { data: tenantData } = await (supabase as any)
+            .from("tenants")
+            .select("is_trial")
+            .eq("id", p.tenant_id)
+            .single();
+          isTrial = tenantData?.is_trial ?? false;
+        }
         setUserProfile({
           id: p.id,
           email: p.email,
@@ -86,6 +96,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           role: (roleRes.data?.role as AppRole) ?? "viewer",
           tenantId: p.tenant_id ?? null,
           isPlatformAdmin: p.is_platform_admin ?? false,
+          isTrial,
         });
       }
     } catch {
