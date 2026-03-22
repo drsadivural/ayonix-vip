@@ -441,7 +441,13 @@ export function useWebcamRecognition(
     const video = videoRef.current;
 
     if (!faces.length || !video || video.readyState < 2) {
-      setState((s) => (s.status !== "no_face" && s.status !== "disabled" ? { ...s, status: "no_face", currentMatch: null, topMatches: [], facesProcessed: 0 } : s));
+      setState((s) => (s.status !== "no_face" && s.status !== "disabled" && s.status !== "no_enrolled" ? { ...s, status: s.enrolledCount === 0 ? "no_enrolled" : "no_face", currentMatch: null, topMatches: [], facesProcessed: 0 } : s));
+      return;
+    }
+
+    // No enrollments → skip embedding/matching, just show detected faces with landmarks
+    if (state.enrolledCount === 0) {
+      setState((s) => ({ ...s, status: "no_enrolled", currentMatch: null, topMatches: [], facesProcessed: faces.length }));
       return;
     }
 

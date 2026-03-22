@@ -183,6 +183,11 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
           <span className="text-xs text-muted-foreground/60 tracking-wide">Unknown</span>
         </div>
       )}
+      {active && recognitionState.status === "no_enrolled" && faceCount > 0 && (
+        <div className="absolute top-11 left-0 right-0 z-20 flex items-center justify-center px-3 py-2 bg-accent/10 border-b border-accent/20">
+          <span className="text-[11px] text-accent tracking-wide font-medium">Detection only — no enrollments in database</span>
+        </div>
+      )}
 
       {/* Top info bar */}
       <div className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between px-3 py-2 bg-gradient-to-b from-black/60 to-transparent">
