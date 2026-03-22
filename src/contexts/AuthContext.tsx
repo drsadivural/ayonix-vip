@@ -176,11 +176,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    // If trial user, mark tenant as expired
+    if (isTrial) {
+      try {
+        const { data: { session: s } } = await supabase.auth.getSession();
+        if (s?.access_token) {
+          await supabase.functions.invoke("trial-cleanup", {
+            body: { action: "mark_expired" },
+          });
+        }
+      } catch {}
+      sessionStorage.removeItem("ayonix_trial");
+      sessionStorage.removeItem("ayonix_trial_token");
+    }
     await supabase.auth.signOut();
     setUserProfile(null);
     setSession(null);
     window.location.href = "/login";
-  }, []);
+  }, [isTrial]);
 
   return (
     <AuthContext.Provider value={{
