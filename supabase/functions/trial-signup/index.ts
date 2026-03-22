@@ -56,24 +56,22 @@ Deno.serve(async (req) => {
 
     const userId = userData.user.id;
 
-    if (needsNewTenant) {
-      // Mark the tenant as trial (the trigger handle_new_user already created it)
-      const { data: profile } = await admin
-        .from("profiles")
-        .select("tenant_id")
-        .eq("id", userId)
-        .single();
+    // Mark the tenant as trial (the trigger handle_new_user already created it)
+    const { data: profile } = await admin
+      .from("profiles")
+      .select("tenant_id")
+      .eq("id", userId)
+      .single();
 
-      if (profile?.tenant_id) {
-        await admin
-          .from("tenants")
-          .update({
-            is_trial: true,
-            trial_started_at: new Date().toISOString(),
-            trial_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-          })
-          .eq("id", profile.tenant_id);
-      }
+    if (profile?.tenant_id) {
+      await admin
+        .from("tenants")
+        .update({
+          is_trial: true,
+          trial_started_at: new Date().toISOString(),
+          trial_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        })
+        .eq("id", profile.tenant_id);
     }
 
     // Get current tenant_id for response
