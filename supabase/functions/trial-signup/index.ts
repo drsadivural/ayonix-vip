@@ -30,11 +30,6 @@ Deno.serve(async (req) => {
     const password = crypto.randomUUID() + "Aa1!";
     const companyName = `Trial - ${full_name} - ${Date.now()}`;
 
-    // Check if user already exists
-    const { data: existingUsers } = await admin.auth.admin.listUsers({ perPage: 1, page: 1 });
-    // Use a more targeted approach - try to get user by email
-    const { data: userByEmail } = await admin.rpc("check_email_exists_for_trial", { p_email: email }).maybeSingle();
-    
     // Try creating user first
     const { data: userData, error: userErr } = await admin.auth.admin.createUser({
       email,
