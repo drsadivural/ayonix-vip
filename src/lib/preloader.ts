@@ -44,7 +44,7 @@ export function getOrCreateDetector(minConfidence = 0.3): Promise<FaceDetector> 
 }
 
 // IMAGE mode detector (for enrollment: upload, webcam capture, camera capture, youtube)
-interface ImageDetectorState {
+export interface ImageDetectorState {
   detector: FaceDetector | null;
   status: "idle" | "loading" | "loaded" | "error";
   error: string | null;
