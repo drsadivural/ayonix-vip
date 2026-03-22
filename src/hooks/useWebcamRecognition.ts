@@ -502,7 +502,7 @@ export function useWebcamRecognition(
     } finally {
       busyRef.current = false;
     }
-  }, [enabled, tenantId, facesRef, videoRef, threshold, intervalMs, processSingleFace]);
+  }, [enabled, tenantId, facesRef, videoRef, threshold, intervalMs, processSingleFace, state.enrolledCount]);
 
   // Recognition loop
   useEffect(() => {
