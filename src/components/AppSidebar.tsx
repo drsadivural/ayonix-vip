@@ -96,6 +96,7 @@ export function AppSidebar() {
 
   const renderNav = (items: NavItem[], labelKey?: string) => {
     const visible = items.filter((i) => {
+      if (isTrial && !TRIAL_ALLOWED_KEYS.has(i.menuKey)) return false;
       if (i.permission && !hasPermission(i.permission)) return false;
       if (!isMenuItemVisible(i.menuKey)) return false;
       return true;
