@@ -266,6 +266,7 @@ Deno.serve(async (req) => {
       const taskTypeMap: Record<string, string> = {
         fd: "detection", fr: "embedding", tracker: "tracking",
         expression: "expression", gender_age: "gender_age", race: "race",
+        illumination: "illumination", mask: "mask",
       };
 
       const { data: model, error } = await sb.from("model_registry").insert({
