@@ -7,7 +7,7 @@ import { useRef, useCallback, useEffect, useState } from "react";
 import type { FaceDetector } from "@mediapipe/tasks-vision";
 import type { DetectedFace, NormalizedBBox, FaceLandmarks } from "@/types/verification";
 import { FaceTracker } from "@/lib/faceProcessing";
-import { getOrCreateDetector } from "@/lib/preloader";
+import { getOrCreateDetector, resetDetectorPromise } from "@/lib/preloader";
 
 interface UseMediaPipeFaceDetectionOptions {
   enabled?: boolean;
@@ -105,18 +105,32 @@ export function useMediaPipeFaceDetection(
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout>;
 
-    getOrCreateDetector(minConfidence)
-      .then((detector) => {
-        if (cancelled) return;
-        detectorRef.current = detector;
-        setReady(true);
-      })
-      .catch((e) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : "Failed to load MediaPipe");
-      });
+    const init = (attempt = 1) => {
+      getOrCreateDetector(minConfidence)
+        .then((detector) => {
+          if (cancelled) return;
+          detectorRef.current = detector;
+          setReady(true);
+          setError(null);
+        })
+        .catch((e) => {
+          if (cancelled) return;
+          const msg = e instanceof Error ? e.message : "Failed to load MediaPipe";
+          console.warn(`[MediaPipe] Init attempt ${attempt} failed:`, msg);
+          if (attempt < 3) {
+            // Reset the singleton so next attempt re-creates
+            resetDetectorPromise();
+            retryTimer = setTimeout(() => init(attempt + 1), 2000 * attempt);
+          } else {
+            setError(msg);
+          }
+        });
+    };
 
-    return () => { cancelled = true; };
+    init();
+    return () => { cancelled = true; clearTimeout(retryTimer); };
   }, [enabled, minConfidence]);
 
   const processFrame = useCallback(() => {
