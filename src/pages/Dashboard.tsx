@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant } from "@/contexts/TenantContext";
@@ -24,12 +25,22 @@ interface KPI {
 
 const Dashboard = () => {
   const { t } = useI18n();
-  const { user } = useAuth();
+  const { user, isTrial } = useAuth();
   const { currentTenant } = useTenant();
   const tenantId = currentTenant?.id ?? "";
   const { settings } = useSettings();
   const navigate = useNavigate();
   const { isLicensed, license } = useLicense();
+
+  // Show trial data-deletion warning once on entry
+  useEffect(() => {
+    if (isTrial) {
+      toast.warning("Free Test Mode", {
+        description: "Your data (enrollments, cameras, matches) will be deleted when you close or leave the browser.",
+        duration: 10000,
+      });
+    }
+  }, [isTrial]);
 
   const [enrolled, setEnrolled] = useState<number | null>(null);
   const [cameras, setCameras] = useState<number | null>(null);
@@ -140,8 +151,8 @@ const Dashboard = () => {
         </p>
       </div>
 
-      {/* License Warning */}
-      {!isLicensed && (
+      {/* License Warning — hidden for trial users */}
+      {!isLicensed && !isTrial && (
         <div className="rounded border border-warning/40 bg-warning/10 p-4 flex items-center justify-between flex-wrap gap-3">
           <div className="flex items-center gap-3">
             <AlertTriangle className="w-5 h-5 text-warning flex-shrink-0" strokeWidth={1.5} />
