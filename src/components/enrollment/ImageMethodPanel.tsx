@@ -5,67 +5,14 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { Upload, Loader2, AlertCircle, Bug, FlaskConical, ChevronDown, ChevronUp, CheckCircle, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
+import { getOrCreateImageDetector, getImageDetectorState } from "@/lib/preloader";
 import type { EnrollmentFace } from "./CreatePersonDialog";
 import FaceTileGrid, { type FaceTileItem } from "./FaceTileGrid";
 
-// ─── Detector singleton ───
+// ─── Detector singleton (shared via preloader) ───
 
-interface DetectorState {
-  detector: FaceDetector | null;
-  status: "idle" | "loading" | "loaded" | "error";
-  error: string | null;
-  backend: string;
-}
-
-let _detectorState: DetectorState = { detector: null, status: "idle", error: null, backend: "" };
-let _detectorPromise: Promise<FaceDetector> | null = null;
-
-function getDetector(): Promise<FaceDetector> {
-  if (_detectorPromise) return _detectorPromise;
-  _detectorState = { ..._detectorState, status: "loading", error: null };
-
-  _detectorPromise = (async () => {
-    try {
-      const vision = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
-      );
-      const detector = await FaceDetector.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath:
-            "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
-          delegate: "GPU",
-        },
-        runningMode: "IMAGE",
-        minDetectionConfidence: 0.2, // Low default; we filter after
-      });
-      _detectorState = { detector, status: "loaded", error: null, backend: "WebGL/WASM (GPU delegate)" };
-      return detector;
-    } catch (err: any) {
-      // Fallback to CPU
-      try {
-        const vision = await FilesetResolver.forVisionTasks(
-          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
-        );
-        const detector = await FaceDetector.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath:
-              "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
-          },
-          runningMode: "IMAGE",
-          minDetectionConfidence: 0.2,
-        });
-        _detectorState = { detector, status: "loaded", error: null, backend: "WASM (CPU fallback)" };
-        return detector;
-      } catch (err2: any) {
-        const msg = err2?.message || String(err2);
-        _detectorState = { detector: null, status: "error", error: msg, backend: "" };
-        throw err2;
-      }
-    }
-  })();
-  return _detectorPromise;
-}
+const getDetector = () => getOrCreateImageDetector(0.2);
+const _detectorState = () => getImageDetectorState();
 
 // ─── EXIF orientation reader (no external deps) ───
 
