@@ -5,29 +5,11 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { Camera, RefreshCw, ChevronDown, Loader2, AlertCircle, X, Info, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
+import { getOrCreateImageDetector } from "@/lib/preloader";
 import type { EnrollmentFace } from "./CreatePersonDialog";
 import FaceTileGrid, { type FaceTileItem } from "./FaceTileGrid";
 
-let detectorPromise: Promise<FaceDetector> | null = null;
-function getDetector(): Promise<FaceDetector> {
-  if (!detectorPromise) {
-    detectorPromise = (async () => {
-      const vision = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
-      );
-      return FaceDetector.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
-          delegate: "GPU",
-        },
-        runningMode: "IMAGE",
-        minDetectionConfidence: 0.3,
-      });
-    })();
-  }
-  return detectorPromise;
-}
+const getDetector = () => getOrCreateImageDetector(0.3);
 
 interface DetectedFace {
   id: string;

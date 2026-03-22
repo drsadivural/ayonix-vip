@@ -12,8 +12,12 @@ const FUNC_URL = isOfflineMode
   : `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
-// ─── MediaPipe Detector Singleton ───
+// ─── MediaPipe Detector Singletons ───
 
+const MP_WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.32/wasm";
+const MP_MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
+
+// VIDEO mode detector (for live webcam verification)
 let detectorPromise: Promise<FaceDetector> | null = null;
 
 export function resetDetectorPromise(): void {
@@ -23,23 +27,73 @@ export function resetDetectorPromise(): void {
 export function getOrCreateDetector(minConfidence = 0.3): Promise<FaceDetector> {
   if (!detectorPromise) {
     detectorPromise = (async () => {
-      const vision = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.32/wasm"
-      );
+      const vision = await FilesetResolver.forVisionTasks(MP_WASM_URL);
       const detector = await FaceDetector.createFromOptions(vision, {
         baseOptions: {
-          modelAssetPath:
-            "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+          modelAssetPath: MP_MODEL_URL,
           delegate: "GPU",
         },
         runningMode: "VIDEO",
         minDetectionConfidence: minConfidence,
       });
-      console.log("[Preloader] MediaPipe detector ready");
+      console.log("[Preloader] MediaPipe VIDEO detector ready");
       return detector;
     })();
   }
   return detectorPromise;
+}
+
+// IMAGE mode detector (for enrollment: upload, webcam capture, camera capture, youtube)
+export interface ImageDetectorState {
+  detector: FaceDetector | null;
+  status: "idle" | "loading" | "loaded" | "error";
+  error: string | null;
+  backend: string;
+}
+
+let _imageDetectorState: ImageDetectorState = { detector: null, status: "idle", error: null, backend: "" };
+let _imageDetectorPromise: Promise<FaceDetector> | null = null;
+
+export function getImageDetectorState(): ImageDetectorState {
+  return _imageDetectorState;
+}
+
+export function getOrCreateImageDetector(minConfidence = 0.2): Promise<FaceDetector> {
+  if (_imageDetectorPromise) return _imageDetectorPromise;
+  _imageDetectorState = { ..._imageDetectorState, status: "loading", error: null };
+
+  _imageDetectorPromise = (async () => {
+    try {
+      const vision = await FilesetResolver.forVisionTasks(MP_WASM_URL);
+      const detector = await FaceDetector.createFromOptions(vision, {
+        baseOptions: { modelAssetPath: MP_MODEL_URL, delegate: "GPU" },
+        runningMode: "IMAGE",
+        minDetectionConfidence: minConfidence,
+      });
+      _imageDetectorState = { detector, status: "loaded", error: null, backend: "WebGL/WASM (GPU delegate)" };
+      console.log("[Preloader] MediaPipe IMAGE detector ready");
+      return detector;
+    } catch (gpuErr: any) {
+      // Fallback to CPU
+      try {
+        const vision = await FilesetResolver.forVisionTasks(MP_WASM_URL);
+        const detector = await FaceDetector.createFromOptions(vision, {
+          baseOptions: { modelAssetPath: MP_MODEL_URL },
+          runningMode: "IMAGE",
+          minDetectionConfidence: minConfidence,
+        });
+        _imageDetectorState = { detector, status: "loaded", error: null, backend: "WASM (CPU fallback)" };
+        console.log("[Preloader] MediaPipe IMAGE detector ready (CPU fallback)");
+        return detector;
+      } catch (cpuErr: any) {
+        const msg = cpuErr?.message || String(cpuErr);
+        _imageDetectorState = { detector: null, status: "error", error: msg, backend: "" };
+        _imageDetectorPromise = null; // allow retry
+        throw cpuErr;
+      }
+    }
+  })();
+  return _imageDetectorPromise;
 }
 
 // ─── Provider Status Cache ───
