@@ -150,8 +150,8 @@ const Dashboard = () => {
         </p>
       </div>
 
-      {/* License Warning */}
-      {!isLicensed && (
+      {/* License Warning — hidden for trial users */}
+      {!isLicensed && !isTrial && (
         <div className="rounded border border-warning/40 bg-warning/10 p-4 flex items-center justify-between flex-wrap gap-3">
           <div className="flex items-center gap-3">
             <AlertTriangle className="w-5 h-5 text-warning flex-shrink-0" strokeWidth={1.5} />

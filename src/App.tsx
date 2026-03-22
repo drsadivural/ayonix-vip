@@ -61,9 +61,14 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-/** License guard — blocks all protected pages when unlicensed */
+/** License guard — blocks all protected pages when unlicensed (skipped for trial users) */
 function RequireLicense({ children }: { children: React.ReactNode }) {
   const { isLicensed, loading } = useLicense();
+  const { isTrial } = useAuth();
+
+  // Trial users bypass the license gate entirely
+  if (isTrial) return <>{children}</>;
+
   if (loading) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
