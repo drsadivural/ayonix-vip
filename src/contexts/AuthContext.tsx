@@ -206,6 +206,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       hasPermission,
       isPlatformAdmin,
+      isTrial,
     }}>
       {children}
     </AuthContext.Provider>
