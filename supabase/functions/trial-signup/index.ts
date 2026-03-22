@@ -30,7 +30,17 @@ Deno.serve(async (req) => {
     const password = crypto.randomUUID() + "Aa1!";
     const companyName = `Trial - ${full_name} - ${Date.now()}`;
 
-    // Try creating user first
+    // Check if email already exists
+    const { data: { users } } = await admin.auth.admin.listUsers({ perPage: 1000, page: 1 });
+    const existingUser = users?.find((u: any) => u.email === email);
+    if (existingUser) {
+      return new Response(
+        JSON.stringify({ error: "This email is already in use. Please use a different email address for the free test." }),
+        { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // Create user via admin API with auto-confirm
     const { data: userData, error: userErr } = await admin.auth.admin.createUser({
       email,
       password,
@@ -42,72 +52,26 @@ Deno.serve(async (req) => {
       },
     });
 
-    let userId: string;
-    let needsNewTenant = true;
+    if (userErr) throw userErr;
 
-    if (userErr) {
-      if (userErr.message?.includes("already been registered")) {
-        // User exists - find them, create a new trial tenant, and update their profile
-        const { data: { users } } = await admin.auth.admin.listUsers({ perPage: 1000, page: 1 });
-        const existingUser = users?.find((u: any) => u.email === email);
-        if (!existingUser) {
-          return new Response(
-            JSON.stringify({ error: "Could not find existing user. Please try again." }),
-            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-        userId = existingUser.id;
+    const userId = userData.user.id;
 
-        // Update password so we can sign them in
-        await admin.auth.admin.updateUserById(userId, { password });
+    // Mark the tenant as trial (the trigger handle_new_user already created it)
+    const { data: profile } = await admin
+      .from("profiles")
+      .select("tenant_id")
+      .eq("id", userId)
+      .single();
 
-        // Create a new trial tenant
-        const newTenantId = crypto.randomUUID();
-        const normalizedName = companyName.toLowerCase().replace(/\s+/g, " ").trim();
-        await admin
-          .from("tenants")
-          .insert({
-            id: newTenantId,
-            company_name: companyName,
-            normalized_company_name: normalizedName,
-            created_by: userId,
-            is_trial: true,
-            trial_started_at: new Date().toISOString(),
-            trial_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-          });
-
-        // Update profile to point to new trial tenant
-        await admin
-          .from("profiles")
-          .update({ tenant_id: newTenantId, full_name })
-          .eq("id", userId);
-
-        needsNewTenant = false;
-      } else {
-        throw userErr;
-      }
-    } else {
-      userId = userData.user.id;
-    }
-
-    if (needsNewTenant) {
-      // Mark the tenant as trial (the trigger handle_new_user already created it)
-      const { data: profile } = await admin
-        .from("profiles")
-        .select("tenant_id")
-        .eq("id", userId)
-        .single();
-
-      if (profile?.tenant_id) {
-        await admin
-          .from("tenants")
-          .update({
-            is_trial: true,
-            trial_started_at: new Date().toISOString(),
-            trial_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-          })
-          .eq("id", profile.tenant_id);
-      }
+    if (profile?.tenant_id) {
+      await admin
+        .from("tenants")
+        .update({
+          is_trial: true,
+          trial_started_at: new Date().toISOString(),
+          trial_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        })
+        .eq("id", profile.tenant_id);
     }
 
     // Get current tenant_id for response
