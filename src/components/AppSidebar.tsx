@@ -54,12 +54,45 @@ const adminNav: NavItem[] = [
   { titleKey: "nav.menuConfig", path: "/admin/menu", icon: Menu, permission: "admin_platform", menuKey: "admin-menu" },
 ];
 
+const TRIAL_ALLOWED_KEYS = new Set([
+  "dashboard", "enrollment", "verification", "events", "settings",
+]);
+
 export function AppSidebar() {
   const { collapsed, toggle, width } = useSidebarCollapsed();
   const location = useLocation();
-  const { hasPermission } = useAuth();
+  const { hasPermission, isTrial } = useAuth();
   const { t } = useI18n();
   const { isMenuItemVisible } = useMenuVisibility();
+
+  // Cleanup trial data on page unload
+  useEffect(() => {
+    if (!isTrial) return;
+
+    const handleUnload = () => {
+      // Use sendBeacon for reliable delivery on page close
+      const token = sessionStorage.getItem("ayonix_trial_token");
+      if (token) {
+        const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/trial-cleanup`;
+        const body = JSON.stringify({ action: "mark_expired" });
+        const blob = new Blob([body], { type: "application/json" });
+        // sendBeacon doesn't support custom headers well, so use fetch with keepalive
+        fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${token}`,
+            "apikey": import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+          },
+          body,
+          keepalive: true,
+        }).catch(() => {});
+      }
+    };
+
+    window.addEventListener("beforeunload", handleUnload);
+    return () => window.removeEventListener("beforeunload", handleUnload);
+  }, [isTrial]);
 
   const renderNav = (items: NavItem[], labelKey?: string) => {
     const visible = items.filter((i) => {
