@@ -30,7 +30,12 @@ Deno.serve(async (req) => {
     const password = crypto.randomUUID() + "Aa1!";
     const companyName = `Trial - ${full_name} - ${Date.now()}`;
 
-    // Create user via admin API with auto-confirm
+    // Check if user already exists
+    const { data: existingUsers } = await admin.auth.admin.listUsers({ perPage: 1, page: 1 });
+    // Use a more targeted approach - try to get user by email
+    const { data: userByEmail } = await admin.rpc("check_email_exists_for_trial", { p_email: email }).maybeSingle();
+    
+    // Try creating user first
     const { data: userData, error: userErr } = await admin.auth.admin.createUser({
       email,
       password,
@@ -42,37 +47,80 @@ Deno.serve(async (req) => {
       },
     });
 
+    let userId: string;
+    let needsNewTenant = true;
+
     if (userErr) {
-      // If user already exists, try signing in and creating a new trial tenant
       if (userErr.message?.includes("already been registered")) {
-        return new Response(
-          JSON.stringify({ error: "This email is already registered. Please use login instead, or use a different email for the free test." }),
-          { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+        // User exists - find them, create a new trial tenant, and update their profile
+        const { data: { users } } = await admin.auth.admin.listUsers({ perPage: 1000, page: 1 });
+        const existingUser = users?.find((u: any) => u.email === email);
+        if (!existingUser) {
+          return new Response(
+            JSON.stringify({ error: "Could not find existing user. Please try again." }),
+            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+        userId = existingUser.id;
+
+        // Update password so we can sign them in
+        await admin.auth.admin.updateUser(userId, { password });
+
+        // Create a new trial tenant
+        const newTenantId = crypto.randomUUID();
+        const normalizedName = companyName.toLowerCase().replace(/\s+/g, " ").trim();
+        await admin
+          .from("tenants")
+          .insert({
+            id: newTenantId,
+            company_name: companyName,
+            normalized_company_name: normalizedName,
+            created_by: userId,
+            is_trial: true,
+            trial_started_at: new Date().toISOString(),
+            trial_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+          });
+
+        // Update profile to point to new trial tenant
+        await admin
+          .from("profiles")
+          .update({ tenant_id: newTenantId, full_name })
+          .eq("id", userId);
+
+        needsNewTenant = false;
+      } else {
+        throw userErr;
       }
-      throw userErr;
+    } else {
+      userId = userData.user.id;
     }
 
-    const userId = userData.user.id;
+    if (needsNewTenant) {
+      // Mark the tenant as trial (the trigger handle_new_user already created it)
+      const { data: profile } = await admin
+        .from("profiles")
+        .select("tenant_id")
+        .eq("id", userId)
+        .single();
 
-    // Mark the tenant as trial (the trigger handle_new_user already created it)
-    // Find the tenant created by the trigger
-    const { data: profile } = await admin
+      if (profile?.tenant_id) {
+        await admin
+          .from("tenants")
+          .update({
+            is_trial: true,
+            trial_started_at: new Date().toISOString(),
+            trial_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+          })
+          .eq("id", profile.tenant_id);
+      }
+    }
+
+    // Get current tenant_id for response
+    const { data: finalProfile } = await admin
       .from("profiles")
       .select("tenant_id")
       .eq("id", userId)
       .single();
-
-    if (profile?.tenant_id) {
-      await admin
-        .from("tenants")
-        .update({
-          is_trial: true,
-          trial_started_at: new Date().toISOString(),
-          trial_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-        })
-        .eq("id", profile.tenant_id);
-    }
 
     // Sign in the user to get a session
     const anonClient = createClient(supabaseUrl, Deno.env.get("SUPABASE_ANON_KEY")!, {
@@ -88,8 +136,7 @@ Deno.serve(async (req) => {
     return new Response(
       JSON.stringify({
         session: signInData.session,
-        tenant_id: profile?.tenant_id,
-        password, // needed for client to persist session
+        tenant_id: finalProfile?.tenant_id,
       }),
       { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
