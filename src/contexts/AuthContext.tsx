@@ -130,6 +130,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const currentRole = userProfile?.role ?? "viewer";
   const isPlatformAdmin = userProfile?.isPlatformAdmin ?? false;
+  const isTrial = userProfile?.isTrial ?? false;
 
   const hasPermission = useCallback(
     (p: Permission) => {
