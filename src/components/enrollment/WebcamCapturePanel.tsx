@@ -5,7 +5,7 @@
  */
 import { useState, useRef, useEffect, useCallback } from "react";
 import { Camera, RefreshCw, AlertCircle, Loader2, ChevronDown, CheckCircle, X } from "lucide-react";
-import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
+import { getOrCreateImageDetector } from "@/lib/preloader";
 
 interface WebcamCapturePanelProps {
   onCapture: (blob: Blob) => void;
@@ -17,27 +17,7 @@ interface VideoDevice {
   label: string;
 }
 
-let sharedDetectorPromise: Promise<FaceDetector> | null = null;
-
-function getDetector(): Promise<FaceDetector> {
-  if (!sharedDetectorPromise) {
-    sharedDetectorPromise = (async () => {
-      const vision = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
-      );
-      return FaceDetector.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath:
-            "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
-          delegate: "GPU",
-        },
-        runningMode: "IMAGE",
-        minDetectionConfidence: 0.5,
-      });
-    })();
-  }
-  return sharedDetectorPromise;
-}
+const getDetector = () => getOrCreateImageDetector(0.5);
 
 export default function WebcamCapturePanel({ onCapture, disabled }: WebcamCapturePanelProps) {
   const [devices, setDevices] = useState<VideoDevice[]>([]);
