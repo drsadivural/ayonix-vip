@@ -49,11 +49,15 @@ const validationStyles: Record<string, string> = {
 const workTypeLabels: Record<string, { label: string; icon: any }> = {
   fd: { label: "Face Detection", icon: Eye },
   fr: { label: "Face Recognition", icon: Users },
-  tracker: { label: "Face Tracker", icon: RefreshCw },
+  tracker: { label: "Face Tracking", icon: RefreshCw },
   expression: { label: "Expression", icon: Smile },
   gender_age: { label: "Gender/Age", icon: Baby },
   race: { label: "Race Analysis", icon: Globe2 },
+  illumination: { label: "Illumination", icon: Eye },
+  mask: { label: "Mask Detection", icon: Eye },
 };
+
+export { workTypeLabels };
 
 const providerLabels: Record<string, string> = {
   ollama: "Ollama",
