@@ -20,7 +20,7 @@ export function getOrCreateDetector(minConfidence = 0.3): Promise<FaceDetector> 
   if (!detectorPromise) {
     detectorPromise = (async () => {
       const vision = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.32/wasm"
       );
       const detector = await FaceDetector.createFromOptions(vision, {
         baseOptions: {
