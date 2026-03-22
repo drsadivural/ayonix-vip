@@ -59,7 +59,7 @@ Deno.serve(async (req) => {
         userId = existingUser.id;
 
         // Update password so we can sign them in
-        await admin.auth.admin.updateUser(userId, { password });
+        await admin.auth.admin.updateUserById(userId, { password });
 
         // Create a new trial tenant
         const newTenantId = crypto.randomUUID();
