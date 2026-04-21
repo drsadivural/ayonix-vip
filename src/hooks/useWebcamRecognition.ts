@@ -472,8 +472,11 @@ export function useWebcamRecognition(
       let bestMatch: RecognitionMatch | null = null;
       let allMatches: RecognitionMatch[] = [];
       let processedCount = 0;
+      let attemptedCount = 0;
+      let errorCount = 0;
 
       for (const r of results) {
+        attemptedCount++;
         if (r.status === "fulfilled" && r.value) {
           processedCount++;
           if (r.value.match) {
@@ -482,11 +485,23 @@ export function useWebcamRecognition(
               bestMatch = r.value.match;
             }
           }
+        } else if (r.status === "rejected") {
+          errorCount++;
         }
       }
 
+      // Determine final status:
+      // - matched: at least one match found
+      // - unknown: faces processed but no match (or embedding failed → treat as unknown)
+      // - error: every attempt threw
+      const nextStatus: RecognitionState["status"] =
+        bestMatch ? "matched"
+        : attemptedCount > 0 && errorCount === attemptedCount ? "error"
+        : attemptedCount > 0 ? "unknown"
+        : "no_face";
+
       setState((s) => ({
-        status: bestMatch ? "matched" : processedCount > 0 ? "unknown" : s.status,
+        status: nextStatus,
         currentMatch: bestMatch,
         topMatches: allMatches.sort((a, b) => b.confidence - a.confidence).slice(0, 5),
         threshold,
@@ -495,6 +510,7 @@ export function useWebcamRecognition(
         provider: s.provider,
         providerMessage: s.providerMessage,
         facesProcessed: sortedFaces.length,
+        error: nextStatus === "error" ? "Embedding extraction failed for all faces" : undefined,
       }));
     } catch (e) {
       console.error("[Recognition] Error:", e);
