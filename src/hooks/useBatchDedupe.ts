@@ -13,6 +13,16 @@ import { supabase } from "@/integrations/supabase/client";
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const { data: { session } } = await supabase.auth.getSession();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: ANON_KEY,
+  };
+  if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+  return headers;
+}
+
 export type BatchItemStatus =
   | "pending"
   | "extracting"
@@ -68,7 +78,7 @@ async function fileToBase64(file: File): Promise<string> {
 async function extractEmbedding(base64: string): Promise<{ embedding: number[] | null; noFace: boolean }> {
   const res = await fetch(`${FUNC_URL}/extract-embedding`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+    headers: await getAuthHeaders(),
     body: JSON.stringify({ image: base64 }),
   });
   if (!res.ok) throw new Error(`Embedding extraction failed (${res.status})`);
@@ -84,7 +94,7 @@ async function identifyAgainstDB(
 ): Promise<{ personId: string; displayName: string; confidence: number } | null> {
   const res = await fetch(`${FUNC_URL}/identify`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+    headers: await getAuthHeaders(),
     body: JSON.stringify({
       tenant_id: tenantId,
       embedding,
@@ -171,7 +181,7 @@ async function registerEmbedding(
 ): Promise<void> {
   const res = await fetch(`${FUNC_URL}/register`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+    headers: await getAuthHeaders(),
     body: JSON.stringify({
       tenant_id: tenantId,
       person_id: personId,

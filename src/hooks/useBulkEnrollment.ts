@@ -6,6 +6,16 @@ import { toast } from "sonner";
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const { data: { session } } = await supabase.auth.getSession();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: ANON_KEY,
+  };
+  if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+  return headers;
+}
+
 export function useBulkDeletePersons() {
   const qc = useQueryClient();
   const { currentTenant } = useTenant();
@@ -129,7 +139,7 @@ export function useBulkResync() {
 
           const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
             method: "POST",
-            headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+            headers: await getAuthHeaders(),
             body: JSON.stringify({ image: base64 }),
           });
 
@@ -156,7 +166,7 @@ export function useBulkResync() {
             
             const regRes = await fetch(`${FUNC_URL}/register`, {
               method: "POST",
-              headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+              headers: await getAuthHeaders(),
               body: JSON.stringify({
                 tenant_id: tenantId,
                 person_id: person.id,

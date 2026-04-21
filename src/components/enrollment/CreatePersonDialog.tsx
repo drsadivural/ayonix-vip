@@ -23,6 +23,16 @@ import { cosineSimilarity } from "@/lib/faceProcessing";
 
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const { data: { session } } = await supabase.auth.getSession();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: ANON_KEY,
+  };
+  if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+  return headers;
+}
 const SAME_PERSON_THRESHOLD = 0.65;
 
 export interface EnrollmentFace {
@@ -240,7 +250,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
 
       const res = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({ image: base64 }),
       });
 
@@ -259,7 +269,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
         const origBase64 = await blobToBase64(blob);
         const retryRes = await fetch(`${FUNC_URL}/extract-embedding`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+          headers: await getAuthHeaders(),
           body: JSON.stringify({ image: origBase64 }),
         });
         const retryElapsed = performance.now() - t0;
