@@ -166,7 +166,7 @@ export function useBulkResync() {
             
             const regRes = await fetch(`${FUNC_URL}/register`, {
               method: "POST",
-              headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+              headers: await getAuthHeaders(),
               body: JSON.stringify({
                 tenant_id: tenantId,
                 person_id: person.id,
