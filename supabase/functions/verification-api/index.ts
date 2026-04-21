@@ -209,11 +209,24 @@ Deno.serve(async (req) => {
         const formData = new FormData();
         formData.append("file", file);
 
-        let res = await fetch(HF_ARCFACE_EMBED_URL!, {
-          method: "POST",
-          headers: { "Authorization": `Bearer ${HF_API_TOKEN}` },
-          body: formData,
-        });
+        // Retry with exponential backoff on HF 5xx errors (upstream infra hiccups)
+        const fetchWithRetry = async (): Promise<Response> => {
+          let lastRes: Response | null = null;
+          const delays = [0, 800, 2000]; // 3 attempts
+          for (const delay of delays) {
+            if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+            const r = await fetch(HF_ARCFACE_EMBED_URL!, {
+              method: "POST",
+              headers: { "Authorization": `Bearer ${HF_API_TOKEN}` },
+              body: formData,
+            });
+            lastRes = r;
+            if (r.ok || r.status < 500) return r; // only retry 5xx
+            console.warn(`[extract-embedding] HF ${r.status}, retrying...`);
+          }
+          return lastRes!;
+        };
+        let res = await fetchWithRetry();
 
         // Fallback: try octet-stream if form-data fails
         if (!res.ok && (res.status === 422 || res.status === 415)) {
@@ -236,8 +249,15 @@ Deno.serve(async (req) => {
             console.log("[extract-embedding] HF: no face in crop");
             return json({ provider: "huggingface", embedding: null, no_face: true });
           }
-          console.error("[extract-embedding] HF error:", res.status, text);
-          return err(`HuggingFace embedding error (${res.status}): ${text}`, 502);
+          console.error("[extract-embedding] HF error:", res.status, text.slice(0, 200));
+          // Strip HTML noise — HF returns full error pages on 5xx
+          const isHtml = text.trim().startsWith("<");
+          const friendly = res.status >= 500
+            ? `The face recognition service (Hugging Face) is temporarily unavailable (HTTP ${res.status}). Please try again in a moment.`
+            : isHtml
+              ? `Embedding service error (HTTP ${res.status})`
+              : `Embedding service error (HTTP ${res.status}): ${text.slice(0, 200)}`;
+          return err(friendly, 502);
         }
 
         const hfResult = await res.json();
