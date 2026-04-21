@@ -94,7 +94,7 @@ async function identifyAgainstDB(
 ): Promise<{ personId: string; displayName: string; confidence: number } | null> {
   const res = await fetch(`${FUNC_URL}/identify`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+    headers: await getAuthHeaders(),
     body: JSON.stringify({
       tenant_id: tenantId,
       embedding,
