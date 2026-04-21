@@ -78,7 +78,7 @@ async function fileToBase64(file: File): Promise<string> {
 async function extractEmbedding(base64: string): Promise<{ embedding: number[] | null; noFace: boolean }> {
   const res = await fetch(`${FUNC_URL}/extract-embedding`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+    headers: await getAuthHeaders(),
     body: JSON.stringify({ image: base64 }),
   });
   if (!res.ok) throw new Error(`Embedding extraction failed (${res.status})`);

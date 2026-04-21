@@ -139,7 +139,7 @@ export function useBulkResync() {
 
           const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
             method: "POST",
-            headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+            headers: await getAuthHeaders(),
             body: JSON.stringify({ image: base64 }),
           });
 
