@@ -159,14 +159,27 @@ const Enrollment = () => {
         reader.onloadend = () => resolve(reader.result as string);
         reader.readAsDataURL(file);
       });
+      const { data: { session } } = await supabase.auth.getSession();
+      const authHeaders: Record<string, string> = {
+        "Content-Type": "application/json",
+        apikey: ANON_KEY,
+      };
+      if (session?.access_token) {
+        authHeaders["Authorization"] = `Bearer ${session.access_token}`;
+      }
       const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", apikey: ANON_KEY },
+        headers: authHeaders,
         body: JSON.stringify({ image: base64 }),
       });
-      if (!embedRes.ok) throw new Error("Embedding extraction failed");
-      const embedData = await embedRes.json();
-      if (!embedData.embedding || embedData.no_face) {
+      const rawText = await embedRes.text();
+      let embedData: any = {};
+      try { embedData = JSON.parse(rawText); } catch { /* non-JSON */ }
+      if (!embedRes.ok) {
+        const detail = embedData?.error || rawText?.slice(0, 200) || `HTTP ${embedRes.status}`;
+        throw new Error(detail);
+      }
+      if (embedData.no_face || !embedData.embedding) {
         toast.error("No face detected in the search photo");
         setPhotoSearching(false);
         return;
