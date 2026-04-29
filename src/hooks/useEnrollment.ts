@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
 import { resolveEnrollmentImageUrl } from "@/lib/enrollmentImages";
+import { getAuthHeaders } from "@/lib/apiAuth";
 
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -322,14 +323,7 @@ export function useFinalizePerson() {
       });
 
       // 3. Extract ArcFace embedding via edge function
-      const { data: { session } } = await supabase.auth.getSession();
-      const authHeaders: Record<string, string> = {
-        "Content-Type": "application/json",
-        apikey: ANON_KEY,
-      };
-      if (session?.access_token) {
-        authHeaders["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const authHeaders = await getAuthHeaders();
 
       const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",

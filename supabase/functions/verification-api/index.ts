@@ -15,9 +15,15 @@ const HF_ARCFACE_EMBED_URL = Deno.env.get("HF_ARCFACE_EMBED_URL");
 const HF_API_TOKEN = Deno.env.get("HF_API_TOKEN");
 const INFERENCE_SERVER_URL = Deno.env.get("INFERENCE_SERVER_URL");
 
-type InferenceProvider = "huggingface" | "fastapi" | "disabled";
+// Cloudflare-hosted inference (Workers / Workers AI / R2-fronted endpoint)
+const CF_FACE_DETECT_URL = Deno.env.get("CF_FACE_DETECT_URL");
+const CF_ARCFACE_EMBED_URL = Deno.env.get("CF_ARCFACE_EMBED_URL");
+const CF_API_TOKEN = Deno.env.get("CF_API_TOKEN");
+
+type InferenceProvider = "cloudflare" | "huggingface" | "fastapi" | "disabled";
 
 function getProvider(): InferenceProvider {
+  if (CF_ARCFACE_EMBED_URL && CF_API_TOKEN) return "cloudflare";
   if (HF_ARCFACE_EMBED_URL && HF_API_TOKEN) return "huggingface";
   if (INFERENCE_SERVER_URL) return "fastapi";
   return "disabled";
@@ -46,10 +52,9 @@ function base64ToBytes(dataUrl: string): Uint8Array {
 }
 
 /**
- * Call HuggingFace Inference Endpoint with image bytes.
- * Returns the raw JSON response from the endpoint.
+ * Call an inference endpoint (HuggingFace or Cloudflare Worker) with raw image bytes.
  */
-async function callHFEndpoint(url: string, imageBytes: Uint8Array, token: string): Promise<Response> {
+async function callBinaryEndpoint(url: string, imageBytes: Uint8Array, token: string): Promise<Response> {
   return fetch(url, {
     method: "POST",
     headers: {
@@ -61,9 +66,9 @@ async function callHFEndpoint(url: string, imageBytes: Uint8Array, token: string
 }
 
 /**
- * Call HuggingFace Inference Endpoint with JSON body.
+ * Call an inference endpoint with a JSON body.
  */
-async function callHFEndpointJson(url: string, body: Record<string, unknown>, token: string): Promise<Response> {
+async function callJsonEndpoint(url: string, body: Record<string, unknown>, token: string): Promise<Response> {
   return fetch(url, {
     method: "POST",
     headers: {
@@ -72,6 +77,38 @@ async function callHFEndpointJson(url: string, body: Record<string, unknown>, to
     },
     body: JSON.stringify(body),
   });
+}
+
+// Backwards-compatible aliases (other call sites in this file may still use them)
+const callHFEndpoint = callBinaryEndpoint;
+const callHFEndpointJson = callJsonEndpoint;
+
+/**
+ * Parse common embedding response shapes (HF feature-extraction, Cloudflare
+ * Workers AI, custom Workers) into a flat number[] embedding.
+ */
+function parseEmbeddingResponse(payload: unknown): number[] | null {
+  if (!payload) return null;
+  if (Array.isArray(payload)) {
+    if (Array.isArray(payload[0])) return payload[0] as number[];
+    if (typeof payload[0] === "number") return payload as number[];
+  }
+  const obj = payload as Record<string, unknown>;
+  if (Array.isArray(obj.embedding)) return obj.embedding as number[];
+  if (Array.isArray(obj.data)) {
+    const first = (obj.data as unknown[])[0] as Record<string, unknown> | undefined;
+    if (first && Array.isArray(first.embedding)) return first.embedding as number[];
+  }
+  if (Array.isArray((obj as { embeddings?: unknown[] }).embeddings)) {
+    const arr = (obj as { embeddings: unknown[] }).embeddings;
+    if (Array.isArray(arr[0])) return arr[0] as number[];
+  }
+  if (obj.result && typeof obj.result === "object") {
+    const r = obj.result as Record<string, unknown>;
+    if (Array.isArray(r.embedding)) return r.embedding as number[];
+    if (Array.isArray(r.data)) return r.data as number[];
+  }
+  return null;
 }
 
 Deno.serve(async (req) => {
@@ -133,10 +170,13 @@ Deno.serve(async (req) => {
     if (path === "/provider-status" && method === "GET") {
       return json({
         provider,
-        has_detect: provider === "huggingface" ? !!HF_FACE_DETECT_URL : provider === "fastapi",
+        has_detect:
+          provider === "cloudflare" ? !!CF_FACE_DETECT_URL :
+          provider === "huggingface" ? !!HF_FACE_DETECT_URL :
+          provider === "fastapi",
         has_embed: provider !== "disabled",
         message: provider === "disabled"
-          ? "No inference backend configured. Add HF_ARCFACE_EMBED_URL + HF_API_TOKEN (and optionally HF_FACE_DETECT_URL) to enable recognition."
+          ? "No inference backend configured. Add CF_ARCFACE_EMBED_URL + CF_API_TOKEN (Cloudflare) or HF_ARCFACE_EMBED_URL + HF_API_TOKEN (Hugging Face) to enable recognition."
           : `Using ${provider} backend`,
       });
     }
@@ -146,15 +186,34 @@ Deno.serve(async (req) => {
     // ========================
     if (path === "/detect-face" && method === "POST") {
       if (provider === "disabled") {
-        return err("No inference backend configured. Add HF_FACE_DETECT_URL + HF_API_TOKEN.", 503);
+        return err("No inference backend configured. Add CF_FACE_DETECT_URL + CF_API_TOKEN (Cloudflare) or HF_FACE_DETECT_URL + HF_API_TOKEN (Hugging Face).", 503);
       }
 
       const { image } = await req.json();
       if (!image) return err("image (base64 JPEG) required");
 
+      if (provider === "cloudflare" && CF_FACE_DETECT_URL) {
+        const imageBytes = base64ToBytes(image);
+        const res = await callBinaryEndpoint(CF_FACE_DETECT_URL, imageBytes, CF_API_TOKEN!);
+        if (!res.ok) {
+          const text = await res.text();
+          console.error("[detect-face] CF error:", res.status, text.slice(0, 200));
+          return err(`Cloudflare detection error (${res.status})`, 502);
+        }
+        const result = await res.json();
+        const detections = Array.isArray(result?.detections) ? result.detections
+          : Array.isArray(result) ? result.map((d: any) => ({
+              label: d.label || "face",
+              score: d.score || d.confidence || 0,
+              box: d.box || d.bbox || null,
+              landmarks: d.landmarks || null,
+            })) : [];
+        return json({ provider: "cloudflare", detections });
+      }
+
       if (provider === "huggingface" && HF_FACE_DETECT_URL) {
         const imageBytes = base64ToBytes(image);
-        const res = await callHFEndpoint(HF_FACE_DETECT_URL, imageBytes, HF_API_TOKEN!);
+        const res = await callBinaryEndpoint(HF_FACE_DETECT_URL, imageBytes, HF_API_TOKEN!);
         if (!res.ok) {
           const text = await res.text();
           console.error("[detect-face] HF error:", res.status, text);
@@ -195,11 +254,46 @@ Deno.serve(async (req) => {
     // ========================
     if (path === "/extract-embedding" && method === "POST") {
       if (provider === "disabled") {
-        return err("No inference backend configured. Add HF_ARCFACE_EMBED_URL + HF_API_TOKEN.", 503);
+        return err("No inference backend configured. Add CF_ARCFACE_EMBED_URL + CF_API_TOKEN (Cloudflare) or HF_ARCFACE_EMBED_URL + HF_API_TOKEN (Hugging Face).", 503);
       }
 
       const { image } = await req.json();
       if (!image) return err("image (base64 JPEG) required");
+
+      if (provider === "cloudflare") {
+        const imageBytes = base64ToBytes(image);
+        // Try binary octet-stream first (typical for Workers AI/SCRFD/ArcFace workers)
+        let res = await callBinaryEndpoint(CF_ARCFACE_EMBED_URL!, imageBytes, CF_API_TOKEN!);
+        // Fallback: JSON body with base64 payload
+        if (!res.ok && (res.status === 415 || res.status === 422 || res.status === 400)) {
+          await res.text();
+          res = await callJsonEndpoint(CF_ARCFACE_EMBED_URL!, {
+            image: image.includes(",") ? image.split(",")[1] : image,
+          }, CF_API_TOKEN!);
+        }
+        if (!res.ok) {
+          const text = await res.text();
+          if (res.status === 404) {
+            return json({ provider: "cloudflare", embedding: null, no_face: true });
+          }
+          console.error("[extract-embedding] CF error:", res.status, text.slice(0, 200));
+          const friendly = res.status >= 500
+            ? `Cloudflare inference is temporarily unavailable (HTTP ${res.status}). Please try again in a moment.`
+            : `Cloudflare embedding error (HTTP ${res.status})`;
+          return err(friendly, 502);
+        }
+        const cfResult = await res.json();
+        if (cfResult?.no_face === true) {
+          return json({ provider: "cloudflare", embedding: null, no_face: true });
+        }
+        const embedding = parseEmbeddingResponse(cfResult);
+        if (!embedding) {
+          console.error("[extract-embedding] Unexpected CF response shape:", JSON.stringify(cfResult).slice(0, 500));
+          return err("Unexpected embedding response format from Cloudflare", 502);
+        }
+        console.log(`[extract-embedding] CF embedding: ${embedding.length} dims`);
+        return json({ provider: "cloudflare", embedding });
+      }
 
       if (provider === "huggingface") {
         const imageBytes = base64ToBytes(image);

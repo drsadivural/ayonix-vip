@@ -16,6 +16,7 @@ import { useCreatePerson, useUploadEnrollmentImage, useUpdatePerson, usePersonIm
 import { useQueryClient } from "@tanstack/react-query";
 import { useTenant } from "@/contexts/TenantContext";
 import { supabase } from "@/integrations/supabase/client";
+import { getAuthHeaders, AuthSessionError } from "@/lib/apiAuth";
 import ImageMethodPanel from "./ImageMethodPanel";
 import CameraMethodPanel from "./CameraMethodPanel";
 import YouTubeMethodPanel from "./YouTubeMethodPanel";
@@ -23,29 +24,6 @@ import { cosineSimilarity } from "@/lib/faceProcessing";
 
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-
-async function getAuthHeaders(): Promise<Record<string, string>> {
-  let { data: { session } } = await supabase.auth.getSession();
-
-  if (!session?.access_token) {
-    const { data, error } = await supabase.auth.refreshSession();
-    if (error) {
-      throw new Error("Authentication session expired. Please sign in again.");
-    }
-    session = data.session;
-  }
-
-  if (!session?.access_token) {
-    throw new Error("Authentication session expired. Please sign in again.");
-  }
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    apikey: ANON_KEY,
-  };
-  headers["Authorization"] = `Bearer ${session.access_token}`;
-  return headers;
-}
 const SAME_PERSON_THRESHOLD = 0.65;
 
 export interface EnrollmentFace {

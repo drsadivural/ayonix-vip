@@ -7,6 +7,7 @@ import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { resolveEnrollmentImageUrls } from "@/lib/enrollmentImages";
+import { getAuthHeaders } from "@/lib/apiAuth";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import BatchEnrollDialog from "@/components/enrollment/BatchEnrollDialog";
@@ -159,14 +160,7 @@ const Enrollment = () => {
         reader.onloadend = () => resolve(reader.result as string);
         reader.readAsDataURL(file);
       });
-      const { data: { session } } = await supabase.auth.getSession();
-      const authHeaders: Record<string, string> = {
-        "Content-Type": "application/json",
-        apikey: ANON_KEY,
-      };
-      if (session?.access_token) {
-        authHeaders["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const authHeaders = await getAuthHeaders();
       const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
         headers: authHeaders,
