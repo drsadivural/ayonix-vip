@@ -176,12 +176,13 @@ Deno.serve(async (req) => {
       return json({
         provider,
         has_detect:
+          provider === "azure" ? true :
           provider === "cloudflare" ? !!CF_FACE_DETECT_URL :
           provider === "huggingface" ? !!HF_FACE_DETECT_URL :
           provider === "fastapi",
         has_embed: provider !== "disabled",
         message: provider === "disabled"
-          ? "No inference backend configured. Add CF_ARCFACE_EMBED_URL + CF_API_TOKEN (Cloudflare) or HF_ARCFACE_EMBED_URL + HF_API_TOKEN (Hugging Face) to enable recognition."
+          ? "No inference backend configured. Add AZURE_INFERENCE_URL (Azure), CF_ARCFACE_EMBED_URL + CF_API_TOKEN (Cloudflare), or HF_ARCFACE_EMBED_URL + HF_API_TOKEN (Hugging Face)."
           : `Using ${provider} backend`,
       });
     }
