@@ -20,9 +20,14 @@ const CF_FACE_DETECT_URL = Deno.env.get("CF_FACE_DETECT_URL");
 const CF_ARCFACE_EMBED_URL = Deno.env.get("CF_ARCFACE_EMBED_URL");
 const CF_API_TOKEN = Deno.env.get("CF_API_TOKEN");
 
-type InferenceProvider = "cloudflare" | "huggingface" | "fastapi" | "disabled";
+// Azure-hosted inference (FastAPI + ONNX Runtime on Ubuntu VM)
+const AZURE_INFERENCE_URL = Deno.env.get("AZURE_INFERENCE_URL");
+const AZURE_INFERENCE_TOKEN = Deno.env.get("AZURE_INFERENCE_TOKEN");
+
+type InferenceProvider = "azure" | "cloudflare" | "huggingface" | "fastapi" | "disabled";
 
 function getProvider(): InferenceProvider {
+  if (AZURE_INFERENCE_URL) return "azure";
   if (CF_ARCFACE_EMBED_URL && CF_API_TOKEN) return "cloudflare";
   if (HF_ARCFACE_EMBED_URL && HF_API_TOKEN) return "huggingface";
   if (INFERENCE_SERVER_URL) return "fastapi";
