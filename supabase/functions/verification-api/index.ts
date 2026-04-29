@@ -15,9 +15,15 @@ const HF_ARCFACE_EMBED_URL = Deno.env.get("HF_ARCFACE_EMBED_URL");
 const HF_API_TOKEN = Deno.env.get("HF_API_TOKEN");
 const INFERENCE_SERVER_URL = Deno.env.get("INFERENCE_SERVER_URL");
 
-type InferenceProvider = "huggingface" | "fastapi" | "disabled";
+// Cloudflare-hosted inference (Workers / Workers AI / R2-fronted endpoint)
+const CF_FACE_DETECT_URL = Deno.env.get("CF_FACE_DETECT_URL");
+const CF_ARCFACE_EMBED_URL = Deno.env.get("CF_ARCFACE_EMBED_URL");
+const CF_API_TOKEN = Deno.env.get("CF_API_TOKEN");
+
+type InferenceProvider = "cloudflare" | "huggingface" | "fastapi" | "disabled";
 
 function getProvider(): InferenceProvider {
+  if (CF_ARCFACE_EMBED_URL && CF_API_TOKEN) return "cloudflare";
   if (HF_ARCFACE_EMBED_URL && HF_API_TOKEN) return "huggingface";
   if (INFERENCE_SERVER_URL) return "fastapi";
   return "disabled";
@@ -46,10 +52,9 @@ function base64ToBytes(dataUrl: string): Uint8Array {
 }
 
 /**
- * Call HuggingFace Inference Endpoint with image bytes.
- * Returns the raw JSON response from the endpoint.
+ * Call an inference endpoint (HuggingFace or Cloudflare Worker) with raw image bytes.
  */
-async function callHFEndpoint(url: string, imageBytes: Uint8Array, token: string): Promise<Response> {
+async function callBinaryEndpoint(url: string, imageBytes: Uint8Array, token: string): Promise<Response> {
   return fetch(url, {
     method: "POST",
     headers: {
@@ -61,9 +66,9 @@ async function callHFEndpoint(url: string, imageBytes: Uint8Array, token: string
 }
 
 /**
- * Call HuggingFace Inference Endpoint with JSON body.
+ * Call an inference endpoint with a JSON body.
  */
-async function callHFEndpointJson(url: string, body: Record<string, unknown>, token: string): Promise<Response> {
+async function callJsonEndpoint(url: string, body: Record<string, unknown>, token: string): Promise<Response> {
   return fetch(url, {
     method: "POST",
     headers: {
@@ -72,6 +77,38 @@ async function callHFEndpointJson(url: string, body: Record<string, unknown>, to
     },
     body: JSON.stringify(body),
   });
+}
+
+// Backwards-compatible aliases (other call sites in this file may still use them)
+const callHFEndpoint = callBinaryEndpoint;
+const callHFEndpointJson = callJsonEndpoint;
+
+/**
+ * Parse common embedding response shapes (HF feature-extraction, Cloudflare
+ * Workers AI, custom Workers) into a flat number[] embedding.
+ */
+function parseEmbeddingResponse(payload: unknown): number[] | null {
+  if (!payload) return null;
+  if (Array.isArray(payload)) {
+    if (Array.isArray(payload[0])) return payload[0] as number[];
+    if (typeof payload[0] === "number") return payload as number[];
+  }
+  const obj = payload as Record<string, unknown>;
+  if (Array.isArray(obj.embedding)) return obj.embedding as number[];
+  if (Array.isArray(obj.data)) {
+    const first = (obj.data as unknown[])[0] as Record<string, unknown> | undefined;
+    if (first && Array.isArray(first.embedding)) return first.embedding as number[];
+  }
+  if (Array.isArray((obj as { embeddings?: unknown[] }).embeddings)) {
+    const arr = (obj as { embeddings: unknown[] }).embeddings;
+    if (Array.isArray(arr[0])) return arr[0] as number[];
+  }
+  if (obj.result && typeof obj.result === "object") {
+    const r = obj.result as Record<string, unknown>;
+    if (Array.isArray(r.embedding)) return r.embedding as number[];
+    if (Array.isArray(r.data)) return r.data as number[];
+  }
+  return null;
 }
 
 Deno.serve(async (req) => {
