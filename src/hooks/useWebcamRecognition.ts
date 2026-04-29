@@ -10,6 +10,7 @@ import { useTenant } from "@/contexts/TenantContext";
 import { useSettings } from "@/stores/settingsStore";
 import { fetchPersonThumbnailUrl } from "@/hooks/usePersonThumbnail";
 import { supabase } from "@/integrations/supabase/client";
+import { getAuthHeadersOrPublic } from "@/lib/apiAuth";
 import {
   alignFaceCrop,
   normalizeLighting,
@@ -33,14 +34,7 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   if (cachedAuthHeaders && now - headersCacheTime < HEADERS_TTL) {
     return cachedAuthHeaders;
   }
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    apikey: ANON_KEY,
-  };
-  const { data: { session } } = await supabase.auth.getSession();
-  if (session?.access_token) {
-    headers["Authorization"] = `Bearer ${session.access_token}`;
-  }
+  const headers = await getAuthHeadersOrPublic();
   cachedAuthHeaders = headers;
   headersCacheTime = now;
   return headers;
