@@ -170,10 +170,13 @@ Deno.serve(async (req) => {
     if (path === "/provider-status" && method === "GET") {
       return json({
         provider,
-        has_detect: provider === "huggingface" ? !!HF_FACE_DETECT_URL : provider === "fastapi",
+        has_detect:
+          provider === "cloudflare" ? !!CF_FACE_DETECT_URL :
+          provider === "huggingface" ? !!HF_FACE_DETECT_URL :
+          provider === "fastapi",
         has_embed: provider !== "disabled",
         message: provider === "disabled"
-          ? "No inference backend configured. Add HF_ARCFACE_EMBED_URL + HF_API_TOKEN (and optionally HF_FACE_DETECT_URL) to enable recognition."
+          ? "No inference backend configured. Add CF_ARCFACE_EMBED_URL + CF_API_TOKEN (Cloudflare) or HF_ARCFACE_EMBED_URL + HF_API_TOKEN (Hugging Face) to enable recognition."
           : `Using ${provider} backend`,
       });
     }
@@ -183,15 +186,34 @@ Deno.serve(async (req) => {
     // ========================
     if (path === "/detect-face" && method === "POST") {
       if (provider === "disabled") {
-        return err("No inference backend configured. Add HF_FACE_DETECT_URL + HF_API_TOKEN.", 503);
+        return err("No inference backend configured. Add CF_FACE_DETECT_URL + CF_API_TOKEN (Cloudflare) or HF_FACE_DETECT_URL + HF_API_TOKEN (Hugging Face).", 503);
       }
 
       const { image } = await req.json();
       if (!image) return err("image (base64 JPEG) required");
 
+      if (provider === "cloudflare" && CF_FACE_DETECT_URL) {
+        const imageBytes = base64ToBytes(image);
+        const res = await callBinaryEndpoint(CF_FACE_DETECT_URL, imageBytes, CF_API_TOKEN!);
+        if (!res.ok) {
+          const text = await res.text();
+          console.error("[detect-face] CF error:", res.status, text.slice(0, 200));
+          return err(`Cloudflare detection error (${res.status})`, 502);
+        }
+        const result = await res.json();
+        const detections = Array.isArray(result?.detections) ? result.detections
+          : Array.isArray(result) ? result.map((d: any) => ({
+              label: d.label || "face",
+              score: d.score || d.confidence || 0,
+              box: d.box || d.bbox || null,
+              landmarks: d.landmarks || null,
+            })) : [];
+        return json({ provider: "cloudflare", detections });
+      }
+
       if (provider === "huggingface" && HF_FACE_DETECT_URL) {
         const imageBytes = base64ToBytes(image);
-        const res = await callHFEndpoint(HF_FACE_DETECT_URL, imageBytes, HF_API_TOKEN!);
+        const res = await callBinaryEndpoint(HF_FACE_DETECT_URL, imageBytes, HF_API_TOKEN!);
         if (!res.ok) {
           const text = await res.text();
           console.error("[detect-face] HF error:", res.status, text);
