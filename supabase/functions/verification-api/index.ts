@@ -192,11 +192,29 @@ Deno.serve(async (req) => {
     // ========================
     if (path === "/detect-face" && method === "POST") {
       if (provider === "disabled") {
-        return err("No inference backend configured. Add CF_FACE_DETECT_URL + CF_API_TOKEN (Cloudflare) or HF_FACE_DETECT_URL + HF_API_TOKEN (Hugging Face).", 503);
+        return err("No inference backend configured. Add AZURE_INFERENCE_URL (Azure), CF_FACE_DETECT_URL + CF_API_TOKEN (Cloudflare), or HF_FACE_DETECT_URL + HF_API_TOKEN (Hugging Face).", 503);
       }
 
       const { image } = await req.json();
       if (!image) return err("image (base64 JPEG) required");
+
+      if (provider === "azure") {
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (AZURE_INFERENCE_TOKEN) headers["Authorization"] = `Bearer ${AZURE_INFERENCE_TOKEN}`;
+        const res = await fetch(`${AZURE_INFERENCE_URL!.replace(/\/$/, "")}/detect-face`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ image: image.includes(",") ? image.split(",")[1] : image }),
+        });
+        if (!res.ok) {
+          const text = await res.text();
+          console.error("[detect-face] Azure error:", res.status, text.slice(0, 200));
+          return err(`Azure detection error (HTTP ${res.status})`, 502);
+        }
+        const result = await res.json();
+        const detections = Array.isArray(result?.detections) ? result.detections : [];
+        return json({ provider: "azure", detections });
+      }
 
       if (provider === "cloudflare" && CF_FACE_DETECT_URL) {
         const imageBytes = base64ToBytes(image);
