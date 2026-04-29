@@ -278,11 +278,40 @@ Deno.serve(async (req) => {
     // ========================
     if (path === "/extract-embedding" && method === "POST") {
       if (provider === "disabled") {
-        return err("No inference backend configured. Add CF_ARCFACE_EMBED_URL + CF_API_TOKEN (Cloudflare) or HF_ARCFACE_EMBED_URL + HF_API_TOKEN (Hugging Face).", 503);
+        return err("No inference backend configured. Add AZURE_INFERENCE_URL (Azure), CF_ARCFACE_EMBED_URL + CF_API_TOKEN (Cloudflare), or HF_ARCFACE_EMBED_URL + HF_API_TOKEN (Hugging Face).", 503);
       }
 
       const { image } = await req.json();
       if (!image) return err("image (base64 JPEG) required");
+
+      if (provider === "azure") {
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (AZURE_INFERENCE_TOKEN) headers["Authorization"] = `Bearer ${AZURE_INFERENCE_TOKEN}`;
+        const res = await fetch(`${AZURE_INFERENCE_URL!.replace(/\/$/, "")}/extract-embedding`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ image: image.includes(",") ? image.split(",")[1] : image }),
+        });
+        if (!res.ok) {
+          const text = await res.text();
+          console.error("[extract-embedding] Azure error:", res.status, text.slice(0, 200));
+          const friendly = res.status >= 500
+            ? `Azure inference is temporarily unavailable (HTTP ${res.status}). Please try again in a moment.`
+            : `Azure embedding error (HTTP ${res.status})`;
+          return err(friendly, 502);
+        }
+        const azResult = await res.json();
+        if (azResult?.no_face === true || azResult?.embedding == null) {
+          return json({ provider: "azure", embedding: null, no_face: true });
+        }
+        const embedding = parseEmbeddingResponse(azResult);
+        if (!embedding) {
+          console.error("[extract-embedding] Unexpected Azure response shape:", JSON.stringify(azResult).slice(0, 500));
+          return err("Unexpected embedding response format from Azure", 502);
+        }
+        console.log(`[extract-embedding] Azure embedding: ${embedding.length} dims`);
+        return json({ provider: "azure", embedding });
+      }
 
       if (provider === "cloudflare") {
         const imageBytes = base64ToBytes(image);
