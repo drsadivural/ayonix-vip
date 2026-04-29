@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { ImageIcon, Camera, Youtube, Loader2, X, AlertCircle, CheckCircle, Trash2, ShieldCheck, ShieldAlert, Cpu, Info } from "lucide-react";
 import { toast } from "sonner";
+import { useCreatePerson, useUploadEnrollmentImage, useUpdatePerson, usePersonImages, useDeleteEnrollmentImage } from "@/hooks/useEnrollment";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTenant } from "@/contexts/TenantContext";
 import { supabase } from "@/integrations/supabase/client";
