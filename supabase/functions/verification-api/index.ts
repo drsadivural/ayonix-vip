@@ -254,11 +254,46 @@ Deno.serve(async (req) => {
     // ========================
     if (path === "/extract-embedding" && method === "POST") {
       if (provider === "disabled") {
-        return err("No inference backend configured. Add HF_ARCFACE_EMBED_URL + HF_API_TOKEN.", 503);
+        return err("No inference backend configured. Add CF_ARCFACE_EMBED_URL + CF_API_TOKEN (Cloudflare) or HF_ARCFACE_EMBED_URL + HF_API_TOKEN (Hugging Face).", 503);
       }
 
       const { image } = await req.json();
       if (!image) return err("image (base64 JPEG) required");
+
+      if (provider === "cloudflare") {
+        const imageBytes = base64ToBytes(image);
+        // Try binary octet-stream first (typical for Workers AI/SCRFD/ArcFace workers)
+        let res = await callBinaryEndpoint(CF_ARCFACE_EMBED_URL!, imageBytes, CF_API_TOKEN!);
+        // Fallback: JSON body with base64 payload
+        if (!res.ok && (res.status === 415 || res.status === 422 || res.status === 400)) {
+          await res.text();
+          res = await callJsonEndpoint(CF_ARCFACE_EMBED_URL!, {
+            image: image.includes(",") ? image.split(",")[1] : image,
+          }, CF_API_TOKEN!);
+        }
+        if (!res.ok) {
+          const text = await res.text();
+          if (res.status === 404) {
+            return json({ provider: "cloudflare", embedding: null, no_face: true });
+          }
+          console.error("[extract-embedding] CF error:", res.status, text.slice(0, 200));
+          const friendly = res.status >= 500
+            ? `Cloudflare inference is temporarily unavailable (HTTP ${res.status}). Please try again in a moment.`
+            : `Cloudflare embedding error (HTTP ${res.status})`;
+          return err(friendly, 502);
+        }
+        const cfResult = await res.json();
+        if (cfResult?.no_face === true) {
+          return json({ provider: "cloudflare", embedding: null, no_face: true });
+        }
+        const embedding = parseEmbeddingResponse(cfResult);
+        if (!embedding) {
+          console.error("[extract-embedding] Unexpected CF response shape:", JSON.stringify(cfResult).slice(0, 500));
+          return err("Unexpected embedding response format from Cloudflare", 502);
+        }
+        console.log(`[extract-embedding] CF embedding: ${embedding.length} dims`);
+        return json({ provider: "cloudflare", embedding });
+      }
 
       if (provider === "huggingface") {
         const imageBytes = base64ToBytes(image);
