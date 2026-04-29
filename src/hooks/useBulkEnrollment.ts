@@ -2,19 +2,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
+import { getAuthHeaders } from "@/lib/apiAuth";
 
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
-const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-
-async function getAuthHeaders(): Promise<Record<string, string>> {
-  const { data: { session } } = await supabase.auth.getSession();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    apikey: ANON_KEY,
-  };
-  if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
-  return headers;
-}
 
 export function useBulkDeletePersons() {
   const qc = useQueryClient();
