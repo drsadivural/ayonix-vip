@@ -139,3 +139,43 @@ def get_sync_payload() -> List[Dict[str, Any]]:
             "fps": c.get("fps"),
         })
     return payload
+
+
+def find_by_xaddr_or_ip(xaddr: Optional[str], ip: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Locate an existing camera by ONVIF xaddr or IP (used for de-dup on discovery)."""
+    conn = _connect()
+    row = None
+    if xaddr:
+        row = conn.execute("SELECT * FROM cameras WHERE xaddr = ? LIMIT 1", (xaddr,)).fetchone()
+    if not row and ip:
+        row = conn.execute("SELECT * FROM cameras WHERE ip = ? LIMIT 1", (ip,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def upsert_discovered(devices: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Insert any newly-discovered ONVIF devices into the local registry.
+    Returns the list of NEW cameras added (not already known).
+    """
+    new_cams: List[Dict[str, Any]] = []
+    for dev in devices or []:
+        ip = dev.get("ip")
+        xaddr = dev.get("xaddr")
+        if not ip and not xaddr:
+            continue
+        if find_by_xaddr_or_ip(xaddr, ip):
+            continue
+        manufacturer = dev.get("manufacturer") or "ONVIF"
+        model = dev.get("model") or ip or "Camera"
+        name = f"{manufacturer} {model}".strip()
+        cam = add_camera({
+            "name": name[:80] or f"Camera {ip}",
+            "type": "ONVIF",
+            "ip": ip,
+            "port": dev.get("port", 80),
+            "xaddr": xaddr,
+            "status": "DISCOVERED",
+        })
+        new_cams.append(cam)
+    return new_cams

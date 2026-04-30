@@ -43,7 +43,7 @@ _discovery_jobs: Dict[str, Dict[str, Any]] = {}
 # ── Command dispatch ─────────────────────────────────────────
 
 COMMAND_HANDLERS = {
-    "ONVIF_DISCOVER": onvif_handler.discover,
+    "ONVIF_DISCOVER": None,  # wrapped below to auto-register + push
     "ONVIF_PROFILES": onvif_handler.get_profiles,
     "ONVIF_STREAM_URI": onvif_handler.get_stream_uri,
     "RTSP_TEST": rtsp_handler.test_rtsp,
@@ -51,7 +51,35 @@ COMMAND_HANDLERS = {
 }
 
 
+async def _discover_and_register(params: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Run ONVIF discovery, auto-register newly-found cameras to the local registry,
+    and immediately push them to FRSHUB (no need to wait for the 30s sync tick).
+    """
+    result = await onvif_handler.discover(params)
+    devices = result.get("found", []) if isinstance(result, dict) else []
+    try:
+        new_cams = camera_registry.upsert_discovered(devices)
+    except Exception as e:
+        logger.warning(f"Auto-register failed: {e}")
+        new_cams = []
+    if new_cams:
+        logger.info(f"Auto-registered {len(new_cams)} new ONVIF camera(s) on discovery")
+        if config.is_paired:
+            try:
+                payload = camera_registry.get_sync_payload()
+                await cloud.sync_cameras(payload)
+                logger.info(f"Pushed {len(payload)} camera(s) to FRSHUB after discovery")
+            except Exception as e:
+                logger.warning(f"Immediate FRSHUB push failed: {e}")
+    if isinstance(result, dict):
+        result["registered"] = len(new_cams)
+    return result
+
+
 async def handle_command(command_type: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    if command_type == "ONVIF_DISCOVER":
+        return await _discover_and_register(params)
     handler = COMMAND_HANDLERS.get(command_type)
     if not handler:
         return {"error": f"Unknown command type: {command_type}"}
@@ -67,11 +95,28 @@ async def lifespan(app: FastAPI):
     if config.is_paired:
         logger.info(f"Paired to tenant: {config.tenant_name} (gateway {config.gateway_id})")
         await cloud.start_background_loops(handle_command)
+        # Kick off a background auto-discovery loop (every 10 minutes)
+        asyncio.create_task(_auto_discovery_loop())
     else:
         logger.info("Not paired yet — waiting for pairing code via tray UI")
     yield
     await cloud.close()
     logger.info("Gateway service stopped")
+
+
+AUTO_DISCOVERY_INTERVAL_SEC = 600  # 10 minutes
+
+
+async def _auto_discovery_loop():
+    """Periodically rescan the LAN for new ONVIF cameras and auto-report to FRSHUB."""
+    # Initial short delay so the service is fully up.
+    await asyncio.sleep(15)
+    while True:
+        try:
+            await _discover_and_register({"timeoutSec": 8})
+        except Exception as e:
+            logger.warning(f"Auto-discovery loop error: {e}")
+        await asyncio.sleep(AUTO_DISCOVERY_INTERVAL_SEC)
 
 
 app = FastAPI(title="Ayonix Camera Gateway", version=VERSION, lifespan=lifespan)
@@ -182,7 +227,7 @@ async def onvif_discover(req: DiscoverRequest):
     _discovery_jobs[job_id] = {"status": "running", "result": None}
 
     async def _run():
-        result = await onvif_handler.discover({"timeoutSec": req.timeoutSec})
+        result = await _discover_and_register({"timeoutSec": req.timeoutSec})
         _discovery_jobs[job_id] = {"status": "done", "result": result}
 
     asyncio.create_task(_run())
