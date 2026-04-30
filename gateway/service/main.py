@@ -227,7 +227,7 @@ async def onvif_discover(req: DiscoverRequest):
     _discovery_jobs[job_id] = {"status": "running", "result": None}
 
     async def _run():
-        result = await onvif_handler.discover({"timeoutSec": req.timeoutSec})
+        result = await _discover_and_register({"timeoutSec": req.timeoutSec})
         _discovery_jobs[job_id] = {"status": "done", "result": result}
 
     asyncio.create_task(_run())
