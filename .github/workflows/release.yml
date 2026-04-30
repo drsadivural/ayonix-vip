@@ -94,9 +94,94 @@ jobs:
           path: camera-gateway/dist/release/AyonixCameraGateway-*.dmg
           if-no-files-found: error
 
+  # ── Windows Build (PyInstaller + Inno Setup) ────────────
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            V="${{ github.event.inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#gateway-v}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Version: $V"
+
+      - name: Install Python dependencies
+        working-directory: gateway
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pyinstaller==6.10.0
+
+      - name: Build service exe (PyInstaller)
+        working-directory: gateway
+        run: |
+          pyinstaller --clean --noconfirm packaging/pyinstaller/service.spec --distpath dist/pyinstaller --workpath build/service
+
+      - name: Build tray exe (PyInstaller)
+        working-directory: gateway
+        run: |
+          pyinstaller --clean --noconfirm packaging/pyinstaller/tray.spec --distpath dist/pyinstaller --workpath build/tray
+
+      - name: Download FFmpeg
+        working-directory: gateway
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/ffmpeg | Out-Null
+          $url = "https://github.com/GyanD/codexffmpeg/releases/download/7.0.2/ffmpeg-7.0.2-essentials_build.zip"
+          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
+          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-extract -Force
+          $bin = Get-ChildItem -Path ffmpeg-extract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          Copy-Item $bin.FullName -Destination dist/ffmpeg/ffmpeg.exe
+          $probe = Get-ChildItem -Path ffmpeg-extract -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
+          Copy-Item $probe.FullName -Destination dist/ffmpeg/ffprobe.exe
+
+      - name: Patch installer version
+        working-directory: gateway
+        shell: pwsh
+        run: |
+          $V = "${{ steps.version.outputs.version }}"
+          $iss = "packaging/windows/installer.iss"
+          (Get-Content $iss) -replace '#define MyAppVersion ".*"', "#define MyAppVersion `"$V`"" | Set-Content $iss
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build installer (Inno Setup)
+        working-directory: gateway/packaging/windows
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+
+      - name: Locate installer
+        id: locate
+        working-directory: gateway
+        shell: bash
+        run: |
+          F=$(ls dist/windows/AyonixCameraGateway-Setup-*.exe | head -1)
+          echo "path=gateway/$F" >> "$GITHUB_OUTPUT"
+          ls -lah "$F"
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: gateway/dist/windows/AyonixCameraGateway-Setup-*.exe
+          if-no-files-found: error
+
   # ── Publish: GitHub Release + SaaS manifest ─────────────
   publish:
-    needs: [build-macos]
+    needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -127,6 +212,16 @@ jobs:
           MAC_SHA=$(sha256sum "$MAC_FILE" | awk '{print $1}')
           echo "mac_sha=$MAC_SHA" >> "$GITHUB_OUTPUT"
           echo "macOS SHA256: $MAC_SHA"
+          WIN_FILE=$(ls artifacts/windows-exe/*.exe 2>/dev/null | head -1)
+          if [ -z "$WIN_FILE" ]; then
+            echo "No Windows installer found in artifacts"
+            exit 1
+          fi
+          WIN_SHA=$(sha256sum "$WIN_FILE" | awk '{print $1}')
+          WIN_NAME=$(basename "$WIN_FILE")
+          echo "win_sha=$WIN_SHA" >> "$GITHUB_OUTPUT"
+          echo "win_name=$WIN_NAME" >> "$GITHUB_OUTPUT"
+          echo "Windows SHA256: $WIN_SHA"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -136,6 +231,7 @@ jobs:
           generate_release_notes: true
           files: |
             artifacts/macos-dmg/*.dmg
+            artifacts/windows-exe/*.exe
 
       - name: Get asset download URL
         id: urls
@@ -154,6 +250,13 @@ jobs:
           fi
           echo "mac_url=$MAC_URL" >> "$GITHUB_OUTPUT"
           echo "macOS URL: $MAC_URL"
+          WIN_URL=$(echo "$ASSETS" | grep -E '\.exe' | head -1 | awk '{print $2}')
+          if [ -z "$WIN_URL" ]; then
+            echo "Could not find Windows installer URL for tag ${TAG}"
+            exit 1
+          fi
+          echo "win_url=$WIN_URL" >> "$GITHUB_OUTPUT"
+          echo "Windows URL: $WIN_URL"
 
       - name: Publish manifest to SaaS
         env:
@@ -177,7 +280,10 @@ jobs:
             "releaseNotesUrl": "https://github.com/${REPO}/releases/tag/gateway-v${V}",
             "macosUrl": "${{ steps.urls.outputs.mac_url }}",
             "macosSha256": "${{ steps.sha.outputs.mac_sha }}",
-            "macosFilename": "AyonixCameraGateway-${V}.dmg"
+            "macosFilename": "AyonixCameraGateway-${V}.dmg",
+            "windowsUrl": "${{ steps.urls.outputs.win_url }}",
+            "windowsSha256": "${{ steps.sha.outputs.win_sha }}",
+            "windowsFilename": "${{ steps.sha.outputs.win_name }}"
           }
           EOF
 
