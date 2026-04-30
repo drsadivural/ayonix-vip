@@ -133,6 +133,21 @@ jobs:
         run: |
           pyinstaller --clean --noconfirm packaging/pyinstaller/tray.spec --distpath dist/pyinstaller --workpath build/tray
 
+      - name: Verify PyInstaller outputs
+        working-directory: gateway
+        shell: pwsh
+        run: |
+          Write-Host "Listing dist/pyinstaller:"
+          Get-ChildItem -Recurse dist/pyinstaller | Select-Object FullName, Length
+          if (-not (Test-Path "dist/pyinstaller/AyonixGatewayService.exe")) {
+            Write-Error "AyonixGatewayService.exe was not produced by PyInstaller"
+            exit 1
+          }
+          if (-not (Test-Path "dist/pyinstaller/AyonixGatewayTray.exe")) {
+            Write-Error "AyonixGatewayTray.exe was not produced by PyInstaller"
+            exit 1
+          }
+
       - name: Download FFmpeg
         working-directory: gateway
         shell: pwsh
