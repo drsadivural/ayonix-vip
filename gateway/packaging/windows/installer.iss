@@ -27,7 +27,7 @@ WizardStyle=modern
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-SetupIconFile=..\assets\icon.ico
+; SetupIconFile=..\assets\icon.ico  ; Disabled: icon.ico not present in packaging/assets
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
