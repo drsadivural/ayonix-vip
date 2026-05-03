@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from .config import GatewayConfig, SERVICE_HOST, SERVICE_PORT, VERSION, LOG_FILE, CONFIG_DIR
 from .cloud_client import CloudClient
 from . import onvif_handler, rtsp_handler, camera_registry
+from . import windows_service_manager as wsm
 
 # ── Logging ──────────────────────────────────────────────────
 
@@ -335,6 +336,34 @@ async def stream_logs(lines: int = 200):
         return all_lines[-lines:]
     except FileNotFoundError:
         return []
+
+
+# ── Service Manager (Windows-focused) ───────────────────────
+
+@app.get("/v1/service-manager/status")
+async def service_manager_status():
+    return wsm.status_snapshot()
+
+
+@app.post("/v1/service-manager/cleanup")
+async def service_manager_cleanup():
+    return wsm.cleanup_duplicate_services()
+
+
+@app.post("/v1/service-manager/restart")
+async def service_manager_restart():
+    return wsm.restart_canonical_service()
+
+
+@app.get("/v1/service-manager/logs/export")
+async def service_manager_export_logs():
+    from fastapi.responses import FileResponse
+    zip_path = wsm.export_logs(CONFIG_DIR)
+    return FileResponse(
+        path=str(zip_path),
+        media_type="application/zip",
+        filename=zip_path.name,
+    )
 
 
 # ── Entry point ──────────────────────────────────────────────
