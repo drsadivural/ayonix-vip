@@ -23,9 +23,8 @@ def _crash_log(exc: BaseException) -> None:
 
 
 # ── Singleton lock ───────────────────────────────────────────
-# Prevents multiple AyonixGatewayService.exe processes from running
-# simultaneously (which would cause port 17610 contention and the
-# duplicate "Ayonix Camera Gateway" entries seen in services.msc).
+# Backstop in case the SCM ever launches two copies (e.g. user manually
+# starts the EXE while the service is also running).
 _SINGLETON_HANDLE = None  # keep mutex alive for process lifetime
 
 
@@ -56,13 +55,104 @@ def _acquire_singleton() -> bool:
         return True  # fail open
 
 
+# ── Windows Service wrapper ──────────────────────────────────
+# When the frozen EXE is launched by the Service Control Manager (no args
+# beyond the SCM's own), we register a Windows Service that hosts the
+# FastAPI app. When launched with explicit subcommands (install/remove/
+# start/stop/console), we run the corresponding management action.
+SERVICE_NAME = "AyonixCameraGateway"
+SERVICE_DISPLAY = "Ayonix Camera Gateway"
+SERVICE_DESCRIPTION = "Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."
+
+
+def _run_console():
+    """Run the FastAPI service in the foreground (no SCM)."""
+    if not _acquire_singleton():
+        sys.exit(0)
+    from service.main import run
+    run()
+
+
+def _run_as_windows_service():
+    """Register the service class with the SCM and dispatch."""
+    import servicemanager  # type: ignore
+    import win32event  # type: ignore
+    import win32service  # type: ignore
+    import win32serviceutil  # type: ignore
+    import threading
+
+    class AyonixGatewayService(win32serviceutil.ServiceFramework):
+        _svc_name_ = SERVICE_NAME
+        _svc_display_name_ = SERVICE_DISPLAY
+        _svc_description_ = SERVICE_DESCRIPTION
+
+        def __init__(self, args):
+            win32serviceutil.ServiceFramework.__init__(self, args)
+            self.stop_event = win32event.CreateEvent(None, 0, 0, None)
+            self._server = None
+
+        def SvcStop(self):
+            self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
+            win32event.SetEvent(self.stop_event)
+            try:
+                if self._server is not None:
+                    self._server.should_exit = True
+            except Exception:
+                pass
+
+        def SvcDoRun(self):
+            servicemanager.LogMsg(
+                servicemanager.EVENTLOG_INFORMATION_TYPE,
+                servicemanager.PYS_SERVICE_STARTED,
+                (self._svc_name_, ""),
+            )
+            try:
+                if not _acquire_singleton():
+                    return
+                # Run uvicorn in a worker thread so SvcStop can signal it.
+                import uvicorn
+                from service.main import app
+                from service.config import SERVICE_HOST, SERVICE_PORT
+                cfg = uvicorn.Config(
+                    app,
+                    host=SERVICE_HOST,
+                    port=SERVICE_PORT,
+                    log_level="info",
+                    lifespan="on",
+                )
+                self._server = uvicorn.Server(cfg)
+                t = threading.Thread(target=self._server.run, daemon=True)
+                t.start()
+                # Wait for stop signal
+                win32event.WaitForSingleObject(self.stop_event, win32event.INFINITE)
+                self._server.should_exit = True
+                t.join(timeout=10)
+            except BaseException as e:
+                _crash_log(e)
+                raise
+
+    if len(sys.argv) == 1:
+        # Invoked by SCM
+        servicemanager.Initialize()
+        servicemanager.PrepareToHostSingle(AyonixGatewayService)
+        servicemanager.StartServiceCtrlDispatcher()
+    else:
+        # CLI: install / start / stop / remove / update / debug
+        win32serviceutil.HandleCommandLine(AyonixGatewayService)
+
+
 if __name__ == "__main__":
     try:
-        if not _acquire_singleton():
-            # Another service instance is already running. Exit silently.
-            sys.exit(0)
-        from service.main import run
-        run()
+        # `console` runs the FastAPI app in the foreground (used in dev or
+        # if Windows Service registration fails). Everything else is handed
+        # off to the Win32 service framework on Windows; on other OSes we
+        # just run the foreground server.
+        if len(sys.argv) > 1 and sys.argv[1].lower() == "console":
+            _run_console()
+        elif sys.platform == "win32":
+            _run_as_windows_service()
+        else:
+            _run_console()
     except BaseException as e:
         _crash_log(e)
         # Re-raise so non-frozen runs still surface the error
