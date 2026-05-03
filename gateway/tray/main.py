@@ -141,26 +141,36 @@ class ServiceManager:
         if self.is_running():
             _log("Service already running")
             return
-        # In a PyInstaller-frozen build on Windows the service is registered
-        # with the SCM as "AyonixCameraGateway" — start it via `sc start`
-        # rather than spawning a child process (which would create a second,
-        # duplicate instance). Fall back to a child process only in dev or
-        # if the SCM call fails.
+        # On Windows in a frozen build, the service is registered with the SCM
+        # as "AyonixCameraGateway". We must NEVER spawn a child process for it
+        # (that creates duplicate gateway processes). Always defer to the SCM
+        # via the centralized service manager — and ensure no duplicate
+        # services exist before starting.
         frozen = getattr(sys, "frozen", False)
         try:
-            if frozen and platform.system() == "Windows":
-                _log("Starting Windows Service AyonixCameraGateway via sc.exe")
-                rc = subprocess.run(
-                    ["sc.exe", "start", "AyonixCameraGateway"],
-                    capture_output=True, text=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
-                _log(f"sc start rc={rc.returncode} out={rc.stdout.strip()} err={rc.stderr.strip()}")
-                # rc 1056 = service already running — fine.
+            if platform.system() == "Windows":
+                _log("Ensuring single canonical Windows Service AyonixCameraGateway")
+                try:
+                    # Local import keeps non-Windows dev environments unaffected.
+                    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+                    from service.windows_service_manager import (
+                        start_canonical_service,
+                    )
+                    res = start_canonical_service()
+                    _log(f"start_canonical_service: {res}")
+                except Exception as e:
+                    _log(f"start_canonical_service failed: {e}")
+                    # Last-resort: a single sc start attempt; do NOT spawn a child.
+                    rc = subprocess.run(
+                        ["sc.exe", "start", "AyonixCameraGateway"],
+                        capture_output=True, text=True,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    _log(f"sc start rc={rc.returncode} err={rc.stderr.strip()}")
                 return
             if frozen:
                 exe_dir = Path(sys.executable).parent
-                svc_name = "AyonixGatewayService.exe" if platform.system() == "Windows" else "AyonixGatewayService"
+                svc_name = "AyonixGatewayService"
                 svc_path = exe_dir / svc_name
                 if not svc_path.exists():
                     _log(f"Service exe not found at {svc_path}")
@@ -171,7 +181,7 @@ class ServiceManager:
                     cwd=str(exe_dir),
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    creationflags=subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0,
+                    creationflags=0,
                 )
             else:
                 gateway_dir = Path(__file__).parent.parent
