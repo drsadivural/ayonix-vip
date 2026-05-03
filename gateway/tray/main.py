@@ -242,6 +242,14 @@ class TrayApp:
         return pystray.Menu(*items)
 
     def _pair(self, icon=None, item=None):
+        # Make sure service is up first — otherwise pair dialog will hit WinError 10061.
+        if not self.svc.is_running():
+            _log("Pair requested but service not running — attempting restart")
+            self.svc.start()
+            for _ in range(20):  # wait up to ~10s
+                if self.svc.is_running():
+                    break
+                time.sleep(0.5)
         threading.Thread(target=_pair_dialog, daemon=True).start()
 
     def _open_portal(self, icon=None, item=None):

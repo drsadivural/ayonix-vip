@@ -18,12 +18,16 @@ POLL_INTERVAL_SEC = 2
 HEARTBEAT_INTERVAL_SEC = 30
 VERSION = "1.0.0"
 
+# Default cloud API base — points to FRSHUB Lovable Cloud edge function.
+# Can be overridden via CLOUD_API_BASE env var or stored config.
+DEFAULT_CLOUD_API_BASE = "https://uixndefeaygcalhomppw.supabase.co/functions/v1/gateway-api"
+
 
 @dataclass
 class GatewayConfig:
     gateway_id: Optional[str] = None
     gateway_token: Optional[str] = None
-    cloud_api_base: Optional[str] = None
+    cloud_api_base: Optional[str] = DEFAULT_CLOUD_API_BASE
     tenant_name: Optional[str] = None
 
     @property
