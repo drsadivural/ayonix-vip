@@ -48,6 +48,15 @@ a = Analysis(
         'service.camera_registry',
         'service.onvif_handler',
         'service.rtsp_handler',
+        # Windows Service support (pywin32). Safe to list on all OSes —
+        # PyInstaller will skip missing modules on non-Windows builds via
+        # the build conditional below.
+        'win32timezone',
+        'win32serviceutil',
+        'win32service',
+        'win32event',
+        'servicemanager',
+        'pywintypes',
     ],
     hookspath=[],
     hooksconfig={},
