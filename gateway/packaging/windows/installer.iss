@@ -84,7 +84,7 @@ begin
 
   // Remove known legacy service names only.
   ServiceNames[0] := 'AyonixGatewayService';
-  ServiceNames[1] := 'AyonixGatewayService';
+  ServiceNames[1] := 'Ayonix Camera Gateway';
   ServiceNames[2] := 'Ayonix Camera Gateway';
   ServiceNames[3] := 'AyonixGateway';
   for i := 0 to 3 do
@@ -99,6 +99,9 @@ begin
   // Delete duplicate Startup shortcuts from older installers. The [Icons]
   // section recreates exactly one fixed user-startup shortcut afterwards.
   Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -ExecutionPolicy Bypass -Command "& { $ErrorActionPreference=''SilentlyContinue''; $paths = @([Environment]::GetFolderPath(''Startup''), [Environment]::GetFolderPath(''CommonStartup'')); foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*.lnk'' -Force | Remove-Item -Force } } }"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  // Remove legacy registry Run entries that may launch extra tray copies.
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -ExecutionPolicy Bypass -Command "& { $ErrorActionPreference=''SilentlyContinue''; $roots = @(''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'', ''HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'', ''HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run''); foreach ($r in $roots) { if (Test-Path $r) { $props = Get-ItemProperty -Path $r; $props.PSObject.Properties | Where-Object { ($_.Name -like ''*Ayonix*Gateway*'') -or ([string]$_.Value -like ''*AyonixGatewayTray*'') -or ([string]$_.Value -like ''*Ayonix Camera Gateway*'') } | ForEach-Object { Remove-ItemProperty -Path $r -Name $_.Name -Force } } } }"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   // Also kill running processes so install can overwrite the EXEs and clear
   // duplicate tray icons/processes immediately.
