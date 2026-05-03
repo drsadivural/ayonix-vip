@@ -51,7 +51,12 @@ Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: 
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Services\AyonixGatewayService"; Flags: uninsdeletekey
 
 [Run]
-; Launch tray app (the tray spawns the service as a child process)
+; Register and start the Windows Service (singleton, auto-start at boot).
+Filename: "{sys}\sc.exe"; Parameters: "create AyonixCameraGateway binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""Ayonix Camera Gateway"" start= auto"; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "description AyonixCameraGateway ""Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."""; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "failure AyonixCameraGateway reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "start AyonixCameraGateway"; Flags: runhidden
+; Launch tray UI (which talks to the service over 127.0.0.1:17610).
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait postinstall skipifsilent; Description: "Launch Ayonix Gateway"
 
 [UninstallRun]
