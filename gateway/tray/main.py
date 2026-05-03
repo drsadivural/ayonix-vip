@@ -53,6 +53,36 @@ def _log(msg: str):
         pass
 
 
+# ── Singleton lock (Windows) ─────────────────────────────────
+# Prevents multiple tray instances (and therefore multiple icons in the
+# notification area / multiple service launches).
+_TRAY_MUTEX_HANDLE = None
+
+
+def _acquire_tray_singleton() -> bool:
+    global _TRAY_MUTEX_HANDLE
+    if platform.system() != "Windows":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        ERROR_ALREADY_EXISTS = 183
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CreateMutexW.argtypes = [wintypes.LPCVOID, wintypes.BOOL, wintypes.LPCWSTR]
+        handle = kernel32.CreateMutexW(None, False, "Global\\AyonixCameraGatewayTrayLock")
+        last_err = kernel32.GetLastError()
+        if not handle:
+            return True
+        if last_err == ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            return False
+        _TRAY_MUTEX_HANDLE = handle
+        return True
+    except Exception:
+        return True
+
+
 # ── Icon generation ──────────────────────────────────────────
 
 def _create_icon(color: str = "#2563eb") -> Image.Image:
@@ -319,6 +349,9 @@ class TrayApp:
 
 def main():
     _log(f"Tray starting (frozen={getattr(sys, 'frozen', False)}, exe={sys.executable})")
+    if not _acquire_tray_singleton():
+        _log("Another tray instance is already running — exiting.")
+        sys.exit(0)
     try:
         app = TrayApp()
         app.run()
