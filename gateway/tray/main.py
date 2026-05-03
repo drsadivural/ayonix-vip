@@ -276,11 +276,20 @@ class TrayApp:
 
     def _poll_loop(self):
         """Background thread to poll service status and update icon."""
+        last_image = None
         while not self._stop_event.is_set():
             self.poller.poll()
             if self.icon:
-                self.icon.icon = self._get_icon_image()
-                self.icon.menu = self._build_menu()
+                new_img = self._get_icon_image()
+                if new_img is not last_image:
+                    self.icon.icon = new_img
+                    last_image = new_img
+                # Refresh menu in place — do NOT reassign .menu, that creates
+                # a new shell notification icon on Windows each time.
+                try:
+                    self.icon.update_menu()
+                except Exception:
+                    pass
             time.sleep(POLL_SEC)
 
     def run(self):
@@ -300,7 +309,10 @@ class TrayApp:
             "ayonix-gateway",
             self._get_icon_image(),
             "Ayonix Camera Gateway",
-            self._build_menu(),
+            # Pass a callable so pystray re-evaluates items on update_menu()
+            # without us ever reassigning .menu (which duplicates the icon
+            # in the Windows notification area).
+            pystray.Menu(lambda: self._build_menu()),
         )
         self.icon.run()
 
