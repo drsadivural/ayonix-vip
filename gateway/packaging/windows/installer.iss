@@ -7,6 +7,8 @@
 #define MyAppURL "https://app.ayonix.com"
 #define MyAppExeName "AyonixGatewayTray.exe"
 #define MyServiceExeName "AyonixGatewayService.exe"
+#define MyServiceName "AyonixCameraGateway"
+#define MyServiceDisplayName "Ayonix Camera Gateway"
 
 [Setup]
 AppId={{A7B3C4D5-E6F7-8901-2345-6789ABCDEF01}
@@ -46,16 +48,13 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Start Ayonix Gateway at login"
 
-[Registry]
-; Add ffmpeg to PATH for our app
-Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Services\AyonixGatewayService"; Flags: uninsdeletekey
-
 [Run]
 ; Register and start the Windows Service (singleton, auto-start at boot).
-Filename: "{sys}\sc.exe"; Parameters: "create AyonixCameraGateway binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""Ayonix Camera Gateway"" start= auto"; Flags: runhidden
-Filename: "{sys}\sc.exe"; Parameters: "description AyonixCameraGateway ""Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."""; Flags: runhidden
-Filename: "{sys}\sc.exe"; Parameters: "failure AyonixCameraGateway reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden
-Filename: "{sys}\sc.exe"; Parameters: "start AyonixCameraGateway"; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "create {#MyServiceName} binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""{#MyServiceDisplayName}"" start= auto"; Flags: runhidden; Check: not IsCanonicalServiceInstalled
+Filename: "{sys}\sc.exe"; Parameters: "config {#MyServiceName} binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""{#MyServiceDisplayName}"" start= auto"; Flags: runhidden; Check: IsCanonicalServiceInstalled
+Filename: "{sys}\sc.exe"; Parameters: "description {#MyServiceName} ""Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."""; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
 ; Launch tray UI (which talks to the service over 127.0.0.1:17610).
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait postinstall skipifsilent; Description: "Launch Ayonix Gateway"
 
@@ -63,8 +62,8 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait postinstall skipifsilent; Descr
 ; Best-effort cleanup if a previous version registered a Windows Service
 Filename: "sc.exe"; Parameters: "stop AyonixGatewayService"; Flags: runhidden
 Filename: "sc.exe"; Parameters: "delete AyonixGatewayService"; Flags: runhidden
-Filename: "sc.exe"; Parameters: "stop AyonixCameraGateway"; Flags: runhidden
-Filename: "sc.exe"; Parameters: "delete AyonixCameraGateway"; Flags: runhidden
+Filename: "sc.exe"; Parameters: "stop {#MyServiceName}"; Flags: runhidden
+Filename: "sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidden
 ; Kill any lingering tray/service processes so files can be removed
 Filename: "taskkill.exe"; Parameters: "/F /IM AyonixGatewayTray.exe"; Flags: runhidden
 Filename: "taskkill.exe"; Parameters: "/F /IM AyonixGatewayService.exe"; Flags: runhidden
