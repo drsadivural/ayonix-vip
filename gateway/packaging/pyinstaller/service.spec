@@ -10,6 +10,15 @@ import sys
 block_cipher = None
 gateway_root = os.path.abspath(os.path.join(SPECPATH, '..', '..'))
 
+_win_hidden = [
+    'win32timezone',
+    'win32serviceutil',
+    'win32service',
+    'win32event',
+    'servicemanager',
+    'pywintypes',
+] if sys.platform == 'win32' else []
+
 a = Analysis(
     [os.path.join(gateway_root, 'service_entry.py')],
     pathex=[gateway_root],
@@ -48,16 +57,7 @@ a = Analysis(
         'service.camera_registry',
         'service.onvif_handler',
         'service.rtsp_handler',
-        # Windows Service support (pywin32). Safe to list on all OSes —
-        # PyInstaller will skip missing modules on non-Windows builds via
-        # the build conditional below.
-        'win32timezone',
-        'win32serviceutil',
-        'win32service',
-        'win32event',
-        'servicemanager',
-        'pywintypes',
-    ],
+    ] + _win_hidden,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
