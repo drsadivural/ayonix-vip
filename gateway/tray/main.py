@@ -100,8 +100,8 @@ def _acquire_tray_singleton() -> bool:
     except OSError:
         return False
     except Exception as e:
-        _log(f"Tray lock file failed; allowing startup: {e}")
-        return True
+        _log(f"Tray lock file failed; refusing duplicate-prone startup: {e}")
+        return False
 
 
 # ── Icon generation ──────────────────────────────────────────
