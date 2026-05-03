@@ -51,15 +51,13 @@ Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: 
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Services\AyonixGatewayService"; Flags: uninsdeletekey
 
 [Run]
-; Install and start Windows Service
-Filename: "sc.exe"; Parameters: "create AyonixGatewayService binPath= ""{app}\{#MyServiceExeName}"" start= auto DisplayName= ""Ayonix Camera Gateway Service"""; Flags: runhidden waituntilterminated
-Filename: "sc.exe"; Parameters: "start AyonixGatewayService"; Flags: runhidden waituntilterminated
-; Launch tray app
+; Launch tray app (the tray spawns the service as a child process)
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait postinstall skipifsilent; Description: "Launch Ayonix Gateway"
 
 [UninstallRun]
-Filename: "sc.exe"; Parameters: "stop AyonixGatewayService"; Flags: runhidden
-Filename: "sc.exe"; Parameters: "delete AyonixGatewayService"; Flags: runhidden
+; Best-effort cleanup if a previous version registered a Windows Service
+Filename: "sc.exe"; Parameters: "stop AyonixGatewayService"; Flags: runhidden skipifdoesntexist
+Filename: "sc.exe"; Parameters: "delete AyonixGatewayService"; Flags: runhidden skipifdoesntexist
 
 [Code]
 // Set FFmpeg in PATH for the service
