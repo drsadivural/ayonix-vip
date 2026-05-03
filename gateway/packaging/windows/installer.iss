@@ -58,11 +58,44 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait postinstall skipifsilent; Descr
 ; Best-effort cleanup if a previous version registered a Windows Service
 Filename: "sc.exe"; Parameters: "stop AyonixGatewayService"; Flags: runhidden
 Filename: "sc.exe"; Parameters: "delete AyonixGatewayService"; Flags: runhidden
+Filename: "sc.exe"; Parameters: "stop AyonixCameraGateway"; Flags: runhidden
+Filename: "sc.exe"; Parameters: "delete AyonixCameraGateway"; Flags: runhidden
+; Kill any lingering tray/service processes so files can be removed
+Filename: "taskkill.exe"; Parameters: "/F /IM AyonixGatewayTray.exe"; Flags: runhidden
+Filename: "taskkill.exe"; Parameters: "/F /IM AyonixGatewayService.exe"; Flags: runhidden
 
 [Code]
+// ── Duplicate-service cleanup ─────────────────────────────────
+// Older builds registered the gateway as a Windows Service under various
+// names. Scan + remove every matching entry before installing so users
+// don't see multiple "Ayonix Camera Gateway" rows in services.msc.
+procedure CleanupDuplicateServices();
+var
+  ResultCode: Integer;
+  ServiceNames: array[0..3] of String;
+  i: Integer;
+begin
+  ServiceNames[0] := 'AyonixCameraGateway';
+  ServiceNames[1] := 'AyonixGatewayService';
+  ServiceNames[2] := 'Ayonix Camera Gateway';
+  ServiceNames[3] := 'AyonixGateway';
+  for i := 0 to 3 do
+  begin
+    Exec(ExpandConstant('{sys}\sc.exe'), 'stop "' + ServiceNames[i] + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec(ExpandConstant('{sys}\sc.exe'), 'delete "' + ServiceNames[i] + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+  // Also kill running processes so install can overwrite the EXEs
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM AyonixGatewayTray.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM AyonixGatewayService.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 // Set FFmpeg in PATH for the service
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+  begin
+    CleanupDuplicateServices();
+  end;
   if CurStep = ssPostInstall then
   begin
     // Add ffmpeg dir to system PATH
