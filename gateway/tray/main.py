@@ -17,6 +17,7 @@ import subprocess
 import platform
 import threading
 import time
+import traceback
 import webbrowser
 from pathlib import Path
 
@@ -39,6 +40,17 @@ SERVICE_URL = "http://127.0.0.1:17610"
 POLL_SEC = 5
 CONFIG_DIR = Path.home() / ".ayonix-gateway"
 LOG_FILE = CONFIG_DIR / "gateway.log"
+TRAY_LOG = CONFIG_DIR / "tray.log"
+
+
+def _log(msg: str):
+    """Best-effort early logging to a file so failures aren't silent."""
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        with open(TRAY_LOG, "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+    except Exception:
+        pass
 
 
 # ── Icon generation ──────────────────────────────────────────
@@ -76,16 +88,39 @@ class ServiceManager:
 
     def start(self):
         if self.is_running():
+            _log("Service already running")
             return
-        # Start service as a subprocess
-        gateway_dir = Path(__file__).parent.parent
-        self._process = subprocess.Popen(
-            [sys.executable, "-m", "service.main"],
-            cwd=str(gateway_dir),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0,
-        )
+        # In a PyInstaller-frozen build, launch the sibling service exe directly.
+        # In dev (running from source), fall back to `python -m service.main`.
+        frozen = getattr(sys, "frozen", False)
+        try:
+            if frozen:
+                exe_dir = Path(sys.executable).parent
+                svc_name = "AyonixGatewayService.exe" if platform.system() == "Windows" else "AyonixGatewayService"
+                svc_path = exe_dir / svc_name
+                if not svc_path.exists():
+                    _log(f"Service exe not found at {svc_path}")
+                    return
+                _log(f"Launching service: {svc_path}")
+                self._process = subprocess.Popen(
+                    [str(svc_path)],
+                    cwd=str(exe_dir),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0,
+                )
+            else:
+                gateway_dir = Path(__file__).parent.parent
+                _log(f"Launching service via python -m service.main from {gateway_dir}")
+                self._process = subprocess.Popen(
+                    [sys.executable, "-m", "service.main"],
+                    cwd=str(gateway_dir),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0,
+                )
+        except Exception as e:
+            _log(f"Failed to start service: {e}\n{traceback.format_exc()}")
 
     def stop(self):
         if self._process:
@@ -263,8 +298,13 @@ class TrayApp:
 
 
 def main():
-    app = TrayApp()
-    app.run()
+    _log(f"Tray starting (frozen={getattr(sys, 'frozen', False)}, exe={sys.executable})")
+    try:
+        app = TrayApp()
+        app.run()
+    except Exception as e:
+        _log(f"Fatal tray error: {e}\n{traceback.format_exc()}")
+        raise
 
 
 if __name__ == "__main__":
