@@ -56,8 +56,8 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait postinstall skipifsilent; Descr
 
 [UninstallRun]
 ; Best-effort cleanup if a previous version registered a Windows Service
-Filename: "sc.exe"; Parameters: "stop AyonixGatewayService"; Flags: runhidden skipifdoesntexist
-Filename: "sc.exe"; Parameters: "delete AyonixGatewayService"; Flags: runhidden skipifdoesntexist
+Filename: "sc.exe"; Parameters: "stop AyonixGatewayService"; Flags: runhidden
+Filename: "sc.exe"; Parameters: "delete AyonixGatewayService"; Flags: runhidden
 
 [Code]
 // Set FFmpeg in PATH for the service
