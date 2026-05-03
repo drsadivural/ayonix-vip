@@ -23,36 +23,34 @@ def _crash_log(exc: BaseException) -> None:
 
 
 # ── Singleton lock ───────────────────────────────────────────
-# Backstop in case the SCM ever launches two copies (e.g. user manually
-# starts the EXE while the service is also running).
-_SINGLETON_HANDLE = None  # keep mutex alive for process lifetime
+# Use the canonical Windows global mutex shared across SCM + user sessions.
+# If another gateway instance already holds it, we MUST exit immediately
+# without starting cameras, RTSP/FFmpeg, or the API server.
+from service.windows_service_manager import (  # noqa: E402
+    acquire_singleton_mutex,
+    SINGLETON_MUTEX_NAME,
+)
+
+
+def _log_singleton_block() -> None:
+    try:
+        config_dir = Path.home() / ".ayonix-gateway"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        with open(config_dir / "gateway.log", "a", encoding="utf-8") as f:
+            import time
+            f.write(
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] "
+                f"Another gateway instance is already running "
+                f"(mutex={SINGLETON_MUTEX_NAME}); exiting without starting "
+                f"cameras, RTSP, or API server.\n"
+            )
+    except Exception:
+        pass
 
 
 def _acquire_singleton() -> bool:
-    """Acquire a global named mutex. Returns False if another instance holds it."""
-    global _SINGLETON_HANDLE
-    if sys.platform != "win32":
-        return True
-    try:
-        import ctypes
-        from ctypes import wintypes
-        ERROR_ALREADY_EXISTS = 183
-        kernel32 = ctypes.windll.kernel32
-        kernel32.CreateMutexW.restype = wintypes.HANDLE
-        kernel32.CreateMutexW.argtypes = [wintypes.LPCVOID, wintypes.BOOL, wintypes.LPCWSTR]
-        # Global\ prefix → visible across all sessions (services + user).
-        handle = kernel32.CreateMutexW(None, False, "Global\\AyonixCameraGatewayLock")
-        last_err = kernel32.GetLastError()
-        if not handle:
-            return True  # fail open — don't block startup on mutex creation failure
-        if last_err == ERROR_ALREADY_EXISTS:
-            kernel32.CloseHandle(handle)
-            return False
-        _SINGLETON_HANDLE = handle
-        return True
-    except Exception as e:
-        _crash_log(e)
-        return True  # fail open
+    """Acquire the canonical gateway mutex. Fail-closed on failure."""
+    return acquire_singleton_mutex()
 
 
 # ── Windows Service wrapper ──────────────────────────────────
@@ -68,6 +66,7 @@ SERVICE_DESCRIPTION = "Local agent that bridges ONVIF/RTSP cameras to the Ayonix
 def _run_console():
     """Run the FastAPI service in the foreground (no SCM)."""
     if not _acquire_singleton():
+        _log_singleton_block()
         sys.exit(0)
     from service.main import run
     run()
@@ -108,6 +107,15 @@ def _run_as_windows_service():
             )
             try:
                 if not _acquire_singleton():
+                    _log_singleton_block()
+                    try:
+                        servicemanager.LogInfoMsg(
+                            "Another Ayonix Camera Gateway instance is already "
+                            "running; this service process will exit without "
+                            "starting cameras, RTSP, or the API server."
+                        )
+                    except Exception:
+                        pass
                     return
                 # Run uvicorn in a worker thread so SvcStop can signal it.
                 import uvicorn
