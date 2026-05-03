@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 import sys
+import traceback
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, Dict
@@ -22,13 +23,14 @@ from . import onvif_handler, rtsp_handler, camera_registry
 # ── Logging ──────────────────────────────────────────────────
 
 CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+_log_handlers = [logging.FileHandler(LOG_FILE, encoding="utf-8")]
+# Only add stdout handler if stdout is real (frozen --windowed builds set it to None)
+if sys.stdout is not None:
+    _log_handlers.append(logging.StreamHandler(sys.stdout))
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(name)s] %(levelname)s %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler(LOG_FILE, encoding="utf-8"),
-    ],
+    handlers=_log_handlers,
 )
 logger = logging.getLogger("ayonix.service")
 
@@ -343,4 +345,14 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    try:
+        run()
+    except Exception as e:
+        # Last-resort crash logger — make sure failures aren't silent in frozen builds
+        try:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            with open(CONFIG_DIR / "service-crash.log", "a", encoding="utf-8") as f:
+                f.write(f"[{__import__('time').strftime('%Y-%m-%d %H:%M:%S')}] {e}\n{traceback.format_exc()}\n")
+        except Exception:
+            pass
+        raise
