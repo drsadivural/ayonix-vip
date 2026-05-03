@@ -11,7 +11,7 @@ block_cipher = None
 gateway_root = os.path.abspath(os.path.join(SPECPATH, '..', '..'))
 
 a = Analysis(
-    [os.path.join(gateway_root, 'service', 'main.py')],
+    [os.path.join(gateway_root, 'service_entry.py')],
     pathex=[gateway_root],
     binaries=[],
     datas=[],
