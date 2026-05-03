@@ -57,10 +57,11 @@ def _log(msg: str):
 # Prevents multiple tray instances (and therefore multiple icons in the
 # notification area / multiple service launches).
 _TRAY_MUTEX_HANDLE = None
+_TRAY_LOCK_FILE_HANDLE = None
 
 
 def _acquire_tray_singleton() -> bool:
-    global _TRAY_MUTEX_HANDLE
+    global _TRAY_MUTEX_HANDLE, _TRAY_LOCK_FILE_HANDLE
     if platform.system() != "Windows":
         return True
     try:
@@ -70,16 +71,36 @@ def _acquire_tray_singleton() -> bool:
         kernel32 = ctypes.windll.kernel32
         kernel32.CreateMutexW.restype = wintypes.HANDLE
         kernel32.CreateMutexW.argtypes = [wintypes.LPCVOID, wintypes.BOOL, wintypes.LPCWSTR]
-        handle = kernel32.CreateMutexW(None, False, "Global\\AyonixCameraGatewayTrayLock")
-        last_err = kernel32.GetLastError()
-        if not handle:
-            return True
-        if last_err == ERROR_ALREADY_EXISTS:
-            kernel32.CloseHandle(handle)
-            return False
-        _TRAY_MUTEX_HANDLE = handle
+        # Local\ is reliable for normal user Startup shortcuts. Global\ can
+        # fail for non-elevated processes depending on session privileges, and
+        # that previous fail-open behavior is what allowed many tray icons.
+        for name in ("Local\\AyonixCameraGatewayTrayLock", "Global\\AyonixCameraGatewayTrayLock"):
+            kernel32.SetLastError(0)
+            handle = kernel32.CreateMutexW(None, True, name)
+            last_err = kernel32.GetLastError()
+            if handle and last_err == ERROR_ALREADY_EXISTS:
+                kernel32.CloseHandle(handle)
+                return False
+            if handle:
+                _TRAY_MUTEX_HANDLE = handle
+                return True
+    except Exception as e:
+        _log(f"Tray mutex failed, trying lock file: {e}")
+
+    # Last-resort lock: Windows releases this byte-range lock automatically if
+    # the process exits/crashes, so it does not leave a stale singleton behind.
+    try:
+        import msvcrt
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        lock_file = open(CONFIG_DIR / "tray.lock", "a+b")
+        lock_file.seek(0)
+        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+        _TRAY_LOCK_FILE_HANDLE = lock_file
         return True
-    except Exception:
+    except OSError:
+        return False
+    except Exception as e:
+        _log(f"Tray lock file failed; allowing startup: {e}")
         return True
 
 
