@@ -86,3 +86,30 @@ export const syncCameras = () =>
 
 // Logs
 export const getLogs = (lines = 200) => request<string[]>(`/v1/logs?lines=${lines}`);
+
+// ── Service Manager (Windows-focused) ───────────────────────
+export type ServiceManagerStatus = {
+  platform: string;
+  canonical_name: string;
+  canonical_display: string;
+  service_count: number;
+  duplicate_count: number;
+  duplicates: Array<{ Name?: string; DisplayName?: string; State?: string }>;
+  canonical: { Name?: string; DisplayName?: string; State?: string } | null;
+  canonical_state: string;
+  process_count: number;
+  processes: Array<{ Id?: number; ProcessName?: string; Path?: string }>;
+  scheduled_task_count: number;
+  scheduled_tasks: Array<{ TaskName?: string; TaskPath?: string; State?: string }>;
+};
+
+export const getServiceManagerStatus = () =>
+  request<ServiceManagerStatus>("/v1/service-manager/status");
+
+export const cleanupDuplicateServices = () =>
+  request("/v1/service-manager/cleanup", { method: "POST" });
+
+export const restartCanonicalService = () =>
+  request("/v1/service-manager/restart", { method: "POST" });
+
+export const exportServiceLogsUrl = () => "/api/v1/service-manager/logs/export";
