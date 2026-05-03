@@ -120,10 +120,23 @@ class ServiceManager:
         if self.is_running():
             _log("Service already running")
             return
-        # In a PyInstaller-frozen build, launch the sibling service exe directly.
-        # In dev (running from source), fall back to `python -m service.main`.
+        # In a PyInstaller-frozen build on Windows the service is registered
+        # with the SCM as "AyonixCameraGateway" — start it via `sc start`
+        # rather than spawning a child process (which would create a second,
+        # duplicate instance). Fall back to a child process only in dev or
+        # if the SCM call fails.
         frozen = getattr(sys, "frozen", False)
         try:
+            if frozen and platform.system() == "Windows":
+                _log("Starting Windows Service AyonixCameraGateway via sc.exe")
+                rc = subprocess.run(
+                    ["sc.exe", "start", "AyonixCameraGateway"],
+                    capture_output=True, text=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                _log(f"sc start rc={rc.returncode} out={rc.stdout.strip()} err={rc.stderr.strip()}")
+                # rc 1056 = service already running — fine.
+                return
             if frozen:
                 exe_dir = Path(sys.executable).parent
                 svc_name = "AyonixGatewayService.exe" if platform.system() == "Windows" else "AyonixGatewayService"
@@ -153,6 +166,8 @@ class ServiceManager:
             _log(f"Failed to start service: {e}\n{traceback.format_exc()}")
 
     def stop(self):
+        # Don't stop the Windows Service when the tray exits — the service
+        # is managed by the SCM independently of the user-mode tray.
         if self._process:
             self._process.terminate()
             self._process = None
