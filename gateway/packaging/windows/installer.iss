@@ -79,7 +79,11 @@ var
   ServiceNames: array[0..3] of String;
   i: Integer;
 begin
-  ServiceNames[0] := 'AyonixCameraGateway';
+  // Stop the canonical service so files can be replaced, but do NOT delete it.
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop "{#MyServiceName}"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  // Remove known legacy service names only.
+  ServiceNames[0] := 'AyonixGatewayService';
   ServiceNames[1] := 'AyonixGatewayService';
   ServiceNames[2] := 'Ayonix Camera Gateway';
   ServiceNames[3] := 'AyonixGateway';
@@ -88,9 +92,23 @@ begin
     Exec(ExpandConstant('{sys}\sc.exe'), 'stop "' + ServiceNames[i] + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec(ExpandConstant('{sys}\sc.exe'), 'delete "' + ServiceNames[i] + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
-  // Also kill running processes so install can overwrite the EXEs
+  // Scan the Service Control Manager for any other Ayonix Gateway service
+  // display/name and delete it when it is not the canonical fixed name.
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -ExecutionPolicy Bypass -Command "& { $ErrorActionPreference=''SilentlyContinue''; Get-CimInstance Win32_Service | Where-Object { (($_.Name -like ''*Ayonix*Gateway*'') -or ($_.DisplayName -like ''*Ayonix*Gateway*'') -or ($_.DisplayName -like ''*Ayonix Camera Gateway*'')) -and ($_.Name -ne ''{#MyServiceName}'') } | ForEach-Object { & sc.exe stop $_.Name | Out-Null; Start-Sleep -Milliseconds 500; & sc.exe delete $_.Name | Out-Null } }"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  // Delete duplicate Startup shortcuts from older installers. The [Icons]
+  // section recreates exactly one fixed user-startup shortcut afterwards.
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -ExecutionPolicy Bypass -Command "& { $ErrorActionPreference=''SilentlyContinue''; $paths = @([Environment]::GetFolderPath(''Startup''), [Environment]::GetFolderPath(''CommonStartup'')); foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*.lnk'' -Force | Remove-Item -Force } } }"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  // Also kill running processes so install can overwrite the EXEs and clear
+  // duplicate tray icons/processes immediately.
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM AyonixGatewayTray.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM AyonixGatewayService.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+function IsCanonicalServiceInstalled(): Boolean;
+begin
+  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\{#MyServiceName}');
 end;
 
 // Set FFmpeg in PATH for the service
