@@ -213,7 +213,7 @@ class TrayApp:
             return ICON_UNPAIRED
         return ICON_ONLINE
 
-    def _build_menu(self) -> pystray.Menu:
+    def _build_menu_items(self):
         status_text = "● Online" if self.poller.online else "○ Offline"
         if self.poller.paired:
             status_text += f" — {self.poller.tenant_name}"
@@ -239,7 +239,7 @@ class TrayApp:
             pystray.MenuItem("Quit", self._quit),
         ])
 
-        return pystray.Menu(*items)
+        return items
 
     def _pair(self, icon=None, item=None):
         # Make sure service is up first — otherwise pair dialog will hit WinError 10061.
@@ -312,7 +312,7 @@ class TrayApp:
             # Pass a callable so pystray re-evaluates items on update_menu()
             # without us ever reassigning .menu (which duplicates the icon
             # in the Windows notification area).
-            pystray.Menu(lambda: self._build_menu()),
+            pystray.Menu(lambda: self._build_menu_items()),
         )
         self.icon.run()
 
