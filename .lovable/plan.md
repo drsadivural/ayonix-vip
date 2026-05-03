@@ -1,83 +1,154 @@
-## Goal
+I’ll fix this at three layers: installer/uninstaller cleanup, runtime singleton enforcement, and an operator-visible Service Manager page.
 
-Get the Azure-hosted ONNX inference server (`http://51.112.230.150:8088`) running reliably and wire it into the app so face enrollment and webcam recognition use Azure instead of Hugging Face.
+## Implementation Plan
 
-## Step 1 — Diagnose the systemd failure (requires logs from you)
+### 1. Create a shared Windows Service Manager module
+Add a Python module for Windows-specific service/process management that will be used by both the installer-facing service startup logic and the local API.
 
-The `ayonix-inference.service` is exiting with status 1 immediately. I need the journalctl output to know the root cause. Once you paste:
+It will enforce these fixed identities only:
 
-```
-sudo journalctl -u ayonix-inference.service -n 80 --no-pager
-```
-
-I will patch one (or more) of the following in `/mnt/documents/azure-inference/`:
-
-- **`server.py`** — fix model loading, input shape, or ArcFace pre-processing if the traceback points there. Most likely culprits: ONNX Runtime input name mismatch, NumPy 2.x incompatibility, or a missing `cv2` import path.
-- **`install.sh`** — add missing apt packages (`libgl1`, `libglib2.0-0`, `libsm6`, `libxext6`, `libxrender1`) required by `opencv-python`, and pin `numpy<2`, `onnxruntime==1.17.3`, `opencv-python-headless==4.9.0.80` for known-good combos on Ubuntu 24.04 + Python 3.12.
-- **`ayonix-inference.service`** — make sure `WorkingDirectory`, `Environment=MODELS_DIR=/home/ubuntu/FRMODELS`, and `User=ubuntu` are correct, and add `Restart=on-failure` with a backoff so it stops thrashing.
-
-I will hand you a single re-run command (something like `sudo bash /home/ubuntu/ayonix-inference/install.sh --reinstall`) that wipes the venv and reinstalls cleanly.
-
-## Step 2 — Verify the server is healthy
-
-You will run:
-
-```bash
-curl -s http://127.0.0.1:8088/health
-curl -s -X POST http://127.0.0.1:8088/extract-embedding \
-  -H "Authorization: Bearer Y0qd9mwkqI38o_YTQSOaY2GrlAV5Lw1jm2S5t8CUDRI" \
-  -F "image=@/some/test.jpg"
+```text
+ServiceName:  AyonixCameraGateway
+DisplayName:  Ayonix Camera Gateway
+Primary EXE:   AyonixGatewayService.exe
 ```
 
-Both must return 200 with valid JSON (a 512-length float array for the embedding) before continuing.
+Capabilities:
+- Enumerate Windows services via PowerShell/CIM where either `Name` or `DisplayName` matches Ayonix gateway patterns.
+- Treat `AyonixCameraGateway` as canonical.
+- Stop and delete every duplicate service whose name is not exactly `AyonixCameraGateway`.
+- Detect and remove scheduled tasks related to Ayonix gateway.
+- Count matching services and running gateway processes.
+- Kill orphan/duplicate process names, including:
+  - `AyonixCameraGateway.exe`
+  - `AyonixGatewayService.exe`
+  - `gateway.exe`
+- Start/restart only the canonical service.
+- Export relevant logs from the local config directory into a downloadable diagnostics bundle.
 
-## Step 3 — Open Azure NSG port 8088
+### 2. Replace fragile Inno Setup cleanup with a stronger pre-install script
+Update `gateway/packaging/windows/installer.iss` so install/upgrade runs a deterministic cleanup before service creation.
 
-You open inbound TCP 8088 from `0.0.0.0/0` (or restrict to Supabase egress IPs) in the Network Security Group attached to the VM. Then verify from outside:
+Before installing it will:
+1. Stop all services where service name or display name contains:
+   - `Ayonix Camera Gateway`
+   - `AyonixCameraGateway`
+   - `Ayonix*Gateway*`
+2. Delete every matching service except the canonical service when reusing it is safe.
+3. Remove scheduled tasks related to Ayonix gateway.
+4. Kill orphan gateway processes before service start.
+5. Create or reconfigure exactly one service:
 
-```bash
-curl -s http://51.112.230.150:8088/health
+```text
+sc.exe create AyonixCameraGateway ... DisplayName= "Ayonix Camera Gateway" start= auto
 ```
 
-## Step 4 — Add the two backend secrets
+Upgrade behavior:
+- If `AyonixCameraGateway` already exists, reuse it with `sc config`, not `sc create`.
+- If duplicates exist, clean duplicates first, then start only `AyonixCameraGateway`.
+- The installer will not generate any suffixes, timestamps, versioned service names, camera IDs, or random service names.
 
-Once the server is reachable from the public internet, I will request these via the secrets tool:
+### 3. Harden uninstall cleanup
+Update `[UninstallRun]` and uninstall code so uninstall does all required cleanup:
+1. Stop `AyonixCameraGateway`.
+2. Delete `AyonixCameraGateway`.
+3. Scan and delete all duplicate Ayonix gateway services.
+4. Remove scheduled tasks related to Ayonix gateway.
+5. Kill orphan gateway processes.
+6. Remove duplicate startup shortcuts/registry Run entries that can relaunch extra tray instances.
 
-- `AZURE_INFERENCE_URL` = `http://51.112.230.150:8088`
-- `AZURE_INFERENCE_TOKEN` = `Y0qd9mwkqI38o_YTQSOaY2GrlAV5Lw1jm2S5t8CUDRI`
+### 4. Enforce the required global gateway mutex at app startup
+Update `gateway/service_entry.py` to use exactly:
 
-The Azure provider routing already exists in `supabase/functions/verification-api/index.ts` from the previous step, so as soon as the secrets land the Edge Function will start using Azure automatically.
+```text
+Global\AyonixCameraGatewaySingleton
+```
 
-## Step 5 — End-to-end validation
+Behavior if the mutex already exists:
+- Log: `Another gateway instance is already running`
+- Exit immediately.
+- Do not start camera discovery.
+- Do not start RTSP/FFmpeg work.
+- Do not start the API server.
 
-I will check:
+I’ll keep the mutex handle alive for the full service process lifetime and make startup fail closed instead of allowing duplicate service processes.
 
-- `GET /provider-status` on `verification-api` returns `{ provider: "azure" }`.
-- Enrolling a new person via `CreatePersonDialog` succeeds (no 401, no "Embedding extraction issue").
-- Adding a face to an existing person succeeds.
-- Webcam recognition on `Verification` page produces matches.
-- Edge Function logs show `azure` calls with 200s, no fallback to Hugging Face.
+### 5. Make tray startup safe
+Update `gateway/tray/main.py` so the tray does not blindly call `sc start` while duplicates exist.
 
-## What I need from you right now
+Before starting:
+- Query matching service count.
+- If count > 1, run duplicate cleanup first.
+- If canonical service is already running, do nothing.
+- If canonical service is stopped, start only `AyonixCameraGateway`.
+- Never spawn a fallback Windows service process from the tray in frozen Windows builds.
 
-1. Paste the output of:
+This prevents the tray from accidentally starting extra gateway processes.
 
-   ```bash
-   sudo journalctl -u ayonix-inference.service -n 80 --no-pager
-   ```
+### 6. Add local API endpoints for Service Manager UI
+Add gateway-local endpoints under the existing FastAPI service, for example:
 
-2. And, if that is not enough, paste the output of running uvicorn directly:
+```text
+GET  /v1/service-manager/status
+POST /v1/service-manager/cleanup
+POST /v1/service-manager/restart
+GET  /v1/service-manager/logs/export
+```
 
-   ```bash
-   sudo -u ubuntu /home/ubuntu/ayonix-inference/.venv/bin/uvicorn \
-     --app-dir /home/ubuntu/ayonix-inference server:app \
-     --host 0.0.0.0 --port 8088
-   ```
+These endpoints will return:
+- Matching Ayonix service count.
+- Canonical service status.
+- Duplicate service list.
+- Gateway process count.
+- Scheduled task matches.
+- Last cleanup/restart action output.
 
-Without the traceback I would only be guessing at the fix. Once I see it, Steps 1–5 above will execute quickly.
+Windows-only operations will be implemented for Windows; non-Windows will return a clear unsupported response.
 
-## Technical notes
+### 7. Add Settings → Service Manager UI
+Update the gateway UI settings page with a new “Service Manager” section.
 
-- The two models actually used are `scrfd_10g_bnkps.onnx` (detector, outputs bbox + 5 landmarks) and `adaface_ir101_webface12m.onnx` (embedder, outputs 512-d vector). The other ONNX files in `/home/ubuntu/FRMODELS` are not needed by this server.
-- AdaFace and ArcFace embeddings are both 512-d and L2-normalized, so existing enrolled vectors in `face_embeddings` remain comparable via the existing `cosine_similarity` SQL function. No DB migration needed.
-- Plain HTTP on port 8088 is acceptable here because the connection is server-to-server (Supabase Edge Function → Azure VM). The shared-secret token in the `Authorization` header is what authenticates the call; TLS is not strictly required for this hop, though enabling Caddy + Let's Encrypt on a domain pointing at the VM would be a good follow-up.
+It will show:
+- Service count.
+- Running process count.
+- Canonical service status.
+- Duplicate services detected.
+- Scheduled task matches, if any.
+
+Buttons:
+- `Cleanup duplicates`
+- `Restart single service`
+- `Export service logs`
+
+The UI will call the local gateway API and show success/error toast messages.
+
+### 8. Add release/build verification scripts
+Add a Windows verification script or documented commands to validate acceptance criteria:
+
+```powershell
+Get-Service | Where-Object { $_.Name -like '*Ayonix*Gateway*' -or $_.DisplayName -like '*Ayonix*Gateway*' }
+Get-Process | Where-Object { $_.ProcessName -like '*Ayonix*Gateway*' -or $_.ProcessName -eq 'gateway' }
+```
+
+The expected result after install, repeated reinstall, and reboot:
+- exactly one matching Windows service: `AyonixCameraGateway`
+- exactly one gateway service process
+- no duplicate scheduled tasks
+- no duplicate tray startup entries
+
+## Files I expect to modify
+
+- `gateway/packaging/windows/installer.iss`
+- `gateway/service_entry.py`
+- `gateway/tray/main.py`
+- `gateway/service/main.py`
+- `gateway/ui/src/lib/api.ts`
+- `gateway/ui/src/pages/Settings.tsx`
+
+Potentially added:
+- `gateway/service/windows_service_manager.py`
+- `gateway/scripts/windows-verify-singleton.ps1`
+
+## Important note
+
+The current installer still has gaps: cleanup is split across Inno Pascal and inline PowerShell, the tray can still issue a plain `sc start`, and the runtime mutex name does not match your required `Global\AyonixCameraGatewaySingleton`. This plan consolidates cleanup and makes the service singleton enforced before any camera/API work can start.

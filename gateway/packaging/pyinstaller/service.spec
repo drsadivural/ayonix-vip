@@ -57,6 +57,7 @@ a = Analysis(
         'service.camera_registry',
         'service.onvif_handler',
         'service.rtsp_handler',
+        'service.windows_service_manager',
     ] + _win_hidden,
     hookspath=[],
     hooksconfig={},
