@@ -213,7 +213,7 @@ class TrayApp:
             return ICON_UNPAIRED
         return ICON_ONLINE
 
-    def _build_menu(self) -> pystray.Menu:
+    def _build_menu_items(self):
         status_text = "● Online" if self.poller.online else "○ Offline"
         if self.poller.paired:
             status_text += f" — {self.poller.tenant_name}"
@@ -239,7 +239,7 @@ class TrayApp:
             pystray.MenuItem("Quit", self._quit),
         ])
 
-        return pystray.Menu(*items)
+        return items
 
     def _pair(self, icon=None, item=None):
         # Make sure service is up first — otherwise pair dialog will hit WinError 10061.
@@ -276,11 +276,20 @@ class TrayApp:
 
     def _poll_loop(self):
         """Background thread to poll service status and update icon."""
+        last_image = None
         while not self._stop_event.is_set():
             self.poller.poll()
             if self.icon:
-                self.icon.icon = self._get_icon_image()
-                self.icon.menu = self._build_menu()
+                new_img = self._get_icon_image()
+                if new_img is not last_image:
+                    self.icon.icon = new_img
+                    last_image = new_img
+                # Refresh menu in place — do NOT reassign .menu, that creates
+                # a new shell notification icon on Windows each time.
+                try:
+                    self.icon.update_menu()
+                except Exception:
+                    pass
             time.sleep(POLL_SEC)
 
     def run(self):
@@ -300,7 +309,10 @@ class TrayApp:
             "ayonix-gateway",
             self._get_icon_image(),
             "Ayonix Camera Gateway",
-            self._build_menu(),
+            # Pass a callable so pystray re-evaluates items on update_menu()
+            # without us ever reassigning .menu (which duplicates the icon
+            # in the Windows notification area).
+            pystray.Menu(lambda: self._build_menu_items()),
         )
         self.icon.run()
 
