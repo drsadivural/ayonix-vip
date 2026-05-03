@@ -84,7 +84,7 @@ begin
 
   // Remove known legacy service names only.
   ServiceNames[0] := 'AyonixGatewayService';
-  ServiceNames[1] := 'Ayonix Camera Gateway';
+  ServiceNames[1] := 'AyonixCameraGatewayService';
   ServiceNames[2] := 'Ayonix Camera Gateway';
   ServiceNames[3] := 'AyonixGateway';
   for i := 0 to 3 do
