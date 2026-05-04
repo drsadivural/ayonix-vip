@@ -268,18 +268,40 @@ var
   TrayLines: TArrayOfString;
   ServiceText: String;
   TrayText: String;
+  PsScript: String;
 begin
   TmpService := ExpandConstant('{tmp}\ayonix-service-version.txt');
   TmpTray := ExpandConstant('{tmp}\ayonix-tray-version.txt');
-  Exec(ExpandConstant('{cmd}'), '/C set "AYONIX_VERSION_OUTPUT_FILE=' + TmpService + '" && "{app}\{#MyServiceExeName}" --version', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  if ResultCode <> 0 then begin
-    MsgBox('Ayonix Camera Gateway installation aborted: {#MyServiceExeName} --version failed with exit code ' + IntToStr(ResultCode) + '.', mbCriticalError, MB_OK);
-    RaiseException('Service executable version validation failed');
+  // Use PowerShell to launch each EXE with a bounded timeout so a windowed
+  // PyInstaller binary that fails to write the version file (or hangs) cannot
+  // stall the installer. We trust the output file written by the EXE rather
+  // than its process exit code, because windowed binaries may exit non-zero
+  // for reasons unrelated to --version (e.g. Win32 console detach quirks).
+  PsScript :=
+    '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
+    '$ErrorActionPreference=''SilentlyContinue''; ' +
+    'Remove-Item -Path ''' + TmpService + ''' -Force -ErrorAction SilentlyContinue; ' +
+    '$env:AYONIX_VERSION_OUTPUT_FILE = ''' + TmpService + '''; ' +
+    '$p = Start-Process -FilePath ''' + ExpandConstant('{app}\{#MyServiceExeName}') + ''' -ArgumentList ''--version'' -PassThru -WindowStyle Hidden; ' +
+    'if (-not $p.WaitForExit(30000)) { try { $p.Kill() } catch {} } ' +
+    '} "';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  PsScript :=
+    '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
+    '$ErrorActionPreference=''SilentlyContinue''; ' +
+    'Remove-Item -Path ''' + TmpTray + ''' -Force -ErrorAction SilentlyContinue; ' +
+    '$env:AYONIX_VERSION_OUTPUT_FILE = ''' + TmpTray + '''; ' +
+    '$p = Start-Process -FilePath ''' + ExpandConstant('{app}\{#MyAppExeName}') + ''' -ArgumentList ''--version'' -PassThru -WindowStyle Hidden; ' +
+    'if (-not $p.WaitForExit(30000)) { try { $p.Kill() } catch {} } ' +
+    '} "';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if not FileExists(TmpService) then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: {#MyServiceExeName} --version did not produce a build identity file within 30 seconds.', mbCriticalError, MB_OK);
+    RaiseException('Service executable version validation failed (no output file)');
   end;
-  Exec(ExpandConstant('{cmd}'), '/C set "AYONIX_VERSION_OUTPUT_FILE=' + TmpTray + '" && "{app}\{#MyAppExeName}" --version', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  if ResultCode <> 0 then begin
-    MsgBox('Ayonix Camera Gateway installation aborted: {#MyAppExeName} --version failed with exit code ' + IntToStr(ResultCode) + '.', mbCriticalError, MB_OK);
-    RaiseException('Tray executable version validation failed');
+  if not FileExists(TmpTray) then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: {#MyAppExeName} --version did not produce a build identity file within 30 seconds.', mbCriticalError, MB_OK);
+    RaiseException('Tray executable version validation failed (no output file)');
   end;
   if LoadStringsFromFile(TmpService, ServiceLines) and (GetArrayLength(ServiceLines) > 0) then ServiceText := ServiceLines[0];
   if LoadStringsFromFile(TmpTray, TrayLines) and (GetArrayLength(TrayLines) > 0) then TrayText := TrayLines[0];
