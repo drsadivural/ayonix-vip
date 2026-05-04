@@ -31,6 +31,9 @@ if sys.platform == "win32" and not wsm.acquire_singleton_mutex():
         pass
     sys.exit(0)
 
+if sys.platform == "win32":
+    wsm.cleanup_duplicate_services()
+
 # ── Logging ──────────────────────────────────────────────────
 
 CONFIG_DIR.mkdir(parents=True, exist_ok=True)
