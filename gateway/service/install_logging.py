@@ -153,6 +153,7 @@ def setup_install_dir_logging() -> Optional[Path]:
     logger = logging.getLogger("ayonix.service.install_logging")
     try:
         version = ""
+        build_identity = "BUILD_IDENTITY unavailable=true"
         try:
             from .config import VERSION as _v  # type: ignore
             version = _v
@@ -162,8 +163,14 @@ def setup_install_dir_logging() -> Optional[Path]:
                 version = _v
             except Exception:
                 version = "unknown"
+        try:
+            from build_info import identity_line  # type: ignore
+            build_identity = identity_line("AyonixGatewayService")
+        except Exception:
+            pass
 
         logger.info("=" * 78)
+        logger.info(build_identity)
         logger.info(
             "AyonixGatewayService trace started "
             f"version={version} pid={os.getpid()} frozen={getattr(sys, 'frozen', False)}"
