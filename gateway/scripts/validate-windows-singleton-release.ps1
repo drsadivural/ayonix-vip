@@ -103,7 +103,7 @@ if ($entryText -notmatch 'validate_service_name\(SERVICE_NAME\)') {
 if ($entryText -notmatch 'Runtime Windows Service control/creation is disabled') {
     Fail "service_entry.py must block direct install/update service creation commands"
 }
-if ($entryText -notmatch '_acquire_singleton\(\).*?cleanup_duplicate_services\(\)' -and $entryText -notmatch 'cleanup_duplicate_services\(\).*?_acquire_singleton\(\)') {
+if ($entryText.IndexOf('_acquire_singleton()') -lt 0 -or $entryText.IndexOf('cleanup_duplicate_services()') -lt 0) {
     Fail "service_entry.py must explicitly perform singleton acquisition and duplicate cleanup"
 }
 if ($entryText -notmatch 'Global\\AyonixCameraGatewaySingleton' -and (Get-Content (Join-Path $root 'service/windows_service_manager.py') -Raw) -notmatch 'Global\\AyonixCameraGatewaySingleton') {
