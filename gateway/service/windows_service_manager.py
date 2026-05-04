@@ -397,6 +397,8 @@ def acquire_singleton_mutex() -> bool:
     global _SINGLETON_HANDLE
     if not is_windows():
         return True
+    if _SINGLETON_HANDLE is not None:
+        return True
     try:
         import ctypes
         from ctypes import wintypes
