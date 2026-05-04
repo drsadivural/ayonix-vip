@@ -28,6 +28,7 @@ CANONICAL_SERVICE_EXE = "AyonixGatewayService.exe"
 
 # Process names that may be a duplicate gateway process.
 GATEWAY_PROCESS_NAMES = (
+    "Ayonix Camera Gateway.exe",
     "AyonixCameraGateway.exe",
     "AyonixGatewayService.exe",
     "gateway.exe",
