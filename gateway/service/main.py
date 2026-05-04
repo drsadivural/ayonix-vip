@@ -48,7 +48,6 @@ if sys.platform == "win32":
         except Exception:
             pass
         sys.exit(0)
-    wsm.cleanup_duplicate_services()
 
 # ── Logging ──────────────────────────────────────────────────
 
