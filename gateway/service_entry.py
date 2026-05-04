@@ -292,6 +292,7 @@ def _run_as_windows_service():
                     port=SERVICE_PORT,
                     log_level="info",
                     lifespan="on",
+                    log_config=None,
                 )
                 self._server = uvicorn.Server(cfg)
                 t = threading.Thread(target=self._server.run, daemon=True)
