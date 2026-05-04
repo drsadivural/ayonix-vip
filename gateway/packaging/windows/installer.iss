@@ -43,6 +43,13 @@ Source: "..\..\dist\pyinstaller\AyonixGatewayTray.exe"; DestDir: "{app}"; Flags:
 Source: "..\..\dist\ffmpeg\ffmpeg.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
 Source: "..\..\dist\ffmpeg\ffprobe.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
 
+[InstallDelete]
+; Legacy service binaries must never remain in the install directory. Their
+; presence can trigger old startup/recovery paths that self-register services.
+Type: files; Name: "{app}\AyonixGatewayService.exe"
+Type: files; Name: "{app}\AyonixGatewayService*.exe"
+Type: files; Name: "{app}\gateway.exe"
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
@@ -60,7 +67,7 @@ Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 act
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
 ; Launch exactly one user-mode tray process after install. Tray singleton
 ; Global\AyonixGatewayTraySingleton exits duplicates immediately.
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser skipifdoesntexist
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser skipifdoesntexist; Check: ShouldLaunchTray
 
 [Registry]
 ; ONE startup mechanism only: HKCU Run. Installer cleanup removes Startup
