@@ -262,7 +262,9 @@ begin
     '$legacy = @(Get-ChildItem -Path $app -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(AyonixGatewayService.*|gateway)\.exe$'' }); ' +
     '$legacy | Remove-Item -Force -ErrorAction SilentlyContinue; ' +
     '$legacy = @(Get-ChildItem -Path $app -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(AyonixGatewayService.*|gateway)\.exe$'' }); ' +
-    'Set-Content -Path ''' + TmpFile + ''' -Value $legacy.Count } "';
+    '$required = @((Join-Path $app ''AyonixCameraGateway.exe''),(Join-Path $app ''AyonixGatewayTray.exe''),(Join-Path $app ''ffmpeg\ffmpeg.exe''),(Join-Path $app ''ffmpeg\ffprobe.exe'')); ' +
+    '$missing = @($required | Where-Object { -not (Test-Path $_) }); ' +
+    'Set-Content -Path ''' + TmpFile + ''' -Value ($legacy.Count + $missing.Count) } "';
   Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   Count := -1;
@@ -272,8 +274,8 @@ begin
   DeleteFile(TmpFile);
 
   if Count <> 0 then begin
-    MsgBox('Ayonix Camera Gateway installation aborted: legacy service binaries were found in the install directory. Remove AyonixGatewayService.exe and reinstall.', mbCriticalError, MB_OK);
-    RaiseException('Legacy service binary validation failed: count = ' + IntToStr(Count));
+    MsgBox('Ayonix Camera Gateway installation aborted: install directory must contain only canonical binaries: AyonixCameraGateway.exe, AyonixGatewayTray.exe, ffmpeg\ffmpeg.exe, and ffmpeg\ffprobe.exe. Legacy AyonixGatewayService.exe/gateway.exe is not allowed.', mbCriticalError, MB_OK);
+    RaiseException('Install directory canonical binary validation failed: count = ' + IntToStr(Count));
   end;
 end;
 
