@@ -10,6 +10,7 @@ import sys
 block_cipher = None
 gateway_root = os.path.abspath(os.path.join(SPECPATH, '..', '..'))
 tray_mutex_hook = os.path.join(gateway_root, 'packaging', 'pyinstaller', 'runtime_hook_tray_singleton.py')
+tray_version_file = os.environ.get('AYONIX_VERSION_FILE_TRAY') if sys.platform == 'win32' else None
 
 a = Analysis(
     [os.path.join(gateway_root, 'tray', 'main.py')],
@@ -22,6 +23,7 @@ a = Analysis(
         'PIL',
         'httpx',
         'tkinter',
+        'build_info',
         'service',
         'service.service_creation_guard',
     ],
@@ -58,4 +60,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=os.path.join(gateway_root, 'packaging', 'assets', 'icon.ico') if os.path.exists(os.path.join(gateway_root, 'packaging', 'assets', 'icon.ico')) else None,
+    version=tray_version_file,
 )
