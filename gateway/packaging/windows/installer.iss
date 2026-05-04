@@ -84,6 +84,13 @@ Filename: "{sys}\sc.exe"; Parameters: "description {#MyServiceName} ""Local agen
 Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
 
+; Launch the tray UI immediately so the user sees the notification-area icon
+; without needing to log out / reboot. Runs as the original (non-elevated)
+; interactive user so the icon appears in *their* tray, not SYSTEM's.
+; nowait + skipifdoesntexist + postinstall keeps the installer responsive
+; and tolerant if the tray fails to launch.
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
 [Registry]
 ; ONE startup mechanism only: HKCU Run. Installer cleanup removes Startup
 ; shortcuts and scheduled tasks so no second tray launch path can coexist.
@@ -350,6 +357,22 @@ begin
   end;
 end;
 
+procedure LaunchTrayAsInteractiveUser();
+var
+  ResultCode: Integer;
+  TrayExe: String;
+begin
+  // Use explorer.exe to spawn the tray. explorer runs as the interactive
+  // user, so the child process inherits that (non-elevated) token and the
+  // tray icon appears in the user's notification area immediately — no
+  // logout / reboot required. Failures are non-fatal: HKCU Run will still
+  // start the tray on next logon.
+  TrayExe := ExpandConstant('{app}\{#MyAppExeName}');
+  if FileExists(TrayExe) then begin
+    Exec(ExpandConstant('{win}\explorer.exe'), '"' + TrayExe + '"', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+  end;
+end;
+
 // Set FFmpeg in PATH for the service
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
@@ -364,5 +387,6 @@ begin
     ValidateInstallDirectoryAfterInstall();
     ValidateSingletonAfterInstall();
     ValidateTrayStartupAfterInstall();
+    LaunchTrayAsInteractiveUser();
   end;
 end;
