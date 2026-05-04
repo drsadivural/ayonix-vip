@@ -46,7 +46,6 @@ Source: "..\..\dist\ffmpeg\ffprobe.exe"; DestDir: "{app}\ffmpeg"; Flags: ignorev
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
-Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Start Ayonix Gateway at login"
 
 [Run]
 ; Register / reconfigure the SINGLE canonical Windows Service. We always
@@ -57,8 +56,8 @@ Filename: "{sys}\sc.exe"; Parameters: "config {#MyServiceName} binPath= ""\""{ap
 Filename: "{sys}\sc.exe"; Parameters: "description {#MyServiceName} ""Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
-; Launch tray UI (which talks to the service over 127.0.0.1:17610).
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait postinstall skipifsilent; Description: "Launch Ayonix Gateway"
+; Do not auto-launch the tray. The gateway must run as exactly one Windows
+; Service process after install/reinstall/reboot.
 
 [UninstallRun]
 ; 1) Stop + delete canonical service.
