@@ -193,10 +193,18 @@ Deno.serve(async (req) => {
         .update({ claimed_at: new Date().toISOString() })
         .eq("id", pc.id);
 
+      // Resolve tenant display name
+      const { data: tenantRow } = await sb
+        .from("tenants")
+        .select("company_name")
+        .eq("id", pc.tenant_id)
+        .maybeSingle();
+
       return json({
         gateway_id: gw.id,
         gateway_token: token,
         tenant_id: pc.tenant_id,
+        tenant_name: tenantRow?.company_name || "Tenant",
         cloud_api_base: supabaseUrl + "/functions/v1/gateway-api",
       });
     }

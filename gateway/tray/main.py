@@ -391,7 +391,7 @@ class TrayApp:
 
     def _open_portal(self, icon=None, item=None):
         # Open the SaaS portal in default browser
-        webbrowser.open("https://app.ayonix.com")
+        webbrowser.open("https://frs.ayonix.com")
 
     def _copy_logs(self, icon=None, item=None):
         log_path = str(LOG_FILE)

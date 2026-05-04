@@ -6,7 +6,7 @@ Produces: AyonixGatewayService.exe (Windows) or AyonixGatewayService (macOS/Linu
 
 import os
 import sys
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_submodules, collect_data_files
 
 block_cipher = None
 gateway_root = os.path.abspath(os.path.join(SPECPATH, '..', '..'))
@@ -56,11 +56,21 @@ _service_source_datas = [
     if module_name != 'service' and os.path.exists(os.path.join(gateway_root, 'service', module_name.rsplit('.', 1)[-1] + '.py'))
 ]
 
+# Bundle ONVIF/zeep WSDL + XSD data files. Without these the frozen
+# executable raises "No such file: ...\\wsdl\\devicemgmt.wsdl" when calling
+# create_media_service / GetProfiles.
+_onvif_datas = []
+for _pkg in ('onvif', 'wsdiscovery', 'zeep'):
+    try:
+        _onvif_datas += collect_data_files(_pkg, includes=['**/*.wsdl', '**/*.xsd', '**/*.xml'])
+    except Exception:
+        pass
+
 a = Analysis(
     [os.path.join(gateway_root, 'service_entry.py')],
     pathex=[gateway_root],
     binaries=[],
-    datas=_service_source_datas,
+    datas=_service_source_datas + _onvif_datas,
     hiddenimports=[
         'uvicorn.logging',
         'uvicorn.loops',
