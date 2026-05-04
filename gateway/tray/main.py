@@ -472,6 +472,7 @@ class TrayApp:
 
 
 def main():
+    _log(identity_line("AyonixGatewayTray"))
     _log(f"Tray starting (frozen={getattr(sys, 'frozen', False)}, exe={sys.executable})")
     try:
         app = TrayApp()
