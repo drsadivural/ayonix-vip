@@ -183,6 +183,21 @@ jobs:
         run: |
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 
+      - name: Install and verify single Windows Service
+        working-directory: gateway
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem dist/windows/AyonixCameraGateway-Setup-*.exe | Select-Object -First 1
+          $testDir = Join-Path $env:TEMP "AyonixGatewayReleaseTest"
+          $p = Start-Process -FilePath $installer.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$testDir") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "Installer failed with exit code $($p.ExitCode)"; exit 1 }
+          for ($i = 0; $i -lt 30; $i++) {
+            $svc = Get-CimInstance Win32_Service | Where-Object { $_.Name -eq 'AyonixCameraGateway' }
+            if ($svc -and $svc.State -eq 'Running' -and $svc.ProcessId -gt 0) { break }
+            Start-Sleep -Seconds 2
+          }
+          ./scripts/windows-verify-singleton.ps1
+
       - name: Locate installer
         id: locate
         working-directory: gateway
