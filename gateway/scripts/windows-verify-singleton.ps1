@@ -10,6 +10,7 @@ $svc = Get-CimInstance Win32_Service | Where-Object {
 
 $proc = Get-Process | Where-Object {
     ($_.ProcessName -like '*Ayonix*Gateway*') -or
+    ($_.ProcessName -eq 'Ayonix Camera Gateway') -or
     ($_.ProcessName -eq 'gateway')
 }
 
