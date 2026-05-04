@@ -353,6 +353,7 @@ class TrayApp:
         items.extend([
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Diagnostics — Copy Log Path", self._copy_logs),
+            pystray.MenuItem("Open Service Log", self._open_service_log),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", self._quit),
         ])
@@ -379,6 +380,27 @@ class TrayApp:
                 subprocess.run(["xclip", "-selection", "clipboard"], input=log_path.encode(), check=True)
         except Exception:
             pass  # Silently fail if clipboard tool not available
+
+    def _open_service_log(self, icon=None, item=None):
+        """Open <InstallDir>\\logs\\AyonixGatewayService.log for support."""
+        try:
+            if getattr(sys, "frozen", False):
+                install_dir = Path(sys.executable).resolve().parent
+            else:
+                install_dir = Path(__file__).resolve().parents[2]
+            log_path = install_dir / "logs" / "AyonixGatewayService.log"
+            if not log_path.exists():
+                _log(f"Service log not yet present at {log_path}")
+                return
+            if platform.system() == "Windows":
+                import os as _os
+                _os.startfile(str(log_path))  # type: ignore[attr-defined]
+            elif platform.system() == "Darwin":
+                subprocess.Popen(["open", str(log_path)])
+            else:
+                subprocess.Popen(["xdg-open", str(log_path)])
+        except Exception as e:
+            _log(f"Open Service Log failed: {e}")
 
     def _quit(self, icon=None, item=None):
         self._stop_event.set()
