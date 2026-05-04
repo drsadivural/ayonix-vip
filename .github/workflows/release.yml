@@ -169,6 +169,11 @@ jobs:
           $iss = "packaging/windows/installer.iss"
           (Get-Content $iss) -replace '#define MyAppVersion ".*"', "#define MyAppVersion `"$V`"" | Set-Content $iss
 
+      - name: Validate Windows singleton service release
+        working-directory: gateway
+        shell: pwsh
+        run: ./scripts/validate-windows-singleton-release.ps1
+
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
 
