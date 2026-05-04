@@ -12,6 +12,19 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Any, Dict
 
+try:
+    from build_info import emit_version_if_requested, identity_dict, identity_line
+    if emit_version_if_requested(sys.argv, "AyonixGatewayService"):
+        sys.exit(0)
+except SystemExit:
+    raise
+except Exception:
+    def identity_dict(executable: str = "AyonixGatewayService") -> dict[str, str]:
+        return {"executable": executable, "build_identity": "unavailable"}
+
+    def identity_line(executable: str = "AyonixGatewayService") -> str:
+        return f"BUILD_IDENTITY executable={executable} unavailable=true"
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -190,7 +203,7 @@ class SnapshotRequest(BaseModel):
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "version": VERSION}
+    return {"status": "ok", "version": VERSION, "build": identity_dict("AyonixGatewayService")}
 
 
 @app.get("/status")
@@ -201,6 +214,7 @@ async def status():
         "gateway_id": config.gateway_id,
         "tenant_name": config.tenant_name,
         "cloud_api_base": config.cloud_api_base,
+        "build": identity_dict("AyonixGatewayService"),
     }
 
 
