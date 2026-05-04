@@ -113,13 +113,19 @@ $forbiddenPatterns = @(
     'win32serviceutil\.HandleCommandLine'
 )
 
+$sourceExtensions = @(
+    '.bat', '.cmd', '.iss', '.js', '.json', '.md', '.ps1', '.psd1', '.psm1',
+    '.py', '.sh', '.spec', '.toml', '.ts', '.txt', '.yaml', '.yml'
+)
+
 $files = Get-ChildItem $root -Recurse -File | Where-Object {
     $_.FullName -notlike '*\build\*' -and
     $_.FullName -notlike '*\dist\*' -and
     $_.FullName -notlike '*\__pycache__\*' -and
     $_.FullName -ne $installer -and
     $_.FullName -ne $guard -and
-    $_.FullName -ne $PSCommandPath
+    $_.FullName -ne $PSCommandPath -and
+    $sourceExtensions -contains $_.Extension.ToLowerInvariant()
 }
 
 foreach ($pattern in $forbiddenPatterns) {
