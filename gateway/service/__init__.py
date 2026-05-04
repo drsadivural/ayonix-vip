@@ -24,6 +24,25 @@ _LAZY_SUBMODULES = {
     "main",
 }
 
+# --- PyInstaller static-analysis anchor ---------------------------------
+# The lazy ``__getattr__`` below keeps SCM startup fast in normal Python, but
+# PyInstaller's modulegraph cannot see those imports, so onefile builds were
+# shipping a PYZ archive missing ``service.onvif_handler`` and friends. We add
+# an explicit, unconditional import block here that is guarded so it only runs
+# inside the frozen executable. This guarantees every submodule is statically
+# discoverable by PyInstaller while preserving lazy behavior in dev/source
+# checkouts (where Windows SCM startup latency matters).
+if getattr(_sys, "frozen", False):  # pragma: no cover - frozen-only branch
+    from . import config  # noqa: F401
+    from . import install_logging  # noqa: F401
+    from . import cloud_client  # noqa: F401
+    from . import camera_registry  # noqa: F401
+    from . import onvif_handler  # noqa: F401
+    from . import rtsp_handler  # noqa: F401
+    from . import service_creation_guard  # noqa: F401
+    from . import windows_service_manager  # noqa: F401
+    from . import main  # noqa: F401
+
 
 def __getattr__(name):  # PEP 562
     if name in _LAZY_SUBMODULES:
