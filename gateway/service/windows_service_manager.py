@@ -253,7 +253,7 @@ def remove_scheduled_tasks() -> List[str]:
 
 def cleanup_duplicate_services() -> Dict[str, Any]:
     """
-    Stop and delete every Ayonix gateway service whose Name is not the
+    Stop and delete every Ayonix service whose Name is not the
     canonical "AyonixCameraGateway". Always preserves the canonical service.
     Returns a summary of actions taken.
     """
@@ -312,6 +312,7 @@ def start_canonical_service() -> Dict[str, Any]:
     if not is_windows():
         result["action"] = "skipped-non-windows"
         return result
+    validate_service_name(CANONICAL_SERVICE_NAME)
 
     services = list_matching_services()
     duplicates = [s for s in services if (s.get("Name") or "") != CANONICAL_SERVICE_NAME]
@@ -338,6 +339,7 @@ def start_canonical_service() -> Dict[str, Any]:
 def restart_canonical_service() -> Dict[str, Any]:
     if not is_windows():
         return {"action": "skipped-non-windows"}
+    validate_service_name(CANONICAL_SERVICE_NAME)
     cleanup = cleanup_duplicate_services()
     if canonical_service_state() == "NotInstalled":
         return {
