@@ -55,7 +55,7 @@ $entryText = Get-Content $entry -Raw
 if ($entryText -notmatch 'validate_service_name\(SERVICE_NAME\)') {
     Fail "service_entry.py must fatal-guard the canonical service name"
 }
-if ($entryText -notmatch 'Runtime Windows Service creation is disabled') {
+if ($entryText -notmatch 'Runtime Windows Service control/creation is disabled') {
     Fail "service_entry.py must block direct install/update service creation commands"
 }
 if ($entryText -notmatch 'Global\\AyonixCameraGatewaySingleton' -and (Get-Content (Join-Path $root 'service/windows_service_manager.py') -Raw) -notmatch 'Global\\AyonixCameraGatewaySingleton') {
