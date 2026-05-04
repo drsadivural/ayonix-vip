@@ -65,6 +65,20 @@ if not _acquire_process_singleton_first_line():
     sys.exit(0)
 
 
+# ── Install-directory trace logging (earliest safe point) ────
+# Writes <InstallDir>\logs\AyonixGatewayService.log capturing everything.
+try:
+    from service.install_logging import setup_install_dir_logging  # noqa: E402
+    _INSTALL_LOG_PATH = setup_install_dir_logging()
+    if _INSTALL_LOG_PATH is not None:
+        _early_service_log(f"install-dir trace logging enabled at {_INSTALL_LOG_PATH}")
+    else:
+        _early_service_log("install-dir trace logging unavailable (dir not writable)")
+except Exception as _log_exc:
+    _early_service_log(f"install-dir trace logging setup failed: {_log_exc}")
+    _INSTALL_LOG_PATH = None
+
+
 def _crash_log(exc: BaseException) -> None:
     try:
         config_dir = Path.home() / ".ayonix-gateway"
@@ -72,6 +86,14 @@ def _crash_log(exc: BaseException) -> None:
         with open(config_dir / "service-crash.log", "a", encoding="utf-8") as f:
             import time
             f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {exc}\n{traceback.format_exc()}\n")
+    except Exception:
+        pass
+    # Mirror the crash into the install-directory trace log via standard logging.
+    try:
+        import logging as _logging
+        _logging.getLogger("ayonix.service.crash").critical(
+            "Service crash: %s\n%s", exc, traceback.format_exc()
+        )
     except Exception:
         pass
 
@@ -168,6 +190,13 @@ def _run_as_windows_service():
                 (self._svc_name_, ""),
             )
             try:
+                import logging as _logging
+                _logging.getLogger("ayonix.service.scm").info(
+                    "SCM SvcDoRun start: service=%s pid=%s", self._svc_name_, os.getpid()
+                )
+            except Exception:
+                pass
+            try:
                 if not _acquire_singleton():
                     _log_singleton_block()
                     try:
@@ -194,10 +223,27 @@ def _run_as_windows_service():
                 self._server = uvicorn.Server(cfg)
                 t = threading.Thread(target=self._server.run, daemon=True)
                 t.start()
+                try:
+                    import logging as _logging
+                    _logging.getLogger("ayonix.service.scm").info(
+                        "SCM uvicorn started host=%s port=%s", SERVICE_HOST, SERVICE_PORT
+                    )
+                except Exception:
+                    pass
                 # Wait for stop signal
                 win32event.WaitForSingleObject(self.stop_event, win32event.INFINITE)
+                try:
+                    import logging as _logging
+                    _logging.getLogger("ayonix.service.scm").info("SCM SvcStop requested")
+                except Exception:
+                    pass
                 self._server.should_exit = True
                 t.join(timeout=10)
+                try:
+                    import logging as _logging
+                    _logging.getLogger("ayonix.service.scm").info("SCM SvcStop completed")
+                except Exception:
+                    pass
             except BaseException as e:
                 _crash_log(e)
                 raise
