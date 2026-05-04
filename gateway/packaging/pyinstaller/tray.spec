@@ -9,6 +9,7 @@ import sys
 
 block_cipher = None
 gateway_root = os.path.abspath(os.path.join(SPECPATH, '..', '..'))
+tray_mutex_hook = os.path.join(gateway_root, 'packaging', 'pyinstaller', 'runtime_hook_tray_singleton.py')
 
 a = Analysis(
     [os.path.join(gateway_root, 'tray', 'main.py')],
@@ -26,7 +27,7 @@ a = Analysis(
     ],
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=[tray_mutex_hook],
     excludes=[],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
