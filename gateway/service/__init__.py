@@ -1,19 +1,35 @@
 """Ayonix Gateway service package.
 
-Explicitly import submodules so that PyInstaller bundles them as package
-attributes. Without these imports, ``from . import onvif_handler`` inside
-``service.main`` can fail in the frozen build with::
+Submodules are imported lazily via ``__getattr__`` so that simply importing
+``service`` (e.g. from ``service_entry.py``) does NOT pull in heavy
+dependencies such as ``onvif``, ``zeep`` and ``wsdiscovery``. Those imports
+can take many seconds inside a PyInstaller-frozen process and cause the
+Windows Service Control Manager to time out the ``StartService`` call with
+error 1053 ("service did not respond to start request in a timely fashion").
 
-    ImportError: cannot import name 'onvif_handler' from 'service'
-
-because the submodule was archived but never bound to the package object.
+Heavy submodules are still resolvable via ``from service import X`` and via
+``from . import X`` from inside the package, because Python's import machinery
+falls back to ``__getattr__`` on the package when the attribute lookup misses.
 """
 
-from . import config  # noqa: F401
-from . import install_logging  # noqa: F401
-from . import cloud_client  # noqa: F401
-from . import camera_registry  # noqa: F401
-from . import onvif_handler  # noqa: F401
-from . import rtsp_handler  # noqa: F401
-from . import service_creation_guard  # noqa: F401
-from . import windows_service_manager  # noqa: F401
+import importlib as _importlib
+
+_LAZY_SUBMODULES = {
+    "config",
+    "install_logging",
+    "cloud_client",
+    "camera_registry",
+    "onvif_handler",
+    "rtsp_handler",
+    "service_creation_guard",
+    "windows_service_manager",
+    "main",
+}
+
+
+def __getattr__(name):  # PEP 562
+    if name in _LAZY_SUBMODULES:
+        mod = _importlib.import_module(f"{__name__}.{name}")
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
