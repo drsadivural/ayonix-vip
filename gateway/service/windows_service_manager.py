@@ -328,6 +328,13 @@ def restart_canonical_service() -> Dict[str, Any]:
     if not is_windows():
         return {"action": "skipped-non-windows"}
     cleanup = cleanup_duplicate_services()
+    if canonical_service_state() == "NotInstalled":
+        return {
+            "action": "not-installed",
+            "cleanup": cleanup,
+            "rc": 1,
+            "stderr": "Canonical service AyonixCameraGateway is not installed.",
+        }
     _run(["sc.exe", "stop", CANONICAL_SERVICE_NAME], timeout=20)
     time.sleep(1.0)
     proc = _run(["sc.exe", "start", CANONICAL_SERVICE_NAME], timeout=20)
