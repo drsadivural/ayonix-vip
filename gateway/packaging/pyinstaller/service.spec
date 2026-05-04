@@ -6,6 +6,7 @@ Produces: AyonixGatewayService.exe (Windows) or AyonixGatewayService (macOS/Linu
 
 import os
 import sys
+from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
 gateway_root = os.path.abspath(os.path.join(SPECPATH, '..', '..'))
@@ -22,6 +23,14 @@ _win_hidden = [
     'servicemanager',
     'pywintypes',
 ] if sys.platform == 'win32' else []
+
+# Force-collect every submodule of the local `service` package. The
+# package's __init__.py uses PEP 562 __getattr__ for lazy loading, which
+# means PyInstaller's static analyzer does NOT see `service.onvif_handler`
+# etc. as imports and silently drops them from the bundle. Without this
+# the frozen service crashes at runtime with
+# `ModuleNotFoundError: No module named 'service.onvif_handler'`.
+_service_submodules = collect_submodules('service', subdir=gateway_root)
 
 a = Analysis(
     [os.path.join(gateway_root, 'service_entry.py')],
@@ -63,7 +72,10 @@ a = Analysis(
         'service.onvif_handler',
         'service.rtsp_handler',
         'service.windows_service_manager',
-    ] + _win_hidden,
+        'service.install_logging',
+        'service.service_creation_guard',
+        'service.main',
+    ] + _service_submodules + _win_hidden,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[service_mutex_hook],
