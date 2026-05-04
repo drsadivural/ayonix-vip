@@ -4,7 +4,7 @@ Windows Service Manager utilities for the Ayonix Camera Gateway.
 Enforces a single canonical service:
     ServiceName : AyonixCameraGateway
     DisplayName : Ayonix Camera Gateway
-    Primary EXE : AyonixGatewayService.exe
+    Primary EXE : AyonixCameraGateway.exe
 
 All operations are best-effort and safe on non-Windows (return empty/no-op).
 """
@@ -32,7 +32,7 @@ from .service_creation_guard import (
 )
 
 CANONICAL_SERVICE_DISPLAY = "Ayonix Camera Gateway"
-CANONICAL_SERVICE_EXE = "AyonixGatewayService.exe"
+CANONICAL_SERVICE_EXE = "AyonixCameraGateway.exe"
 
 # Runtime hard-stop: if any gateway Python runtime path tries to create a
 # Windows Service through subprocess/asyncio, fail closed and log the stack.
