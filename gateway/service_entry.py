@@ -6,6 +6,7 @@ uses relative imports (`from .config import ...`), which fail when the file is
 executed as `__main__`. This wrapper imports the package properly.
 """
 
+import builtins
 import ctypes
 import os
 import platform
@@ -32,6 +33,11 @@ def _early_service_log(message: str) -> None:
 def _acquire_process_singleton_first_line() -> bool:
     global _SERVICE_MUTEX_HANDLE
     if platform.system() != "Windows":
+        return True
+    pre_acquired = getattr(builtins, "_AYONIX_SERVICE_MUTEX_HANDLE", None)
+    if pre_acquired is not None:
+        _SERVICE_MUTEX_HANDLE = pre_acquired
+        _early_service_log(f"service singleton pre-acquired at executable entry ({SERVICE_MUTEX_NAME})")
         return True
     try:
         kernel32 = ctypes.windll.kernel32
