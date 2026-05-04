@@ -139,10 +139,10 @@ foreach ($pattern in $forbiddenPatterns) {
 # Static guarantee: ONVIF, RTSP, camera registry, and tray code must not
 # contain any service-creation primitives (sc create, New-Service, etc.).
 $sensitiveFiles = @(
-    Join-Path $root 'service/onvif_handler.py',
-    Join-Path $root 'service/rtsp_handler.py',
-    Join-Path $root 'service/camera_registry.py',
-    Join-Path $root 'tray/main.py'
+    (Join-Path $root 'service/onvif_handler.py'),
+    (Join-Path $root 'service/rtsp_handler.py'),
+    (Join-Path $root 'service/camera_registry.py'),
+    (Join-Path $root 'tray/main.py')
 )
 foreach ($f in $sensitiveFiles) {
     if (Test-Path $f) {
