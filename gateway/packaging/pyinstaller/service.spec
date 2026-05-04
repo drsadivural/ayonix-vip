@@ -30,7 +30,9 @@ _win_hidden = [
 # etc. as imports and silently drops them from the bundle. Without this
 # the frozen service crashes at runtime with
 # `ModuleNotFoundError: No module named 'service.onvif_handler'`.
-_service_submodules = collect_submodules('service', subdir=gateway_root)
+if gateway_root not in sys.path:
+    sys.path.insert(0, gateway_root)
+_service_submodules = collect_submodules('service')
 
 a = Analysis(
     [os.path.join(gateway_root, 'service_entry.py')],
