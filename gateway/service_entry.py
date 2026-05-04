@@ -113,6 +113,39 @@ def _crash_log(exc: BaseException) -> None:
         pass
 
 
+def _run_frozen_import_self_test() -> None:
+    """Import the service modules that must exist in the frozen EXE."""
+    submodules = [
+        "config",
+        "install_logging",
+        "cloud_client",
+        "camera_registry",
+        "onvif_handler",
+        "rtsp_handler",
+        "service_creation_guard",
+        "windows_service_manager",
+    ]
+    import service
+
+    loaded = []
+    for name in submodules:
+        getattr(service, name)
+        loaded.append(f"service.{name}")
+    service.windows_service_manager.mark_singleton_acquired(_SERVICE_MUTEX_HANDLE)
+    getattr(service, "main")
+    loaded.append("service.main")
+    _early_service_log("frozen import self-test passed: " + ", ".join(loaded))
+
+
+if any(arg.lower() in {"--self-test-imports", "/self-test-imports"} for arg in sys.argv[1:]):
+    try:
+        _run_frozen_import_self_test()
+        sys.exit(0)
+    except BaseException as exc:
+        _crash_log(exc)
+        raise
+
+
 # ── Singleton lock ───────────────────────────────────────────
 # Use the canonical Windows global mutex shared across SCM + user sessions.
 # If another gateway instance already holds it, we MUST exit immediately

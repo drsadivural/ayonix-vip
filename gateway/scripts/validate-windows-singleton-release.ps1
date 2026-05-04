@@ -75,6 +75,18 @@ $traySpecText = Get-Content $traySpec -Raw
 if ($serviceSpecText -notmatch "name='AyonixGatewayService'" -or $serviceSpecText -notmatch 'runtime_hook_service_singleton.py') {
     Fail "service.spec must build AyonixGatewayService.exe with the first-entry singleton runtime hook"
 }
+foreach ($requiredServiceModule in @('service.onvif_handler', 'service.rtsp_handler', 'service.camera_registry', 'service.main')) {
+    if ($serviceSpecText -notmatch [regex]::Escape($requiredServiceModule)) {
+        Fail "service.spec must force-bundle required service module: $requiredServiceModule"
+    }
+}
+$serviceInit = Join-Path $root 'service/__init__.py'
+$serviceInitText = Get-Content $serviceInit -Raw
+foreach ($requiredServiceModule in @('onvif_handler', 'rtsp_handler', 'camera_registry', 'windows_service_manager')) {
+    if ($serviceInitText -notmatch "from \. import $requiredServiceModule") {
+        Fail "service/__init__.py must expose service.$requiredServiceModule as a real package attribute for frozen imports"
+    }
+}
 if ($traySpecText -notmatch "name='AyonixGatewayTray'" -or $traySpecText -notmatch 'runtime_hook_tray_singleton.py') {
     Fail "tray.spec must build AyonixGatewayTray.exe with the first-entry singleton runtime hook"
 }
