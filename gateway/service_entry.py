@@ -42,6 +42,7 @@ def _log_singleton_block() -> None:
             import time
             f.write(
                 f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] "
+                f"Duplicate gateway runtime blocked. "
                 f"Another gateway instance is already running "
                 f"(mutex={SINGLETON_MUTEX_NAME}); exiting without starting "
                 f"cameras, RTSP, or API server.\n"
@@ -68,11 +69,11 @@ validate_service_name(SERVICE_NAME)
 
 def _run_console():
     """Run the FastAPI service in the foreground (no SCM)."""
-    if sys.platform == "win32":
-        cleanup_duplicate_services()
     if not _acquire_singleton():
         _log_singleton_block()
         sys.exit(0)
+    if sys.platform == "win32":
+        cleanup_duplicate_services()
     from service.main import run
     run()
 
@@ -111,18 +112,18 @@ def _run_as_windows_service():
                 (self._svc_name_, ""),
             )
             try:
-                cleanup_duplicate_services()
                 if not _acquire_singleton():
                     _log_singleton_block()
                     try:
                         servicemanager.LogInfoMsg(
-                            "Another Ayonix Camera Gateway instance is already "
+                            "Duplicate gateway runtime blocked. Another Ayonix Camera Gateway instance is already "
                             "running; this service process will exit without "
                             "starting cameras, RTSP, or the API server."
                         )
                     except Exception:
                         pass
                     return
+                cleanup_duplicate_services()
                 # Run uvicorn in a worker thread so SvcStop can signal it.
                 import uvicorn
                 from service.main import app
