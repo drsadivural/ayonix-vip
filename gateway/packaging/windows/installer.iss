@@ -218,6 +218,65 @@ begin
   end;
 end;
 
+function ShouldLaunchTray(): Boolean;
+var
+  ResultCode: Integer;
+  PsScript: String;
+  TmpFile: String;
+  Lines: TArrayOfString;
+  Count: Integer;
+begin
+  Result := True;
+  TmpFile := ExpandConstant('{tmp}\ayonix-tray-process-count.txt');
+  PsScript :=
+    '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
+    '$ErrorActionPreference=''SilentlyContinue''; ' +
+    '$p = @(Get-Process -Name ''AyonixGatewayTray'' -ErrorAction SilentlyContinue); ' +
+    'Set-Content -Path ''' + TmpFile + ''' -Value $p.Count } "';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  Count := 0;
+  if LoadStringsFromFile(TmpFile, Lines) and (GetArrayLength(Lines) > 0) then begin
+    Count := StrToIntDef(Trim(Lines[0]), 0);
+  end;
+  DeleteFile(TmpFile);
+  if Count > 0 then begin
+    Log('Skipping tray launch because AyonixGatewayTray.exe is already running.');
+    Result := False;
+  end;
+end;
+
+procedure ValidateInstallDirectoryAfterInstall();
+var
+  ResultCode: Integer;
+  PsScript: String;
+  TmpFile: String;
+  Lines: TArrayOfString;
+  Count: Integer;
+begin
+  TmpFile := ExpandConstant('{tmp}\ayonix-legacy-bin-count.txt');
+  PsScript :=
+    '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
+    '$ErrorActionPreference=''SilentlyContinue''; ' +
+    '$app = ''' + ExpandConstant('{app}') + '''; ' +
+    '$legacy = @(Get-ChildItem -Path $app -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(AyonixGatewayService.*|gateway)\.exe$'' }); ' +
+    '$legacy | Remove-Item -Force -ErrorAction SilentlyContinue; ' +
+    '$legacy = @(Get-ChildItem -Path $app -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(AyonixGatewayService.*|gateway)\.exe$'' }); ' +
+    'Set-Content -Path ''' + TmpFile + ''' -Value $legacy.Count } "';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  Count := -1;
+  if LoadStringsFromFile(TmpFile, Lines) and (GetArrayLength(Lines) > 0) then begin
+    Count := StrToIntDef(Trim(Lines[0]), -1);
+  end;
+  DeleteFile(TmpFile);
+
+  if Count <> 0 then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: legacy service binaries were found in the install directory. Remove AyonixGatewayService.exe and reinstall.', mbCriticalError, MB_OK);
+    RaiseException('Legacy service binary validation failed: count = ' + IntToStr(Count));
+  end;
+end;
+
 // Set FFmpeg in PATH for the service
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
@@ -227,6 +286,7 @@ begin
   end;
   if CurStep = ssPostInstall then
   begin
+    ValidateInstallDirectoryAfterInstall();
     ValidateSingletonAfterInstall();
     ValidateTrayStartupAfterInstall();
   end;
