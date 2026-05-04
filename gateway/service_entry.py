@@ -223,7 +223,7 @@ def _run_as_windows_service():
                     except Exception:
                         pass
                     return
-                cleanup_duplicate_services()
+                self.ReportServiceStatus(win32service.SERVICE_RUNNING)
                 # Run uvicorn in a worker thread so SvcStop can signal it.
                 import uvicorn
                 from service.main import app
