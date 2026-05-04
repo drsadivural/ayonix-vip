@@ -24,6 +24,26 @@ _LAZY_SUBMODULES = {
     "main",
 }
 
+# --- PyInstaller static-analysis anchor ---------------------------------
+# These explicit ``from . import X`` statements exist so PyInstaller's
+# modulegraph statically discovers every submodule and bundles it into the
+# frozen PYZ archive. The lazy ``__getattr__`` below is kept as a defensive
+# layer for source checkouts where deferred import of FastAPI/ONVIF still
+# matters, but in practice these submodules are loaded immediately by
+# ``service.main`` during SCM startup anyway.
+from . import config  # noqa: E402,F401
+from . import install_logging  # noqa: E402,F401
+from . import cloud_client  # noqa: E402,F401
+from . import camera_registry  # noqa: E402,F401
+from . import onvif_handler  # noqa: E402,F401
+from . import rtsp_handler  # noqa: E402,F401
+from . import service_creation_guard  # noqa: E402,F401
+from . import windows_service_manager  # noqa: E402,F401
+# NOTE: ``main`` is intentionally NOT imported eagerly here. It pulls FastAPI,
+# uvicorn, and the full ONVIF stack, and ``service_entry`` must report SCM
+# startup status before that work runs. PyInstaller still discovers it via
+# the explicit ``from service.main import run`` in service_entry.py.
+
 
 def __getattr__(name):  # PEP 562
     if name in _LAZY_SUBMODULES:
