@@ -159,6 +159,22 @@ def _is_tray_launch_command(text: str) -> bool:
     return "ayonixgatewaytray" in compact
 
 
+def _tray_process_exists() -> bool:
+    if platform.system() != "Windows":
+        return False
+    try:
+        result = _ORIGINALS.get("subprocess.run", subprocess.run)(
+            ["tasklist.exe", "/FI", f"IMAGENAME eq {TRAY_PROCESS_NAME}", "/NH"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=0x08000000,
+        )
+        return TRAY_PROCESS_NAME.lower() in (result.stdout or "").lower()
+    except Exception:
+        return True
+
+
 def block_if_service_creation_command(context: str, cmd: Any) -> None:
     text = _command_text(cmd)
     if not text:
@@ -166,9 +182,11 @@ def block_if_service_creation_command(context: str, cmd: Any) -> None:
     if _is_service_creation_command(text):
         assertServiceCreationAllowed(context, _extract_service_name(text))
     if _is_tray_launch_command(text) and not _is_installer_mode(context):
+        tray_exists = _tray_process_exists()
         stack = "".join(traceback.format_stack(limit=30))
         message = (
-            f"Blocked tray launch from runtime context={context!r} command={text!r}. "
+            f"Blocked tray launch from runtime context={context!r} command={text!r} "
+            f"trayProcessExists={tray_exists}. "
             "Windows Services must not launch AyonixGatewayTray.exe; tray is user desktop UI only.\n"
             f"{stack}"
         )
