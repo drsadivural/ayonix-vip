@@ -175,11 +175,18 @@ jobs:
         shell: pwsh
         run: |
           $exe = (Resolve-Path 'dist/pyinstaller/AyonixGatewayService.exe').Path
-          $pyz = Join-Path $PWD 'build/service/AyonixGatewayService/PYZ-00.pyz'
-          if (-not (Test-Path $pyz)) {
-            Write-Error "Cannot verify service bundle: PyInstaller archive not found at $pyz"
+          # PyInstaller writes PYZ-00.pyz under build/<workpath>/<specname>/. The
+          # exact specname depends on the spec file (here: 'service'), but we
+          # search instead of hardcoding so future spec renames don't break CI.
+          $pyzCandidate = Get-ChildItem -Path 'build/service' -Recurse -Filter 'PYZ-00.pyz' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $pyzCandidate) {
+            Write-Host "PYZ-00.pyz not found under build/service, listing build/ for diagnosis:"
+            Get-ChildItem -Recurse build | Select-Object FullName | Format-Table -AutoSize
+            Write-Error "Cannot verify service bundle: PyInstaller PYZ-00.pyz not found under build/service"
             exit 1
           }
+          $pyz = $pyzCandidate.FullName
+          Write-Host "Using PYZ archive: $pyz"
           $code = @'
           import pathlib
           import py_compile
