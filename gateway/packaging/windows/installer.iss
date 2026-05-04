@@ -96,13 +96,17 @@ begin
   PsScript :=
     '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
     '$ErrorActionPreference=''SilentlyContinue''; ' +
-    // 1. Delete all Ayonix gateway services. This prevents stale canonical
-    //    service records and any legacy/suffixed services from surviving.
-    'Get-CimInstance Win32_Service | Where-Object { ' +
+    // 1. Stop all matching services, kill all gateway processes, then delete
+    //    all matching services. Recreate only the canonical service in [Run].
+    '$matches = @(Get-CimInstance Win32_Service | Where-Object { ' +
     '($_.Name -like ''*Ayonix*Gateway*'') -or ($_.Name -like ''*AyonixCameraGateway*'') -or ' +
     '($_.DisplayName -like ''*Ayonix*Gateway*'') -or ($_.DisplayName -like ''*Ayonix Camera Gateway*'') -or ' +
-    '($_.PathName -like ''*AyonixGatewayService*'') -or ($_.PathName -like ''*AyonixCameraGateway*'') -or ($_.PathName -like ''*Ayonix Camera Gateway*'') } | ForEach-Object { ' +
-    '& sc.exe stop $_.Name | Out-Null; Start-Sleep -Milliseconds 500; & sc.exe delete $_.Name | Out-Null }; ' +
+    '($_.PathName -like ''*AyonixGatewayService*'') -or ($_.PathName -like ''*AyonixCameraGateway*'') -or ($_.PathName -like ''*Ayonix Camera Gateway*'') }); ' +
+    '$matches | ForEach-Object { & sc.exe stop $_.Name | Out-Null }; Start-Sleep -Seconds 2; ' +
+    '$pnames = @(''AyonixGatewayTray'',''AyonixGatewayService'',''AyonixCameraGateway'',''gateway''); ' +
+    'Get-Process | Where-Object { $pnames -contains $_.ProcessName } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; ' +
+    '$matches | ForEach-Object { & sc.exe delete $_.Name | Out-Null }; ' +
+    'for ($i=0; $i -lt 20; $i++) { $left = @(Get-CimInstance Win32_Service | Where-Object { ($_.Name -like ''*Ayonix*Gateway*'') -or ($_.Name -like ''*AyonixCameraGateway*'') -or ($_.DisplayName -like ''*Ayonix*Gateway*'') -or ($_.DisplayName -like ''*Ayonix Camera Gateway*'') -or ($_.PathName -like ''*AyonixGatewayService*'') -or ($_.PathName -like ''*AyonixCameraGateway*'') -or ($_.PathName -like ''*Ayonix Camera Gateway*'') }); if ($left.Count -eq 0) { break }; Start-Sleep -Milliseconds 500 }; ' +
     // 2. Scheduled tasks.
     'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*Gateway*'') -or ($_.TaskPath -like ''*Ayonix*Gateway*'') } | ' +
     'ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false }; ' +
