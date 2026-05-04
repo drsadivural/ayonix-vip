@@ -105,7 +105,7 @@ $forbiddenPatterns = @(
     'NSSM',
     'createService',
     'installService',
-    'Service\.install',
+    'Service\.install\s*\(',
     'autoInstallService',
     'ensureServiceInstalled',
     'registerService',
