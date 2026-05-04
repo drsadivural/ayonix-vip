@@ -4,13 +4,13 @@
 $ErrorActionPreference = 'Stop'
 
 $svc = Get-CimInstance Win32_Service | Where-Object {
-    ($_.Name -like '*Ayonix*Gateway*') -or
-    ($_.DisplayName -like '*Ayonix*Gateway*')
+    ($_.Name -like '*Ayonix*') -or
+    ($_.DisplayName -like '*Ayonix*')
 }
 
 $proc = Get-Process | Where-Object {
-    ($_.ProcessName -like '*Ayonix*Gateway*') -or
-    ($_.ProcessName -eq 'Ayonix Camera Gateway') -or
+    ($_.ProcessName -eq 'AyonixGatewayService') -or
+    ($_.ProcessName -eq 'AyonixCameraGateway') -or
     ($_.ProcessName -eq 'gateway')
 }
 
@@ -23,6 +23,6 @@ $proc | Select-Object Id, ProcessName, Path | Format-Table -AutoSize
 $ok = $true
 if ($svc.Count -ne 1)              { Write-Host "FAIL: expected exactly 1 service" -ForegroundColor Red; $ok = $false }
 elseif ($svc[0].Name -ne 'AyonixCameraGateway') { Write-Host "FAIL: service name is '$($svc[0].Name)', expected 'AyonixCameraGateway'" -ForegroundColor Red; $ok = $false }
-if ($proc.Count -gt 1)             { Write-Host "FAIL: more than one gateway process is running" -ForegroundColor Red; $ok = $false }
+if ($proc.Count -ne 1)             { Write-Host "FAIL: expected exactly 1 gateway runtime process" -ForegroundColor Red; $ok = $false }
 
 if ($ok) { Write-Host "PASS" -ForegroundColor Green; exit 0 } else { exit 1 }
