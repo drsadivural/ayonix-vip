@@ -93,6 +93,7 @@ def list_matching_services() -> List[Dict[str, Any]]:
         "Get-CimInstance Win32_Service | Where-Object {"
         " ($_.Name -like '*Ayonix*Gateway*') -or"
         " ($_.Name -like '*AyonixCameraGateway*') -or"
+        " ($_.Name -like '*Ayonix Camera Gateway*') -or"
         " ($_.DisplayName -like '*Ayonix*Gateway*') -or"
         " ($_.DisplayName -like '*Ayonix Camera Gateway*') -or"
         " ($_.PathName -like '*AyonixGatewayService*') -or"
@@ -256,6 +257,10 @@ def cleanup_duplicate_services() -> Dict[str, Any]:
         return summary
 
     services = list_matching_services()
+    try:
+        _run(["sc.exe", "stop", CANONICAL_SERVICE_NAME], timeout=15)
+    except Exception:
+        pass
     for svc in services:
         name = (svc.get("Name") or "").strip()
         if not name or name == CANONICAL_SERVICE_NAME:
