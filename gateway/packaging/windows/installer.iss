@@ -120,14 +120,14 @@ begin
     'Get-CimInstance Win32_Process | Where-Object { ($_.Name -in @(''ffmpeg.exe'',''ffprobe.exe'')) -and ($gwPids -contains $_.ParentProcessId) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
     'for ($i=0; $i -lt 20; $i++) { $left = @(Get-Service | Where-Object { ($_.Name -like ''*Ayonix*'') -or ($_.DisplayName -like ''*Ayonix*'') }); if ($left.Count -eq 0) { break }; Start-Sleep -Milliseconds 500 }; ' +
     // 2. Tray scheduled tasks. The tray uses HKCU Run only.
-    'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*Gateway*Tray*'') -or ($_.TaskPath -like ''*Ayonix*Gateway*Tray*'') } | ' +
+    'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*'') -or ($_.TaskPath -like ''*Ayonix*'') } | ' +
     'ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false }; ' +
     // 3. Tray Startup shortcuts + Run-key entries.
     '$paths = @([Environment]::GetFolderPath(''Startup''), [Environment]::GetFolderPath(''CommonStartup'')); ' +
     'foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*Tray*.lnk'' -Force | Remove-Item -Force } }; ' +
     '$roots = @(''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run''); ' +
     'foreach ($r in $roots) { if (Test-Path $r) { (Get-ItemProperty -Path $r).PSObject.Properties | Where-Object { ' +
-    '($_.Name -eq ''AyonixGatewayTray'') -or ([string]$_.Value -like ''*AyonixGatewayTray*'') } | ' +
+    '($_.Name -like ''*Ayonix*'') -or ([string]$_.Value -like ''*Ayonix*'') } | ' +
     'ForEach-Object { Remove-ItemProperty -Path $r -Name $_.Name -Force } } } } "';
   Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
@@ -190,7 +190,7 @@ begin
     'Remove-ItemProperty -Path ''HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'' -Name ''AyonixGatewayTray'' -ErrorAction SilentlyContinue; ' +
     '$paths = @([Environment]::GetFolderPath(''Startup''), [Environment]::GetFolderPath(''CommonStartup'')); ' +
     'foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*Tray*.lnk'' -Force | Remove-Item -Force } }; ' +
-    'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*Gateway*Tray*'') -or ($_.TaskPath -like ''*Ayonix*Gateway*Tray*'') } | Unregister-ScheduledTask -Confirm:$false; ' +
+    'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*'') -or ($_.TaskPath -like ''*Ayonix*'') } | Unregister-ScheduledTask -Confirm:$false; ' +
     'New-Item -Path ''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'' -Force | Out-Null; ' +
     'Set-ItemProperty -Path ''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'' -Name ''AyonixGatewayTray'' -Value ''""' + TrayExe + '""''; ' +
     '$run = @(); foreach ($r in @(''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'')) { if (Test-Path $r) { $run += @((Get-ItemProperty -Path $r).PSObject.Properties | Where-Object { ($_.Name -eq ''AyonixGatewayTray'') -or ([string]$_.Value -like ''*AyonixGatewayTray*'') }) } }; ' +
