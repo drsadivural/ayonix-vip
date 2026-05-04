@@ -141,32 +141,37 @@ class ServiceManager:
         if self.is_running():
             _log("Service already running")
             return
-        # On Windows in a frozen build, the service is registered with the SCM
-        # as "AyonixCameraGateway". We must NEVER spawn a child process for it
-        # (that creates duplicate gateway processes). Always defer to the SCM
-        # via the centralized service manager — and ensure no duplicate
-        # services exist before starting.
+        # On Windows the service is registered with the SCM by the installer
+        # (and ONLY by the installer) as "AyonixCameraGateway". The tray must
+        # NEVER spawn the service EXE, install/register a service, or create
+        # any alternate service process — doing so would create duplicate
+        # Windows Services. The tray is allowed at most one `sc start` call
+        # against the existing canonical service.
         frozen = getattr(sys, "frozen", False)
         try:
             if platform.system() == "Windows":
-                _log("Ensuring single canonical Windows Service AyonixCameraGateway")
+                _log("Tray requesting start of canonical service AyonixCameraGateway (no child spawn).")
                 try:
-                    # Local import keeps non-Windows dev environments unaffected.
                     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
                     from service.windows_service_manager import (
-                        start_canonical_service,
+                        canonical_service_state,
+                        cleanup_duplicate_services,
                     )
-                    res = start_canonical_service()
-                    _log(f"start_canonical_service: {res}")
+                    state = canonical_service_state()
+                    _log(f"canonical_service_state={state}")
+                    if state == "NotInstalled":
+                        _log("Canonical service not installed — refusing to spawn or register. Reinstall the gateway.")
+                        return
+                    cleanup_duplicate_services()
+                    if state != "Running":
+                        rc = subprocess.run(
+                            ["sc.exe", "start", "AyonixCameraGateway"],
+                            capture_output=True, text=True,
+                            creationflags=subprocess.CREATE_NO_WINDOW,
+                        )
+                        _log(f"sc start rc={rc.returncode} err={rc.stderr.strip()}")
                 except Exception as e:
-                    _log(f"start_canonical_service failed: {e}")
-                    # Last-resort: a single sc start attempt; do NOT spawn a child.
-                    rc = subprocess.run(
-                        ["sc.exe", "start", "AyonixCameraGateway"],
-                        capture_output=True, text=True,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
-                    _log(f"sc start rc={rc.returncode} err={rc.stderr.strip()}")
+                    _log(f"Tray service-start path failed (non-fatal): {e}")
                 return
             if frozen:
                 exe_dir = Path(sys.executable).parent
