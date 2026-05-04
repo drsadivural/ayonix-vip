@@ -357,6 +357,22 @@ begin
   end;
 end;
 
+procedure LaunchTrayAsInteractiveUser();
+var
+  ResultCode: Integer;
+  TrayExe: String;
+begin
+  // Use explorer.exe to spawn the tray. explorer runs as the interactive
+  // user, so the child process inherits that (non-elevated) token and the
+  // tray icon appears in the user's notification area immediately — no
+  // logout / reboot required. Failures are non-fatal: HKCU Run will still
+  // start the tray on next logon.
+  TrayExe := ExpandConstant('{app}\{#MyAppExeName}');
+  if FileExists(TrayExe) then begin
+    Exec(ExpandConstant('{win}\explorer.exe'), '"' + TrayExe + '"', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+  end;
+end;
+
 // Set FFmpeg in PATH for the service
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
@@ -371,5 +387,6 @@ begin
     ValidateInstallDirectoryAfterInstall();
     ValidateSingletonAfterInstall();
     ValidateTrayStartupAfterInstall();
+    LaunchTrayAsInteractiveUser();
   end;
 end;
