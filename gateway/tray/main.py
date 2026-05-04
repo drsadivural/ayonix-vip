@@ -17,6 +17,19 @@ import platform
 import time
 from pathlib import Path
 
+try:
+    from build_info import emit_version_if_requested, identity_dict, identity_line
+    if emit_version_if_requested(sys.argv, "AyonixGatewayTray"):
+        sys.exit(0)
+except SystemExit:
+    raise
+except Exception:
+    def identity_dict(executable: str = "AyonixGatewayTray") -> dict[str, str]:
+        return {"executable": executable, "build_identity": "unavailable"}
+
+    def identity_line(executable: str = "AyonixGatewayTray") -> str:
+        return f"BUILD_IDENTITY executable={executable} unavailable=true"
+
 CONFIG_DIR = Path.home() / ".ayonix-gateway"
 LOG_FILE = CONFIG_DIR / "gateway.log"
 TRAY_LOG = CONFIG_DIR / "tray.log"
@@ -255,6 +268,7 @@ class StatusPoller:
         self.tenant_name = ""
         self.gateway_id = ""
         self.version = ""
+        self.build = identity_dict("AyonixGatewayTray")
 
     def poll(self):
         try:
@@ -265,6 +279,9 @@ class StatusPoller:
                 self.tenant_name = data.get("tenant_name", "")
                 self.gateway_id = data.get("gateway_id", "")
                 self.version = data.get("version", "")
+                service_build = data.get("build")
+                if isinstance(service_build, dict):
+                    self.build = service_build
                 self.online = True
                 return
         except Exception:
