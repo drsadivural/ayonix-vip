@@ -21,6 +21,8 @@ a = Analysis(
         'PIL',
         'httpx',
         'tkinter',
+        'service',
+        'service.windows_service_manager',
     ],
     hookspath=[],
     hooksconfig={},

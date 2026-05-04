@@ -28,6 +28,7 @@ CANONICAL_SERVICE_EXE = "AyonixGatewayService.exe"
 
 # Process names that may be a duplicate gateway process.
 GATEWAY_PROCESS_NAMES = (
+    "Ayonix Camera Gateway.exe",
     "AyonixCameraGateway.exe",
     "AyonixGatewayService.exe",
     "gateway.exe",
@@ -92,9 +93,14 @@ def list_matching_services() -> List[Dict[str, Any]]:
         "$ErrorActionPreference='SilentlyContinue';"
         "Get-CimInstance Win32_Service | Where-Object {"
         " ($_.Name -like '*Ayonix*Gateway*') -or"
+        " ($_.Name -like '*AyonixCameraGateway*') -or"
+        " ($_.Name -like '*Ayonix Camera Gateway*') -or"
         " ($_.DisplayName -like '*Ayonix*Gateway*') -or"
-        " ($_.DisplayName -like '*Ayonix Camera Gateway*')"
-        "} | Select-Object Name,DisplayName,State,StartMode,PathName |"
+        " ($_.DisplayName -like '*Ayonix Camera Gateway*') -or"
+        " ($_.PathName -like '*AyonixGatewayService*') -or"
+        " ($_.PathName -like '*AyonixCameraGateway*') -or"
+        " ($_.PathName -like '*Ayonix Camera Gateway*')"
+        "} | Select-Object Name,DisplayName,State,StartMode,PathName,ProcessId |"
         " ConvertTo-Json -Compress -Depth 3"
     )
     proc = _ps(script, timeout=20)
@@ -167,14 +173,34 @@ def canonical_service_state() -> str:
 
 # ── Cleanup actions ──────────────────────────────────────────
 
-def kill_orphan_processes() -> List[str]:
-    """Kill orphan gateway processes by name. Returns list of names killed."""
+def _canonical_process_id() -> int | None:
+    for svc in list_matching_services():
+        if (svc.get("Name") or "") == CANONICAL_SERVICE_NAME:
+            try:
+                pid = int(svc.get("ProcessId") or 0)
+                return pid or None
+            except Exception:
+                return None
+    return None
+
+
+def kill_orphan_processes(kill_current_process: bool = False) -> List[str]:
+    """Kill duplicate gateway processes by name. Returns process names killed."""
     killed: List[str] = []
     if not is_windows():
         return killed
-    for name in GATEWAY_PROCESS_NAMES:
+    current_pid = os.getpid()
+    canonical_pid = _canonical_process_id()
+    processes = list_gateway_processes()
+    for proc_info in processes:
         try:
-            proc = _run(["taskkill.exe", "/F", "/IM", name], timeout=10)
+            pid = int(proc_info.get("Id") or 0)
+            name = str(proc_info.get("ProcessName") or "")
+            if not pid or (pid == current_pid and not kill_current_process):
+                continue
+            if canonical_pid and pid == canonical_pid and not kill_current_process:
+                continue
+            proc = _run(["taskkill.exe", "/F", "/PID", str(pid), "/T"], timeout=10)
             if proc.returncode == 0:
                 killed.append(name)
         except Exception:
@@ -232,6 +258,10 @@ def cleanup_duplicate_services() -> Dict[str, Any]:
         return summary
 
     services = list_matching_services()
+    try:
+        _run(["sc.exe", "stop", CANONICAL_SERVICE_NAME], timeout=15)
+    except Exception:
+        pass
     for svc in services:
         name = (svc.get("Name") or "").strip()
         if not name or name == CANONICAL_SERVICE_NAME:
@@ -299,6 +329,13 @@ def restart_canonical_service() -> Dict[str, Any]:
     if not is_windows():
         return {"action": "skipped-non-windows"}
     cleanup = cleanup_duplicate_services()
+    if canonical_service_state() == "NotInstalled":
+        return {
+            "action": "not-installed",
+            "cleanup": cleanup,
+            "rc": 1,
+            "stderr": "Canonical service AyonixCameraGateway is not installed.",
+        }
     _run(["sc.exe", "stop", CANONICAL_SERVICE_NAME], timeout=20)
     time.sleep(1.0)
     proc = _run(["sc.exe", "start", CANONICAL_SERVICE_NAME], timeout=20)
@@ -372,6 +409,8 @@ def acquire_singleton_mutex() -> bool:
     """
     global _SINGLETON_HANDLE
     if not is_windows():
+        return True
+    if _SINGLETON_HANDLE is not None:
         return True
     try:
         import ctypes
