@@ -102,7 +102,7 @@ begin
     '($_.DisplayName -like ''*Ayonix*Gateway*'') -or ($_.DisplayName -like ''*Ayonix Camera Gateway*'') -or ' +
     '($_.PathName -like ''*AyonixGatewayService*'') -or ($_.PathName -like ''*AyonixCameraGateway*'') -or ($_.PathName -like ''*Ayonix Camera Gateway*'') }); ' +
     '$matches | ForEach-Object { & sc.exe stop $_.Name | Out-Null }; Start-Sleep -Seconds 2; ' +
-    '$pnames = @(''AyonixGatewayTray'',''AyonixGatewayService'',''AyonixCameraGateway'',''gateway''); ' +
+    '$pnames = @(''Ayonix Camera Gateway'',''AyonixGatewayTray'',''AyonixGatewayService'',''AyonixCameraGateway'',''gateway''); ' +
     'Get-Process | Where-Object { $pnames -contains $_.ProcessName } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; ' +
     '$matches | ForEach-Object { & sc.exe delete $_.Name | Out-Null }; ' +
     'for ($i=0; $i -lt 20; $i++) { $left = @(Get-CimInstance Win32_Service | Where-Object { ($_.Name -like ''*Ayonix*Gateway*'') -or ($_.Name -like ''*AyonixCameraGateway*'') -or ($_.DisplayName -like ''*Ayonix*Gateway*'') -or ($_.DisplayName -like ''*Ayonix Camera Gateway*'') -or ($_.PathName -like ''*AyonixGatewayService*'') -or ($_.PathName -like ''*AyonixCameraGateway*'') -or ($_.PathName -like ''*Ayonix Camera Gateway*'') }); if ($left.Count -eq 0) { break }; Start-Sleep -Milliseconds 500 }; ' +
@@ -121,6 +121,7 @@ begin
   // 4. Kill orphan gateway processes so installer can overwrite EXEs and
   //    clear duplicate tray icons.
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM AyonixGatewayTray.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM "Ayonix Camera Gateway.exe"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM AyonixGatewayService.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM AyonixCameraGateway.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM gateway.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
