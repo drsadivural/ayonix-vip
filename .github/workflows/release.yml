@@ -181,41 +181,41 @@ jobs:
             exit 1
           }
           $code = @'
-import pathlib
-import py_compile
-import sys
-import zipfile
+          import pathlib
+          import py_compile
+          import sys
+          import zipfile
 
-pyz = pathlib.Path(sys.argv[2])
-source_root = pathlib.Path(sys.argv[3])
-required = {
-    "service",
-    "service.config",
-    "service.install_logging",
-    "service.cloud_client",
-    "service.camera_registry",
-    "service.onvif_handler",
-    "service.rtsp_handler",
-    "service.service_creation_guard",
-    "service.windows_service_manager",
-    "service.main",
-}
-with zipfile.PyZipFile(pyz) as archive:
-    names = {name[:-4].replace("/", ".") for name in archive.namelist() if name.endswith(".pyc")}
-missing = sorted(required - names)
-if missing:
-    raise SystemExit(f"Frozen service PYZ is missing required modules: {', '.join(missing)}")
-data_missing = []
-for module in sorted(required - {"service"}):
-    src = source_root / "service" / f"{module.rsplit('.', 1)[-1]}.py"
-    if not src.exists():
-        data_missing.append(str(src))
-        continue
-    py_compile.compile(str(src), doraise=True)
-if data_missing:
-    raise SystemExit("Service source-data fallback is missing files: " + ", ".join(data_missing))
-print("Verified frozen service modules:", ", ".join(sorted(required)))
-'@
+          pyz = pathlib.Path(sys.argv[2])
+          source_root = pathlib.Path(sys.argv[3])
+          required = {
+              "service",
+              "service.config",
+              "service.install_logging",
+              "service.cloud_client",
+              "service.camera_registry",
+              "service.onvif_handler",
+              "service.rtsp_handler",
+              "service.service_creation_guard",
+              "service.windows_service_manager",
+              "service.main",
+          }
+          with zipfile.PyZipFile(pyz) as archive:
+              names = {name[:-4].replace("/", ".") for name in archive.namelist() if name.endswith(".pyc")}
+          missing = sorted(required - names)
+          if missing:
+              raise SystemExit(f"Frozen service PYZ is missing required modules: {', '.join(missing)}")
+          data_missing = []
+          for module in sorted(required - {"service"}):
+              src = source_root / "service" / f"{module.rsplit('.', 1)[-1]}.py"
+              if not src.exists():
+                  data_missing.append(str(src))
+                  continue
+              py_compile.compile(str(src), doraise=True)
+          if data_missing:
+              raise SystemExit("Service source-data fallback is missing files: " + ", ".join(data_missing))
+          print("Verified frozen service modules:", ", ".join(sorted(required)))
+          '@
           $tmp = New-TemporaryFile
           Set-Content -Path $tmp -Value $code -Encoding UTF8
           python $tmp $exe $pyz $PWD
