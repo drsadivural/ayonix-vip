@@ -190,8 +190,9 @@ jobs:
           $code = @'
           import pathlib
           import py_compile
+          import marshal
+          import struct
           import sys
-          import zipfile
 
           pyz = pathlib.Path(sys.argv[2])
           source_root = pathlib.Path(sys.argv[3])
@@ -207,8 +208,15 @@ jobs:
               "service.windows_service_manager",
               "service.main",
           }
-          with zipfile.PyZipFile(pyz) as archive:
-              names = {name[:-4].replace("/", ".") for name in archive.namelist() if name.endswith(".pyc")}
+          # PYZ-00.pyz is PyInstaller's ZlibArchive format, not a zip file.
+          # Header: b"PYZ\0" + python magic + big-endian TOC offset; TOC is marshalled.
+          with pyz.open("rb") as archive:
+              if archive.read(4) != b"PYZ\0":
+                  raise SystemExit(f"Invalid PyInstaller PYZ archive magic: {pyz}")
+              archive.read(4)
+              toc_offset = struct.unpack("!i", archive.read(4))[0]
+              archive.seek(toc_offset)
+              names = set(dict(marshal.load(archive)).keys())
           missing = sorted(required - names)
           if missing:
               raise SystemExit(f"Frozen service PYZ is missing required modules: {', '.join(missing)}")
