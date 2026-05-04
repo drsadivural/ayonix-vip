@@ -89,9 +89,10 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 // Run a single deterministic PowerShell pass that:
 //   1. Stops + deletes EVERY Ayonix gateway Windows Service, including any
 //      stale canonical service, then [Run] recreates exactly one service.
-//   2. Removes Ayonix gateway scheduled tasks.
-//   3. Removes duplicate Startup shortcuts and Run-key entries.
-//   4. Kills any orphan gateway processes so install can overwrite EXEs.
+//   2. Kills all duplicate tray processes before recreating one tray launch.
+//   3. Removes tray scheduled tasks.
+//   4. Removes duplicate tray Startup shortcuts and Run-key entries.
+//   5. Kills any orphan gateway processes so install can overwrite EXEs.
 // We never create services with suffixes, timestamps, version numbers, or
 // camera IDs — the canonical service name is fixed.
 procedure CleanupDuplicateServices();
