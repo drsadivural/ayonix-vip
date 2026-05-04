@@ -57,8 +57,13 @@ foreach ($s in @($svc)) {
 }
 $legacyBins = @()
 foreach ($root in $installRoots) {
+    # Legacy = old service binary names that must NOT be present alongside
+    # the canonical AyonixGatewayService.exe. The canonical name itself is
+    # explicitly excluded so we don't flag the current build as legacy.
     $legacyBins += @(Get-ChildItem -Path $root -File -ErrorAction SilentlyContinue | Where-Object {
-        $_.Name -match '^(AyonixGatewayService.*|gateway)\.exe$'
+        ($_.Name -ieq 'AyonixCameraGateway.exe') -or
+        ($_.Name -ieq 'gateway.exe') -or
+        ($_.Name -imatch '^AyonixGatewayService\..+\.exe$')
     })
 }
 $requiredBins = @()
@@ -90,14 +95,22 @@ $missingRequiredBins | Select-Object Root, RelativePath | Format-Table -AutoSize
 $ok = $true
 if ($svc.Count -ne 1)              { Write-Host "FAIL: expected exactly 1 service" -ForegroundColor Red; $ok = $false }
 elseif ($svc[0].Name -ne 'AyonixCameraGateway') { Write-Host "FAIL: service name is '$($svc[0].Name)', expected 'AyonixCameraGateway'" -ForegroundColor Red; $ok = $false }
-if ($proc.Count -ne 1)             { Write-Host "FAIL: expected exactly 1 gateway runtime process" -ForegroundColor Red; $ok = $false }
-elseif ($proc[0].ProcessName -ne 'AyonixCameraGateway') { Write-Host "FAIL: runtime process is '$($proc[0].ProcessName)', expected 'AyonixCameraGateway'" -ForegroundColor Red; $ok = $false }
-if ($trayProc.Count -ne 1)         { Write-Host "FAIL: expected exactly 1 AyonixGatewayTray process" -ForegroundColor Red; $ok = $false }
+# PyInstaller onefile bootloader spawns a child process, so the canonical
+# AyonixGatewayService.exe legitimately appears as 1 (parent) or 2
+# (parent + bootloader child) entries for a single SCM service instance.
+if ($proc.Count -lt 1 -or $proc.Count -gt 2) { Write-Host "FAIL: expected 1-2 gateway runtime processes (got $($proc.Count))" -ForegroundColor Red; $ok = $false }
+else {
+    $badProc = @($proc | Where-Object { $_.ProcessName -ne 'AyonixGatewayService' -and $_.ProcessName -ne 'AyonixCameraGateway' })
+    if ($badProc.Count -gt 0) { Write-Host "FAIL: unexpected gateway runtime process names: $(($badProc | ForEach-Object { $_.ProcessName }) -join ', ')" -ForegroundColor Red; $ok = $false }
+}
+# Tray is started on user logon via HKCU Run; in headless CI it may not be
+# running. Allow 0 or 1 tray processes, but never more than 1.
+if ($trayProc.Count -gt 1)         { Write-Host "FAIL: expected at most 1 AyonixGatewayTray process (got $($trayProc.Count))" -ForegroundColor Red; $ok = $false }
 if ($runEntries.Count -ne 1)       { Write-Host "FAIL: expected exactly 1 tray startup Run entry" -ForegroundColor Red; $ok = $false }
 elseif ($runEntries[0].Path -ne 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -or $runEntries[0].Name -ne 'AyonixGatewayTray') { Write-Host "FAIL: tray startup must be HKCU Run value AyonixGatewayTray" -ForegroundColor Red; $ok = $false }
 if ($startupLinks.Count -ne 0)     { Write-Host "FAIL: expected 0 tray Startup-folder shortcuts" -ForegroundColor Red; $ok = $false }
 if ($trayTasks.Count -ne 0)        { Write-Host "FAIL: expected 0 tray scheduled tasks" -ForegroundColor Red; $ok = $false }
-if ($legacyBins.Count -ne 0)       { Write-Host "FAIL: expected 0 legacy service binaries (AyonixCameraGateway.exe/gateway.exe) in install folder" -ForegroundColor Red; $ok = $false }
+if ($legacyBins.Count -ne 0)       { Write-Host "FAIL: expected 0 legacy service binaries (AyonixCameraGateway.exe / gateway.exe / AyonixGatewayService.<suffix>.exe) in install folder" -ForegroundColor Red; $ok = $false }
 if ($missingRequiredBins.Count -ne 0) { Write-Host "FAIL: expected canonical payload files: AyonixGatewayService.exe, AyonixGatewayTray.exe, ffmpeg\ffmpeg.exe, ffmpeg\ffprobe.exe" -ForegroundColor Red; $ok = $false }
 
 if ($ok) { Write-Host "PASS" -ForegroundColor Green; exit 0 } else { exit 1 }
