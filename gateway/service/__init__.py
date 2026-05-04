@@ -25,23 +25,24 @@ _LAZY_SUBMODULES = {
 }
 
 # --- PyInstaller static-analysis anchor ---------------------------------
-# The lazy ``__getattr__`` below keeps SCM startup fast in normal Python, but
-# PyInstaller's modulegraph cannot see those imports, so onefile builds were
-# shipping a PYZ archive missing ``service.onvif_handler`` and friends. We add
-# an explicit, unconditional import block here that is guarded so it only runs
-# inside the frozen executable. This guarantees every submodule is statically
-# discoverable by PyInstaller while preserving lazy behavior in dev/source
-# checkouts (where Windows SCM startup latency matters).
-if getattr(_sys, "frozen", False):  # pragma: no cover - frozen-only branch
-    from . import config  # noqa: F401
-    from . import install_logging  # noqa: F401
-    from . import cloud_client  # noqa: F401
-    from . import camera_registry  # noqa: F401
-    from . import onvif_handler  # noqa: F401
-    from . import rtsp_handler  # noqa: F401
-    from . import service_creation_guard  # noqa: F401
-    from . import windows_service_manager  # noqa: F401
-    from . import main  # noqa: F401
+# These explicit ``from . import X`` statements exist so PyInstaller's
+# modulegraph statically discovers every submodule and bundles it into the
+# frozen PYZ archive. The lazy ``__getattr__`` below is kept as a defensive
+# layer for source checkouts where deferred import of FastAPI/ONVIF still
+# matters, but in practice these submodules are loaded immediately by
+# ``service.main`` during SCM startup anyway.
+from . import config  # noqa: E402,F401
+from . import install_logging  # noqa: E402,F401
+from . import cloud_client  # noqa: E402,F401
+from . import camera_registry  # noqa: E402,F401
+from . import onvif_handler  # noqa: E402,F401
+from . import rtsp_handler  # noqa: E402,F401
+from . import service_creation_guard  # noqa: E402,F401
+from . import windows_service_manager  # noqa: E402,F401
+# NOTE: ``main`` is intentionally NOT imported eagerly here. It pulls FastAPI,
+# uvicorn, and the full ONVIF stack, and ``service_entry`` must report SCM
+# startup status before that work runs. PyInstaller still discovers it via
+# the explicit ``from service.main import run`` in service_entry.py.
 
 
 def __getattr__(name):  # PEP 562
