@@ -12,6 +12,7 @@ All operations are best-effort and safe on non-Windows (return empty/no-op).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import platform
 import shutil
@@ -50,6 +51,71 @@ SERVICE_DISPLAY_PATTERNS = (
 
 # Scheduled task patterns.
 SCHEDULED_TASK_PATTERNS = ("*Ayonix*Gateway*",)
+
+
+# ── Logging ──────────────────────────────────────────────────
+#
+# All singleton acquisition, service enumeration and cleanup actions are
+# logged to a dedicated rotating-ish log file so post-install diagnostics
+# can show *exactly* what happened on the target machine.
+
+_LOGGER_NAME = "ayonix.windows_service_manager"
+_LOGGER: logging.Logger | None = None
+
+
+def _default_log_dir() -> Path:
+    """Best-effort writable log directory shared by service + tray."""
+    candidates: List[Path] = []
+    pd = os.environ.get("PROGRAMDATA")
+    if pd:
+        candidates.append(Path(pd) / "Ayonix" / "CameraGateway" / "logs")
+    la = os.environ.get("LOCALAPPDATA")
+    if la:
+        candidates.append(Path(la) / "Ayonix" / "CameraGateway" / "logs")
+    candidates.append(Path.home() / ".ayonix" / "gateway" / "logs")
+    candidates.append(Path(os.environ.get("TEMP", "/tmp")) / "ayonix-gateway-logs")
+    for c in candidates:
+        try:
+            c.mkdir(parents=True, exist_ok=True)
+            return c
+        except Exception:
+            continue
+    return Path(".")
+
+
+def _get_logger() -> logging.Logger:
+    global _LOGGER
+    if _LOGGER is not None:
+        return _LOGGER
+    logger = logging.getLogger(_LOGGER_NAME)
+    logger.setLevel(logging.DEBUG)
+    logger.propagate = False
+    if not logger.handlers:
+        fmt = logging.Formatter(
+            "%(asctime)s [%(levelname)s] pid=%(process)d %(message)s"
+        )
+        try:
+            log_path = _default_log_dir() / "service-manager.log"
+            fh = logging.FileHandler(str(log_path), encoding="utf-8")
+            fh.setFormatter(fmt)
+            fh.setLevel(logging.DEBUG)
+            logger.addHandler(fh)
+        except Exception:
+            pass
+        try:
+            sh = logging.StreamHandler(sys.stderr)
+            sh.setFormatter(fmt)
+            sh.setLevel(logging.INFO)
+            logger.addHandler(sh)
+        except Exception:
+            pass
+    _LOGGER = logger
+    logger.info(
+        "logger initialized (platform=%s, exe=%s)",
+        platform.system(),
+        sys.executable,
+    )
+    return logger
 
 
 def is_windows() -> bool:
@@ -100,7 +166,9 @@ def _ps(script: str, timeout: int = 30) -> subprocess.CompletedProcess:
 
 def list_matching_services() -> List[Dict[str, Any]]:
     """Return all SCM services whose Name or DisplayName contains Ayonix."""
+    log = _get_logger()
     if not is_windows():
+        log.debug("list_matching_services: non-Windows, returning []")
         return []
     script = (
         "$ErrorActionPreference='SilentlyContinue';"
@@ -115,19 +183,44 @@ def list_matching_services() -> List[Dict[str, Any]]:
     )
     proc = _ps(script, timeout=20)
     out = (proc.stdout or "").strip()
+    if proc.returncode != 0 or (proc.stderr or "").strip():
+        log.warning(
+            "list_matching_services: ps rc=%s stderr=%s",
+            proc.returncode,
+            (proc.stderr or "").strip()[:500],
+        )
     if not out:
+        log.info("list_matching_services: 0 services match Ayonix patterns")
         return []
     try:
         data = json.loads(out)
-    except Exception:
+    except Exception as e:
+        log.error(
+            "list_matching_services: JSON parse failed (%s); raw=%r",
+            e,
+            out[:500],
+        )
         return []
     if isinstance(data, dict):
         data = [data]
-    return data or []
+    data = data or []
+    log.info("list_matching_services: found %d service(s)", len(data))
+    for svc in data:
+        log.debug(
+            "  svc Name=%r DisplayName=%r State=%r StartMode=%r PID=%r Path=%r",
+            svc.get("Name"),
+            svc.get("DisplayName"),
+            svc.get("State"),
+            svc.get("StartMode"),
+            svc.get("ProcessId"),
+            svc.get("PathName"),
+        )
+    return data
 
 
 def list_gateway_processes() -> List[Dict[str, Any]]:
     """Return all running processes whose name matches a known gateway exe."""
+    log = _get_logger()
     if not is_windows():
         return []
     names = "','".join(p.replace(".exe", "") for p in GATEWAY_PROCESS_NAMES)
@@ -140,14 +233,20 @@ def list_gateway_processes() -> List[Dict[str, Any]]:
     proc = _ps(script, timeout=15)
     out = (proc.stdout or "").strip()
     if not out:
+        log.debug("list_gateway_processes: no matching processes")
         return []
     try:
         data = json.loads(out)
-    except Exception:
+    except Exception as e:
+        log.error("list_gateway_processes: JSON parse failed (%s)", e)
         return []
     if isinstance(data, dict):
         data = [data]
-    return data or []
+    data = data or []
+    log.info("list_gateway_processes: %d process(es)", len(data))
+    for p in data:
+        log.debug("  proc Id=%r Name=%r Path=%r", p.get("Id"), p.get("ProcessName"), p.get("Path"))
+    return data
 
 
 def list_scheduled_tasks() -> List[Dict[str, Any]]:
@@ -257,6 +356,8 @@ def cleanup_duplicate_services() -> Dict[str, Any]:
     canonical "AyonixCameraGateway". Always preserves the canonical service.
     Returns a summary of actions taken.
     """
+    log = _get_logger()
+    log.info("cleanup_duplicate_services: BEGIN")
     summary: Dict[str, Any] = {
         "deleted_services": [],
         "killed_processes": [],
@@ -265,31 +366,73 @@ def cleanup_duplicate_services() -> Dict[str, Any]:
     }
     if not is_windows():
         summary["errors"].append("Not running on Windows; skipped.")
+        log.info("cleanup_duplicate_services: non-Windows, skipped")
         return summary
 
     services = list_matching_services()
+    duplicates = [
+        s for s in services
+        if (s.get("Name") or "").strip()
+        and (s.get("Name") or "").strip() != CANONICAL_SERVICE_NAME
+    ]
+    log.info(
+        "cleanup_duplicate_services: %d total, %d duplicate(s) to remove",
+        len(services),
+        len(duplicates),
+    )
     for svc in services:
         name = (svc.get("Name") or "").strip()
         if not name or name == CANONICAL_SERVICE_NAME:
+            if name == CANONICAL_SERVICE_NAME:
+                log.debug("cleanup_duplicate_services: preserving canonical %r", name)
             continue
+        log.warning(
+            "cleanup_duplicate_services: removing duplicate name=%r display=%r path=%r",
+            name,
+            svc.get("DisplayName"),
+            svc.get("PathName"),
+        )
         try:
-            _run(["sc.exe", "stop", name], timeout=15)
+            sp = _run(["sc.exe", "stop", name], timeout=15)
+            log.debug(
+                "  sc stop %s: rc=%s stdout=%s stderr=%s",
+                name, sp.returncode,
+                (sp.stdout or "").strip()[:200],
+                (sp.stderr or "").strip()[:200],
+            )
         except Exception as e:
+            log.exception("  sc stop %s failed: %s", name, e)
             summary["errors"].append(f"stop {name}: {e}")
         time.sleep(0.5)
         try:
             proc = _run(["sc.exe", "delete", name], timeout=15)
+            log.debug(
+                "  sc delete %s: rc=%s stderr=%s",
+                name, proc.returncode, (proc.stderr or "").strip()[:200],
+            )
             if proc.returncode == 0:
                 summary["deleted_services"].append(name)
+                log.info("  deleted service %r", name)
             else:
                 summary["errors"].append(
                     f"delete {name}: rc={proc.returncode} {proc.stderr.strip()}"
                 )
         except Exception as e:
+            log.exception("  sc delete %s failed: %s", name, e)
             summary["errors"].append(f"delete {name}: {e}")
 
     summary["removed_tasks"] = remove_scheduled_tasks()
     summary["killed_processes"] = kill_orphan_processes()
+    log.info(
+        "cleanup_duplicate_services: END deleted=%d killed=%d tasks=%d errors=%d",
+        len(summary["deleted_services"]),
+        len(summary["killed_processes"]),
+        len(summary["removed_tasks"]),
+        len(summary["errors"]),
+    )
+    if summary["errors"]:
+        for err in summary["errors"]:
+            log.error("  cleanup error: %s", err)
     return summary
 
 
@@ -421,9 +564,17 @@ def acquire_singleton_mutex() -> bool:
     On non-Windows, always returns True.
     """
     global _SINGLETON_HANDLE
+    log = _get_logger()
+    caller = sys.argv[0] if sys.argv else "?"
+    log.info(
+        "acquire_singleton_mutex: attempt pid=%d caller=%r argv=%r",
+        os.getpid(), caller, sys.argv,
+    )
     if not is_windows():
+        log.info("acquire_singleton_mutex: non-Windows, granting True")
         return True
     if _SINGLETON_HANDLE is not None:
+        log.info("acquire_singleton_mutex: already held in-process, re-granting True")
         return True
     try:
         import ctypes
@@ -440,14 +591,26 @@ def acquire_singleton_mutex() -> bool:
         kernel32.SetLastError(0)
         handle = kernel32.CreateMutexW(None, True, SINGLETON_MUTEX_NAME)
         last_err = kernel32.GetLastError()
+        log.info(
+            "acquire_singleton_mutex: CreateMutexW handle=%r last_err=%d (mutex=%s)",
+            handle, last_err, SINGLETON_MUTEX_NAME,
+        )
         if not handle:
-            # Could not create mutex at all — fail closed to prevent duplicates.
+            log.error(
+                "acquire_singleton_mutex: CreateMutexW returned NULL handle (err=%d) — failing closed",
+                last_err,
+            )
             return False
         if last_err == ERROR_ALREADY_EXISTS:
+            log.warning(
+                "acquire_singleton_mutex: ERROR_ALREADY_EXISTS — another instance owns the mutex (pid=%d)",
+                os.getpid(),
+            )
             kernel32.CloseHandle(handle)
             return False
         _SINGLETON_HANDLE = handle
+        log.info("acquire_singleton_mutex: ACQUIRED by pid=%d", os.getpid())
         return True
-    except Exception:
-        # If ctypes fails entirely, refuse to start to honor "only one instance".
+    except Exception as e:
+        log.exception("acquire_singleton_mutex: ctypes failure (%s) — failing closed", e)
         return False
