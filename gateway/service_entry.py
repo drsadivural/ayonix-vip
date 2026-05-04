@@ -28,6 +28,8 @@ def _crash_log(exc: BaseException) -> None:
 # without starting cameras, RTSP/FFmpeg, or the API server.
 from service.windows_service_manager import (  # noqa: E402
     acquire_singleton_mutex,
+    cleanup_duplicate_services,
+    validate_service_name,
     SINGLETON_MUTEX_NAME,
 )
 
@@ -62,9 +64,13 @@ SERVICE_NAME = "AyonixCameraGateway"
 SERVICE_DISPLAY = "Ayonix Camera Gateway"
 SERVICE_DESCRIPTION = "Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."
 
+validate_service_name(SERVICE_NAME)
+
 
 def _run_console():
     """Run the FastAPI service in the foreground (no SCM)."""
+    if sys.platform == "win32":
+        cleanup_duplicate_services()
     if not _acquire_singleton():
         _log_singleton_block()
         sys.exit(0)
@@ -117,6 +123,7 @@ def _run_as_windows_service():
                     except Exception:
                         pass
                     return
+                cleanup_duplicate_services()
                 # Run uvicorn in a worker thread so SvcStop can signal it.
                 import uvicorn
                 from service.main import app
@@ -145,7 +152,17 @@ def _run_as_windows_service():
         servicemanager.PrepareToHostSingle(AyonixGatewayService)
         servicemanager.StartServiceCtrlDispatcher()
     else:
-        # CLI: install / start / stop / remove / update / debug
+        # Runtime service creation is forbidden. The installer is the only
+        # component allowed to create the canonical Windows Service via sc.exe.
+        # Direct CLI install/update can create duplicate SCM entries across
+        # versions, so fail closed for install-like commands.
+        blocked = {"install", "update", "--startup", "--interactive"}
+        args = {a.lower() for a in sys.argv[1:]}
+        if args & blocked:
+            raise RuntimeError(
+                "Runtime Windows Service creation is disabled. "
+                "Install AyonixCameraGateway only through the Windows installer."
+            )
         win32serviceutil.HandleCommandLine(AyonixGatewayService)
 
 
