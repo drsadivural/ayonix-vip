@@ -81,6 +81,11 @@ try:
     from service.install_logging import setup_install_dir_logging  # noqa: E402
     _INSTALL_LOG_PATH = setup_install_dir_logging()
     if _INSTALL_LOG_PATH is not None:
+        try:
+            import logging as _logging
+            _logging.getLogger("ayonix.service.build").info(identity_line("AyonixGatewayService"))
+        except Exception:
+            pass
         _early_service_log(f"install-dir trace logging enabled at {_INSTALL_LOG_PATH}")
     else:
         _early_service_log("install-dir trace logging unavailable (dir not writable)")
