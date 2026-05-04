@@ -569,6 +569,18 @@ SINGLETON_MUTEX_NAME = "Global\\AyonixCameraGatewaySingleton"
 _SINGLETON_HANDLE = None  # type: ignore[var-annotated]
 
 
+def mark_singleton_acquired(handle: Any) -> None:
+    """Record a mutex acquired by the executable entry point before imports."""
+    global _SINGLETON_HANDLE
+    if handle is not None:
+        _SINGLETON_HANDLE = handle
+        _get_logger().info(
+            "acquire_singleton_mutex: pre-acquired at executable entry point pid=%d mutex=%s",
+            os.getpid(),
+            SINGLETON_MUTEX_NAME,
+        )
+
+
 def acquire_singleton_mutex() -> bool:
     """
     Acquire the global gateway singleton mutex.
