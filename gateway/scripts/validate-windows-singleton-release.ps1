@@ -3,6 +3,10 @@ $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
 $installer = Join-Path $root 'packaging/windows/installer.iss'
 $guard = Join-Path $root 'service/service_creation_guard.py'
+$serviceSpec = Join-Path $root 'packaging/pyinstaller/service.spec'
+$traySpec = Join-Path $root 'packaging/pyinstaller/tray.spec'
+$serviceHook = Join-Path $root 'packaging/pyinstaller/runtime_hook_service_singleton.py'
+$trayHook = Join-Path $root 'packaging/pyinstaller/runtime_hook_tray_singleton.py'
 $allowedServiceName = 'AyonixCameraGateway'
 $allowedDisplayName = 'Ayonix Camera Gateway'
 
@@ -12,8 +16,14 @@ function Fail($message) {
 }
 
 if (-not (Test-Path $installer)) { Fail "installer.iss not found" }
+foreach ($requiredPath in @($serviceSpec, $traySpec, $serviceHook, $trayHook)) {
+    if (-not (Test-Path $requiredPath)) { Fail "required singleton entry artifact missing: $requiredPath" }
+}
 
 $installerText = Get-Content $installer -Raw
+if ($installerText -notmatch '#define MyServiceExeName "AyonixCameraGateway.exe"') {
+    Fail "installer must install the service executable as AyonixCameraGateway.exe"
+}
 if ($installerText -notmatch '#define MyServiceName "AyonixCameraGateway"') {
     Fail "installer must define the fixed ServiceName '$allowedServiceName'"
 }
@@ -44,8 +54,29 @@ if ($installerText -notmatch [regex]::Escape('Global\AyonixGatewayTraySingleton'
 if (($installerText | Select-String -Pattern 'Root:\s*HKCU;\s*Subkey:\s*"Software\\Microsoft\\Windows\\CurrentVersion\\Run";[^\r\n]*ValueName:\s*"AyonixGatewayTray"' -AllMatches).Matches.Count -ne 1) {
     Fail "installer must create exactly one tray startup entry: HKCU Run value AyonixGatewayTray"
 }
+if (($installerText | Select-String -Pattern 'Filename:\s*"\{app\}\\\{#MyAppExeName\}"' -AllMatches).Matches.Count -ne 1) {
+    Fail "installer must launch the tray at most once after install"
+}
 if (($installerText | Select-String -Pattern '\[Tasks\]|Register-ScheduledTask|\{(?:common|user)startup\}|CreateShortcut\([^\r\n]*AyonixGatewayTray' -AllMatches).Matches.Count -gt 0) {
     Fail "tray startup registration exists outside the single HKCU Run method"
+}
+
+$serviceSpecText = Get-Content $serviceSpec -Raw
+$traySpecText = Get-Content $traySpec -Raw
+if ($serviceSpecText -notmatch "name='AyonixCameraGateway'" -or $serviceSpecText -notmatch 'runtime_hook_service_singleton.py') {
+    Fail "service.spec must build AyonixCameraGateway.exe with the first-entry singleton runtime hook"
+}
+if ($traySpecText -notmatch "name='AyonixGatewayTray'" -or $traySpecText -notmatch 'runtime_hook_tray_singleton.py') {
+    Fail "tray.spec must build AyonixGatewayTray.exe with the first-entry singleton runtime hook"
+}
+foreach ($hookCheck in @(
+    @{ Path=$serviceHook; Mutex='Global\\AyonixCameraGatewaySingleton'; Marker='duplicate instance blocked' },
+    @{ Path=$trayHook; Mutex='Global\\AyonixGatewayTraySingleton'; Marker='duplicate instance blocked' }
+)) {
+    $hookText = Get-Content $hookCheck.Path -Raw
+    if ($hookText -notmatch [regex]::Escape($hookCheck.Mutex) -or $hookText -notmatch $hookCheck.Marker -or $hookText -notmatch 'sys.exit\(0\)') {
+        Fail "runtime hook must acquire mutex and exit duplicates immediately: $($hookCheck.Path)"
+    }
 }
 
 $forbiddenPatterns = @(
@@ -107,6 +138,9 @@ foreach ($f in $sensitiveFiles) {
 
 $entry = Join-Path $root 'service_entry.py'
 $entryText = Get-Content $entry -Raw
+if ($entryText -notmatch '_acquire_process_singleton_first_line\(\)' -or $entryText -notmatch 'duplicate instance blocked') {
+    Fail "service_entry.py must acquire Global\AyonixCameraGatewaySingleton before service imports and log duplicate instance blocked"
+}
 if ($entryText -notmatch 'validate_service_name\(SERVICE_NAME\)') {
     Fail "service_entry.py must fatal-guard the canonical service name"
 }
