@@ -46,6 +46,15 @@ $installRoots = @(
     (Join-Path $env:ProgramFiles 'Ayonix Camera Gateway'),
     (Join-Path ${env:ProgramFiles(x86)} 'Ayonix Camera Gateway')
 ) | Where-Object { $_ -and (Test-Path $_) }
+foreach ($s in @($svc)) {
+    if ($s.PathName) {
+        $exePath = ([string]$s.PathName).Trim('"') -replace '^"([^" ]+.*?\.exe)".*$', '$1' -replace '^([^" ].*?\.exe)\s+.*$', '$1'
+        try {
+            $svcDir = Split-Path -Parent $exePath
+            if ($svcDir -and (Test-Path $svcDir) -and ($installRoots -notcontains $svcDir)) { $installRoots += $svcDir }
+        } catch {}
+    }
+}
 $legacyBins = @()
 foreach ($root in $installRoots) {
     $legacyBins += @(Get-ChildItem -Path $root -File -ErrorAction SilentlyContinue | Where-Object {
