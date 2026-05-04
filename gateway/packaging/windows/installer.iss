@@ -48,11 +48,12 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
 [Run]
-; Register / reconfigure the SINGLE canonical Windows Service. We always
-; reuse {#MyServiceName} on upgrade — no suffixes, timestamps, camera IDs,
-; worker names, stream names, or version numbers in the service name.
-; Duplicate cleanup runs in [Code] before this.
-Filename: "{sys}\sc.exe"; Parameters: "create {#MyServiceName} binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""{#MyServiceDisplayName}"" start= auto"; Flags: runhidden; Check: IsCanonicalServiceMissing
+; Register the SINGLE canonical Windows Service. The pre-install [Code]
+; cleanup deletes every Ayonix service (including any prior canonical
+; install) so this `sc create` is the ONLY service-creation command in
+; the entire product. No suffixes, timestamps, camera IDs, worker names,
+; stream names, or version numbers may ever appear in the service name.
+Filename: "{sys}\sc.exe"; Parameters: "create {#MyServiceName} binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""{#MyServiceDisplayName}"" start= auto"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "config {#MyServiceName} binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""{#MyServiceDisplayName}"" start= auto"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "description {#MyServiceName} ""Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden
@@ -92,19 +93,25 @@ var
   ResultCode: Integer;
   PsScript: String;
 begin
-  // Stop the canonical service first so files can be replaced.
+  // Stop the canonical service (if present) so files and registration
+  // can be replaced.
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop "{#MyServiceName}"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   PsScript :=
     '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
     '$ErrorActionPreference=''SilentlyContinue''; ' +
-    // 1. Emergency cleanup: stop/delete every Ayonix service except the
-    //    canonical installer bootstrap service.
+    // 1. Emergency cleanup: stop/delete EVERY Ayonix service, including
+    //    any prior canonical install. The [Run] section will recreate
+    //    exactly one canonical service.
     '$matches = @(Get-Service | Where-Object { ($_.Name -like ''*Ayonix*'') -or ($_.DisplayName -like ''*Ayonix*'') }); ' +
-    '$matches | Where-Object { $_.Name -ne ''{#MyServiceName}'' } | ForEach-Object { Stop-Service $_.Name -Force -ErrorAction SilentlyContinue; & sc.exe delete $_.Name | Out-Null }; Start-Sleep -Seconds 2; ' +
+    '$matches | ForEach-Object { Stop-Service $_.Name -Force -ErrorAction SilentlyContinue; & sc.exe delete $_.Name | Out-Null }; Start-Sleep -Seconds 2; ' +
     '$pnames = @(''Ayonix Camera Gateway'',''AyonixGatewayTray'',''AyonixGatewayService'',''AyonixCameraGateway'',''gateway''); ' +
     'Get-Process | Where-Object { $pnames -contains $_.ProcessName } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; ' +
-    'for ($i=0; $i -lt 20; $i++) { $left = @(Get-Service | Where-Object { (($_.Name -like ''*Ayonix*'') -or ($_.DisplayName -like ''*Ayonix*'')) -and ($_.Name -ne ''{#MyServiceName}'') }); if ($left.Count -eq 0) { break }; Start-Sleep -Milliseconds 500 }; ' +
+    // 1a. Kill ONLY ffmpeg/ffprobe whose parent is a gateway process; we
+    //     never touch arbitrary FFmpeg processes belonging to other apps.
+    '$gwPids = @(Get-Process | Where-Object { $pnames -contains $_.ProcessName } | Select-Object -ExpandProperty Id); ' +
+    'Get-CimInstance Win32_Process | Where-Object { ($_.Name -in @(''ffmpeg.exe'',''ffprobe.exe'')) -and ($gwPids -contains $_.ParentProcessId) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
+    'for ($i=0; $i -lt 20; $i++) { $left = @(Get-Service | Where-Object { ($_.Name -like ''*Ayonix*'') -or ($_.DisplayName -like ''*Ayonix*'') }); if ($left.Count -eq 0) { break }; Start-Sleep -Milliseconds 500 }; ' +
     // 2. Scheduled tasks.
     'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*Gateway*'') -or ($_.TaskPath -like ''*Ayonix*Gateway*'') } | ' +
     'ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false }; ' +
@@ -126,9 +133,35 @@ begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM gateway.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
-function IsCanonicalServiceMissing(): Boolean;
+procedure ValidateSingletonAfterInstall();
+var
+  ResultCode: Integer;
+  PsScript: String;
+  TmpFile: String;
+  Lines: TArrayOfString;
+  Count: Integer;
 begin
-  Result := not RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\{#MyServiceName}');
+  TmpFile := ExpandConstant('{tmp}\ayonix-svc-count.txt');
+  PsScript :=
+    '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
+    '$ErrorActionPreference=''SilentlyContinue''; ' +
+    '$svc = @(Get-CimInstance Win32_Service | Where-Object { ($_.Name -like ''*Ayonix*'') -or ($_.DisplayName -like ''*Ayonix*'') }); ' +
+    '$bad = @($svc | Where-Object { $_.Name -ne ''{#MyServiceName}'' }); ' +
+    'if ($bad.Count -gt 0) { $bad | ForEach-Object { Stop-Service $_.Name -Force -ErrorAction SilentlyContinue; & sc.exe delete $_.Name | Out-Null } }; ' +
+    '$svc = @(Get-CimInstance Win32_Service | Where-Object { ($_.Name -like ''*Ayonix*'') -or ($_.DisplayName -like ''*Ayonix*'') }); ' +
+    'Set-Content -Path ''' + TmpFile + ''' -Value $svc.Count } "';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  Count := -1;
+  if LoadStringsFromFile(TmpFile, Lines) and (GetArrayLength(Lines) > 0) then begin
+    Count := StrToIntDef(Trim(Lines[0]), -1);
+  end;
+  DeleteFile(TmpFile);
+
+  if Count <> 1 then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: expected exactly 1 Windows Service named "{#MyServiceName}", but found ' + IntToStr(Count) + '. All duplicate services have been removed; please reinstall.', mbCriticalError, MB_OK);
+    RaiseException('Singleton validation failed: AyonixCameraGateway service count = ' + IntToStr(Count));
+  end;
 end;
 
 // Set FFmpeg in PATH for the service
@@ -140,7 +173,6 @@ begin
   end;
   if CurStep = ssPostInstall then
   begin
-    // Add ffmpeg dir to system PATH
-    // (In production, use a more robust PATH manipulation)
+    ValidateSingletonAfterInstall();
   end;
 end;

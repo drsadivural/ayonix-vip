@@ -22,6 +22,15 @@ if ($installerText -notmatch '#define MyServiceDisplayName "Ayonix Camera Gatewa
 if (($installerText | Select-String -Pattern 'sc\.exe"; Parameters: "create' -AllMatches).Matches.Count -ne 1) {
     Fail "installer must contain exactly one service creation command"
 }
+if ($installerText -notmatch 'CleanupDuplicateServices\(\)') {
+    Fail "installer must invoke CleanupDuplicateServices() before [Run]"
+}
+if ($installerText -notmatch 'ValidateSingletonAfterInstall\(\)') {
+    Fail "installer must invoke ValidateSingletonAfterInstall() in CurStepChanged"
+}
+if ($installerText -notmatch 'sc\.exe"; Parameters: "create AyonixCameraGateway') {
+    Fail "installer's single service creation must target the canonical name 'AyonixCameraGateway'"
+}
 
 $forbiddenPatterns = @(
     'sc\s+create',
@@ -47,6 +56,25 @@ foreach ($pattern in $forbiddenPatterns) {
     if ($hits) {
         $hits | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" -ForegroundColor Yellow }
         Fail "forbidden runtime service creation pattern found: $pattern"
+    }
+}
+
+# Static guarantee: ONVIF, RTSP, camera registry, and tray code must not
+# contain any service-creation primitives (sc create, New-Service, etc.).
+$sensitiveFiles = @(
+    Join-Path $root 'service/onvif_handler.py',
+    Join-Path $root 'service/rtsp_handler.py',
+    Join-Path $root 'service/camera_registry.py',
+    Join-Path $root 'tray/main.py'
+)
+foreach ($f in $sensitiveFiles) {
+    if (Test-Path $f) {
+        $txt = Get-Content $f -Raw
+        foreach ($pattern in @('sc\.exe.*create', 'New-Service', 'win32serviceutil\.InstallService', 'CreateService\b')) {
+            if ($txt -match $pattern) {
+                Fail "$f contains forbidden service-creation pattern: $pattern"
+            }
+        }
     }
 }
 

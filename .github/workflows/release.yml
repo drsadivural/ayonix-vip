@@ -198,6 +198,13 @@ jobs:
           }
           ./scripts/windows-verify-singleton.ps1
 
+      - name: Acceptance — install 5x and verify singleton each time
+        working-directory: gateway
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem dist/windows/AyonixCameraGateway-Setup-*.exe | Select-Object -First 1).FullName
+          ./scripts/windows-acceptance-reinstall.ps1 -Installer $installer -Iterations 5
+
       - name: Locate installer
         id: locate
         working-directory: gateway
