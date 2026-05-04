@@ -98,7 +98,7 @@ def list_matching_services() -> List[Dict[str, Any]]:
         " ($_.PathName -like '*AyonixGatewayService*') -or"
         " ($_.PathName -like '*AyonixCameraGateway*') -or"
         " ($_.PathName -like '*Ayonix Camera Gateway*')"
-        "} | Select-Object Name,DisplayName,State,StartMode,PathName |"
+        "} | Select-Object Name,DisplayName,State,StartMode,PathName,ProcessId |"
         " ConvertTo-Json -Compress -Depth 3"
     )
     proc = _ps(script, timeout=20)
@@ -171,18 +171,32 @@ def canonical_service_state() -> str:
 
 # ── Cleanup actions ──────────────────────────────────────────
 
+def _canonical_process_id() -> int | None:
+    for svc in list_matching_services():
+        if (svc.get("Name") or "") == CANONICAL_SERVICE_NAME:
+            try:
+                pid = int(svc.get("ProcessId") or 0)
+                return pid or None
+            except Exception:
+                return None
+    return None
+
+
 def kill_orphan_processes(kill_current_process: bool = False) -> List[str]:
     """Kill duplicate gateway processes by name. Returns process names killed."""
     killed: List[str] = []
     if not is_windows():
         return killed
     current_pid = os.getpid()
+    canonical_pid = _canonical_process_id()
     processes = list_gateway_processes()
     for proc_info in processes:
         try:
             pid = int(proc_info.get("Id") or 0)
             name = str(proc_info.get("ProcessName") or "")
             if not pid or (pid == current_pid and not kill_current_process):
+                continue
+            if canonical_pid and pid == canonical_pid and not kill_current_process:
                 continue
             proc = _run(["taskkill.exe", "/F", "/PID", str(pid), "/T"], timeout=10)
             if proc.returncode == 0:
