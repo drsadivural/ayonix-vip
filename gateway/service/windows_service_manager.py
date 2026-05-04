@@ -92,8 +92,12 @@ def list_matching_services() -> List[Dict[str, Any]]:
         "$ErrorActionPreference='SilentlyContinue';"
         "Get-CimInstance Win32_Service | Where-Object {"
         " ($_.Name -like '*Ayonix*Gateway*') -or"
+        " ($_.Name -like '*AyonixCameraGateway*') -or"
         " ($_.DisplayName -like '*Ayonix*Gateway*') -or"
-        " ($_.DisplayName -like '*Ayonix Camera Gateway*')"
+        " ($_.DisplayName -like '*Ayonix Camera Gateway*') -or"
+        " ($_.PathName -like '*AyonixGatewayService*') -or"
+        " ($_.PathName -like '*AyonixCameraGateway*') -or"
+        " ($_.PathName -like '*Ayonix Camera Gateway*')"
         "} | Select-Object Name,DisplayName,State,StartMode,PathName |"
         " ConvertTo-Json -Compress -Depth 3"
     )
@@ -167,14 +171,20 @@ def canonical_service_state() -> str:
 
 # ── Cleanup actions ──────────────────────────────────────────
 
-def kill_orphan_processes() -> List[str]:
-    """Kill orphan gateway processes by name. Returns list of names killed."""
+def kill_orphan_processes(kill_current_process: bool = False) -> List[str]:
+    """Kill duplicate gateway processes by name. Returns process names killed."""
     killed: List[str] = []
     if not is_windows():
         return killed
-    for name in GATEWAY_PROCESS_NAMES:
+    current_pid = os.getpid()
+    processes = list_gateway_processes()
+    for proc_info in processes:
         try:
-            proc = _run(["taskkill.exe", "/F", "/IM", name], timeout=10)
+            pid = int(proc_info.get("Id") or 0)
+            name = str(proc_info.get("ProcessName") or "")
+            if not pid or (pid == current_pid and not kill_current_process):
+                continue
+            proc = _run(["taskkill.exe", "/F", "/PID", str(pid), "/T"], timeout=10)
             if proc.returncode == 0:
                 killed.append(name)
         except Exception:
