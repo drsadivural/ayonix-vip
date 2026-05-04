@@ -1,4 +1,5 @@
-# Verifies that only ONE Ayonix Camera Gateway service and process exist.
+# Verifies that only ONE Ayonix Camera Gateway service, service runtime
+# process, tray process, and tray startup path exist.
 # Exit code 0 = pass, 1 = fail.
 
 $ErrorActionPreference = 'Stop'
@@ -14,15 +15,55 @@ $proc = Get-Process | Where-Object {
     ($_.ProcessName -eq 'gateway')
 }
 
+$trayProc = @(Get-Process -Name 'AyonixGatewayTray' -ErrorAction SilentlyContinue)
+
+$runEntries = @()
+foreach ($path in @(
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'
+)) {
+    if (Test-Path $path) {
+        $props = (Get-ItemProperty -Path $path).PSObject.Properties | Where-Object {
+            ($_.Name -eq 'AyonixGatewayTray') -or ([string]$_.Value -like '*AyonixGatewayTray*')
+        }
+        foreach ($p in $props) { $runEntries += [pscustomobject]@{ Path=$path; Name=$p.Name; Value=[string]$p.Value } }
+    }
+}
+
+$startupLinks = @()
+foreach ($folder in @([Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup'))) {
+    if ($folder -and (Test-Path $folder)) {
+        $startupLinks += @(Get-ChildItem -Path $folder -Filter '*Ayonix*Gateway*Tray*.lnk' -Force -ErrorAction SilentlyContinue)
+    }
+}
+
+$trayTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
+    ($_.TaskName -like '*Ayonix*Gateway*Tray*') -or ($_.TaskPath -like '*Ayonix*Gateway*Tray*')
+})
+
 Write-Host "── Ayonix Gateway singleton verification ──"
 Write-Host "Services found: $($svc.Count)"
 $svc | Select-Object Name, DisplayName, State | Format-Table -AutoSize
 Write-Host "Processes found: $($proc.Count)"
 $proc | Select-Object Id, ProcessName, Path | Format-Table -AutoSize
+Write-Host "Tray processes found: $($trayProc.Count)"
+$trayProc | Select-Object Id, ProcessName, Path | Format-Table -AutoSize
+Write-Host "Tray Run entries found: $($runEntries.Count)"
+$runEntries | Format-Table -AutoSize
+Write-Host "Tray Startup shortcuts found: $($startupLinks.Count)"
+$startupLinks | Select-Object FullName | Format-Table -AutoSize
+Write-Host "Tray Scheduled Tasks found: $($trayTasks.Count)"
+$trayTasks | Select-Object TaskName, TaskPath, State | Format-Table -AutoSize
 
 $ok = $true
 if ($svc.Count -ne 1)              { Write-Host "FAIL: expected exactly 1 service" -ForegroundColor Red; $ok = $false }
 elseif ($svc[0].Name -ne 'AyonixCameraGateway') { Write-Host "FAIL: service name is '$($svc[0].Name)', expected 'AyonixCameraGateway'" -ForegroundColor Red; $ok = $false }
 if ($proc.Count -ne 1)             { Write-Host "FAIL: expected exactly 1 gateway runtime process" -ForegroundColor Red; $ok = $false }
+if ($trayProc.Count -ne 1)         { Write-Host "FAIL: expected exactly 1 AyonixGatewayTray process" -ForegroundColor Red; $ok = $false }
+if ($runEntries.Count -ne 1)       { Write-Host "FAIL: expected exactly 1 tray startup Run entry" -ForegroundColor Red; $ok = $false }
+elseif ($runEntries[0].Path -ne 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -or $runEntries[0].Name -ne 'AyonixGatewayTray') { Write-Host "FAIL: tray startup must be HKCU Run value AyonixGatewayTray" -ForegroundColor Red; $ok = $false }
+if ($startupLinks.Count -ne 0)     { Write-Host "FAIL: expected 0 tray Startup-folder shortcuts" -ForegroundColor Red; $ok = $false }
+if ($trayTasks.Count -ne 0)        { Write-Host "FAIL: expected 0 tray scheduled tasks" -ForegroundColor Red; $ok = $false }
 
 if ($ok) { Write-Host "PASS" -ForegroundColor Green; exit 0 } else { exit 1 }
