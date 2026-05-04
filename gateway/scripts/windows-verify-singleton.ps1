@@ -61,6 +61,13 @@ foreach ($root in $installRoots) {
         $_.Name -match '^(AyonixGatewayService.*|gateway)\.exe$'
     })
 }
+$requiredBins = @()
+foreach ($root in $installRoots) {
+    foreach ($rel in @('AyonixCameraGateway.exe','AyonixGatewayTray.exe','ffmpeg\ffmpeg.exe','ffmpeg\ffprobe.exe')) {
+        $requiredBins += [pscustomobject]@{ Root=$root; RelativePath=$rel; Exists=(Test-Path (Join-Path $root $rel)) }
+    }
+}
+$missingRequiredBins = @($requiredBins | Where-Object { -not $_.Exists })
 
 Write-Host "── Ayonix Gateway singleton verification ──"
 Write-Host "Services found: $($svc.Count)"
@@ -77,6 +84,8 @@ Write-Host "Tray Scheduled Tasks found: $($trayTasks.Count)"
 $trayTasks | Select-Object TaskName, TaskPath, State | Format-Table -AutoSize
 Write-Host "Legacy service binaries found in install folder: $($legacyBins.Count)"
 $legacyBins | Select-Object FullName, Length | Format-Table -AutoSize
+Write-Host "Missing canonical payload files: $($missingRequiredBins.Count)"
+$missingRequiredBins | Select-Object Root, RelativePath | Format-Table -AutoSize
 
 $ok = $true
 if ($svc.Count -ne 1)              { Write-Host "FAIL: expected exactly 1 service" -ForegroundColor Red; $ok = $false }
@@ -89,5 +98,6 @@ elseif ($runEntries[0].Path -ne 'HKCU:\Software\Microsoft\Windows\CurrentVersion
 if ($startupLinks.Count -ne 0)     { Write-Host "FAIL: expected 0 tray Startup-folder shortcuts" -ForegroundColor Red; $ok = $false }
 if ($trayTasks.Count -ne 0)        { Write-Host "FAIL: expected 0 tray scheduled tasks" -ForegroundColor Red; $ok = $false }
 if ($legacyBins.Count -ne 0)       { Write-Host "FAIL: expected 0 legacy service binaries (AyonixGatewayService.exe/gateway.exe) in install folder" -ForegroundColor Red; $ok = $false }
+if ($missingRequiredBins.Count -ne 0) { Write-Host "FAIL: expected canonical payload files: AyonixCameraGateway.exe, AyonixGatewayTray.exe, ffmpeg\ffmpeg.exe, ffmpeg\ffprobe.exe" -ForegroundColor Red; $ok = $false }
 
 if ($ok) { Write-Host "PASS" -ForegroundColor Green; exit 0 } else { exit 1 }
