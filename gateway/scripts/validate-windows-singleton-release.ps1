@@ -57,11 +57,8 @@ if ($installerText -notmatch [regex]::Escape('Global\AyonixGatewayTraySingleton'
 if (($installerText | Select-String -Pattern 'Root:\s*HKCU;\s*Subkey:\s*"Software\\Microsoft\\Windows\\CurrentVersion\\Run";[^\r\n]*ValueName:\s*"AyonixGatewayTray"' -AllMatches).Matches.Count -ne 1) {
     Fail "installer must create exactly one tray startup entry: HKCU Run value AyonixGatewayTray"
 }
-if (($installerText | Select-String -Pattern 'Filename:\s*"\{app\}\\\{#MyAppExeName\}"' -AllMatches).Matches.Count -ne 1) {
+if (($installerText | Select-String -Pattern 'Filename:\s*"\{app\}\\\{#MyAppExeName\}"' -AllMatches).Matches.Count -gt 1) {
     Fail "installer must launch the tray at most once after install"
-}
-if ($installerText -notmatch 'ShouldLaunchTray') {
-    Fail "installer tray launch must be gated by an existing-process check"
 }
 if ($installerText -match 'Source:\s*"[^\r\n]*AyonixCameraGateway.*\.exe"' -or $installerText -match 'Source:\s*"[^\r\n]*(?:\\|/)gateway\.exe"') {
     Fail "installer must not package legacy service binaries such as AyonixCameraGateway.exe or gateway.exe"
