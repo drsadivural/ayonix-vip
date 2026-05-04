@@ -34,12 +34,16 @@ GATEWAY_PROCESS_NAMES = (
     "gateway.exe",
 )
 
-# Patterns we treat as "Ayonix gateway service" candidates when scanning the SCM.
+# Patterns we treat as Ayonix service candidates when scanning the SCM.
+# Emergency cleanup is intentionally broad: every Windows Service containing
+# "Ayonix" is removed unless its ServiceName is exactly AyonixCameraGateway.
 SERVICE_NAME_PATTERNS = (
+    "*Ayonix*",
     "*Ayonix*Gateway*",
     "*AyonixCameraGateway*",
 )
 SERVICE_DISPLAY_PATTERNS = (
+    "*Ayonix*",
     "*Ayonix*Gateway*",
     "*Ayonix Camera Gateway*",
 )
@@ -50,6 +54,15 @@ SCHEDULED_TASK_PATTERNS = ("*Ayonix*Gateway*",)
 
 def is_windows() -> bool:
     return platform.system() == "Windows"
+
+
+def validate_service_name(service_name: str) -> None:
+    """Fatal guard: no runtime code may target any non-canonical service."""
+    if service_name != CANONICAL_SERVICE_NAME:
+        raise RuntimeError(
+            f"Invalid Windows service name '{service_name}'. "
+            f"Only '{CANONICAL_SERVICE_NAME}' is allowed."
+        )
 
 
 # ── Subprocess helpers ───────────────────────────────────────
@@ -86,17 +99,14 @@ def _ps(script: str, timeout: int = 30) -> subprocess.CompletedProcess:
 # ── Service enumeration ──────────────────────────────────────
 
 def list_matching_services() -> List[Dict[str, Any]]:
-    """Return all SCM services whose Name or DisplayName matches Ayonix gateway."""
+    """Return all SCM services whose Name or DisplayName contains Ayonix."""
     if not is_windows():
         return []
     script = (
         "$ErrorActionPreference='SilentlyContinue';"
         "Get-CimInstance Win32_Service | Where-Object {"
-        " ($_.Name -like '*Ayonix*Gateway*') -or"
-        " ($_.Name -like '*AyonixCameraGateway*') -or"
-        " ($_.Name -like '*Ayonix Camera Gateway*') -or"
-        " ($_.DisplayName -like '*Ayonix*Gateway*') -or"
-        " ($_.DisplayName -like '*Ayonix Camera Gateway*') -or"
+        " ($_.Name -like '*Ayonix*') -or"
+        " ($_.DisplayName -like '*Ayonix*') -or"
         " ($_.PathName -like '*AyonixGatewayService*') -or"
         " ($_.PathName -like '*AyonixCameraGateway*') -or"
         " ($_.PathName -like '*Ayonix Camera Gateway*')"
@@ -243,7 +253,7 @@ def remove_scheduled_tasks() -> List[str]:
 
 def cleanup_duplicate_services() -> Dict[str, Any]:
     """
-    Stop and delete every Ayonix gateway service whose Name is not the
+    Stop and delete every Ayonix service whose Name is not the
     canonical "AyonixCameraGateway". Always preserves the canonical service.
     Returns a summary of actions taken.
     """
@@ -258,10 +268,6 @@ def cleanup_duplicate_services() -> Dict[str, Any]:
         return summary
 
     services = list_matching_services()
-    try:
-        _run(["sc.exe", "stop", CANONICAL_SERVICE_NAME], timeout=15)
-    except Exception:
-        pass
     for svc in services:
         name = (svc.get("Name") or "").strip()
         if not name or name == CANONICAL_SERVICE_NAME:
@@ -302,6 +308,7 @@ def start_canonical_service() -> Dict[str, Any]:
     if not is_windows():
         result["action"] = "skipped-non-windows"
         return result
+    validate_service_name(CANONICAL_SERVICE_NAME)
 
     services = list_matching_services()
     duplicates = [s for s in services if (s.get("Name") or "") != CANONICAL_SERVICE_NAME]
@@ -325,9 +332,15 @@ def start_canonical_service() -> Dict[str, Any]:
     return result
 
 
+def emergency_cleanup_ayonix_services() -> Dict[str, Any]:
+    """Installer/app emergency cleanup: delete every Ayonix service except canonical."""
+    return cleanup_duplicate_services()
+
+
 def restart_canonical_service() -> Dict[str, Any]:
     if not is_windows():
         return {"action": "skipped-non-windows"}
+    validate_service_name(CANONICAL_SERVICE_NAME)
     cleanup = cleanup_duplicate_services()
     if canonical_service_state() == "NotInstalled":
         return {

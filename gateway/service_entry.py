@@ -28,6 +28,8 @@ def _crash_log(exc: BaseException) -> None:
 # without starting cameras, RTSP/FFmpeg, or the API server.
 from service.windows_service_manager import (  # noqa: E402
     acquire_singleton_mutex,
+    cleanup_duplicate_services,
+    validate_service_name,
     SINGLETON_MUTEX_NAME,
 )
 
@@ -53,18 +55,21 @@ def _acquire_singleton() -> bool:
     return acquire_singleton_mutex()
 
 
-# ── Windows Service wrapper ──────────────────────────────────
-# When the frozen EXE is launched by the Service Control Manager (no args
-# beyond the SCM's own), we register a Windows Service that hosts the
-# FastAPI app. When launched with explicit subcommands (install/remove/
-# start/stop/console), we run the corresponding management action.
+# ── Windows Service runtime ──────────────────────────────────
+# The Windows installer is the ONLY component allowed to create/register the
+# SCM service. This executable only hosts the already-registered canonical
+# service or runs in foreground console mode for development.
 SERVICE_NAME = "AyonixCameraGateway"
 SERVICE_DISPLAY = "Ayonix Camera Gateway"
 SERVICE_DESCRIPTION = "Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."
 
+validate_service_name(SERVICE_NAME)
+
 
 def _run_console():
     """Run the FastAPI service in the foreground (no SCM)."""
+    if sys.platform == "win32":
+        cleanup_duplicate_services()
     if not _acquire_singleton():
         _log_singleton_block()
         sys.exit(0)
@@ -106,6 +111,7 @@ def _run_as_windows_service():
                 (self._svc_name_, ""),
             )
             try:
+                cleanup_duplicate_services()
                 if not _acquire_singleton():
                     _log_singleton_block()
                     try:
@@ -145,8 +151,11 @@ def _run_as_windows_service():
         servicemanager.PrepareToHostSingle(AyonixGatewayService)
         servicemanager.StartServiceCtrlDispatcher()
     else:
-        # CLI: install / start / stop / remove / update / debug
-        win32serviceutil.HandleCommandLine(AyonixGatewayService)
+        raise RuntimeError(
+            "Runtime Windows Service control/creation is disabled. "
+            "Install, start, stop, and remove AyonixCameraGateway only through "
+            "the Windows installer or Service Manager UI."
+        )
 
 
 if __name__ == "__main__":
