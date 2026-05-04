@@ -6,7 +6,7 @@
 #define MyAppPublisher "Ayonix Corporation"
 #define MyAppURL "https://app.ayonix.com"
 #define MyAppExeName "AyonixGatewayTray.exe"
-#define MyServiceExeName "AyonixGatewayService.exe"
+#define MyServiceExeName "AyonixCameraGateway.exe"
 #define MyServiceName "AyonixCameraGateway"
 #define MyServiceDisplayName "Ayonix Camera Gateway"
 
@@ -36,7 +36,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 ; Main executables (from PyInstaller output)
-Source: "..\..\dist\pyinstaller\AyonixGatewayService.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\pyinstaller\AyonixCameraGateway.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\pyinstaller\AyonixGatewayTray.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Bundled FFmpeg
