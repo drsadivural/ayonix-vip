@@ -60,7 +60,7 @@ Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 act
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
 ; Launch exactly one user-mode tray process after install. Tray singleton
 ; Global\AyonixGatewayTraySingleton exits duplicates immediately.
-Filename: "{app}\{#MyAppExeName}"; Description: "Start Ayonix Gateway Tray"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser skipifdoesntexist
 
 [Registry]
 ; ONE startup mechanism only: HKCU Run. Installer cleanup removes Startup
@@ -118,15 +118,15 @@ begin
     '$gwPids = @(Get-Process | Where-Object { $pnames -contains $_.ProcessName } | Select-Object -ExpandProperty Id); ' +
     'Get-CimInstance Win32_Process | Where-Object { ($_.Name -in @(''ffmpeg.exe'',''ffprobe.exe'')) -and ($gwPids -contains $_.ParentProcessId) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; ' +
     'for ($i=0; $i -lt 20; $i++) { $left = @(Get-Service | Where-Object { ($_.Name -like ''*Ayonix*'') -or ($_.DisplayName -like ''*Ayonix*'') }); if ($left.Count -eq 0) { break }; Start-Sleep -Milliseconds 500 }; ' +
-    // 2. Scheduled tasks.
-    'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*Gateway*'') -or ($_.TaskPath -like ''*Ayonix*Gateway*'') } | ' +
+    // 2. Tray scheduled tasks. The tray uses HKCU Run only.
+    'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*Gateway*Tray*'') -or ($_.TaskPath -like ''*Ayonix*Gateway*Tray*'') } | ' +
     'ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false }; ' +
-    // 3. Startup shortcuts + Run-key entries.
+    // 3. Tray Startup shortcuts + Run-key entries.
     '$paths = @([Environment]::GetFolderPath(''Startup''), [Environment]::GetFolderPath(''CommonStartup'')); ' +
-    'foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*.lnk'' -Force | Remove-Item -Force } }; ' +
+    'foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*Tray*.lnk'' -Force | Remove-Item -Force } }; ' +
     '$roots = @(''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run''); ' +
     'foreach ($r in $roots) { if (Test-Path $r) { (Get-ItemProperty -Path $r).PSObject.Properties | Where-Object { ' +
-    '($_.Name -like ''*Ayonix*Gateway*'') -or ([string]$_.Value -like ''*AyonixGatewayTray*'') -or ([string]$_.Value -like ''*Ayonix Camera Gateway*'') } | ' +
+    '($_.Name -eq ''AyonixGatewayTray'') -or ([string]$_.Value -like ''*AyonixGatewayTray*'') } | ' +
     'ForEach-Object { Remove-ItemProperty -Path $r -Name $_.Name -Force } } } } "';
   Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
