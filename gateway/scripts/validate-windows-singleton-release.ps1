@@ -63,7 +63,7 @@ if (($installerText | Select-String -Pattern 'Filename:\s*"\{app\}\\\{#MyAppExeN
 if ($installerText -notmatch 'ShouldLaunchTray') {
     Fail "installer tray launch must be gated by an existing-process check"
 }
-if ($installerText -match 'Source:\s*"[^\r\n]*AyonixGatewayService.*\.exe"' -or $installerText -match 'Source:\s*"[^\r\n]*gateway\.exe"') {
+if ($installerText -match 'Source:\s*"[^\r\n]*AyonixGatewayService.*\.exe"' -or $installerText -match 'Source:\s*"[^\r\n]*(?:\\|/)gateway\.exe"') {
     Fail "installer must not package legacy service binaries such as AyonixGatewayService.exe or gateway.exe"
 }
 foreach ($requiredDelete in @('Type: files; Name: "{app}\AyonixGatewayService.exe"', 'Type: files; Name: "{app}\AyonixGatewayService*.exe"', 'Type: files; Name: "{app}\gateway.exe"')) {
