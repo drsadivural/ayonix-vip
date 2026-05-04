@@ -15,6 +15,7 @@ import platform
 import re
 import subprocess
 import traceback
+from pathlib import Path
 from typing import Any, Callable, Iterable
 
 
@@ -24,6 +25,22 @@ INSTALLER_MODE_ENV = "AYONIX_INSTALLER_MODE"
 _LOGGER = logging.getLogger("ayonix.service_creation_guard")
 _PATCHED = False
 _ORIGINALS: dict[str, Callable[..., Any]] = {}
+
+
+def _append_guard_log(message: str) -> None:
+    candidates = []
+    if os.environ.get("PROGRAMDATA"):
+        candidates.append(Path(os.environ["PROGRAMDATA"]) / "Ayonix" / "CameraGateway" / "logs")
+    candidates.append(Path.home() / ".ayonix-gateway")
+    candidates.append(Path(os.environ.get("TEMP", "/tmp")))
+    for directory in candidates:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            with open(directory / "service-creation-guard.log", "a", encoding="utf-8") as f:
+                f.write(message + "\n")
+            return
+        except Exception:
+            continue
 
 
 def _command_text(cmd: Any) -> str:
@@ -90,14 +107,14 @@ def assertServiceCreationAllowed(context: str, serviceName: str) -> None:
     Logs a stack trace for every attempt before allowing or rejecting it.
     """
     stack = "".join(traceback.format_stack(limit=30))
-    _LOGGER.error(
-        "Windows Service creation attempt context=%r serviceName=%r installerMode=%s runningAsService=%s\n%s",
-        context,
-        serviceName,
-        _is_installer_mode(context),
-        _is_running_as_windows_service(),
-        stack,
+    log_message = (
+        f"Windows Service creation attempt context={context!r} serviceName={serviceName!r} "
+        f"installerMode={_is_installer_mode(context)} runningAsService={_is_running_as_windows_service()}\n{stack}"
     )
+    _LOGGER.error(
+        log_message,
+    )
+    _append_guard_log(log_message)
     if serviceName != CANONICAL_SERVICE_NAME:
         raise RuntimeError(
             f"Blocked Windows Service creation for '{serviceName}'. "
