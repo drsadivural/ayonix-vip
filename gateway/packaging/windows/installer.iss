@@ -78,7 +78,7 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 ; install) so this `sc create` is the ONLY service-creation command in
 ; the entire product. No suffixes, timestamps, camera IDs, worker names,
 ; stream names, or version numbers may ever appear in the service name.
-Filename: "{sys}\sc.exe"; Parameters: "create {#MyServiceName} binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""{#MyServiceDisplayName}"" start= auto"; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "create AyonixCameraGateway binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""{#MyServiceDisplayName}"" start= auto"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "config {#MyServiceName} binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""{#MyServiceDisplayName}"" start= auto"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "description {#MyServiceName} ""Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden
