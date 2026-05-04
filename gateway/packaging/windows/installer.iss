@@ -171,6 +171,44 @@ begin
   end;
 end;
 
+procedure ValidateTrayStartupAfterInstall();
+var
+  ResultCode: Integer;
+  PsScript: String;
+  TmpFile: String;
+  Lines: TArrayOfString;
+  Count: Integer;
+begin
+  TmpFile := ExpandConstant('{tmp}\ayonix-tray-startup-count.txt');
+  PsScript :=
+    '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
+    '$ErrorActionPreference=''SilentlyContinue''; ' +
+    'taskkill /F /IM AyonixGatewayTray.exe | Out-Null; ' +
+    'Remove-ItemProperty -Path ''HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'' -Name ''AyonixGatewayTray'' -ErrorAction SilentlyContinue; ' +
+    'Remove-ItemProperty -Path ''HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'' -Name ''AyonixGatewayTray'' -ErrorAction SilentlyContinue; ' +
+    '$paths = @([Environment]::GetFolderPath(''Startup''), [Environment]::GetFolderPath(''CommonStartup'')); ' +
+    'foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*Tray*.lnk'' -Force | Remove-Item -Force } }; ' +
+    'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*Gateway*Tray*'') -or ($_.TaskPath -like ''*Ayonix*Gateway*Tray*'') } | Unregister-ScheduledTask -Confirm:$false; ' +
+    'New-Item -Path ''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'' -Force | Out-Null; ' +
+    'Set-ItemProperty -Path ''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'' -Name ''AyonixGatewayTray'' -Value ''""{app}\{#MyAppExeName}""''; ' +
+    '$run = @(); foreach ($r in @(''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'')) { if (Test-Path $r) { $run += @((Get-ItemProperty -Path $r).PSObject.Properties | Where-Object { ($_.Name -eq ''AyonixGatewayTray'') -or ([string]$_.Value -like ''*AyonixGatewayTray*'') }) } }; ' +
+    '$links = @(); foreach ($p in $paths) { if ($p) { $links += @(Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*Tray*.lnk'' -Force -ErrorAction SilentlyContinue) } }; ' +
+    '$tasks = @(Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*Gateway*Tray*'') -or ($_.TaskPath -like ''*Ayonix*Gateway*Tray*'') }); ' +
+    'Set-Content -Path ''' + TmpFile + ''' -Value ($run.Count + $links.Count + $tasks.Count) } "';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  Count := -1;
+  if LoadStringsFromFile(TmpFile, Lines) and (GetArrayLength(Lines) > 0) then begin
+    Count := StrToIntDef(Trim(Lines[0]), -1);
+  end;
+  DeleteFile(TmpFile);
+
+  if Count <> 1 then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: expected exactly 1 tray startup entry for "{#MyAppExeName}", but found ' + IntToStr(Count) + '.', mbCriticalError, MB_OK);
+    RaiseException('Tray startup singleton validation failed: startup count = ' + IntToStr(Count));
+  end;
+end;
+
 // Set FFmpeg in PATH for the service
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
@@ -181,5 +219,6 @@ begin
   if CurStep = ssPostInstall then
   begin
     ValidateSingletonAfterInstall();
+    ValidateTrayStartupAfterInstall();
   end;
 end;
