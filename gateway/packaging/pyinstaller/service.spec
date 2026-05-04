@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
 PyInstaller spec for Ayonix Gateway Service (FastAPI + uvicorn).
-Produces: AyonixGatewayService.exe (Windows) or AyonixGatewayService (macOS/Linux)
+Produces: AyonixCameraGateway.exe (Windows) or AyonixCameraGateway (macOS/Linux)
 """
 
 import os
@@ -9,6 +9,7 @@ import sys
 
 block_cipher = None
 gateway_root = os.path.abspath(os.path.join(SPECPATH, '..', '..'))
+service_mutex_hook = os.path.join(gateway_root, 'packaging', 'pyinstaller', 'runtime_hook_service_singleton.py')
 
 _win_hidden = [
     'win32timezone',
@@ -61,7 +62,7 @@ a = Analysis(
     ] + _win_hidden,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=[service_mutex_hook],
     excludes=['tkinter'],  # service doesn't need tkinter
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
@@ -78,7 +79,7 @@ exe = EXE(
     a.zipfiles,
     a.datas,
     [],
-    name='AyonixGatewayService',
+    name='AyonixCameraGateway',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

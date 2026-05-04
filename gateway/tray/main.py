@@ -11,6 +11,7 @@ Uses pystray for cross-platform tray icon with a simple menu:
 The tray app connects to the existing local FastAPI service.
 """
 
+import builtins
 import sys
 import platform
 import time
@@ -41,6 +42,11 @@ _TRAY_MUTEX_HANDLE = None
 def _acquire_tray_singleton() -> bool:
     global _TRAY_MUTEX_HANDLE
     if platform.system() != "Windows":
+        return True
+    pre_acquired = getattr(builtins, "_AYONIX_TRAY_MUTEX_HANDLE", None)
+    if pre_acquired is not None:
+        _TRAY_MUTEX_HANDLE = pre_acquired
+        _log(f"Tray singleton pre-acquired at executable entry ({TRAY_MUTEX_NAME})")
         return True
     try:
         import ctypes
@@ -136,16 +142,6 @@ class ServiceManager:
             return resp.status_code == 200
         except Exception:
             return False
-
-    def start(self):
-        if self.is_running():
-            _log("Service already running")
-            return
-        # Strict Session-0 separation: Windows Services must never launch tray
-        # UI, and the tray must not spawn/register/recover the service. The
-        # installer owns service registration/startup; the tray only connects
-        # to the local API and shows offline status if the service is down.
-        _log("Service API unavailable; tray will not start, spawn, install, or recover the service.")
 
     def stop(self):
         # The service is managed independently of the user-mode tray.
@@ -266,14 +262,8 @@ class TrayApp:
         return items
 
     def _pair(self, icon=None, item=None):
-        # Make sure service is up first — otherwise pair dialog will hit WinError 10061.
         if not self.svc.is_running():
-            _log("Pair requested but service not running — attempting restart")
-            self.svc.start()
-            for _ in range(20):  # wait up to ~10s
-                if self.svc.is_running():
-                    break
-                time.sleep(0.5)
+            _log("Pair requested but service API is unavailable; tray will not spawn or restart anything.")
         threading.Thread(target=_pair_dialog, daemon=True).start()
 
     def _open_portal(self, icon=None, item=None):
@@ -317,10 +307,6 @@ class TrayApp:
             time.sleep(POLL_SEC)
 
     def run(self):
-        # Ensure service is running
-        self.svc.start()
-        time.sleep(1)
-
         # Initial poll
         self.poller.poll()
 

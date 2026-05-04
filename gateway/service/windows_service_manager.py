@@ -4,7 +4,7 @@ Windows Service Manager utilities for the Ayonix Camera Gateway.
 Enforces a single canonical service:
     ServiceName : AyonixCameraGateway
     DisplayName : Ayonix Camera Gateway
-    Primary EXE : AyonixGatewayService.exe
+    Primary EXE : AyonixCameraGateway.exe
 
 All operations are best-effort and safe on non-Windows (return empty/no-op).
 """
@@ -32,7 +32,7 @@ from .service_creation_guard import (
 )
 
 CANONICAL_SERVICE_DISPLAY = "Ayonix Camera Gateway"
-CANONICAL_SERVICE_EXE = "AyonixGatewayService.exe"
+CANONICAL_SERVICE_EXE = "AyonixCameraGateway.exe"
 
 # Runtime hard-stop: if any gateway Python runtime path tries to create a
 # Windows Service through subprocess/asyncio, fail closed and log the stack.
@@ -448,71 +448,11 @@ def cleanup_duplicate_services() -> Dict[str, Any]:
     return summary
 
 
-# ── Service control ──────────────────────────────────────────
-
-def start_canonical_service() -> Dict[str, Any]:
-    """
-    Ensure exactly the canonical service is running.
-
-    - If duplicate services exist, clean them first.
-    - If canonical is already RUNNING → no-op.
-    - If canonical is STOPPED → sc start.
-    - Never starts more than one service.
-    """
-    result: Dict[str, Any] = {"action": "noop", "cleanup": None, "rc": 0, "stderr": ""}
-    if not is_windows():
-        result["action"] = "skipped-non-windows"
-        return result
-    validate_service_name(CANONICAL_SERVICE_NAME)
-
-    services = list_matching_services()
-    duplicates = [s for s in services if (s.get("Name") or "") != CANONICAL_SERVICE_NAME]
-    if duplicates:
-        result["cleanup"] = cleanup_duplicate_services()
-
-    state = canonical_service_state()
-    if state == "Running":
-        result["action"] = "already-running"
-        return result
-    if state == "NotInstalled":
-        result["action"] = "not-installed"
-        result["rc"] = 1
-        result["stderr"] = "Canonical service AyonixCameraGateway is not installed."
-        return result
-
-    proc = _run(["sc.exe", "start", CANONICAL_SERVICE_NAME], timeout=20)
-    result["action"] = "started"
-    result["rc"] = proc.returncode
-    result["stderr"] = (proc.stderr or "").strip()
-    return result
-
+# ── Cleanup-only runtime diagnostics ─────────────────────────
 
 def emergency_cleanup_ayonix_services() -> Dict[str, Any]:
     """Installer/app emergency cleanup: delete every Ayonix service except canonical."""
     return cleanup_duplicate_services()
-
-
-def restart_canonical_service() -> Dict[str, Any]:
-    if not is_windows():
-        return {"action": "skipped-non-windows"}
-    validate_service_name(CANONICAL_SERVICE_NAME)
-    cleanup = cleanup_duplicate_services()
-    if canonical_service_state() == "NotInstalled":
-        return {
-            "action": "not-installed",
-            "cleanup": cleanup,
-            "rc": 1,
-            "stderr": "Canonical service AyonixCameraGateway is not installed.",
-        }
-    _run(["sc.exe", "stop", CANONICAL_SERVICE_NAME], timeout=20)
-    time.sleep(1.0)
-    proc = _run(["sc.exe", "start", CANONICAL_SERVICE_NAME], timeout=20)
-    return {
-        "action": "restarted",
-        "cleanup": cleanup,
-        "rc": proc.returncode,
-        "stderr": (proc.stderr or "").strip(),
-    }
 
 
 # ── Status / diagnostics ─────────────────────────────────────
@@ -567,6 +507,18 @@ def export_logs(config_dir: Path) -> Path:
 
 SINGLETON_MUTEX_NAME = "Global\\AyonixCameraGatewaySingleton"
 _SINGLETON_HANDLE = None  # type: ignore[var-annotated]
+
+
+def mark_singleton_acquired(handle: Any) -> None:
+    """Record a mutex acquired by the executable entry point before imports."""
+    global _SINGLETON_HANDLE
+    if handle is not None:
+        _SINGLETON_HANDLE = handle
+        _get_logger().info(
+            "acquire_singleton_mutex: pre-acquired at executable entry point pid=%d mutex=%s",
+            os.getpid(),
+            SINGLETON_MUTEX_NAME,
+        )
 
 
 def acquire_singleton_mutex() -> bool:

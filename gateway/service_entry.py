@@ -6,9 +6,63 @@ uses relative imports (`from .config import ...`), which fail when the file is
 executed as `__main__`. This wrapper imports the package properly.
 """
 
+import builtins
+import ctypes
+import os
+import platform
 import sys
+import time
 import traceback
+from ctypes import wintypes
 from pathlib import Path
+
+SERVICE_MUTEX_NAME = "Global\\AyonixCameraGatewaySingleton"
+_SERVICE_MUTEX_HANDLE = None
+
+
+def _early_service_log(message: str) -> None:
+    try:
+        config_dir = Path.home() / ".ayonix-gateway"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        with open(config_dir / "gateway.log", "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}\n")
+    except Exception:
+        pass
+
+
+def _acquire_process_singleton_first_line() -> bool:
+    global _SERVICE_MUTEX_HANDLE
+    if platform.system() != "Windows":
+        return True
+    pre_acquired = getattr(builtins, "_AYONIX_SERVICE_MUTEX_HANDLE", None)
+    if pre_acquired is not None:
+        _SERVICE_MUTEX_HANDLE = pre_acquired
+        _early_service_log(f"service singleton pre-acquired at executable entry ({SERVICE_MUTEX_NAME})")
+        return True
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CreateMutexW.argtypes = [wintypes.LPCVOID, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.SetLastError(0)
+        handle = kernel32.CreateMutexW(None, True, SERVICE_MUTEX_NAME)
+        last_err = kernel32.GetLastError()
+        if not handle:
+            _early_service_log(f"duplicate instance blocked: service mutex create failed err={last_err}")
+            return False
+        if last_err == 183:
+            kernel32.CloseHandle(handle)
+            _early_service_log("duplicate instance blocked: AyonixCameraGateway singleton already exists")
+            return False
+        _SERVICE_MUTEX_HANDLE = handle
+        _early_service_log(f"service singleton acquired at process entry pid={os.getpid()} mutex={SERVICE_MUTEX_NAME}")
+        return True
+    except Exception as exc:
+        _early_service_log(f"duplicate instance blocked: service mutex failure {exc}")
+        return False
+
+
+if not _acquire_process_singleton_first_line():
+    sys.exit(0)
 
 
 def _crash_log(exc: BaseException) -> None:
@@ -27,11 +81,13 @@ def _crash_log(exc: BaseException) -> None:
 # If another gateway instance already holds it, we MUST exit immediately
 # without starting cameras, RTSP/FFmpeg, or the API server.
 from service.windows_service_manager import (  # noqa: E402
-    acquire_singleton_mutex,
     cleanup_duplicate_services,
+    mark_singleton_acquired,
     validate_service_name,
     SINGLETON_MUTEX_NAME,
 )
+
+mark_singleton_acquired(_SERVICE_MUTEX_HANDLE)
 
 
 def _log_singleton_block() -> None:
@@ -53,7 +109,7 @@ def _log_singleton_block() -> None:
 
 def _acquire_singleton() -> bool:
     """Acquire the canonical gateway mutex. Fail-closed on failure."""
-    return acquire_singleton_mutex()
+    return True
 
 
 # ── Windows Service runtime ──────────────────────────────────

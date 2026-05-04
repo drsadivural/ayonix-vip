@@ -29,7 +29,7 @@ if sys.platform == "win32":
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             with open(LOG_FILE, "a", encoding="utf-8") as f:
                 f.write(
-                    "Duplicate gateway runtime blocked; service.main exiting before "
+                    "duplicate instance blocked; Duplicate gateway runtime blocked; service.main exiting before "
                     "startup without workers, FFmpeg, ONVIF, or service registration.\n"
                 )
         except Exception:
@@ -354,7 +354,7 @@ async def stream_logs(lines: int = 200):
         return []
 
 
-# ── Service Manager (Windows-focused) ───────────────────────
+# ── Service Manager diagnostics (Windows-focused) ────────────
 
 @app.get("/v1/service-manager/status")
 async def service_manager_status():
@@ -364,11 +364,6 @@ async def service_manager_status():
 @app.post("/v1/service-manager/cleanup")
 async def service_manager_cleanup():
     return wsm.cleanup_duplicate_services()
-
-
-@app.post("/v1/service-manager/restart")
-async def service_manager_restart():
-    return wsm.restart_canonical_service()
 
 
 @app.get("/v1/service-manager/logs/export")

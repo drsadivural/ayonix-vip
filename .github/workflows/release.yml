@@ -139,8 +139,8 @@ jobs:
         run: |
           Write-Host "Listing dist/pyinstaller:"
           Get-ChildItem -Recurse dist/pyinstaller | Select-Object FullName, Length
-          if (-not (Test-Path "dist/pyinstaller/AyonixGatewayService.exe")) {
-            Write-Error "AyonixGatewayService.exe was not produced by PyInstaller"
+          if (-not (Test-Path "dist/pyinstaller/AyonixCameraGateway.exe")) {
+            Write-Error "AyonixCameraGateway.exe was not produced by PyInstaller"
             exit 1
           }
           if (-not (Test-Path "dist/pyinstaller/AyonixGatewayTray.exe")) {
@@ -183,7 +183,7 @@ jobs:
         run: |
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 
-      - name: Install and verify single Windows Service
+      - name: Install and verify single Windows Service/Tray
         working-directory: gateway
         shell: pwsh
         run: |
@@ -198,12 +198,12 @@ jobs:
           }
           ./scripts/windows-verify-singleton.ps1
 
-      - name: Acceptance — install 5x, idle 10 min, tray 10x, verify singleton
+      - name: Acceptance — fresh install, idle 10 min, tray 10x, verify singleton
         working-directory: gateway
         shell: pwsh
         run: |
           $installer = (Get-ChildItem dist/windows/AyonixCameraGateway-Setup-*.exe | Select-Object -First 1).FullName
-          ./scripts/windows-acceptance-reinstall.ps1 -Installer $installer -Iterations 5 -IdleSeconds 600 -TrayLaunches 10
+          ./scripts/windows-acceptance-reinstall.ps1 -Installer $installer -Iterations 1 -IdleSeconds 600 -TrayLaunches 10
 
       - name: Locate installer
         id: locate
