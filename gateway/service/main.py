@@ -51,6 +51,16 @@ logging.basicConfig(
 )
 logger = logging.getLogger("ayonix.service")
 
+# Install-directory trace log (verbose, rotating). Idempotent if already
+# initialized by service_entry.py.
+try:
+    from .install_logging import setup_install_dir_logging
+    _install_log_path = setup_install_dir_logging()
+    if _install_log_path is not None:
+        logger.info(f"Install-dir trace log active: {_install_log_path}")
+except Exception as _ilog_exc:
+    logger.warning(f"Install-dir trace logging unavailable: {_ilog_exc}")
+
 # ── State ────────────────────────────────────────────────────
 
 config = GatewayConfig.load()
