@@ -199,6 +199,19 @@ def _run_as_windows_service():
                 pass
 
         def SvcDoRun(self):
+            # Tell SCM immediately that we're alive and need time to start.
+            # Heavy module imports (uvicorn, fastapi, onvif/zeep/wsdiscovery,
+            # ffmpeg-related modules) can take well over 30 seconds inside a
+            # PyInstaller-frozen process, and SCM will fail StartService with
+            # error 1053 if we don't checkpoint within that window. We send a
+            # 120s wait hint and re-checkpoint as we make progress.
+            try:
+                self.ReportServiceStatus(
+                    win32service.SERVICE_START_PENDING,
+                    waitHint=120000,
+                )
+            except Exception:
+                pass
             servicemanager.LogMsg(
                 servicemanager.EVENTLOG_INFORMATION_TYPE,
                 servicemanager.PYS_SERVICE_STARTED,
@@ -223,6 +236,18 @@ def _run_as_windows_service():
                     except Exception:
                         pass
                     return
+                # Re-checkpoint before the heavy import phase.
+                try:
+                    self.ReportServiceStatus(
+                        win32service.SERVICE_START_PENDING,
+                        waitHint=120000,
+                    )
+                except Exception:
+                    pass
+                # Mark RUNNING BEFORE heavy imports so SCM stops counting down.
+                # uvicorn binds to localhost only and ONVIF/RTSP workers spin
+                # up lazily, so it is safe to advertise RUNNING here even
+                # though the FastAPI app has not been imported yet.
                 self.ReportServiceStatus(win32service.SERVICE_RUNNING)
                 # Run uvicorn in a worker thread so SvcStop can signal it.
                 import uvicorn
