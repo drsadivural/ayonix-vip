@@ -16,7 +16,17 @@ import traceback
 from ctypes import wintypes
 from pathlib import Path
 
-SERVICE_MUTEX_NAME = "Global\\AyonixCameraGatewaySingleton"
+try:
+    from build_info import emit_version_if_requested, identity_line
+    if emit_version_if_requested(sys.argv, "AyonixGatewayService"):
+        sys.exit(0)
+except SystemExit:
+    raise
+except Exception:
+    def identity_line(executable: str = "AyonixGatewayService") -> str:
+        return f"BUILD_IDENTITY executable={executable} unavailable=true"
+
+SERVICE_MUTEX_NAME = "Global\\AyonixGatewayServiceSingleton"
 _SERVICE_MUTEX_HANDLE = None
 
 
@@ -71,6 +81,11 @@ try:
     from service.install_logging import setup_install_dir_logging  # noqa: E402
     _INSTALL_LOG_PATH = setup_install_dir_logging()
     if _INSTALL_LOG_PATH is not None:
+        try:
+            import logging as _logging
+            _logging.getLogger("ayonix.service.build").info(identity_line("AyonixGatewayService"))
+        except Exception:
+            pass
         _early_service_log(f"install-dir trace logging enabled at {_INSTALL_LOG_PATH}")
     else:
         _early_service_log("install-dir trace logging unavailable (dir not writable)")

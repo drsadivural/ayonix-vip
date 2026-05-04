@@ -17,6 +17,19 @@ import platform
 import time
 from pathlib import Path
 
+try:
+    from build_info import emit_version_if_requested, identity_dict, identity_line
+    if emit_version_if_requested(sys.argv, "AyonixGatewayTray"):
+        sys.exit(0)
+except SystemExit:
+    raise
+except Exception:
+    def identity_dict(executable: str = "AyonixGatewayTray") -> dict[str, str]:
+        return {"executable": executable, "build_identity": "unavailable"}
+
+    def identity_line(executable: str = "AyonixGatewayTray") -> str:
+        return f"BUILD_IDENTITY executable={executable} unavailable=true"
+
 CONFIG_DIR = Path.home() / ".ayonix-gateway"
 LOG_FILE = CONFIG_DIR / "gateway.log"
 TRAY_LOG = CONFIG_DIR / "tray.log"
@@ -255,6 +268,7 @@ class StatusPoller:
         self.tenant_name = ""
         self.gateway_id = ""
         self.version = ""
+        self.build = identity_dict("AyonixGatewayTray")
 
     def poll(self):
         try:
@@ -265,6 +279,9 @@ class StatusPoller:
                 self.tenant_name = data.get("tenant_name", "")
                 self.gateway_id = data.get("gateway_id", "")
                 self.version = data.get("version", "")
+                service_build = data.get("build")
+                if isinstance(service_build, dict):
+                    self.build = service_build
                 self.online = True
                 return
         except Exception:
@@ -333,13 +350,20 @@ class TrayApp:
 
     def _build_menu_items(self):
         status_text = "● Online" if self.poller.online else "○ Offline"
+        build = self.poller.build or identity_dict("AyonixGatewayTray")
+        version = build.get("app_version") or self.poller.version or "1.0.0"
+        commit = build.get("git_commit") or "unknown"
+        timestamp = build.get("build_timestamp") or "unknown"
+        mode = build.get("build_mode") or "unknown"
+        installer = build.get("installer_version") or "unknown"
         if self.poller.paired:
             status_text += f" — {self.poller.tenant_name}"
         else:
             status_text += " — Not paired"
 
         items = [
-            pystray.MenuItem(f"Ayonix Gateway v{self.poller.version or '1.0.0'}", None, enabled=False),
+            pystray.MenuItem(f"Ayonix Gateway v{version}", None, enabled=False),
+            pystray.MenuItem(f"About — commit {commit[:12]} · {timestamp} · {mode} · installer {installer}", None, enabled=False),
             pystray.MenuItem(status_text, None, enabled=False),
             pystray.Menu.SEPARATOR,
         ]
@@ -448,6 +472,7 @@ class TrayApp:
 
 
 def main():
+    _log(identity_line("AyonixGatewayTray"))
     _log(f"Tray starting (frozen={getattr(sys, 'frozen', False)}, exe={sys.executable})")
     try:
         app = TrayApp()

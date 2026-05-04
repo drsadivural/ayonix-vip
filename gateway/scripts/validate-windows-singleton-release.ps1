@@ -21,8 +21,8 @@ foreach ($requiredPath in @($serviceSpec, $traySpec, $serviceHook, $trayHook)) {
 }
 
 $installerText = Get-Content $installer -Raw
-if ($installerText -notmatch '#define MyServiceExeName "AyonixCameraGateway.exe"') {
-    Fail "installer must install the service executable as AyonixCameraGateway.exe"
+if ($installerText -notmatch '#define MyServiceExeName "AyonixGatewayService.exe"') {
+    Fail "installer must install the service executable as AyonixGatewayService.exe"
 }
 if ($installerText -notmatch '#define MyServiceName "AyonixCameraGateway"') {
     Fail "installer must define the fixed ServiceName '$allowedServiceName'"
@@ -63,10 +63,10 @@ if (($installerText | Select-String -Pattern 'Filename:\s*"\{app\}\\\{#MyAppExeN
 if ($installerText -notmatch 'ShouldLaunchTray') {
     Fail "installer tray launch must be gated by an existing-process check"
 }
-if ($installerText -match 'Source:\s*"[^\r\n]*AyonixGatewayService.*\.exe"' -or $installerText -match 'Source:\s*"[^\r\n]*(?:\\|/)gateway\.exe"') {
-    Fail "installer must not package legacy service binaries such as AyonixGatewayService.exe or gateway.exe"
+if ($installerText -match 'Source:\s*"[^\r\n]*AyonixCameraGateway.*\.exe"' -or $installerText -match 'Source:\s*"[^\r\n]*(?:\\|/)gateway\.exe"') {
+    Fail "installer must not package legacy service binaries such as AyonixCameraGateway.exe or gateway.exe"
 }
-foreach ($requiredDelete in @('Type: files; Name: "{app}\AyonixGatewayService.exe"', 'Type: files; Name: "{app}\AyonixGatewayService*.exe"', 'Type: files; Name: "{app}\gateway.exe"')) {
+foreach ($requiredDelete in @('Type: files; Name: "{app}\AyonixCameraGateway.exe"', 'Type: files; Name: "{app}\gateway.exe"')) {
     if ($installerText -notmatch [regex]::Escape($requiredDelete)) { Fail "installer missing legacy binary removal rule: $requiredDelete" }
 }
 if (($installerText | Select-String -Pattern '\[Tasks\]|Register-ScheduledTask|\{(?:common|user)startup\}|CreateShortcut\([^\r\n]*AyonixGatewayTray' -AllMatches).Matches.Count -gt 0) {
@@ -75,14 +75,14 @@ if (($installerText | Select-String -Pattern '\[Tasks\]|Register-ScheduledTask|\
 
 $serviceSpecText = Get-Content $serviceSpec -Raw
 $traySpecText = Get-Content $traySpec -Raw
-if ($serviceSpecText -notmatch "name='AyonixCameraGateway'" -or $serviceSpecText -notmatch 'runtime_hook_service_singleton.py') {
-    Fail "service.spec must build AyonixCameraGateway.exe with the first-entry singleton runtime hook"
+if ($serviceSpecText -notmatch "name='AyonixGatewayService'" -or $serviceSpecText -notmatch 'runtime_hook_service_singleton.py') {
+    Fail "service.spec must build AyonixGatewayService.exe with the first-entry singleton runtime hook"
 }
 if ($traySpecText -notmatch "name='AyonixGatewayTray'" -or $traySpecText -notmatch 'runtime_hook_tray_singleton.py') {
     Fail "tray.spec must build AyonixGatewayTray.exe with the first-entry singleton runtime hook"
 }
 foreach ($hookCheck in @(
-    @{ Path=$serviceHook; Mutex='Global\\AyonixCameraGatewaySingleton'; Marker='duplicate instance blocked' },
+    @{ Path=$serviceHook; Mutex='Global\\AyonixGatewayServiceSingleton'; Marker='duplicate instance blocked' },
     @{ Path=$trayHook; Mutex='Global\\AyonixGatewayTraySingleton'; Marker='duplicate instance blocked' }
 )) {
     $hookPath = $hookCheck['Path']
@@ -152,7 +152,7 @@ foreach ($f in $sensitiveFiles) {
 $entry = Join-Path $root 'service_entry.py'
 $entryText = Get-Content $entry -Raw
 if ($entryText -notmatch '_acquire_process_singleton_first_line\(\)' -or $entryText -notmatch 'duplicate instance blocked') {
-    Fail "service_entry.py must acquire Global\AyonixCameraGatewaySingleton before service imports and log duplicate instance blocked"
+    Fail "service_entry.py must acquire Global\AyonixGatewayServiceSingleton before service imports and log duplicate instance blocked"
 }
 if ($entryText -notmatch 'validate_service_name\(SERVICE_NAME\)') {
     Fail "service_entry.py must fatal-guard the canonical service name"
@@ -163,7 +163,7 @@ if ($entryText -notmatch 'Runtime Windows Service control/creation is disabled')
 if ($entryText.IndexOf('_acquire_singleton()') -lt 0 -or $entryText.IndexOf('cleanup_duplicate_services()') -lt 0) {
     Fail "service_entry.py must explicitly perform singleton acquisition and duplicate cleanup"
 }
-if ($entryText -notmatch 'Global\\AyonixCameraGatewaySingleton' -and (Get-Content (Join-Path $root 'service/windows_service_manager.py') -Raw) -notmatch 'Global\\AyonixCameraGatewaySingleton') {
+if ($entryText -notmatch 'Global\\AyonixGatewayServiceSingleton' -and (Get-Content (Join-Path $root 'service/windows_service_manager.py') -Raw) -notmatch 'Global\\AyonixGatewayServiceSingleton') {
     Fail "global singleton mutex is missing"
 }
 

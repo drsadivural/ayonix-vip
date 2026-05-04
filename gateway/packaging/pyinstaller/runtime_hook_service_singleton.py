@@ -7,7 +7,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-MUTEX_NAME = "Global\\AyonixCameraGatewaySingleton"
+MUTEX_NAME = "Global\\AyonixGatewayServiceSingleton"
 
 
 def _log(message: str) -> None:
@@ -18,6 +18,16 @@ def _log(message: str) -> None:
             f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}\n")
     except Exception:
         pass
+
+
+try:
+    from build_info import emit_version_if_requested
+    if emit_version_if_requested(sys.argv, "AyonixGatewayService"):
+        sys.exit(0)
+except SystemExit:
+    raise
+except Exception:
+    pass
 
 
 if sys.platform == "win32":

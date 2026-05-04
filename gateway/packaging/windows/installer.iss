@@ -6,9 +6,12 @@
 #define MyAppPublisher "Ayonix Corporation"
 #define MyAppURL "https://app.ayonix.com"
 #define MyAppExeName "AyonixGatewayTray.exe"
-#define MyServiceExeName "AyonixCameraGateway.exe"
+#define MyServiceExeName "AyonixGatewayService.exe"
 #define MyServiceName "AyonixCameraGateway"
 #define MyServiceDisplayName "Ayonix Camera Gateway"
+#define BuildCommit "dev"
+#define BuildTimestamp "dev"
+#define BuildMode "local"
 
 [Setup]
 AppId={{A7B3C4D5-E6F7-8901-2345-6789ABCDEF01}
@@ -29,14 +32,21 @@ WizardStyle=modern
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+VersionInfoVersion={#MyAppVersion}
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription={#MyAppName} Installer {#MyAppVersion} {#BuildCommit}
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}
 ; SetupIconFile=..\assets\icon.ico  ; Disabled: icon.ico not present in packaging/assets
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
-; Main executables (from PyInstaller output)
-Source: "..\..\dist\pyinstaller\AyonixCameraGateway.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Main executables (from PyInstaller output). The release pipeline cleans
+; dist/build first, rebuilds these EXEs, and fails if --version/timestamps do
+; not match this installer identity.
+Source: "..\..\dist\pyinstaller\AyonixGatewayService.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\pyinstaller\AyonixGatewayTray.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Bundled FFmpeg
@@ -46,14 +56,13 @@ Source: "..\..\dist\ffmpeg\ffprobe.exe"; DestDir: "{app}\ffmpeg"; Flags: ignorev
 [InstallDelete]
 ; Legacy service binaries must never remain in the install directory. Their
 ; presence can trigger old startup/recovery paths that self-register services.
-Type: files; Name: "{app}\AyonixGatewayService.exe"
-Type: files; Name: "{app}\AyonixGatewayService*.exe"
 Type: files; Name: "{app}\gateway.exe"
+Type: files; Name: "{app}\AyonixCameraGateway.exe"
 
 [Dirs]
 ; Application trace log directory. Must be writable by both the LocalSystem
 ; service account and the interactive user (for tray "Open Service Log").
-Name: "{app}\logs"; Permissions: users-modify
+Name: "{app}\logs"; Permissions: system-full admins-full users-modify
 
 [UninstallDelete]
 ; Wipe the install-directory trace logs on uninstall.
@@ -255,6 +264,64 @@ begin
   end;
 end;
 
+procedure InitializeAndValidateInstallLog();
+var
+  LogDir: String;
+  LogFile: String;
+begin
+  LogDir := ExpandConstant('{app}\logs');
+  LogFile := LogDir + '\AyonixGatewayService.log';
+  if not DirExists(LogDir) then begin
+    if not ForceDirectories(LogDir) then begin
+      MsgBox('Ayonix Camera Gateway installation aborted: could not create logs folder: ' + LogDir, mbCriticalError, MB_OK);
+      RaiseException('Log directory validation failed');
+    end;
+  end;
+  if not FileExists(LogFile) then begin
+    SaveStringToFile(LogFile, 'BUILD_IDENTITY schema=ayonix-build-identity-v1 executable=AyonixGatewayService app_version={#MyAppVersion} installer_version={#MyAppVersion} git_commit={#BuildCommit} build_timestamp={#BuildTimestamp} build_mode={#BuildMode}' + #13#10, False);
+  end;
+  if (not DirExists(LogDir)) or (not FileExists(LogFile)) then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: required service log is missing: ' + LogFile, mbCriticalError, MB_OK);
+    RaiseException('Service log validation failed');
+  end;
+end;
+
+procedure ValidateExecutableBuildIdentityAfterInstall();
+var
+  ResultCode: Integer;
+  TmpService: String;
+  TmpTray: String;
+  ServiceLines: TArrayOfString;
+  TrayLines: TArrayOfString;
+  ServiceText: String;
+  TrayText: String;
+begin
+  TmpService := ExpandConstant('{tmp}\ayonix-service-version.txt');
+  TmpTray := ExpandConstant('{tmp}\ayonix-tray-version.txt');
+  Exec(ExpandConstant('{cmd}'), '/C set "AYONIX_VERSION_OUTPUT_FILE=' + TmpService + '" && "{app}\{#MyServiceExeName}" --version', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if ResultCode <> 0 then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: {#MyServiceExeName} --version failed with exit code ' + IntToStr(ResultCode) + '.', mbCriticalError, MB_OK);
+    RaiseException('Service executable version validation failed');
+  end;
+  Exec(ExpandConstant('{cmd}'), '/C set "AYONIX_VERSION_OUTPUT_FILE=' + TmpTray + '" && "{app}\{#MyAppExeName}" --version', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if ResultCode <> 0 then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: {#MyAppExeName} --version failed with exit code ' + IntToStr(ResultCode) + '.', mbCriticalError, MB_OK);
+    RaiseException('Tray executable version validation failed');
+  end;
+  if LoadStringsFromFile(TmpService, ServiceLines) and (GetArrayLength(ServiceLines) > 0) then ServiceText := ServiceLines[0];
+  if LoadStringsFromFile(TmpTray, TrayLines) and (GetArrayLength(TrayLines) > 0) then TrayText := TrayLines[0];
+  DeleteFile(TmpService);
+  DeleteFile(TmpTray);
+  if (Pos('app_version={#MyAppVersion}', ServiceText) = 0) or (Pos('installer_version={#MyAppVersion}', ServiceText) = 0) or (Pos('git_commit={#BuildCommit}', ServiceText) = 0) or (Pos('build_mode={#BuildMode}', ServiceText) = 0) then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: service executable build identity does not match this installer. Output: ' + ServiceText, mbCriticalError, MB_OK);
+    RaiseException('Service executable build identity mismatch');
+  end;
+  if (Pos('app_version={#MyAppVersion}', TrayText) = 0) or (Pos('installer_version={#MyAppVersion}', TrayText) = 0) or (Pos('git_commit={#BuildCommit}', TrayText) = 0) or (Pos('build_mode={#BuildMode}', TrayText) = 0) then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: tray executable build identity does not match this installer. Output: ' + TrayText, mbCriticalError, MB_OK);
+    RaiseException('Tray executable build identity mismatch');
+  end;
+end;
+
 procedure ValidateInstallDirectoryAfterInstall();
 var
   ResultCode: Integer;
@@ -263,15 +330,15 @@ var
   Lines: TArrayOfString;
   Count: Integer;
 begin
-  TmpFile := ExpandConstant('{tmp}\ayonix-legacy-bin-count.txt');
+  TmpFile := ExpandConstant('{tmp}\ayonix-install-dir-validation.txt');
   PsScript :=
     '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
     '$ErrorActionPreference=''SilentlyContinue''; ' +
     '$app = ''' + ExpandConstant('{app}') + '''; ' +
-    '$legacy = @(Get-ChildItem -Path $app -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(AyonixGatewayService.*|gateway)\.exe$'' }); ' +
+    '$legacy = @(Get-ChildItem -Path $app -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(AyonixCameraGateway.*|gateway)\.exe$'' }); ' +
     '$legacy | Remove-Item -Force -ErrorAction SilentlyContinue; ' +
-    '$legacy = @(Get-ChildItem -Path $app -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(AyonixGatewayService.*|gateway)\.exe$'' }); ' +
-    '$required = @((Join-Path $app ''AyonixCameraGateway.exe''),(Join-Path $app ''AyonixGatewayTray.exe''),(Join-Path $app ''ffmpeg\ffmpeg.exe''),(Join-Path $app ''ffmpeg\ffprobe.exe'')); ' +
+    '$legacy = @(Get-ChildItem -Path $app -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(AyonixCameraGateway.*|gateway)\.exe$'' }); ' +
+    '$required = @((Join-Path $app ''AyonixGatewayService.exe''),(Join-Path $app ''AyonixGatewayTray.exe''),(Join-Path $app ''ffmpeg\ffmpeg.exe''),(Join-Path $app ''ffmpeg\ffprobe.exe'')); ' +
     '$missing = @($required | Where-Object { -not (Test-Path $_) }); ' +
     'Set-Content -Path ''' + TmpFile + ''' -Value ($legacy.Count + $missing.Count) } "';
   Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -283,7 +350,7 @@ begin
   DeleteFile(TmpFile);
 
   if Count <> 0 then begin
-    MsgBox('Ayonix Camera Gateway installation aborted: install directory must contain only canonical binaries: AyonixCameraGateway.exe, AyonixGatewayTray.exe, ffmpeg\ffmpeg.exe, and ffmpeg\ffprobe.exe. Legacy AyonixGatewayService.exe/gateway.exe is not allowed.', mbCriticalError, MB_OK);
+    MsgBox('Ayonix Camera Gateway installation aborted: install directory must contain only canonical binaries: AyonixGatewayService.exe, AyonixGatewayTray.exe, ffmpeg\ffmpeg.exe, and ffmpeg\ffprobe.exe. Legacy AyonixCameraGateway.exe/gateway.exe is not allowed.', mbCriticalError, MB_OK);
     RaiseException('Install directory canonical binary validation failed: count = ' + IntToStr(Count));
   end;
 end;
@@ -297,6 +364,8 @@ begin
   end;
   if CurStep = ssPostInstall then
   begin
+    InitializeAndValidateInstallLog();
+    ValidateExecutableBuildIdentityAfterInstall();
     ValidateInstallDirectoryAfterInstall();
     ValidateSingletonAfterInstall();
     ValidateTrayStartupAfterInstall();

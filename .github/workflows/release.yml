@@ -123,13 +123,29 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install pyinstaller==6.10.0
 
+      - name: Clean stale Windows build outputs and stamp build identity
+        working-directory: gateway
+        shell: pwsh
+        run: |
+          $V = "${{ steps.version.outputs.version }}"
+          $Commit = "${{ github.sha }}"
+          $Timestamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          Remove-Item -Recurse -Force dist, build -ErrorAction SilentlyContinue
+          ./scripts/write-windows-build-identity.ps1 -Version $V -Commit $Commit -Timestamp $Timestamp -BuildMode release
+          "AYONIX_BUILD_START_UTC=$Timestamp" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "AYONIX_BUILD_COMMIT=$Commit" | Out-File -FilePath $env:GITHUB_ENV -Append
+
       - name: Build service exe (PyInstaller)
         working-directory: gateway
+        env:
+          AYONIX_VERSION_FILE_SERVICE: build/version-info/service-version.txt
         run: |
           pyinstaller --clean --noconfirm packaging/pyinstaller/service.spec --distpath dist/pyinstaller --workpath build/service
 
       - name: Build tray exe (PyInstaller)
         working-directory: gateway
+        env:
+          AYONIX_VERSION_FILE_TRAY: build/version-info/tray-version.txt
         run: |
           pyinstaller --clean --noconfirm packaging/pyinstaller/tray.spec --distpath dist/pyinstaller --workpath build/tray
 
@@ -139,15 +155,15 @@ jobs:
         run: |
           Write-Host "Listing dist/pyinstaller:"
           Get-ChildItem -Recurse dist/pyinstaller | Select-Object FullName, Length
-          if (-not (Test-Path "dist/pyinstaller/AyonixCameraGateway.exe")) {
-            Write-Error "AyonixCameraGateway.exe was not produced by PyInstaller"
+          if (-not (Test-Path "dist/pyinstaller/AyonixGatewayService.exe")) {
+            Write-Error "AyonixGatewayService.exe was not produced by PyInstaller"
             exit 1
           }
           if (-not (Test-Path "dist/pyinstaller/AyonixGatewayTray.exe")) {
             Write-Error "AyonixGatewayTray.exe was not produced by PyInstaller"
             exit 1
           }
-          $legacy = @(Get-ChildItem -Path dist/pyinstaller -Recurse -File | Where-Object { $_.Name -match '^(AyonixGatewayService.*|gateway)\.exe$' })
+          $legacy = @(Get-ChildItem -Path dist/pyinstaller -Recurse -File | Where-Object { $_.Name -match '^(AyonixCameraGateway.*|gateway)\.exe$' })
           if ($legacy.Count -gt 0) {
             $legacy | Select-Object FullName, Length | Format-Table -AutoSize
             Write-Error "Legacy gateway service binaries must not be built or packaged"
@@ -173,7 +189,28 @@ jobs:
         run: |
           $V = "${{ steps.version.outputs.version }}"
           $iss = "packaging/windows/installer.iss"
-          (Get-Content $iss) -replace '#define MyAppVersion ".*"', "#define MyAppVersion `"$V`"" | Set-Content $iss
+          (Get-Content $iss) `
+            -replace '#define MyAppVersion ".*"', "#define MyAppVersion `"$V`"" `
+            -replace '#define BuildCommit ".*"', "#define BuildCommit `"$env:AYONIX_BUILD_COMMIT`"" `
+            -replace '#define BuildTimestamp ".*"', "#define BuildTimestamp `"$env:AYONIX_BUILD_START_UTC`"" `
+            -replace '#define BuildMode ".*"', "#define BuildMode `"release`"" | Set-Content $iss
+
+      - name: Validate current EXE timestamps and embedded identity
+        working-directory: gateway
+        shell: pwsh
+        run: |
+          $V = "${{ steps.version.outputs.version }}"
+          $start = [DateTime]::Parse($env:AYONIX_BUILD_START_UTC).ToUniversalTime().AddMinutes(-1)
+          foreach ($exe in @('dist/pyinstaller/AyonixGatewayService.exe','dist/pyinstaller/AyonixGatewayTray.exe')) {
+            $item = Get-Item $exe
+            if ($item.LastWriteTimeUtc -lt $start) { throw "$exe timestamp is older than build start: $($item.LastWriteTimeUtc) < $start" }
+            $tmp = New-TemporaryFile
+            $env:AYONIX_VERSION_OUTPUT_FILE = $tmp.FullName
+            & $item.FullName --version | Out-Null
+            $out = Get-Content $tmp.FullName -Raw
+            Remove-Item $tmp.FullName -Force
+            if ($out -notmatch "app_version=$V" -or $out -notmatch "installer_version=$V" -or $out -notmatch "git_commit=$env:AYONIX_BUILD_COMMIT") { throw "$exe --version mismatch: $out" }
+          }
 
       - name: Validate Windows singleton service release
         working-directory: gateway

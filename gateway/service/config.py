@@ -8,6 +8,11 @@ from pathlib import Path
 from dataclasses import dataclass, asdict
 from typing import Optional
 
+try:
+    from build_info import APP_VERSION
+except Exception:
+    APP_VERSION = "1.0.0"
+
 CONFIG_DIR = Path.home() / ".ayonix-gateway"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 LOG_FILE = CONFIG_DIR / "gateway.log"
@@ -16,7 +21,7 @@ SERVICE_HOST = "127.0.0.1"
 SERVICE_PORT = 17610
 POLL_INTERVAL_SEC = 2
 HEARTBEAT_INTERVAL_SEC = 30
-VERSION = "1.0.0"
+VERSION = APP_VERSION
 
 # Default cloud API base — points to FRSHUB Lovable Cloud edge function.
 # Can be overridden via CLOUD_API_BASE env var or stored config.
