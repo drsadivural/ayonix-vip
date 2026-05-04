@@ -22,6 +22,13 @@ import webbrowser
 from pathlib import Path
 
 try:
+    from service.service_creation_guard import install_runtime_service_creation_guard
+    install_runtime_service_creation_guard()
+except Exception:
+    # The tray must remain usable even if diagnostics guard logging is not available.
+    pass
+
+try:
     import pystray
     from PIL import Image, ImageDraw
 except ImportError:
