@@ -49,9 +49,11 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
 [Run]
 ; Register / reconfigure the SINGLE canonical Windows Service. We always
-; reuse {#MyServiceName} on upgrade — no suffixes, timestamps, or version
-; numbers in the service name. Duplicate cleanup runs in [Code] before this.
-Filename: "{sys}\sc.exe"; Parameters: "create {#MyServiceName} binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""{#MyServiceDisplayName}"" start= auto"; Flags: runhidden
+; reuse {#MyServiceName} on upgrade — no suffixes, timestamps, camera IDs,
+; worker names, stream names, or version numbers in the service name.
+; Duplicate cleanup runs in [Code] before this.
+Filename: "{sys}\sc.exe"; Parameters: "create {#MyServiceName} binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""{#MyServiceDisplayName}"" start= auto"; Flags: runhidden; Check: IsCanonicalServiceMissing
+Filename: "{sys}\sc.exe"; Parameters: "config {#MyServiceName} binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""{#MyServiceDisplayName}"" start= auto"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "description {#MyServiceName} ""Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
@@ -62,8 +64,8 @@ Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
 ; 1) Stop + delete canonical service.
 Filename: "{sys}\sc.exe"; Parameters: "stop {#MyServiceName}"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidden
-; 2) Sweep + delete EVERY Ayonix gateway service (legacy + duplicates).
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& { $ErrorActionPreference='SilentlyContinue'; $matches = @(Get-CimInstance Win32_Service | Where-Object { ($_.Name -like '*Ayonix*Gateway*') -or ($_.Name -like '*AyonixCameraGateway*') -or ($_.DisplayName -like '*Ayonix*Gateway*') -or ($_.DisplayName -like '*Ayonix Camera Gateway*') -or ($_.PathName -like '*AyonixGatewayService*') -or ($_.PathName -like '*AyonixCameraGateway*') -or ($_.PathName -like '*Ayonix Camera Gateway*') }); $matches | ForEach-Object { & sc.exe stop $_.Name | Out-Null }; Start-Sleep -Seconds 2; Get-Process | Where-Object { @('AyonixGatewayTray','AyonixGatewayService','AyonixCameraGateway','gateway') -contains $_.ProcessName } | Stop-Process -Force -ErrorAction SilentlyContinue; $matches | ForEach-Object { & sc.exe delete $_.Name | Out-Null } }"""; Flags: runhidden
+; 2) Sweep + delete EVERY Ayonix service (legacy + duplicates).
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& { $ErrorActionPreference='SilentlyContinue'; Get-Service | Where-Object { $_.Name -like '*Ayonix*' -or $_.DisplayName -like '*Ayonix*' } | ForEach-Object { Stop-Service $_.Name -Force -ErrorAction SilentlyContinue; sc.exe delete $_.Name | Out-Null }; Get-Process | Where-Object { @('AyonixGatewayTray','AyonixGatewayService','AyonixCameraGateway','gateway') -contains $_.ProcessName } | Stop-Process -Force -ErrorAction SilentlyContinue }"""; Flags: runhidden
 ; 3) Remove scheduled tasks for Ayonix gateway, if any.
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& { $ErrorActionPreference='SilentlyContinue'; Get-ScheduledTask | Where-Object { ($_.TaskName -like '*Ayonix*Gateway*') -or ($_.TaskPath -like '*Ayonix*Gateway*') } | ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false } }"""; Flags: runhidden
 ; 4) Kill any lingering tray/service/orphan gateway processes.
