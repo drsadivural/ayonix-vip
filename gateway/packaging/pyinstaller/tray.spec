@@ -11,6 +11,8 @@ block_cipher = None
 gateway_root = os.path.abspath(os.path.join(SPECPATH, '..', '..'))
 tray_mutex_hook = os.path.join(gateway_root, 'packaging', 'pyinstaller', 'runtime_hook_tray_singleton.py')
 tray_version_file = os.environ.get('AYONIX_VERSION_FILE_TRAY') if sys.platform == 'win32' else None
+if tray_version_file and not os.path.isabs(tray_version_file):
+    tray_version_file = os.path.join(gateway_root, tray_version_file)
 
 a = Analysis(
     [os.path.join(gateway_root, 'tray', 'main.py')],
