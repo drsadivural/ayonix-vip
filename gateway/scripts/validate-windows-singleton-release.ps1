@@ -103,8 +103,20 @@ if ($entryText -notmatch 'validate_service_name\(SERVICE_NAME\)') {
 if ($entryText -notmatch 'Runtime Windows Service control/creation is disabled') {
     Fail "service_entry.py must block direct install/update service creation commands"
 }
+if ($entryText -notmatch '_acquire_singleton\(\).*?cleanup_duplicate_services\(\)' -and $entryText -notmatch 'cleanup_duplicate_services\(\).*?_acquire_singleton\(\)') {
+    Fail "service_entry.py must explicitly perform singleton acquisition and duplicate cleanup"
+}
 if ($entryText -notmatch 'Global\\AyonixCameraGatewaySingleton' -and (Get-Content (Join-Path $root 'service/windows_service_manager.py') -Raw) -notmatch 'Global\\AyonixCameraGatewaySingleton') {
     Fail "global singleton mutex is missing"
+}
+
+$mainText = Get-Content (Join-Path $root 'service/main.py') -Raw
+if ($mainText -notmatch 'Duplicate gateway runtime blocked') {
+    Fail "service/main.py must log duplicate runtime blocks before startup"
+}
+$trayText = Get-Content (Join-Path $root 'tray/main.py') -Raw
+if ($trayText -match 'AyonixGatewayService"?\]' -or $trayText -match 'Popen\([^\r\n]*(AyonixGatewayService|service\.main)') {
+    Fail "tray/main.py must not spawn service executables or service.main"
 }
 
 Write-Host "Windows singleton release validation passed: only installer bootstrap may create $allowedServiceName." -ForegroundColor Green
