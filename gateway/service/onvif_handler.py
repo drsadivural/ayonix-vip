@@ -279,7 +279,13 @@ async def discover(params: Dict[str, Any]) -> Dict[str, Any]:
     loop = asyncio.get_event_loop()
     interfaces = _get_local_interfaces()
 
-    logger.info(f"Starting ONVIF discovery. Detected interfaces: {[f'{i['name']}={i['ip']} subnet={i['subnet']}' for i in interfaces]}")
+    _iface_summary = [
+        "{name}={ip} subnet={subnet}".format(
+            name=i["name"], ip=i["ip"], subnet=i["subnet"]
+        )
+        for i in interfaces
+    ]
+    logger.info("Starting ONVIF discovery. Detected interfaces: %s", _iface_summary)
 
     # Run both methods in parallel
     ws_task = loop.run_in_executor(_executor, _ws_discovery_raw, min(timeout, 8), 2)
