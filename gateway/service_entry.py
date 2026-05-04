@@ -112,6 +112,7 @@ def _run_as_windows_service():
                 (self._svc_name_, ""),
             )
             try:
+                cleanup_duplicate_services()
                 if not _acquire_singleton():
                     _log_singleton_block()
                     try:
@@ -123,7 +124,6 @@ def _run_as_windows_service():
                     except Exception:
                         pass
                     return
-                cleanup_duplicate_services()
                 # Run uvicorn in a worker thread so SvcStop can signal it.
                 import uvicorn
                 from service.main import app
