@@ -4,7 +4,7 @@
 #define MyAppName "Ayonix Camera Gateway"
 #define MyAppVersion "1.0.0"
 #define MyAppPublisher "Ayonix Corporation"
-#define MyAppURL "https://app.ayonix.com"
+#define MyAppURL "https://frs.ayonix.com"
 #define MyAppExeName "AyonixGatewayTray.exe"
 #define MyServiceExeName "AyonixGatewayService.exe"
 #define MyServiceName "AyonixCameraGateway"
