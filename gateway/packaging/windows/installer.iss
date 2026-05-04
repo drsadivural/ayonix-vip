@@ -264,6 +264,64 @@ begin
   end;
 end;
 
+procedure InitializeAndValidateInstallLog();
+var
+  LogDir: String;
+  LogFile: String;
+begin
+  LogDir := ExpandConstant('{app}\logs');
+  LogFile := LogDir + '\AyonixGatewayService.log';
+  if not DirExists(LogDir) then begin
+    if not ForceDirectories(LogDir) then begin
+      MsgBox('Ayonix Camera Gateway installation aborted: could not create logs folder: ' + LogDir, mbCriticalError, MB_OK);
+      RaiseException('Log directory validation failed');
+    end;
+  end;
+  if not FileExists(LogFile) then begin
+    SaveStringToFile(LogFile, 'BUILD_IDENTITY schema=ayonix-build-identity-v1 executable=AyonixGatewayService app_version={#MyAppVersion} installer_version={#MyAppVersion} git_commit={#BuildCommit} build_timestamp={#BuildTimestamp} build_mode={#BuildMode}' + #13#10, False);
+  end;
+  if (not DirExists(LogDir)) or (not FileExists(LogFile)) then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: required service log is missing: ' + LogFile, mbCriticalError, MB_OK);
+    RaiseException('Service log validation failed');
+  end;
+end;
+
+procedure ValidateExecutableBuildIdentityAfterInstall();
+var
+  ResultCode: Integer;
+  TmpService: String;
+  TmpTray: String;
+  ServiceLines: TArrayOfString;
+  TrayLines: TArrayOfString;
+  ServiceText: String;
+  TrayText: String;
+begin
+  TmpService := ExpandConstant('{tmp}\ayonix-service-version.txt');
+  TmpTray := ExpandConstant('{tmp}\ayonix-tray-version.txt');
+  Exec(ExpandConstant('{cmd}'), '/C set "AYONIX_VERSION_OUTPUT_FILE=' + TmpService + '" && "{app}\{#MyServiceExeName}" --version', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if ResultCode <> 0 then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: {#MyServiceExeName} --version failed with exit code ' + IntToStr(ResultCode) + '.', mbCriticalError, MB_OK);
+    RaiseException('Service executable version validation failed');
+  end;
+  Exec(ExpandConstant('{cmd}'), '/C set "AYONIX_VERSION_OUTPUT_FILE=' + TmpTray + '" && "{app}\{#MyAppExeName}" --version', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if ResultCode <> 0 then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: {#MyAppExeName} --version failed with exit code ' + IntToStr(ResultCode) + '.', mbCriticalError, MB_OK);
+    RaiseException('Tray executable version validation failed');
+  end;
+  if LoadStringsFromFile(TmpService, ServiceLines) and (GetArrayLength(ServiceLines) > 0) then ServiceText := ServiceLines[0];
+  if LoadStringsFromFile(TmpTray, TrayLines) and (GetArrayLength(TrayLines) > 0) then TrayText := TrayLines[0];
+  DeleteFile(TmpService);
+  DeleteFile(TmpTray);
+  if (Pos('app_version={#MyAppVersion}', ServiceText) = 0) or (Pos('installer_version={#MyAppVersion}', ServiceText) = 0) or (Pos('git_commit={#BuildCommit}', ServiceText) = 0) or (Pos('build_mode={#BuildMode}', ServiceText) = 0) then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: service executable build identity does not match this installer. Output: ' + ServiceText, mbCriticalError, MB_OK);
+    RaiseException('Service executable build identity mismatch');
+  end;
+  if (Pos('app_version={#MyAppVersion}', TrayText) = 0) or (Pos('installer_version={#MyAppVersion}', TrayText) = 0) or (Pos('git_commit={#BuildCommit}', TrayText) = 0) or (Pos('build_mode={#BuildMode}', TrayText) = 0) then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: tray executable build identity does not match this installer. Output: ' + TrayText, mbCriticalError, MB_OK);
+    RaiseException('Tray executable build identity mismatch');
+  end;
+end;
+
 procedure ValidateInstallDirectoryAfterInstall();
 var
   ResultCode: Integer;
