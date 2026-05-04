@@ -21,6 +21,16 @@ from .cloud_client import CloudClient
 from . import onvif_handler, rtsp_handler, camera_registry
 from . import windows_service_manager as wsm
 
+
+if sys.platform == "win32" and not wsm.acquire_singleton_mutex():
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write("Another gateway instance is already running; service.main exiting before startup.\n")
+    except Exception:
+        pass
+    sys.exit(0)
+
 # ── Logging ──────────────────────────────────────────────────
 
 CONFIG_DIR.mkdir(parents=True, exist_ok=True)
