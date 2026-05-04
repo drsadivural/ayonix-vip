@@ -21,6 +21,16 @@ def _log(message: str) -> None:
         pass
 
 
+try:
+    from build_info import emit_version_if_requested
+    if emit_version_if_requested(sys.argv, "AyonixGatewayTray"):
+        sys.exit(0)
+except SystemExit:
+    raise
+except Exception:
+    pass
+
+
 if sys.platform == "win32":
     try:
         kernel32 = ctypes.windll.kernel32
