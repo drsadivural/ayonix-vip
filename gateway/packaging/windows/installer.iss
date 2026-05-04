@@ -99,7 +99,7 @@ Filename: "{sys}\sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidde
 ; 2) Sweep + delete EVERY Ayonix service (legacy + duplicates).
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& { $ErrorActionPreference='SilentlyContinue'; Get-Service | Where-Object { $_.Name -like '*Ayonix*' -or $_.DisplayName -like '*Ayonix*' } | ForEach-Object { Stop-Service $_.Name -Force -ErrorAction SilentlyContinue; sc.exe delete $_.Name | Out-Null }; Get-Process | Where-Object { @('AyonixGatewayTray','AyonixGatewayService','AyonixCameraGateway','gateway') -contains $_.ProcessName } | Stop-Process -Force -ErrorAction SilentlyContinue }"""; Flags: runhidden
 ; 3) Remove scheduled tasks for Ayonix gateway, if any.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& { $ErrorActionPreference='SilentlyContinue'; Get-ScheduledTask | Where-Object { ($_.TaskName -like '*Ayonix*') -or ($_.TaskPath -like '*Ayonix*') } | ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false } }"""; Flags: runhidden
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& { $ErrorActionPreference='SilentlyContinue'; Get-ScheduledTask | Where-Object { ($_.TaskName -like '*Ayonix*') -or ($_.TaskPath -like '*Ayonix*') } | ForEach-Object { & schtasks.exe /Delete /TN $_.TaskName /F | Out-Null } }"""; Flags: runhidden
 ; 4) Kill any lingering tray/service/orphan gateway processes.
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM AyonixGatewayTray.exe"; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM ""Ayonix Camera Gateway.exe"""; Flags: runhidden
@@ -146,7 +146,7 @@ begin
     'for ($i=0; $i -lt 20; $i++) { $left = @(Get-Service | Where-Object { ($_.Name -like ''*Ayonix*'') -or ($_.DisplayName -like ''*Ayonix*'') }); if ($left.Count -eq 0) { break }; Start-Sleep -Milliseconds 500 }; ' +
     // 2. Tray scheduled tasks. The tray uses HKCU Run only.
     'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*'') -or ($_.TaskPath -like ''*Ayonix*'') } | ' +
-    'ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false }; ' +
+    'ForEach-Object { & schtasks.exe /Delete /TN $_.TaskName /F | Out-Null }; ' +
     // 3. Tray Startup shortcuts + Run-key entries.
     '$paths = @([Environment]::GetFolderPath(''Startup''), [Environment]::GetFolderPath(''CommonStartup'')); ' +
     'foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*Tray*.lnk'' -Force | Remove-Item -Force } }; ' +
@@ -215,7 +215,7 @@ begin
     'foreach ($r0 in $roots0) { if (Test-Path $r0) { (Get-ItemProperty -Path $r0).PSObject.Properties | Where-Object { ($_.Name -like ''*Ayonix*'') -or ([string]$_.Value -like ''*Ayonix*'') } | ForEach-Object { Remove-ItemProperty -Path $r0 -Name $_.Name -Force } } }; ' +
     '$paths = @([Environment]::GetFolderPath(''Startup''), [Environment]::GetFolderPath(''CommonStartup'')); ' +
     'foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*Tray*.lnk'' -Force | Remove-Item -Force } }; ' +
-    'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*'') -or ($_.TaskPath -like ''*Ayonix*'') } | Unregister-ScheduledTask -Confirm:$false; ' +
+    'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*'') -or ($_.TaskPath -like ''*Ayonix*'') } | ForEach-Object { & schtasks.exe /Delete /TN $_.TaskName /F | Out-Null }; ' +
     'New-Item -Path ''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'' -Force | Out-Null; ' +
     'Set-ItemProperty -Path ''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'' -Name ''AyonixGatewayTray'' -Value ''""' + TrayExe + '""''; ' +
     '$run = @(); foreach ($r in @(''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'')) { if (Test-Path $r) { $run += @((Get-ItemProperty -Path $r).PSObject.Properties | Where-Object { ($_.Name -eq ''AyonixGatewayTray'') -or ([string]$_.Value -like ''*AyonixGatewayTray*'') }) } }; ' +
