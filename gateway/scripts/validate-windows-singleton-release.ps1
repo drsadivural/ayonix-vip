@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
 $installer = Join-Path $root 'packaging/windows/installer.iss'
+$guard = Join-Path $root 'service/service_creation_guard.py'
 $allowedServiceName = 'AyonixCameraGateway'
 $allowedDisplayName = 'Ayonix Camera Gateway'
 
@@ -31,16 +32,31 @@ if ($installerText -notmatch 'ValidateSingletonAfterInstall\(\)') {
 if ($installerText -notmatch 'sc\.exe"; Parameters: "create AyonixCameraGateway') {
     Fail "installer's single service creation must target the canonical name 'AyonixCameraGateway'"
 }
+if (-not (Test-Path $guard)) { Fail "central service creation guard is missing" }
+$guardText = Get-Content $guard -Raw
+foreach ($required in @('assertServiceCreationAllowed', 'INSTALLER_MODE_ENV', 'Blocked Windows Service creation outside installer mode', 'stack')) {
+    if ($guardText -notmatch [regex]::Escape($required)) { Fail "service_creation_guard.py missing required guard marker: $required" }
+}
 
 $forbiddenPatterns = @(
     'sc\s+create',
+    'sc\.exe.*create',
     'New-Service',
+    'CreateService',
     'node-windows',
     'node-windows\.Service',
+    'electron-windows-service',
+    'windows-service',
     'winsw',
     'NSSM',
     'createService',
-    'installService'
+    'installService',
+    'Service\.install',
+    'autoInstallService',
+    'ensureServiceInstalled',
+    'registerService',
+    'win32serviceutil\.InstallService',
+    'win32serviceutil\.HandleCommandLine'
 )
 
 $files = Get-ChildItem $root -Recurse -File | Where-Object {
@@ -48,6 +64,7 @@ $files = Get-ChildItem $root -Recurse -File | Where-Object {
     $_.FullName -notlike '*\dist\*' -and
     $_.FullName -notlike '*\__pycache__\*' -and
     $_.FullName -ne $installer -and
+    $_.FullName -ne $guard -and
     $_.FullName -ne $PSCommandPath
 }
 
