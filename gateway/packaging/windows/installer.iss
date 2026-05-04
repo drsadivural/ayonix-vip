@@ -186,8 +186,8 @@ begin
     '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
     '$ErrorActionPreference=''SilentlyContinue''; ' +
     'taskkill /F /IM AyonixGatewayTray.exe | Out-Null; ' +
-    'Remove-ItemProperty -Path ''HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'' -Name ''AyonixGatewayTray'' -ErrorAction SilentlyContinue; ' +
-    'Remove-ItemProperty -Path ''HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'' -Name ''AyonixGatewayTray'' -ErrorAction SilentlyContinue; ' +
+    '$roots0 = @(''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run''); ' +
+    'foreach ($r0 in $roots0) { if (Test-Path $r0) { (Get-ItemProperty -Path $r0).PSObject.Properties | Where-Object { ($_.Name -like ''*Ayonix*'') -or ([string]$_.Value -like ''*Ayonix*'') } | ForEach-Object { Remove-ItemProperty -Path $r0 -Name $_.Name -Force } } }; ' +
     '$paths = @([Environment]::GetFolderPath(''Startup''), [Environment]::GetFolderPath(''CommonStartup'')); ' +
     'foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*Tray*.lnk'' -Force | Remove-Item -Force } }; ' +
     'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*'') -or ($_.TaskPath -like ''*Ayonix*'') } | Unregister-ScheduledTask -Confirm:$false; ' +
