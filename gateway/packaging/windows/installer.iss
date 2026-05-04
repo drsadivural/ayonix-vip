@@ -69,7 +69,7 @@ Name: "{app}\logs"; Permissions: system-full admins-full users-modify
 Type: filesandordirs; Name: "{app}\logs"
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\AyonixGatewayTray.exe"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
 [Run]
