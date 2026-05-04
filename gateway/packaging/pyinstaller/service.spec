@@ -47,12 +47,20 @@ if _missing_service_submodules:
         'PyInstaller service bundle is missing required service submodules: '
         + ', '.join(_missing_service_submodules)
     )
+_service_source_datas = [
+    (
+        os.path.join(gateway_root, 'service', module_name.rsplit('.', 1)[-1] + '.py'),
+        'service',
+    )
+    for module_name in _required_service_submodules
+    if module_name != 'service' and os.path.exists(os.path.join(gateway_root, 'service', module_name.rsplit('.', 1)[-1] + '.py'))
+]
 
 a = Analysis(
     [os.path.join(gateway_root, 'service_entry.py')],
     pathex=[gateway_root],
     binaries=[],
-    datas=[],
+    datas=_service_source_datas,
     hiddenimports=[
         'uvicorn.logging',
         'uvicorn.loops',
