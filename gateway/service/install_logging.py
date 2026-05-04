@@ -29,6 +29,55 @@ _HANDLER_MARKER = "_ayonix_install_trace"
 _FAULT_FILE = None  # keep reference so faulthandler keeps writing
 
 
+class _NullStream:
+    """Minimal file-like stub for sys.stdout/stderr when running as a Windows
+    service (pythonservice / pyinstaller --windowed). Without this, libraries
+    like uvicorn's DefaultFormatter call ``sys.stdout.isatty()`` and crash with
+    ``AttributeError: 'NoneType' object has no attribute 'isatty'``.
+    """
+
+    encoding = "utf-8"
+    errors = "replace"
+
+    def write(self, _data):  # noqa: D401
+        return 0
+
+    def flush(self):
+        return None
+
+    def isatty(self):
+        return False
+
+    def fileno(self):  # uvicorn/colorama sometimes ask
+        raise OSError("no fileno for null stream")
+
+    def close(self):
+        return None
+
+    def writable(self):
+        return True
+
+    def readable(self):
+        return False
+
+
+def _ensure_std_streams() -> None:
+    """Replace ``None`` stdout/stderr with a no-op stream.
+
+    Frozen Windows services have no console, so ``sys.stdout`` and
+    ``sys.stderr`` are ``None``. Many third-party libraries (uvicorn, click,
+    colorama, tqdm) assume these are real streams and crash on attribute
+    access. We install a benign stub before any such library runs.
+    """
+    try:
+        if getattr(sys, "stdout", None) is None:
+            sys.stdout = _NullStream()  # type: ignore[assignment]
+        if getattr(sys, "stderr", None) is None:
+            sys.stderr = _NullStream()  # type: ignore[assignment]
+    except Exception:
+        pass
+
+
 def _resolve_install_dir() -> Path:
     """Best-effort install directory resolution.
 
@@ -57,6 +106,9 @@ def setup_install_dir_logging() -> Optional[Path]:
     Returns the resolved log path, or None if logging could not be configured.
     Safe to call multiple times (idempotent).
     """
+    # Must run before any third-party library touches sys.stdout/sys.stderr.
+    _ensure_std_streams()
+
     root = logging.getLogger()
     if _already_attached(root):
         # Return existing path if we can find it.
