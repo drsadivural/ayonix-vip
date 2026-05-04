@@ -38,7 +38,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
-; Main executables (from PyInstaller output)
+; Main executables (from PyInstaller output). The release pipeline cleans
+; dist/build first, rebuilds these EXEs, and fails if --version/timestamps do
+; not match this installer identity.
 Source: "..\..\dist\pyinstaller\AyonixGatewayService.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\pyinstaller\AyonixGatewayTray.exe"; DestDir: "{app}"; Flags: ignoreversion
 
