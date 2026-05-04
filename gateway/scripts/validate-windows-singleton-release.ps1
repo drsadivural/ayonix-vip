@@ -36,6 +36,9 @@ if (($installerText | Select-String -Pattern 'sc\.exe"; Parameters: "create' -Al
 if ($installerText -notmatch 'CleanupDuplicateServices\(\)') {
     Fail "installer must invoke CleanupDuplicateServices() before [Run]"
 }
+if ($installerText -notmatch 'ValidateInstallDirectoryAfterInstall\(\)') {
+    Fail "installer must remove/fail on legacy service binaries in the install directory"
+}
 if ($installerText -notmatch 'ValidateSingletonAfterInstall\(\)') {
     Fail "installer must invoke ValidateSingletonAfterInstall() in CurStepChanged"
 }
@@ -56,6 +59,15 @@ if (($installerText | Select-String -Pattern 'Root:\s*HKCU;\s*Subkey:\s*"Softwar
 }
 if (($installerText | Select-String -Pattern 'Filename:\s*"\{app\}\\\{#MyAppExeName\}"' -AllMatches).Matches.Count -ne 1) {
     Fail "installer must launch the tray at most once after install"
+}
+if ($installerText -notmatch 'ShouldLaunchTray') {
+    Fail "installer tray launch must be gated by an existing-process check"
+}
+if ($installerText -match 'Source:\s*"[^\r\n]*AyonixGatewayService.*\.exe"' -or $installerText -match 'Source:\s*"[^\r\n]*(?:\\|/)gateway\.exe"') {
+    Fail "installer must not package legacy service binaries such as AyonixGatewayService.exe or gateway.exe"
+}
+foreach ($requiredDelete in @('Type: files; Name: "{app}\AyonixGatewayService.exe"', 'Type: files; Name: "{app}\AyonixGatewayService*.exe"', 'Type: files; Name: "{app}\gateway.exe"')) {
+    if ($installerText -notmatch [regex]::Escape($requiredDelete)) { Fail "installer missing legacy binary removal rule: $requiredDelete" }
 }
 if (($installerText | Select-String -Pattern '\[Tasks\]|Register-ScheduledTask|\{(?:common|user)startup\}|CreateShortcut\([^\r\n]*AyonixGatewayTray' -AllMatches).Matches.Count -gt 0) {
     Fail "tray startup registration exists outside the single HKCU Run method"

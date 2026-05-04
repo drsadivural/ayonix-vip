@@ -43,6 +43,13 @@ Source: "..\..\dist\pyinstaller\AyonixGatewayTray.exe"; DestDir: "{app}"; Flags:
 Source: "..\..\dist\ffmpeg\ffmpeg.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
 Source: "..\..\dist\ffmpeg\ffprobe.exe"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
 
+[InstallDelete]
+; Legacy service binaries must never remain in the install directory. Their
+; presence can trigger old startup/recovery paths that self-register services.
+Type: files; Name: "{app}\AyonixGatewayService.exe"
+Type: files; Name: "{app}\AyonixGatewayService*.exe"
+Type: files; Name: "{app}\gateway.exe"
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
@@ -60,7 +67,7 @@ Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 act
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
 ; Launch exactly one user-mode tray process after install. Tray singleton
 ; Global\AyonixGatewayTraySingleton exits duplicates immediately.
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser skipifdoesntexist
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser skipifdoesntexist; Check: ShouldLaunchTray
 
 [Registry]
 ; ONE startup mechanism only: HKCU Run. Installer cleanup removes Startup
@@ -211,6 +218,67 @@ begin
   end;
 end;
 
+function ShouldLaunchTray(): Boolean;
+var
+  ResultCode: Integer;
+  PsScript: String;
+  TmpFile: String;
+  Lines: TArrayOfString;
+  Count: Integer;
+begin
+  Result := True;
+  TmpFile := ExpandConstant('{tmp}\ayonix-tray-process-count.txt');
+  PsScript :=
+    '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
+    '$ErrorActionPreference=''SilentlyContinue''; ' +
+    '$p = @(Get-Process -Name ''AyonixGatewayTray'' -ErrorAction SilentlyContinue); ' +
+    'Set-Content -Path ''' + TmpFile + ''' -Value $p.Count } "';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  Count := 0;
+  if LoadStringsFromFile(TmpFile, Lines) and (GetArrayLength(Lines) > 0) then begin
+    Count := StrToIntDef(Trim(Lines[0]), 0);
+  end;
+  DeleteFile(TmpFile);
+  if Count > 0 then begin
+    Log('Skipping tray launch because AyonixGatewayTray.exe is already running.');
+    Result := False;
+  end;
+end;
+
+procedure ValidateInstallDirectoryAfterInstall();
+var
+  ResultCode: Integer;
+  PsScript: String;
+  TmpFile: String;
+  Lines: TArrayOfString;
+  Count: Integer;
+begin
+  TmpFile := ExpandConstant('{tmp}\ayonix-legacy-bin-count.txt');
+  PsScript :=
+    '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
+    '$ErrorActionPreference=''SilentlyContinue''; ' +
+    '$app = ''' + ExpandConstant('{app}') + '''; ' +
+    '$legacy = @(Get-ChildItem -Path $app -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(AyonixGatewayService.*|gateway)\.exe$'' }); ' +
+    '$legacy | Remove-Item -Force -ErrorAction SilentlyContinue; ' +
+    '$legacy = @(Get-ChildItem -Path $app -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match ''^(AyonixGatewayService.*|gateway)\.exe$'' }); ' +
+    '$required = @((Join-Path $app ''AyonixCameraGateway.exe''),(Join-Path $app ''AyonixGatewayTray.exe''),(Join-Path $app ''ffmpeg\ffmpeg.exe''),(Join-Path $app ''ffmpeg\ffprobe.exe'')); ' +
+    '$missing = @($required | Where-Object { -not (Test-Path $_) }); ' +
+    'Set-Content -Path ''' + TmpFile + ''' -Value ($legacy.Count + $missing.Count) } "';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  Count := -1;
+  if LoadStringsFromFile(TmpFile, Lines) and (GetArrayLength(Lines) > 0) then begin
+    Count := StrToIntDef(Trim(Lines[0]), -1);
+  end;
+  DeleteFile(TmpFile);
+
+  if Count <> 0 then begin
+    MsgBox('Ayonix Camera Gateway installation aborted: install directory must contain only canonical binaries: AyonixCameraGateway.exe, AyonixGatewayTray.exe, ffmpeg\ffmpeg.exe, and ffmpeg\ffprobe.exe. Legacy AyonixGatewayService.exe/gateway.exe is not allowed.', mbCriticalError, MB_OK);
+    RaiseException('Install directory canonical binary validation failed: count = ' + IntToStr(Count));
+  end;
+end;
+
 // Set FFmpeg in PATH for the service
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
@@ -220,6 +288,7 @@ begin
   end;
   if CurStep = ssPostInstall then
   begin
+    ValidateInstallDirectoryAfterInstall();
     ValidateSingletonAfterInstall();
     ValidateTrayStartupAfterInstall();
   end;
