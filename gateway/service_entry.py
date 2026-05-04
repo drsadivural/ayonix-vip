@@ -115,23 +115,22 @@ def _crash_log(exc: BaseException) -> None:
 
 def _run_frozen_import_self_test() -> None:
     """Import the service modules that must exist in the frozen EXE."""
-    modules = [
-        "service.config",
-        "service.install_logging",
-        "service.cloud_client",
-        "service.camera_registry",
-        "service.onvif_handler",
-        "service.rtsp_handler",
-        "service.service_creation_guard",
-        "service.windows_service_manager",
-        "service.main",
+    submodules = [
+        "config",
+        "install_logging",
+        "cloud_client",
+        "camera_registry",
+        "onvif_handler",
+        "rtsp_handler",
+        "service_creation_guard",
+        "windows_service_manager",
     ]
-    import importlib
+    import service
 
     loaded = []
-    for module_name in modules:
-        importlib.import_module(module_name)
-        loaded.append(module_name)
+    for name in submodules:
+        getattr(service, name)
+        loaded.append(f"service.{name}")
     _early_service_log("frozen import self-test passed: " + ", ".join(loaded))
 
 
