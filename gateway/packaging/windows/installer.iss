@@ -87,6 +87,10 @@ Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
 [Registry]
 ; ONE startup mechanism only: HKCU Run. Installer cleanup removes Startup
 ; shortcuts and scheduled tasks so no second tray launch path can coexist.
+; Tray singleton runtime contract: AyonixGatewayTray.exe acquires the named
+; mutex Global\AyonixGatewayTraySingleton on first line of execution and
+; exits immediately if another instance already holds it. This HKCU Run
+; entry is the single, canonical autostart mechanism for the tray.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AyonixGatewayTray"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue
 
 [UninstallRun]
