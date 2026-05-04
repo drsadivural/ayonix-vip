@@ -83,9 +83,6 @@ Filename: "{sys}\sc.exe"; Parameters: "config {#MyServiceName} binPath= ""\""{ap
 Filename: "{sys}\sc.exe"; Parameters: "description {#MyServiceName} ""Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
-; Launch exactly one user-mode tray process after install. Tray singleton
-; Global\AyonixGatewayTraySingleton exits duplicates immediately.
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser skipifdoesntexist; Check: ShouldLaunchTray
 
 [Registry]
 ; ONE startup mechanism only: HKCU Run. Installer cleanup removes Startup
@@ -233,34 +230,6 @@ begin
   if Count <> 1 then begin
     MsgBox('Ayonix Camera Gateway installation aborted: expected exactly 1 tray startup entry for "{#MyAppExeName}", but found ' + IntToStr(Count) + '.', mbCriticalError, MB_OK);
     RaiseException('Tray startup singleton validation failed: startup count = ' + IntToStr(Count));
-  end;
-end;
-
-function ShouldLaunchTray(): Boolean;
-var
-  ResultCode: Integer;
-  PsScript: String;
-  TmpFile: String;
-  Lines: TArrayOfString;
-  Count: Integer;
-begin
-  Result := True;
-  TmpFile := ExpandConstant('{tmp}\ayonix-tray-process-count.txt');
-  PsScript :=
-    '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
-    '$ErrorActionPreference=''SilentlyContinue''; ' +
-    '$p = @(Get-Process -Name ''AyonixGatewayTray'' -ErrorAction SilentlyContinue); ' +
-    'Set-Content -Path ''' + TmpFile + ''' -Value $p.Count } "';
-  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), PsScript, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-
-  Count := 0;
-  if LoadStringsFromFile(TmpFile, Lines) and (GetArrayLength(Lines) > 0) then begin
-    Count := StrToIntDef(Trim(Lines[0]), 0);
-  end;
-  DeleteFile(TmpFile);
-  if Count > 0 then begin
-    Log('Skipping tray launch because AyonixGatewayTray.exe is already running.');
-    Result := False;
   end;
 end;
 

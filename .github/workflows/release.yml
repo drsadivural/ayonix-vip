@@ -246,21 +246,41 @@ jobs:
       - name: Install and verify single Windows Service/Tray
         working-directory: gateway
         shell: pwsh
+        timeout-minutes: 8
         run: |
           $installer = Get-ChildItem dist/windows/AyonixCameraGateway-Setup-*.exe | Select-Object -First 1
           $testDir = Join-Path $env:TEMP "AyonixGatewayReleaseTest"
-          $p = Start-Process -FilePath $installer.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$testDir") -Wait -PassThru
+          $installLog = Join-Path $env:TEMP "AyonixGatewayReleaseTest.install.log"
+          Remove-Item -Force $installLog -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $installer.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$testDir","/LOG=$installLog") -PassThru
+          if (-not $p.WaitForExit(300000)) {
+            Write-Host "Installer did not finish within 5 minutes. Last installer log lines:" -ForegroundColor Yellow
+            if (Test-Path $installLog) { Get-Content $installLog -Tail 200 }
+            Get-Process | Where-Object { @('Setup','ISCC','AyonixGatewayTray','AyonixGatewayService','AyonixCameraGateway','gateway','sc') -contains $_.ProcessName } | Select-Object Id, ProcessName, Path | Format-Table -AutoSize
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Write-Error "Installer timed out during silent install"
+            exit 1
+          }
           if ($p.ExitCode -ne 0) { Write-Error "Installer failed with exit code $($p.ExitCode)"; exit 1 }
           for ($i = 0; $i -lt 30; $i++) {
             $svc = Get-CimInstance Win32_Service | Where-Object { $_.Name -eq 'AyonixCameraGateway' }
             if ($svc -and $svc.State -eq 'Running' -and $svc.ProcessId -gt 0) { break }
             Start-Sleep -Seconds 2
           }
+          $svc = Get-CimInstance Win32_Service | Where-Object { $_.Name -eq 'AyonixCameraGateway' }
+          if (-not ($svc -and $svc.State -eq 'Running' -and $svc.ProcessId -gt 0)) {
+            Write-Host "Service did not reach Running state. Last installer log lines:" -ForegroundColor Yellow
+            if (Test-Path $installLog) { Get-Content $installLog -Tail 200 }
+            if (Test-Path (Join-Path $testDir 'logs\AyonixGatewayService.log')) { Get-Content (Join-Path $testDir 'logs\AyonixGatewayService.log') -Tail 200 }
+            Write-Error "AyonixCameraGateway did not start within 60 seconds"
+            exit 1
+          }
           ./scripts/windows-verify-singleton.ps1
 
       - name: Acceptance — fresh install, idle 10 min, tray 10x, verify singleton
         working-directory: gateway
         shell: pwsh
+        timeout-minutes: 25
         run: |
           $installer = (Get-ChildItem dist/windows/AyonixCameraGateway-Setup-*.exe | Select-Object -First 1).FullName
           ./scripts/windows-acceptance-reinstall.ps1 -Installer $installer -Iterations 1 -IdleSeconds 600 -TrayLaunches 10
