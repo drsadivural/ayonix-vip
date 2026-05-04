@@ -364,6 +364,8 @@ begin
   end;
   if CurStep = ssPostInstall then
   begin
+    InitializeAndValidateInstallLog();
+    ValidateExecutableBuildIdentityAfterInstall();
     ValidateInstallDirectoryAfterInstall();
     ValidateSingletonAfterInstall();
     ValidateTrayStartupAfterInstall();
