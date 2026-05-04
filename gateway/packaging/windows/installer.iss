@@ -78,8 +78,8 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 [Code]
 // ── Pre-install cleanup ─────────────────────────────────────
 // Run a single deterministic PowerShell pass that:
-//   1. Stops + deletes EVERY Ayonix gateway Windows Service except the
-//      canonical "AyonixCameraGateway" (which we reuse via sc config).
+//   1. Stops + deletes EVERY Ayonix gateway Windows Service, including any
+//      stale canonical service, then [Run] recreates exactly one service.
 //   2. Removes Ayonix gateway scheduled tasks.
 //   3. Removes duplicate Startup shortcuts and Run-key entries.
 //   4. Kills any orphan gateway processes so install can overwrite EXEs.
@@ -90,16 +90,18 @@ var
   ResultCode: Integer;
   PsScript: String;
 begin
-  // Stop the canonical service so files can be replaced, but do NOT delete it.
+  // Stop the canonical service first so files can be replaced.
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop "{#MyServiceName}"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   PsScript :=
     '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
     '$ErrorActionPreference=''SilentlyContinue''; ' +
-    // 1. Delete duplicate services (any matching name/display except canonical).
+    // 1. Delete all Ayonix gateway services. This prevents stale canonical
+    //    service records and any legacy/suffixed services from surviving.
     'Get-CimInstance Win32_Service | Where-Object { ' +
-    '(($_.Name -like ''*Ayonix*Gateway*'') -or ($_.DisplayName -like ''*Ayonix*Gateway*'') -or ($_.DisplayName -like ''*Ayonix Camera Gateway*'')) ' +
-    '-and ($_.Name -ne ''{#MyServiceName}'') } | ForEach-Object { ' +
+    '($_.Name -like ''*Ayonix*Gateway*'') -or ($_.Name -like ''*AyonixCameraGateway*'') -or ' +
+    '($_.DisplayName -like ''*Ayonix*Gateway*'') -or ($_.DisplayName -like ''*Ayonix Camera Gateway*'') -or ' +
+    '($_.PathName -like ''*AyonixGatewayService*'') -or ($_.PathName -like ''*AyonixCameraGateway*'') -or ($_.PathName -like ''*Ayonix Camera Gateway*'') } | ForEach-Object { ' +
     '& sc.exe stop $_.Name | Out-Null; Start-Sleep -Milliseconds 500; & sc.exe delete $_.Name | Out-Null }; ' +
     // 2. Scheduled tasks.
     'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*Gateway*'') -or ($_.TaskPath -like ''*Ayonix*Gateway*'') } | ' +
