@@ -141,40 +141,11 @@ class ServiceManager:
         if self.is_running():
             _log("Service already running")
             return
-        # On Windows the service is registered with the SCM by the installer
-        # (and ONLY by the installer) as "AyonixCameraGateway". The tray must
-        # NEVER spawn the service EXE, install/register a service, or create
-        # any alternate service process — doing so would create duplicate
-        # Windows Services. The tray is allowed at most one `sc start` call
-        # against the existing canonical service.
-        try:
-            if platform.system() == "Windows":
-                _log("Tray requesting start of canonical service AyonixCameraGateway (no child spawn).")
-                try:
-                    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-                    from service.windows_service_manager import (
-                        canonical_service_state,
-                        cleanup_duplicate_services,
-                    )
-                    state = canonical_service_state()
-                    _log(f"canonical_service_state={state}")
-                    if state == "NotInstalled":
-                        _log("Canonical service not installed — refusing to spawn or register. Reinstall the gateway.")
-                        return
-                    cleanup_duplicate_services()
-                    if state != "Running":
-                        rc = subprocess.run(
-                            ["sc.exe", "start", "AyonixCameraGateway"],
-                            capture_output=True, text=True,
-                            creationflags=subprocess.CREATE_NO_WINDOW,
-                        )
-                        _log(f"sc start rc={rc.returncode} err={rc.stderr.strip()}")
-                except Exception as e:
-                    _log(f"Tray service-start path failed (non-fatal): {e}")
-                return
-            _log("Tray does not spawn gateway runtime on this platform; start the gateway service separately.")
-        except Exception as e:
-            _log(f"Failed to start service: {e}\n{traceback.format_exc()}")
+        # Strict Session-0 separation: Windows Services must never launch tray
+        # UI, and the tray must not spawn/register/recover the service. The
+        # installer owns service registration/startup; the tray only connects
+        # to the local API and shows offline status if the service is down.
+        _log("Service API unavailable; tray will not start, spawn, install, or recover the service.")
 
     def stop(self):
         # The service is managed independently of the user-mode tray.
@@ -372,9 +343,6 @@ class TrayApp:
 
 def main():
     _log(f"Tray starting (frozen={getattr(sys, 'frozen', False)}, exe={sys.executable})")
-    if not _acquire_tray_singleton():
-        _log("Another tray instance is already running — exiting.")
-        sys.exit(0)
     try:
         app = TrayApp()
         app.run()
