@@ -34,12 +34,16 @@ GATEWAY_PROCESS_NAMES = (
     "gateway.exe",
 )
 
-# Patterns we treat as "Ayonix gateway service" candidates when scanning the SCM.
+# Patterns we treat as Ayonix service candidates when scanning the SCM.
+# Emergency cleanup is intentionally broad: every Windows Service containing
+# "Ayonix" is removed unless its ServiceName is exactly AyonixCameraGateway.
 SERVICE_NAME_PATTERNS = (
+    "*Ayonix*",
     "*Ayonix*Gateway*",
     "*AyonixCameraGateway*",
 )
 SERVICE_DISPLAY_PATTERNS = (
+    "*Ayonix*",
     "*Ayonix*Gateway*",
     "*Ayonix Camera Gateway*",
 )
@@ -50,6 +54,15 @@ SCHEDULED_TASK_PATTERNS = ("*Ayonix*Gateway*",)
 
 def is_windows() -> bool:
     return platform.system() == "Windows"
+
+
+def validate_service_name(service_name: str) -> None:
+    """Fatal guard: no runtime code may target any non-canonical service."""
+    if service_name != CANONICAL_SERVICE_NAME:
+        raise RuntimeError(
+            f"Invalid Windows service name '{service_name}'. "
+            f"Only '{CANONICAL_SERVICE_NAME}' is allowed."
+        )
 
 
 # ── Subprocess helpers ───────────────────────────────────────
@@ -86,17 +99,14 @@ def _ps(script: str, timeout: int = 30) -> subprocess.CompletedProcess:
 # ── Service enumeration ──────────────────────────────────────
 
 def list_matching_services() -> List[Dict[str, Any]]:
-    """Return all SCM services whose Name or DisplayName matches Ayonix gateway."""
+    """Return all SCM services whose Name or DisplayName contains Ayonix."""
     if not is_windows():
         return []
     script = (
         "$ErrorActionPreference='SilentlyContinue';"
         "Get-CimInstance Win32_Service | Where-Object {"
-        " ($_.Name -like '*Ayonix*Gateway*') -or"
-        " ($_.Name -like '*AyonixCameraGateway*') -or"
-        " ($_.Name -like '*Ayonix Camera Gateway*') -or"
-        " ($_.DisplayName -like '*Ayonix*Gateway*') -or"
-        " ($_.DisplayName -like '*Ayonix Camera Gateway*') -or"
+        " ($_.Name -like '*Ayonix*') -or"
+        " ($_.DisplayName -like '*Ayonix*') -or"
         " ($_.PathName -like '*AyonixGatewayService*') -or"
         " ($_.PathName -like '*AyonixCameraGateway*') -or"
         " ($_.PathName -like '*Ayonix Camera Gateway*')"
