@@ -50,6 +50,15 @@ Type: files; Name: "{app}\AyonixGatewayService.exe"
 Type: files; Name: "{app}\AyonixGatewayService*.exe"
 Type: files; Name: "{app}\gateway.exe"
 
+[Dirs]
+; Application trace log directory. Must be writable by both the LocalSystem
+; service account and the interactive user (for tray "Open Service Log").
+Name: "{app}\logs"; Permissions: users-modify
+
+[UninstallDelete]
+; Wipe the install-directory trace logs on uninstall.
+Type: filesandordirs; Name: "{app}\logs"
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
