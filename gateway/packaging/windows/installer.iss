@@ -58,8 +58,14 @@ Filename: "{sys}\sc.exe"; Parameters: "config {#MyServiceName} binPath= ""\""{ap
 Filename: "{sys}\sc.exe"; Parameters: "description {#MyServiceName} ""Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
-; Do not auto-launch the tray. The gateway must run as exactly one Windows
-; Service process after install/reinstall/reboot.
+; Launch exactly one user-mode tray process after install. Tray singleton
+; Global\AyonixGatewayTraySingleton exits duplicates immediately.
+Filename: "{app}\{#MyAppExeName}"; Description: "Start Ayonix Gateway Tray"; Flags: nowait postinstall skipifsilent
+
+[Registry]
+; ONE startup mechanism only: HKCU Run. Installer cleanup removes Startup
+; shortcuts and scheduled tasks so no second tray launch path can coexist.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AyonixGatewayTray"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue
 
 [UninstallRun]
 ; 1) Stop + delete canonical service.
@@ -68,7 +74,7 @@ Filename: "{sys}\sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidde
 ; 2) Sweep + delete EVERY Ayonix service (legacy + duplicates).
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& { $ErrorActionPreference='SilentlyContinue'; Get-Service | Where-Object { $_.Name -like '*Ayonix*' -or $_.DisplayName -like '*Ayonix*' } | ForEach-Object { Stop-Service $_.Name -Force -ErrorAction SilentlyContinue; sc.exe delete $_.Name | Out-Null }; Get-Process | Where-Object { @('AyonixGatewayTray','AyonixGatewayService','AyonixCameraGateway','gateway') -contains $_.ProcessName } | Stop-Process -Force -ErrorAction SilentlyContinue }"""; Flags: runhidden
 ; 3) Remove scheduled tasks for Ayonix gateway, if any.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& { $ErrorActionPreference='SilentlyContinue'; Get-ScheduledTask | Where-Object { ($_.TaskName -like '*Ayonix*Gateway*') -or ($_.TaskPath -like '*Ayonix*Gateway*') } | ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false } }"""; Flags: runhidden
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& { $ErrorActionPreference='SilentlyContinue'; Get-ScheduledTask | Where-Object { ($_.TaskName -like '*Ayonix*Gateway*Tray*') -or ($_.TaskPath -like '*Ayonix*Gateway*Tray*') } | ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false } }"""; Flags: runhidden
 ; 4) Kill any lingering tray/service/orphan gateway processes.
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM AyonixGatewayTray.exe"; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM ""Ayonix Camera Gateway.exe"""; Flags: runhidden
@@ -76,7 +82,7 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM AyonixGatewayService.exe"; F
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM AyonixCameraGateway.exe"; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM gateway.exe"; Flags: runhidden
 ; 5) Remove Startup shortcuts + Run-key entries that could spawn duplicates.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& { $ErrorActionPreference='SilentlyContinue'; $paths = @([Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup')); foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter '*Ayonix*Gateway*.lnk' -Force | Remove-Item -Force } }; $roots = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'); foreach ($r in $roots) { if (Test-Path $r) { (Get-ItemProperty -Path $r).PSObject.Properties | Where-Object { ($_.Name -like '*Ayonix*Gateway*') -or ([string]$_.Value -like '*AyonixGatewayTray*') -or ([string]$_.Value -like '*Ayonix Camera Gateway*') } | ForEach-Object { Remove-ItemProperty -Path $r -Name $_.Name -Force } } } }"""; Flags: runhidden
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& { $ErrorActionPreference='SilentlyContinue'; $paths = @([Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup')); foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter '*Ayonix*Gateway*Tray*.lnk' -Force | Remove-Item -Force } }; $roots = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\Microsoft\Windows\CurrentVersion\Run','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'); foreach ($r in $roots) { if (Test-Path $r) { (Get-ItemProperty -Path $r).PSObject.Properties | Where-Object { ($_.Name -eq 'AyonixGatewayTray') -or ([string]$_.Value -like '*AyonixGatewayTray*') } | ForEach-Object { Remove-ItemProperty -Path $r -Name $_.Name -Force } } } }"""; Flags: runhidden
 
 [Code]
 // ── Pre-install cleanup ─────────────────────────────────────
