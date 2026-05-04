@@ -350,13 +350,20 @@ class TrayApp:
 
     def _build_menu_items(self):
         status_text = "● Online" if self.poller.online else "○ Offline"
+        build = self.poller.build or identity_dict("AyonixGatewayTray")
+        version = build.get("app_version") or self.poller.version or "1.0.0"
+        commit = build.get("git_commit") or "unknown"
+        timestamp = build.get("build_timestamp") or "unknown"
+        mode = build.get("build_mode") or "unknown"
+        installer = build.get("installer_version") or "unknown"
         if self.poller.paired:
             status_text += f" — {self.poller.tenant_name}"
         else:
             status_text += " — Not paired"
 
         items = [
-            pystray.MenuItem(f"Ayonix Gateway v{self.poller.version or '1.0.0'}", None, enabled=False),
+            pystray.MenuItem(f"Ayonix Gateway v{version}", None, enabled=False),
+            pystray.MenuItem(f"About — commit {commit[:12]} · {timestamp} · {mode} · installer {installer}", None, enabled=False),
             pystray.MenuItem(status_text, None, enabled=False),
             pystray.Menu.SEPARATOR,
         ]
