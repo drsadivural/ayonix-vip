@@ -8,15 +8,20 @@ from pathlib import Path
 from typing import Dict, Iterable
 
 
+def _val(name: str, default: str) -> str:
+    owner = sys.modules.get("build_info")
+    return str(getattr(owner, name, default))
+
+
 def identity_dict(executable: str = "AyonixGateway") -> Dict[str, str]:
     return {
-        "schema": BUILD_SCHEMA,
+        "schema": _val("BUILD_SCHEMA", "ayonix-build-identity-v1"),
         "executable": executable,
-        "app_version": APP_VERSION,
-        "installer_version": INSTALLER_VERSION,
-        "git_commit": GIT_COMMIT,
-        "build_timestamp": BUILD_TIMESTAMP,
-        "build_mode": BUILD_MODE,
+        "app_version": _val("APP_VERSION", "1.0.0"),
+        "installer_version": _val("INSTALLER_VERSION", "1.0.0"),
+        "git_commit": _val("GIT_COMMIT", "dev"),
+        "build_timestamp": _val("BUILD_TIMESTAMP", "dev"),
+        "build_mode": _val("BUILD_MODE", "source"),
     }
 
 
@@ -74,8 +79,8 @@ def emit_version_if_requested(argv: Iterable[str] | None = None, executable: str
 
 
 def require_identity_match(expected_version: str, expected_installer_version: str | None = None) -> bool:
-    if APP_VERSION != expected_version:
+    if _val("APP_VERSION", "1.0.0") != expected_version:
         return False
-    if expected_installer_version is not None and INSTALLER_VERSION != expected_installer_version:
+    if expected_installer_version is not None and _val("INSTALLER_VERSION", "1.0.0") != expected_installer_version:
         return False
     return True
