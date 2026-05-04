@@ -11,6 +11,7 @@ Uses pystray for cross-platform tray icon with a simple menu:
 The tray app connects to the existing local FastAPI service.
 """
 
+import builtins
 import sys
 import platform
 import time
@@ -41,6 +42,11 @@ _TRAY_MUTEX_HANDLE = None
 def _acquire_tray_singleton() -> bool:
     global _TRAY_MUTEX_HANDLE
     if platform.system() != "Windows":
+        return True
+    pre_acquired = getattr(builtins, "_AYONIX_TRAY_MUTEX_HANDLE", None)
+    if pre_acquired is not None:
+        _TRAY_MUTEX_HANDLE = pre_acquired
+        _log(f"Tray singleton pre-acquired at executable entry ({TRAY_MUTEX_NAME})")
         return True
     try:
         import ctypes
