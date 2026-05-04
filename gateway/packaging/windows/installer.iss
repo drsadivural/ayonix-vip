@@ -51,7 +51,6 @@ Source: "..\..\dist\ffmpeg\ffprobe.exe"; DestDir: "{app}\ffmpeg"; Flags: ignorev
 [InstallDelete]
 ; Legacy service binaries must never remain in the install directory. Their
 ; presence can trigger old startup/recovery paths that self-register services.
-Type: files; Name: "{app}\AyonixGatewayService.exe"
 Type: files; Name: "{app}\gateway.exe"
 Type: files; Name: "{app}\AyonixCameraGateway.exe"
 
