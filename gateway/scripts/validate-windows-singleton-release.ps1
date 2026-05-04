@@ -73,9 +73,10 @@ foreach ($hookCheck in @(
     @{ Path=$serviceHook; Mutex='Global\\AyonixCameraGatewaySingleton'; Marker='duplicate instance blocked' },
     @{ Path=$trayHook; Mutex='Global\\AyonixGatewayTraySingleton'; Marker='duplicate instance blocked' }
 )) {
-    $hookText = Get-Content $hookCheck.Path -Raw
-    if ($hookText -notmatch [regex]::Escape($hookCheck.Mutex) -or $hookText -notmatch $hookCheck.Marker -or $hookText -notmatch 'sys.exit\(0\)') {
-        Fail "runtime hook must acquire mutex and exit duplicates immediately: $($hookCheck.Path)"
+    $hookPath = $hookCheck['Path']
+    $hookText = Get-Content $hookPath -Raw
+    if ($hookText -notmatch [regex]::Escape($hookCheck['Mutex']) -or $hookText -notmatch $hookCheck['Marker'] -or $hookText -notmatch 'sys.exit\(0\)') {
+        Fail "runtime hook must acquire mutex and exit duplicates immediately: $hookPath"
     }
 }
 
