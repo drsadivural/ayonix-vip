@@ -68,6 +68,7 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& { $ErrorActionPreference='SilentlyContinue'; Get-ScheduledTask | Where-Object { ($_.TaskName -like '*Ayonix*Gateway*') -or ($_.TaskPath -like '*Ayonix*Gateway*') } | ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false } }"""; Flags: runhidden
 ; 4) Kill any lingering tray/service/orphan gateway processes.
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM AyonixGatewayTray.exe"; Flags: runhidden
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM ""Ayonix Camera Gateway.exe"""; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM AyonixGatewayService.exe"; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM AyonixCameraGateway.exe"; Flags: runhidden
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM gateway.exe"; Flags: runhidden
