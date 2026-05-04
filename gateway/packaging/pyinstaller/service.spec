@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
 PyInstaller spec for Ayonix Gateway Service (FastAPI + uvicorn).
-Produces: AyonixGatewayService.exe (Windows) or AyonixGatewayService (macOS/Linux)
+Produces: AyonixCameraGateway.exe (Windows) or AyonixCameraGateway (macOS/Linux)
 """
 
 import os
@@ -79,7 +79,7 @@ exe = EXE(
     a.zipfiles,
     a.datas,
     [],
-    name='AyonixGatewayService',
+    name='AyonixCameraGateway',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
