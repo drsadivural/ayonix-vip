@@ -60,6 +60,7 @@ $ok = $true
 if ($svc.Count -ne 1)              { Write-Host "FAIL: expected exactly 1 service" -ForegroundColor Red; $ok = $false }
 elseif ($svc[0].Name -ne 'AyonixCameraGateway') { Write-Host "FAIL: service name is '$($svc[0].Name)', expected 'AyonixCameraGateway'" -ForegroundColor Red; $ok = $false }
 if ($proc.Count -ne 1)             { Write-Host "FAIL: expected exactly 1 gateway runtime process" -ForegroundColor Red; $ok = $false }
+elseif ($proc[0].ProcessName -ne 'AyonixCameraGateway') { Write-Host "FAIL: runtime process is '$($proc[0].ProcessName)', expected 'AyonixCameraGateway'" -ForegroundColor Red; $ok = $false }
 if ($trayProc.Count -ne 1)         { Write-Host "FAIL: expected exactly 1 AyonixGatewayTray process" -ForegroundColor Red; $ok = $false }
 if ($runEntries.Count -ne 1)       { Write-Host "FAIL: expected exactly 1 tray startup Run entry" -ForegroundColor Red; $ok = $false }
 elseif ($runEntries[0].Path -ne 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -or $runEntries[0].Name -ne 'AyonixGatewayTray') { Write-Host "FAIL: tray startup must be HKCU Run value AyonixGatewayTray" -ForegroundColor Red; $ok = $false }
