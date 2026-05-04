@@ -24,15 +24,29 @@ _win_hidden = [
     'pywintypes',
 ] if sys.platform == 'win32' else []
 
-# Force-collect every submodule of the local `service` package. The
-# package's __init__.py uses PEP 562 __getattr__ for lazy loading, which
-# means PyInstaller's static analyzer does NOT see `service.onvif_handler`
-# etc. as imports and silently drops them from the bundle. Without this
-# the frozen service crashes at runtime with
-# `ModuleNotFoundError: No module named 'service.onvif_handler'`.
+# Force-collect every submodule of the local `service` package. This is kept as
+# a belt-and-suspenders guard so future package import refactors cannot silently
+# drop critical modules from the frozen executable.
 if gateway_root not in sys.path:
     sys.path.insert(0, gateway_root)
 _service_submodules = collect_submodules('service')
+_required_service_submodules = [
+    'service.config',
+    'service.install_logging',
+    'service.cloud_client',
+    'service.camera_registry',
+    'service.onvif_handler',
+    'service.rtsp_handler',
+    'service.service_creation_guard',
+    'service.windows_service_manager',
+    'service.main',
+]
+_missing_service_submodules = sorted(set(_required_service_submodules) - set(_service_submodules))
+if _missing_service_submodules:
+    raise RuntimeError(
+        'PyInstaller service bundle is missing required service submodules: '
+        + ', '.join(_missing_service_submodules)
+    )
 
 a = Analysis(
     [os.path.join(gateway_root, 'service_entry.py')],
@@ -68,16 +82,7 @@ a = Analysis(
         'httpx',
         'service',
         'build_info',
-        'service.config',
-        'service.cloud_client',
-        'service.camera_registry',
-        'service.onvif_handler',
-        'service.rtsp_handler',
-        'service.windows_service_manager',
-        'service.install_logging',
-        'service.service_creation_guard',
-        'service.main',
-    ] + _service_submodules + _win_hidden,
+    ] + _required_service_submodules + _service_submodules + _win_hidden,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[service_mutex_hook],
