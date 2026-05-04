@@ -268,10 +268,6 @@ def cleanup_duplicate_services() -> Dict[str, Any]:
         return summary
 
     services = list_matching_services()
-    try:
-        _run(["sc.exe", "stop", CANONICAL_SERVICE_NAME], timeout=15)
-    except Exception:
-        pass
     for svc in services:
         name = (svc.get("Name") or "").strip()
         if not name or name == CANONICAL_SERVICE_NAME:
@@ -334,6 +330,11 @@ def start_canonical_service() -> Dict[str, Any]:
     result["rc"] = proc.returncode
     result["stderr"] = (proc.stderr or "").strip()
     return result
+
+
+def emergency_cleanup_ayonix_services() -> Dict[str, Any]:
+    """Installer/app emergency cleanup: delete every Ayonix service except canonical."""
+    return cleanup_duplicate_services()
 
 
 def restart_canonical_service() -> Dict[str, Any]:
