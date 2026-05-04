@@ -4,15 +4,25 @@
 
 $ErrorActionPreference = 'Stop'
 
-$svc = Get-CimInstance Win32_Service | Where-Object {
-    ($_.Name -like '*Ayonix*') -or
-    ($_.DisplayName -like '*Ayonix*')
-}
-
-$proc = Get-Process | Where-Object {
-    ($_.ProcessName -eq 'AyonixGatewayService') -or
-    ($_.ProcessName -eq 'AyonixCameraGateway') -or
-    ($_.ProcessName -eq 'gateway')
+# The PyInstaller onefile bootloader needs a moment after `sc start` before
+# the actual gateway runtime process becomes visible to Get-Process. Poll
+# for up to ~60s so post-install verification is not racing the bootloader.
+$svc = @()
+$proc = @()
+$deadline = (Get-Date).AddSeconds(60)
+while ($true) {
+    $svc = @(Get-CimInstance Win32_Service | Where-Object {
+        ($_.Name -like '*Ayonix*') -or
+        ($_.DisplayName -like '*Ayonix*')
+    })
+    $proc = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        ($_.ProcessName -eq 'AyonixGatewayService') -or
+        ($_.ProcessName -eq 'AyonixCameraGateway') -or
+        ($_.ProcessName -eq 'gateway')
+    })
+    if ($svc.Count -ge 1 -and $proc.Count -ge 1) { break }
+    if ((Get-Date) -ge $deadline) { break }
+    Start-Sleep -Seconds 2
 }
 
 $trayProc = @(Get-Process -Name 'AyonixGatewayTray' -ErrorAction SilentlyContinue)
