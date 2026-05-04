@@ -176,10 +176,12 @@ var
   ResultCode: Integer;
   PsScript: String;
   TmpFile: String;
+  TrayExe: String;
   Lines: TArrayOfString;
   Count: Integer;
 begin
   TmpFile := ExpandConstant('{tmp}\ayonix-tray-startup-count.txt');
+  TrayExe := ExpandConstant('{app}\{#MyAppExeName}');
   PsScript :=
     '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
     '$ErrorActionPreference=''SilentlyContinue''; ' +
@@ -190,7 +192,7 @@ begin
     'foreach ($p in $paths) { if ($p) { Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*Tray*.lnk'' -Force | Remove-Item -Force } }; ' +
     'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*Gateway*Tray*'') -or ($_.TaskPath -like ''*Ayonix*Gateway*Tray*'') } | Unregister-ScheduledTask -Confirm:$false; ' +
     'New-Item -Path ''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'' -Force | Out-Null; ' +
-    'Set-ItemProperty -Path ''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'' -Name ''AyonixGatewayTray'' -Value ''""{app}\{#MyAppExeName}""''; ' +
+    'Set-ItemProperty -Path ''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'' -Name ''AyonixGatewayTray'' -Value ''""' + TrayExe + '""''; ' +
     '$run = @(); foreach ($r in @(''HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'',''HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'')) { if (Test-Path $r) { $run += @((Get-ItemProperty -Path $r).PSObject.Properties | Where-Object { ($_.Name -eq ''AyonixGatewayTray'') -or ([string]$_.Value -like ''*AyonixGatewayTray*'') }) } }; ' +
     '$links = @(); foreach ($p in $paths) { if ($p) { $links += @(Get-ChildItem -Path $p -Filter ''*Ayonix*Gateway*Tray*.lnk'' -Force -ErrorAction SilentlyContinue) } }; ' +
     '$tasks = @(Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*Gateway*Tray*'') -or ($_.TaskPath -like ''*Ayonix*Gateway*Tray*'') }); ' +
