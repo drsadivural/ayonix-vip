@@ -32,6 +32,11 @@ WizardStyle=modern
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+VersionInfoVersion={#MyAppVersion}
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription={#MyAppName} Installer {#MyAppVersion} {#BuildCommit}
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}
 ; SetupIconFile=..\assets\icon.ico  ; Disabled: icon.ico not present in packaging/assets
 
 [Languages]
