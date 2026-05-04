@@ -42,6 +42,17 @@ $trayTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
     ($_.TaskName -like '*Ayonix*Gateway*Tray*') -or ($_.TaskPath -like '*Ayonix*Gateway*Tray*')
 })
 
+$installRoots = @(
+    (Join-Path $env:ProgramFiles 'Ayonix Camera Gateway'),
+    (Join-Path ${env:ProgramFiles(x86)} 'Ayonix Camera Gateway')
+) | Where-Object { $_ -and (Test-Path $_) }
+$legacyBins = @()
+foreach ($root in $installRoots) {
+    $legacyBins += @(Get-ChildItem -Path $root -File -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -match '^(AyonixGatewayService.*|gateway)\.exe$'
+    })
+}
+
 Write-Host "── Ayonix Gateway singleton verification ──"
 Write-Host "Services found: $($svc.Count)"
 $svc | Select-Object Name, DisplayName, State | Format-Table -AutoSize
@@ -55,6 +66,8 @@ Write-Host "Tray Startup shortcuts found: $($startupLinks.Count)"
 $startupLinks | Select-Object FullName | Format-Table -AutoSize
 Write-Host "Tray Scheduled Tasks found: $($trayTasks.Count)"
 $trayTasks | Select-Object TaskName, TaskPath, State | Format-Table -AutoSize
+Write-Host "Legacy service binaries found in install folder: $($legacyBins.Count)"
+$legacyBins | Select-Object FullName, Length | Format-Table -AutoSize
 
 $ok = $true
 if ($svc.Count -ne 1)              { Write-Host "FAIL: expected exactly 1 service" -ForegroundColor Red; $ok = $false }
@@ -66,5 +79,6 @@ if ($runEntries.Count -ne 1)       { Write-Host "FAIL: expected exactly 1 tray s
 elseif ($runEntries[0].Path -ne 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -or $runEntries[0].Name -ne 'AyonixGatewayTray') { Write-Host "FAIL: tray startup must be HKCU Run value AyonixGatewayTray" -ForegroundColor Red; $ok = $false }
 if ($startupLinks.Count -ne 0)     { Write-Host "FAIL: expected 0 tray Startup-folder shortcuts" -ForegroundColor Red; $ok = $false }
 if ($trayTasks.Count -ne 0)        { Write-Host "FAIL: expected 0 tray scheduled tasks" -ForegroundColor Red; $ok = $false }
+if ($legacyBins.Count -ne 0)       { Write-Host "FAIL: expected 0 legacy service binaries (AyonixGatewayService.exe/gateway.exe) in install folder" -ForegroundColor Red; $ok = $false }
 
 if ($ok) { Write-Host "PASS" -ForegroundColor Green; exit 0 } else { exit 1 }
