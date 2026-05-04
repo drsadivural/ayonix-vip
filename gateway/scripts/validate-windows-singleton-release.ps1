@@ -38,13 +38,13 @@ foreach ($required in @('assertServiceCreationAllowed', 'INSTALLER_MODE_ENV', 'B
     if ($guardText -notmatch [regex]::Escape($required)) { Fail "service_creation_guard.py missing required guard marker: $required" }
 }
 
-if ($installerText -notmatch 'Global\AyonixGatewayTraySingleton') {
+if ($installerText -notmatch [regex]::Escape('Global\AyonixGatewayTraySingleton')) {
     Fail "installer must document/enforce the tray singleton startup contract"
 }
 if (($installerText | Select-String -Pattern 'Root:\s*HKCU;\s*Subkey:\s*"Software\\Microsoft\\Windows\\CurrentVersion\\Run";[^\r\n]*ValueName:\s*"AyonixGatewayTray"' -AllMatches).Matches.Count -ne 1) {
     Fail "installer must create exactly one tray startup entry: HKCU Run value AyonixGatewayTray"
 }
-if (($installerText | Select-String -Pattern '\[Tasks\]|Register-ScheduledTask|CreateShortcut\([^\r\n]*AyonixGatewayTray|Startup[^\r\n]*AyonixGatewayTray' -AllMatches).Matches.Count -gt 0) {
+if (($installerText | Select-String -Pattern '\[Tasks\]|Register-ScheduledTask|\{(?:common|user)startup\}|CreateShortcut\([^\r\n]*AyonixGatewayTray' -AllMatches).Matches.Count -gt 0) {
     Fail "tray startup registration exists outside the single HKCU Run method"
 }
 
