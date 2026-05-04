@@ -6,9 +6,12 @@
 #define MyAppPublisher "Ayonix Corporation"
 #define MyAppURL "https://app.ayonix.com"
 #define MyAppExeName "AyonixGatewayTray.exe"
-#define MyServiceExeName "AyonixCameraGateway.exe"
+#define MyServiceExeName "AyonixGatewayService.exe"
 #define MyServiceName "AyonixCameraGateway"
 #define MyServiceDisplayName "Ayonix Camera Gateway"
+#define BuildCommit "dev"
+#define BuildTimestamp "dev"
+#define BuildMode "local"
 
 [Setup]
 AppId={{A7B3C4D5-E6F7-8901-2345-6789ABCDEF01}
@@ -36,7 +39,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 ; Main executables (from PyInstaller output)
-Source: "..\..\dist\pyinstaller\AyonixCameraGateway.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\pyinstaller\AyonixGatewayService.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\pyinstaller\AyonixGatewayTray.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Bundled FFmpeg
@@ -47,13 +50,13 @@ Source: "..\..\dist\ffmpeg\ffprobe.exe"; DestDir: "{app}\ffmpeg"; Flags: ignorev
 ; Legacy service binaries must never remain in the install directory. Their
 ; presence can trigger old startup/recovery paths that self-register services.
 Type: files; Name: "{app}\AyonixGatewayService.exe"
-Type: files; Name: "{app}\AyonixGatewayService*.exe"
 Type: files; Name: "{app}\gateway.exe"
+Type: files; Name: "{app}\AyonixCameraGateway.exe"
 
 [Dirs]
 ; Application trace log directory. Must be writable by both the LocalSystem
 ; service account and the interactive user (for tray "Open Service Log").
-Name: "{app}\logs"; Permissions: users-modify
+Name: "{app}\logs"; Permissions: system-full admins-full users-modify
 
 [UninstallDelete]
 ; Wipe the install-directory trace logs on uninstall.
