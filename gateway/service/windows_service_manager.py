@@ -503,9 +503,9 @@ def export_logs(config_dir: Path) -> Path:
     return zip_path
 
 
-# ── Singleton mutex (Global\AyonixCameraGatewaySingleton) ────
+# ── Singleton mutex (Global\AyonixGatewayServiceSingleton) ────
 
-SINGLETON_MUTEX_NAME = "Global\\AyonixCameraGatewaySingleton"
+SINGLETON_MUTEX_NAME = "Global\\AyonixGatewayServiceSingleton"
 _SINGLETON_HANDLE = None  # type: ignore[var-annotated]
 
 
