@@ -170,6 +170,48 @@ jobs:
             exit 1
           }
 
+      - name: Verify service frozen module bundle
+        working-directory: gateway
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'dist/pyinstaller/AyonixGatewayService.exe').Path
+          $pyz = Join-Path $PWD 'build/service/AyonixGatewayService/PYZ-00.pyz'
+          if (-not (Test-Path $pyz)) {
+            Write-Error "Cannot verify service bundle: PyInstaller archive not found at $pyz"
+            exit 1
+          }
+          $code = @'
+          import pathlib
+          import sys
+          import zipfile
+
+          exe = pathlib.Path(sys.argv[1])
+          pyz = pathlib.Path(sys.argv[2])
+          required = {
+              "service",
+              "service.config",
+              "service.install_logging",
+              "service.cloud_client",
+              "service.camera_registry",
+              "service.onvif_handler",
+              "service.rtsp_handler",
+              "service.service_creation_guard",
+              "service.windows_service_manager",
+              "service.main",
+          }
+          with zipfile.PyZipFile(pyz) as archive:
+              names = {name[:-4].replace("/", ".") for name in archive.namelist() if name.endswith(".pyc")}
+          missing = sorted(required - names)
+          if missing:
+              raise SystemExit(f"Frozen {exe.name} is missing required modules: {', '.join(missing)}")
+          print("Verified frozen service modules:", ", ".join(sorted(required)))
+          '@
+          $tmp = New-TemporaryFile
+          Set-Content -Path $tmp -Value $code -Encoding UTF8
+          python $tmp $exe $pyz
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item $tmp -Force
+
       - name: Download FFmpeg
         working-directory: gateway
         shell: pwsh
