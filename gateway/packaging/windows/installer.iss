@@ -387,6 +387,5 @@ begin
     ValidateInstallDirectoryAfterInstall();
     ValidateSingletonAfterInstall();
     ValidateTrayStartupAfterInstall();
-    LaunchTrayAsInteractiveUser();
   end;
 end;
