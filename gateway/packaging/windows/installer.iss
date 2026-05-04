@@ -98,13 +98,13 @@ begin
   PsScript :=
     '-NoProfile -ExecutionPolicy Bypass -Command "& { ' +
     '$ErrorActionPreference=''SilentlyContinue''; ' +
-    // 1. Emergency cleanup: stop/delete every Ayonix service except the one
-    //    that will be recreated as the canonical installer bootstrap service.
+    // 1. Emergency cleanup: stop/delete every Ayonix service except the
+    //    canonical installer bootstrap service.
     '$matches = @(Get-Service | Where-Object { ($_.Name -like ''*Ayonix*'') -or ($_.DisplayName -like ''*Ayonix*'') }); ' +
-    '$matches | ForEach-Object { Stop-Service $_.Name -Force -ErrorAction SilentlyContinue; & sc.exe delete $_.Name | Out-Null }; Start-Sleep -Seconds 2; ' +
+    '$matches | Where-Object { $_.Name -ne ''{#MyServiceName}'' } | ForEach-Object { Stop-Service $_.Name -Force -ErrorAction SilentlyContinue; & sc.exe delete $_.Name | Out-Null }; Start-Sleep -Seconds 2; ' +
     '$pnames = @(''Ayonix Camera Gateway'',''AyonixGatewayTray'',''AyonixGatewayService'',''AyonixCameraGateway'',''gateway''); ' +
     'Get-Process | Where-Object { $pnames -contains $_.ProcessName } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; ' +
-    'for ($i=0; $i -lt 20; $i++) { $left = @(Get-Service | Where-Object { ($_.Name -like ''*Ayonix*'') -or ($_.DisplayName -like ''*Ayonix*'') }); if ($left.Count -eq 0) { break }; Start-Sleep -Milliseconds 500 }; ' +
+    'for ($i=0; $i -lt 20; $i++) { $left = @(Get-Service | Where-Object { (($_.Name -like ''*Ayonix*'') -or ($_.DisplayName -like ''*Ayonix*'')) -and ($_.Name -ne ''{#MyServiceName}'') }); if ($left.Count -eq 0) { break }; Start-Sleep -Milliseconds 500 }; ' +
     // 2. Scheduled tasks.
     'Get-ScheduledTask | Where-Object { ($_.TaskName -like ''*Ayonix*Gateway*'') -or ($_.TaskPath -like ''*Ayonix*Gateway*'') } | ' +
     'ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false }; ' +
