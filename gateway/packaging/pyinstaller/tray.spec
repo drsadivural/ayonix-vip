@@ -22,7 +22,7 @@ a = Analysis(
         'httpx',
         'tkinter',
         'service',
-        'service.windows_service_manager',
+        'service.service_creation_guard',
     ],
     hookspath=[],
     hooksconfig={},

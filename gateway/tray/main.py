@@ -11,15 +11,71 @@ Uses pystray for cross-platform tray icon with a simple menu:
 The tray app connects to the existing local FastAPI service.
 """
 
-import os
 import sys
-import subprocess
 import platform
-import threading
 import time
+from pathlib import Path
+
+CONFIG_DIR = Path.home() / ".ayonix-gateway"
+LOG_FILE = CONFIG_DIR / "gateway.log"
+TRAY_LOG = CONFIG_DIR / "tray.log"
+TRAY_MUTEX_NAME = "Global\\AyonixGatewayTraySingleton"
+
+
+def _log(msg: str):
+    """Best-effort early logging to a file so failures aren't silent."""
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        with open(TRAY_LOG, "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+    except Exception:
+        pass
+
+
+# ── Mandatory tray singleton (first runtime side effect) ──────
+# Prevents multiple tray processes/icons. Duplicates must exit immediately
+# before importing UI libraries, opening windows, starting services, or retrying.
+_TRAY_MUTEX_HANDLE = None
+
+
+def _acquire_tray_singleton() -> bool:
+    global _TRAY_MUTEX_HANDLE
+    if platform.system() != "Windows":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        ERROR_ALREADY_EXISTS = 183
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CreateMutexW.argtypes = [wintypes.LPCVOID, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.SetLastError(0)
+        handle = kernel32.CreateMutexW(None, True, TRAY_MUTEX_NAME)
+        last_err = kernel32.GetLastError()
+        if handle and last_err == ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            return False
+        if handle:
+            _TRAY_MUTEX_HANDLE = handle
+            _log(f"Tray singleton acquired ({TRAY_MUTEX_NAME})")
+            return True
+        _log(f"Tray singleton mutex create failed last_err={last_err}; exiting fail-closed")
+        return False
+    except Exception as e:
+        _log(f"Tray singleton mutex failed; exiting fail-closed: {e}")
+        return False
+
+
+if not _acquire_tray_singleton():
+    _log("Tray already running")
+    sys.exit(0)
+
+
+import subprocess
+import threading
 import traceback
 import webbrowser
-from pathlib import Path
 
 try:
     from service.service_creation_guard import install_runtime_service_creation_guard
@@ -41,74 +97,11 @@ except ImportError:
     print("ERROR: httpx is required. Install with: pip install httpx")
     sys.exit(1)
 
+
 # ── Constants ────────────────────────────────────────────────
 
 SERVICE_URL = "http://127.0.0.1:17610"
 POLL_SEC = 5
-CONFIG_DIR = Path.home() / ".ayonix-gateway"
-LOG_FILE = CONFIG_DIR / "gateway.log"
-TRAY_LOG = CONFIG_DIR / "tray.log"
-
-
-def _log(msg: str):
-    """Best-effort early logging to a file so failures aren't silent."""
-    try:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(TRAY_LOG, "a", encoding="utf-8") as f:
-            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
-    except Exception:
-        pass
-
-
-# ── Singleton lock (Windows) ─────────────────────────────────
-# Prevents multiple tray instances (and therefore multiple icons in the
-# notification area / multiple service launches).
-_TRAY_MUTEX_HANDLE = None
-_TRAY_LOCK_FILE_HANDLE = None
-
-
-def _acquire_tray_singleton() -> bool:
-    global _TRAY_MUTEX_HANDLE, _TRAY_LOCK_FILE_HANDLE
-    if platform.system() != "Windows":
-        return True
-    try:
-        import ctypes
-        from ctypes import wintypes
-        ERROR_ALREADY_EXISTS = 183
-        kernel32 = ctypes.windll.kernel32
-        kernel32.CreateMutexW.restype = wintypes.HANDLE
-        kernel32.CreateMutexW.argtypes = [wintypes.LPCVOID, wintypes.BOOL, wintypes.LPCWSTR]
-        # Local\ is reliable for normal user Startup shortcuts. Global\ can
-        # fail for non-elevated processes depending on session privileges, and
-        # that previous fail-open behavior is what allowed many tray icons.
-        for name in ("Local\\AyonixCameraGatewayTrayLock", "Global\\AyonixCameraGatewayTrayLock"):
-            kernel32.SetLastError(0)
-            handle = kernel32.CreateMutexW(None, True, name)
-            last_err = kernel32.GetLastError()
-            if handle and last_err == ERROR_ALREADY_EXISTS:
-                kernel32.CloseHandle(handle)
-                return False
-            if handle:
-                _TRAY_MUTEX_HANDLE = handle
-                return True
-    except Exception as e:
-        _log(f"Tray mutex failed, trying lock file: {e}")
-
-    # Last-resort lock: Windows releases this byte-range lock automatically if
-    # the process exits/crashes, so it does not leave a stale singleton behind.
-    try:
-        import msvcrt
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        lock_file = open(CONFIG_DIR / "tray.lock", "a+b")
-        lock_file.seek(0)
-        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-        _TRAY_LOCK_FILE_HANDLE = lock_file
-        return True
-    except OSError:
-        return False
-    except Exception as e:
-        _log(f"Tray lock file failed; refusing duplicate-prone startup: {e}")
-        return False
 
 
 # ── Icon generation ──────────────────────────────────────────
@@ -148,40 +141,11 @@ class ServiceManager:
         if self.is_running():
             _log("Service already running")
             return
-        # On Windows the service is registered with the SCM by the installer
-        # (and ONLY by the installer) as "AyonixCameraGateway". The tray must
-        # NEVER spawn the service EXE, install/register a service, or create
-        # any alternate service process — doing so would create duplicate
-        # Windows Services. The tray is allowed at most one `sc start` call
-        # against the existing canonical service.
-        try:
-            if platform.system() == "Windows":
-                _log("Tray requesting start of canonical service AyonixCameraGateway (no child spawn).")
-                try:
-                    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-                    from service.windows_service_manager import (
-                        canonical_service_state,
-                        cleanup_duplicate_services,
-                    )
-                    state = canonical_service_state()
-                    _log(f"canonical_service_state={state}")
-                    if state == "NotInstalled":
-                        _log("Canonical service not installed — refusing to spawn or register. Reinstall the gateway.")
-                        return
-                    cleanup_duplicate_services()
-                    if state != "Running":
-                        rc = subprocess.run(
-                            ["sc.exe", "start", "AyonixCameraGateway"],
-                            capture_output=True, text=True,
-                            creationflags=subprocess.CREATE_NO_WINDOW,
-                        )
-                        _log(f"sc start rc={rc.returncode} err={rc.stderr.strip()}")
-                except Exception as e:
-                    _log(f"Tray service-start path failed (non-fatal): {e}")
-                return
-            _log("Tray does not spawn gateway runtime on this platform; start the gateway service separately.")
-        except Exception as e:
-            _log(f"Failed to start service: {e}\n{traceback.format_exc()}")
+        # Strict Session-0 separation: Windows Services must never launch tray
+        # UI, and the tray must not spawn/register/recover the service. The
+        # installer owns service registration/startup; the tray only connects
+        # to the local API and shows offline status if the service is down.
+        _log("Service API unavailable; tray will not start, spawn, install, or recover the service.")
 
     def stop(self):
         # The service is managed independently of the user-mode tray.
@@ -379,9 +343,6 @@ class TrayApp:
 
 def main():
     _log(f"Tray starting (frozen={getattr(sys, 'frozen', False)}, exe={sys.executable})")
-    if not _acquire_tray_singleton():
-        _log("Another tray instance is already running — exiting.")
-        sys.exit(0)
     try:
         app = TrayApp()
         app.run()

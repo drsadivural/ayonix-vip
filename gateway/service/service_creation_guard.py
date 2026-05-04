@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable
 
 CANONICAL_SERVICE_NAME = "AyonixCameraGateway"
 INSTALLER_MODE_ENV = "AYONIX_INSTALLER_MODE"
+TRAY_PROCESS_NAME = "AyonixGatewayTray.exe"
 
 _LOGGER = logging.getLogger("ayonix.service_creation_guard")
 _PATCHED = False
@@ -153,11 +154,27 @@ def _is_service_creation_command(text: str) -> bool:
     )
 
 
+def _is_tray_launch_command(text: str) -> bool:
+    compact = re.sub(r"[\s_.-]+", "", text.lower())
+    return "ayonixgatewaytray" in compact
+
+
 def block_if_service_creation_command(context: str, cmd: Any) -> None:
     text = _command_text(cmd)
-    if not text or not _is_service_creation_command(text):
+    if not text:
         return
-    assertServiceCreationAllowed(context, _extract_service_name(text))
+    if _is_service_creation_command(text):
+        assertServiceCreationAllowed(context, _extract_service_name(text))
+    if _is_tray_launch_command(text) and not _is_installer_mode(context):
+        stack = "".join(traceback.format_stack(limit=30))
+        message = (
+            f"Blocked tray launch from runtime context={context!r} command={text!r}. "
+            "Windows Services must not launch AyonixGatewayTray.exe; tray is user desktop UI only.\n"
+            f"{stack}"
+        )
+        _LOGGER.error(message)
+        _append_guard_log(message)
+        raise RuntimeError("Blocked runtime launch of AyonixGatewayTray.exe")
 
 
 def _first_arg(args: Iterable[Any], kwargs: dict[str, Any]) -> Any:

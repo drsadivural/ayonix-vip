@@ -34,8 +34,18 @@ if ($installerText -notmatch 'sc\.exe"; Parameters: "create AyonixCameraGateway'
 }
 if (-not (Test-Path $guard)) { Fail "central service creation guard is missing" }
 $guardText = Get-Content $guard -Raw
-foreach ($required in @('assertServiceCreationAllowed', 'INSTALLER_MODE_ENV', 'Blocked Windows Service creation outside installer mode', 'stack')) {
+foreach ($required in @('assertServiceCreationAllowed', 'INSTALLER_MODE_ENV', 'Blocked Windows Service creation outside installer mode', 'Blocked runtime launch of AyonixGatewayTray.exe', 'stack')) {
     if ($guardText -notmatch [regex]::Escape($required)) { Fail "service_creation_guard.py missing required guard marker: $required" }
+}
+
+if ($installerText -notmatch [regex]::Escape('Global\AyonixGatewayTraySingleton')) {
+    Fail "installer must document/enforce the tray singleton startup contract"
+}
+if (($installerText | Select-String -Pattern 'Root:\s*HKCU;\s*Subkey:\s*"Software\\Microsoft\\Windows\\CurrentVersion\\Run";[^\r\n]*ValueName:\s*"AyonixGatewayTray"' -AllMatches).Matches.Count -ne 1) {
+    Fail "installer must create exactly one tray startup entry: HKCU Run value AyonixGatewayTray"
+}
+if (($installerText | Select-String -Pattern '\[Tasks\]|Register-ScheduledTask|\{(?:common|user)startup\}|CreateShortcut\([^\r\n]*AyonixGatewayTray' -AllMatches).Matches.Count -gt 0) {
+    Fail "tray startup registration exists outside the single HKCU Run method"
 }
 
 $forbiddenPatterns = @(
@@ -115,8 +125,21 @@ if ($mainText -notmatch 'Duplicate gateway runtime blocked') {
     Fail "service/main.py must log duplicate runtime blocks before startup"
 }
 $trayText = Get-Content (Join-Path $root 'tray/main.py') -Raw
+if ($trayText -notmatch 'TRAY_MUTEX_NAME = "Global\\\\AyonixGatewayTraySingleton"' -or $trayText -notmatch 'Tray already running') {
+    Fail "tray/main.py must acquire Global\AyonixGatewayTraySingleton and log 'Tray already running' before startup side effects"
+}
 if ($trayText -match 'AyonixGatewayService"?\]' -or $trayText -match 'Popen\([^\r\n]*(AyonixGatewayService|service\.main)') {
     Fail "tray/main.py must not spawn service executables or service.main"
+}
+
+$serviceCodeFiles = Get-ChildItem (Join-Path $root 'service') -Recurse -File -Include *.py | Where-Object { $_.FullName -notlike '*\__pycache__\*' }
+$serviceCodeFiles += Get-Item (Join-Path $root 'service_entry.py')
+foreach ($pattern in @('spawn\([^\r\n]*AyonixGatewayTray\.exe', 'Popen\([^\r\n]*AyonixGatewayTray', 'Start-Process[^\r\n]*AyonixGatewayTray', 'ShellExecute[^\r\n]*AyonixGatewayTray')) {
+    $hits = $serviceCodeFiles | Select-String -Pattern $pattern -CaseSensitive:$false
+    if ($hits) {
+        $hits | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" -ForegroundColor Yellow }
+        Fail "service code must never launch AyonixGatewayTray.exe: $pattern"
+    }
 }
 
 Write-Host "Windows singleton release validation passed: only installer bootstrap may create $allowedServiceName." -ForegroundColor Green
