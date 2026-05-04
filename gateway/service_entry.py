@@ -55,11 +55,10 @@ def _acquire_singleton() -> bool:
     return acquire_singleton_mutex()
 
 
-# ── Windows Service wrapper ──────────────────────────────────
-# When the frozen EXE is launched by the Service Control Manager (no args
-# beyond the SCM's own), we register a Windows Service that hosts the
-# FastAPI app. When launched with explicit subcommands (install/remove/
-# start/stop/console), we run the corresponding management action.
+# ── Windows Service runtime ──────────────────────────────────
+# The Windows installer is the ONLY component allowed to create/register the
+# SCM service. This executable only hosts the already-registered canonical
+# service or runs in foreground console mode for development.
 SERVICE_NAME = "AyonixCameraGateway"
 SERVICE_DISPLAY = "Ayonix Camera Gateway"
 SERVICE_DESCRIPTION = "Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."
@@ -152,18 +151,11 @@ def _run_as_windows_service():
         servicemanager.PrepareToHostSingle(AyonixGatewayService)
         servicemanager.StartServiceCtrlDispatcher()
     else:
-        # Runtime service creation is forbidden. The installer is the only
-        # component allowed to create the canonical Windows Service via sc.exe.
-        # Direct CLI install/update can create duplicate SCM entries across
-        # versions, so fail closed for install-like commands.
-        blocked = {"install", "update", "--startup", "--interactive"}
-        args = {a.lower() for a in sys.argv[1:]}
-        if args & blocked:
-            raise RuntimeError(
-                "Runtime Windows Service creation is disabled. "
-                "Install AyonixCameraGateway only through the Windows installer."
-            )
-        win32serviceutil.HandleCommandLine(AyonixGatewayService)
+        raise RuntimeError(
+            "Runtime Windows Service control/creation is disabled. "
+            "Install, start, stop, and remove AyonixCameraGateway only through "
+            "the Windows installer or Service Manager UI."
+        )
 
 
 if __name__ == "__main__":
