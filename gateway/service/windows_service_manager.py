@@ -23,9 +23,20 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List
 
-CANONICAL_SERVICE_NAME = "AyonixCameraGateway"
+from .service_creation_guard import (
+    CANONICAL_SERVICE_NAME,
+    assertServiceCreationAllowed,
+    assert_service_creation_allowed,
+    block_if_service_creation_command,
+    install_runtime_service_creation_guard,
+)
+
 CANONICAL_SERVICE_DISPLAY = "Ayonix Camera Gateway"
 CANONICAL_SERVICE_EXE = "AyonixGatewayService.exe"
+
+# Runtime hard-stop: if any gateway Python runtime path tries to create a
+# Windows Service through subprocess/asyncio, fail closed and log the stack.
+install_runtime_service_creation_guard()
 
 # Process names that may be a duplicate gateway process.
 GATEWAY_PROCESS_NAMES = (
@@ -137,6 +148,7 @@ _NO_WINDOW = 0x08000000  # subprocess.CREATE_NO_WINDOW
 
 
 def _run(cmd: List[str], timeout: int = 30) -> subprocess.CompletedProcess:
+    block_if_service_creation_command("runtime:windows_service_manager._run", cmd)
     return subprocess.run(
         cmd,
         capture_output=True,

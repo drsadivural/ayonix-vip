@@ -7,7 +7,9 @@
 
 param(
     [Parameter(Mandatory=$true)] [string] $Installer,
-    [int] $Iterations = 5
+    [int] $Iterations = 5,
+    [int] $IdleSeconds = 600,
+    [int] $TrayLaunches = 10
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,6 +44,37 @@ function Exercise-Gateway() {
     } catch {}
 }
 
+function Assert-Singleton($label) {
+    Write-Host "Verifying singleton: $label" -ForegroundColor Cyan
+    & $verifier
+    if ($LASTEXITCODE -ne 0) { throw "Singleton verification failed: $label" }
+}
+
+function Wait-And-Assert-Stable($seconds, $label) {
+    if ($seconds -le 0) { return }
+    Write-Host "Waiting $seconds second(s) for auto-spawn regression check: $label" -ForegroundColor Cyan
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds ([Math]::Min(30, [Math]::Max(1, [int]($deadline - (Get-Date)).TotalSeconds)))
+        Assert-Singleton "$label idle poll"
+    }
+}
+
+function Launch-Tray-And-Assert($count) {
+    if ($count -le 0) { return }
+    $tray = Join-Path $installDir 'AyonixGatewayTray.exe'
+    if (-not (Test-Path $tray)) {
+        Write-Host "Tray exe not found at $tray; skipping tray launch stress." -ForegroundColor Yellow
+        return
+    }
+    for ($i = 1; $i -le $count; $i++) {
+        Write-Host "Tray launch stress $i / $count"
+        try { Start-Process -FilePath $tray | Out-Null } catch { Write-Host "Tray launch failed: $_" -ForegroundColor Yellow }
+        Start-Sleep -Seconds 2
+        Assert-Singleton "after tray launch $i"
+    }
+}
+
 for ($iter = 1; $iter -le $Iterations; $iter++) {
     Write-Host "── Install iteration $iter / $Iterations ──" -ForegroundColor Cyan
     $p = Start-Process -FilePath $Installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
@@ -50,8 +83,11 @@ for ($iter = 1; $iter -le $Iterations; $iter++) {
         throw "AyonixCameraGateway did not reach Running state in iteration $iter"
     }
     Exercise-Gateway
-    & $verifier
-    if ($LASTEXITCODE -ne 0) { throw "Singleton verification failed after iteration $iter" }
+    Assert-Singleton "after install iteration $iter"
 }
 
-Write-Host "All $Iterations install iterations passed singleton verification." -ForegroundColor Green
+Wait-And-Assert-Stable $IdleSeconds "post-install untouched"
+Launch-Tray-And-Assert $TrayLaunches
+Wait-And-Assert-Stable $IdleSeconds "post-tray untouched"
+
+Write-Host "All $Iterations install iterations, idle checks, and tray launch checks passed singleton verification." -ForegroundColor Green

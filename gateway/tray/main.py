@@ -8,7 +8,7 @@ Uses pystray for cross-platform tray icon with a simple menu:
   - Diagnostics (copy log path)
   - Quit
 
-The tray app ensures the local FastAPI service is running.
+The tray app connects to the existing local FastAPI service.
 """
 
 import os
@@ -20,6 +20,13 @@ import time
 import traceback
 import webbrowser
 from pathlib import Path
+
+try:
+    from service.service_creation_guard import install_runtime_service_creation_guard
+    install_runtime_service_creation_guard()
+except Exception:
+    # The tray must remain usable even if diagnostics guard logging is not available.
+    pass
 
 try:
     import pystray
@@ -125,7 +132,7 @@ ICON_UNPAIRED = _create_icon("#6b7280") # gray
 # ── Service management ───────────────────────────────────────
 
 class ServiceManager:
-    """Manages the local FastAPI service process."""
+    """Connects to the already-installed local FastAPI service."""
 
     def __init__(self):
         self._process = None
@@ -147,7 +154,6 @@ class ServiceManager:
         # any alternate service process — doing so would create duplicate
         # Windows Services. The tray is allowed at most one `sc start` call
         # against the existing canonical service.
-        frozen = getattr(sys, "frozen", False)
         try:
             if platform.system() == "Windows":
                 _log("Tray requesting start of canonical service AyonixCameraGateway (no child spawn).")
@@ -173,40 +179,13 @@ class ServiceManager:
                 except Exception as e:
                     _log(f"Tray service-start path failed (non-fatal): {e}")
                 return
-            if frozen:
-                exe_dir = Path(sys.executable).parent
-                svc_name = "AyonixGatewayService"
-                svc_path = exe_dir / svc_name
-                if not svc_path.exists():
-                    _log(f"Service exe not found at {svc_path}")
-                    return
-                _log(f"Launching service: {svc_path}")
-                self._process = subprocess.Popen(
-                    [str(svc_path)],
-                    cwd=str(exe_dir),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=0,
-                )
-            else:
-                gateway_dir = Path(__file__).parent.parent
-                _log(f"Launching service via python -m service.main from {gateway_dir}")
-                self._process = subprocess.Popen(
-                    [sys.executable, "-m", "service.main"],
-                    cwd=str(gateway_dir),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0,
-                )
+            _log("Tray does not spawn gateway runtime on this platform; start the gateway service separately.")
         except Exception as e:
             _log(f"Failed to start service: {e}\n{traceback.format_exc()}")
 
     def stop(self):
-        # Don't stop the Windows Service when the tray exits — the service
-        # is managed by the SCM independently of the user-mode tray.
-        if self._process:
-            self._process.terminate()
-            self._process = None
+        # The service is managed independently of the user-mode tray.
+        self._process = None
 
 
 # ── Status polling ───────────────────────────────────────────

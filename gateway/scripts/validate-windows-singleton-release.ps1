@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
 $installer = Join-Path $root 'packaging/windows/installer.iss'
+$guard = Join-Path $root 'service/service_creation_guard.py'
 $allowedServiceName = 'AyonixCameraGateway'
 $allowedDisplayName = 'Ayonix Camera Gateway'
 
@@ -31,16 +32,31 @@ if ($installerText -notmatch 'ValidateSingletonAfterInstall\(\)') {
 if ($installerText -notmatch 'sc\.exe"; Parameters: "create AyonixCameraGateway') {
     Fail "installer's single service creation must target the canonical name 'AyonixCameraGateway'"
 }
+if (-not (Test-Path $guard)) { Fail "central service creation guard is missing" }
+$guardText = Get-Content $guard -Raw
+foreach ($required in @('assertServiceCreationAllowed', 'INSTALLER_MODE_ENV', 'Blocked Windows Service creation outside installer mode', 'stack')) {
+    if ($guardText -notmatch [regex]::Escape($required)) { Fail "service_creation_guard.py missing required guard marker: $required" }
+}
 
 $forbiddenPatterns = @(
     'sc\s+create',
+    'sc\.exe.*create',
     'New-Service',
+    'CreateService',
     'node-windows',
     'node-windows\.Service',
+    'electron-windows-service',
+    'windows-service',
     'winsw',
     'NSSM',
     'createService',
-    'installService'
+    'installService',
+    'Service\.install',
+    'autoInstallService',
+    'ensureServiceInstalled',
+    'registerService',
+    'win32serviceutil\.InstallService',
+    'win32serviceutil\.HandleCommandLine'
 )
 
 $files = Get-ChildItem $root -Recurse -File | Where-Object {
@@ -48,6 +64,7 @@ $files = Get-ChildItem $root -Recurse -File | Where-Object {
     $_.FullName -notlike '*\dist\*' -and
     $_.FullName -notlike '*\__pycache__\*' -and
     $_.FullName -ne $installer -and
+    $_.FullName -ne $guard -and
     $_.FullName -ne $PSCommandPath
 }
 
@@ -86,8 +103,20 @@ if ($entryText -notmatch 'validate_service_name\(SERVICE_NAME\)') {
 if ($entryText -notmatch 'Runtime Windows Service control/creation is disabled') {
     Fail "service_entry.py must block direct install/update service creation commands"
 }
+if ($entryText.IndexOf('_acquire_singleton()') -lt 0 -or $entryText.IndexOf('cleanup_duplicate_services()') -lt 0) {
+    Fail "service_entry.py must explicitly perform singleton acquisition and duplicate cleanup"
+}
 if ($entryText -notmatch 'Global\\AyonixCameraGatewaySingleton' -and (Get-Content (Join-Path $root 'service/windows_service_manager.py') -Raw) -notmatch 'Global\\AyonixCameraGatewaySingleton') {
     Fail "global singleton mutex is missing"
+}
+
+$mainText = Get-Content (Join-Path $root 'service/main.py') -Raw
+if ($mainText -notmatch 'Duplicate gateway runtime blocked') {
+    Fail "service/main.py must log duplicate runtime blocks before startup"
+}
+$trayText = Get-Content (Join-Path $root 'tray/main.py') -Raw
+if ($trayText -match 'AyonixGatewayService"?\]' -or $trayText -match 'Popen\([^\r\n]*(AyonixGatewayService|service\.main)') {
+    Fail "tray/main.py must not spawn service executables or service.main"
 }
 
 Write-Host "Windows singleton release validation passed: only installer bootstrap may create $allowedServiceName." -ForegroundColor Green
