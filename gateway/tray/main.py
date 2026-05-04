@@ -21,6 +21,7 @@ CONFIG_DIR = Path.home() / ".ayonix-gateway"
 LOG_FILE = CONFIG_DIR / "gateway.log"
 TRAY_LOG = CONFIG_DIR / "tray.log"
 TRAY_MUTEX_NAME = "Global\\AyonixGatewayTraySingleton"
+TRAY_PID_FILE = CONFIG_DIR / "tray.pid"
 
 
 def _log(msg: str):
@@ -31,6 +32,72 @@ def _log(msg: str):
             f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
     except Exception:
         pass
+
+
+def _pid_alive(pid: int) -> bool:
+    """Return True if a process with the given pid is currently running."""
+    if pid <= 0:
+        return False
+    try:
+        if platform.system() == "Windows":
+            import ctypes
+            from ctypes import wintypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.windll.kernel32
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not h:
+                return False
+            try:
+                code = wintypes.DWORD()
+                if not kernel32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return False
+                return code.value == STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(h)
+        else:
+            import os as _os
+            _os.kill(pid, 0)
+            return True
+    except Exception:
+        return False
+
+
+def _check_pid_file() -> bool:
+    """Return True if we can claim the PID file (no live tray owns it)."""
+    try:
+        if TRAY_PID_FILE.exists():
+            try:
+                existing = int(TRAY_PID_FILE.read_text(encoding="utf-8").strip() or "0")
+            except Exception:
+                existing = 0
+            if existing and existing != _os_getpid() and _pid_alive(existing):
+                _log(
+                    f"DUPLICATE TRAY START BLOCKED: live tray pid={existing} owns "
+                    f"{TRAY_PID_FILE}; this attempt pid={_os_getpid()} will exit"
+                )
+                return False
+            if existing:
+                _log(f"Reclaiming stale tray pid file (prev pid={existing} not alive)")
+    except Exception as e:
+        _log(f"PID file check error (continuing): {e}")
+    return True
+
+
+def _write_pid_file() -> None:
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        TRAY_PID_FILE.write_text(str(_os_getpid()), encoding="utf-8")
+        _log(f"Tray PID file written pid={_os_getpid()} path={TRAY_PID_FILE}")
+    except Exception as e:
+        _log(f"Tray PID file write failed: {e}")
+
+
+def _os_getpid() -> int:
+    import os
+    return os.getpid()
 
 
 # ── Mandatory tray singleton (first runtime side effect) ──────
@@ -61,6 +128,10 @@ def _acquire_tray_singleton() -> bool:
         last_err = kernel32.GetLastError()
         if handle and last_err == ERROR_ALREADY_EXISTS:
             kernel32.CloseHandle(handle)
+            _log(
+                f"DUPLICATE TRAY START BLOCKED: Global mutex {TRAY_MUTEX_NAME} "
+                f"already held; attempting pid={_os_getpid()} exits fail-closed"
+            )
             return False
         if handle:
             _TRAY_MUTEX_HANDLE = handle
@@ -73,9 +144,36 @@ def _acquire_tray_singleton() -> bool:
         return False
 
 
+# Layer 1: Cross-process PID file gate (covers non-Windows + extra defense-in-depth on Windows).
+if not _check_pid_file():
+    sys.exit(0)
+
+# Layer 2: Windows Global mutex gate (kernel-level singleton).
 if not _acquire_tray_singleton():
     _log("Tray already running")
     sys.exit(0)
+
+# Both gates passed — record our PID and clean up on exit.
+_write_pid_file()
+
+import atexit as _atexit
+
+
+def _release_pid_file() -> None:
+    try:
+        if TRAY_PID_FILE.exists():
+            try:
+                owner = int(TRAY_PID_FILE.read_text(encoding="utf-8").strip() or "0")
+            except Exception:
+                owner = 0
+            if owner == _os_getpid():
+                TRAY_PID_FILE.unlink()
+                _log(f"Tray PID file released pid={_os_getpid()}")
+    except Exception as e:
+        _log(f"Tray PID file release failed: {e}")
+
+
+_atexit.register(_release_pid_file)
 
 
 import subprocess
