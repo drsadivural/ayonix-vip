@@ -132,6 +132,7 @@ async def handle_command(command_type: str, params: Dict[str, Any]) -> Dict[str,
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logger.info(identity_line("AyonixGatewayService"))
     logger.info(f"Ayonix Camera Gateway v{VERSION}")
     logger.info(f"Listening on http://{SERVICE_HOST}:{SERVICE_PORT}")
     if config.is_paired:
