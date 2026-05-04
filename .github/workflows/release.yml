@@ -221,6 +221,14 @@ jobs:
           python $tmp $exe $pyz $PWD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item $tmp -Force
+          & $exe --self-test-imports
+          if ($LASTEXITCODE -ne 0) {
+            if (Test-Path (Join-Path $env:USERPROFILE '.ayonix-gateway\service-crash.log')) {
+              Get-Content (Join-Path $env:USERPROFILE '.ayonix-gateway\service-crash.log') -Tail 200
+            }
+            Write-Error "Frozen AyonixGatewayService.exe failed import self-test"
+            exit $LASTEXITCODE
+          }
 
       - name: Download FFmpeg
         working-directory: gateway
