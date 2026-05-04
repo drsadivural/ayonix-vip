@@ -147,6 +147,12 @@ jobs:
             Write-Error "AyonixGatewayTray.exe was not produced by PyInstaller"
             exit 1
           }
+          $legacy = @(Get-ChildItem -Path dist/pyinstaller -Recurse -File | Where-Object { $_.Name -match '^(AyonixGatewayService.*|gateway)\.exe$' })
+          if ($legacy.Count -gt 0) {
+            $legacy | Select-Object FullName, Length | Format-Table -AutoSize
+            Write-Error "Legacy gateway service binaries must not be built or packaged"
+            exit 1
+          }
 
       - name: Download FFmpeg
         working-directory: gateway
@@ -182,6 +188,23 @@ jobs:
         shell: pwsh
         run: |
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+
+      - name: Verify installer source payload has no legacy service EXE
+        working-directory: gateway
+        shell: pwsh
+        run: |
+          $payloadRoots = @('dist/pyinstaller')
+          $legacy = @()
+          foreach ($root in $payloadRoots) {
+            if (Test-Path $root) {
+              $legacy += @(Get-ChildItem -Path $root -Recurse -File | Where-Object { $_.Name -match '^(AyonixGatewayService.*|gateway)\.exe$' })
+            }
+          }
+          if ($legacy.Count -gt 0) {
+            $legacy | Select-Object FullName, Length | Format-Table -AutoSize
+            Write-Error "Release payload contains forbidden legacy service executable(s)."
+            exit 1
+          }
 
       - name: Install and verify single Windows Service/Tray
         working-directory: gateway
