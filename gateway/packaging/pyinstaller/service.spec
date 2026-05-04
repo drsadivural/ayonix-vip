@@ -11,6 +11,8 @@ block_cipher = None
 gateway_root = os.path.abspath(os.path.join(SPECPATH, '..', '..'))
 service_mutex_hook = os.path.join(gateway_root, 'packaging', 'pyinstaller', 'runtime_hook_service_singleton.py')
 service_version_file = os.environ.get('AYONIX_VERSION_FILE_SERVICE') if sys.platform == 'win32' else None
+if service_version_file and not os.path.isabs(service_version_file):
+    service_version_file = os.path.join(gateway_root, service_version_file)
 
 _win_hidden = [
     'win32timezone',
