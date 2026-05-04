@@ -234,7 +234,7 @@ jobs:
           $legacy = @()
           foreach ($root in $payloadRoots) {
             if (Test-Path $root) {
-              $legacy += @(Get-ChildItem -Path $root -Recurse -File | Where-Object { $_.Name -match '^(AyonixGatewayService.*|gateway)\.exe$' })
+              $legacy += @(Get-ChildItem -Path $root -Recurse -File | Where-Object { $_.Name -match '^(AyonixCameraGateway.*|gateway)\.exe$' })
             }
           }
           if ($legacy.Count -gt 0) {
