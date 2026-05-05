@@ -430,6 +430,51 @@ jobs:
             artifacts/macos-dmg/*.dmg
             artifacts/windows-exe/*.exe
 
+      - name: Upload artifacts to Cloudflare R2
+        id: r2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ] || [ -z "${R2_BUCKET:-}" ] || [ -z "${R2_PUBLIC_BASE_URL:-}" ]; then
+            echo "::warning::R2 secrets not fully configured — skipping R2 upload, falling back to GitHub URLs"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          V="${{ steps.version.outputs.version }}"
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          export AWS_ACCESS_KEY_ID="${R2_ACCESS_KEY_ID}"
+          export AWS_SECRET_ACCESS_KEY="${R2_SECRET_ACCESS_KEY}"
+          export AWS_DEFAULT_REGION=auto
+          export AWS_EC2_METADATA_DISABLED=true
+
+          MAC_FILE=$(ls artifacts/macos-dmg/*.dmg 2>/dev/null | head -1)
+          WIN_FILE=$(ls artifacts/windows-exe/*.exe 2>/dev/null | head -1)
+
+          MAC_KEY="gateway/v${V}/AyonixCameraGateway-${V}.dmg"
+          WIN_KEY="gateway/v${V}/$(basename "$WIN_FILE")"
+
+          aws s3 cp "$MAC_FILE" "s3://${R2_BUCKET}/${MAC_KEY}" \
+            --endpoint-url "$ENDPOINT" \
+            --content-type "application/x-apple-diskimage" \
+            --content-disposition "attachment; filename=\"$(basename "$MAC_FILE")\""
+          aws s3 cp "$WIN_FILE" "s3://${R2_BUCKET}/${WIN_KEY}" \
+            --endpoint-url "$ENDPOINT" \
+            --content-type "application/octet-stream" \
+            --content-disposition "attachment; filename=\"$(basename "$WIN_FILE")\""
+
+          BASE="${R2_PUBLIC_BASE_URL%/}"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "mac_url=${BASE}/${MAC_KEY}" >> "$GITHUB_OUTPUT"
+          echo "win_url=${BASE}/${WIN_KEY}" >> "$GITHUB_OUTPUT"
+          echo "✅ Uploaded to R2:"
+          echo "   ${BASE}/${MAC_KEY}"
+          echo "   ${BASE}/${WIN_KEY}"
+
       - name: Get asset download URL
         id: urls
         env:
@@ -468,6 +513,14 @@ jobs:
           V="${{ steps.version.outputs.version }}"
           REPO="${{ github.repository }}"
 
+          # Prefer Cloudflare R2 public URLs (no GitHub login required) when available.
+          MAC_URL="${{ steps.urls.outputs.mac_url }}"
+          WIN_URL="${{ steps.urls.outputs.win_url }}"
+          if [ "${{ steps.r2.outputs.enabled }}" = "true" ]; then
+            MAC_URL="${{ steps.r2.outputs.mac_url }}"
+            WIN_URL="${{ steps.r2.outputs.win_url }}"
+          fi
+
           curl -fSs -X POST "${SAAS_BASE_URL}/functions/v1/gateway-api/gateway-releases" \
             -H "Authorization: Bearer ${GATEWAY_RELEASE_PUBLISH_TOKEN}" \
             -H "Content-Type: application/json" \
@@ -475,10 +528,10 @@ jobs:
           {
             "version": "${V}",
             "releaseNotesUrl": "https://github.com/${REPO}/releases/tag/gateway-v${V}",
-            "macosUrl": "${{ steps.urls.outputs.mac_url }}",
+            "macosUrl": "${MAC_URL}",
             "macosSha256": "${{ steps.sha.outputs.mac_sha }}",
             "macosFilename": "AyonixCameraGateway-${V}.dmg",
-            "windowsUrl": "${{ steps.urls.outputs.win_url }}",
+            "windowsUrl": "${WIN_URL}",
             "windowsSha256": "${{ steps.sha.outputs.win_sha }}",
             "windowsFilename": "${{ steps.sha.outputs.win_name }}"
           }
