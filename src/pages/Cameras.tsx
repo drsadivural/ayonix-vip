@@ -838,6 +838,10 @@ const Cameras = () => {
             className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
             <Server className="w-4 h-4" strokeWidth={1.5} />Add NVR
           </button>
+          <button onClick={() => setShowLiveGrid(true)}
+            className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors">
+            <Grid3x3 className="w-4 h-4" strokeWidth={1.5} />Live View
+          </button>
           <button onClick={() => setShowAddModal(true)} className="flex items-center gap-2 px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity">
             <Plus className="w-4 h-4" strokeWidth={1.5} />{t("cameras.addCamera")}
           </button>
