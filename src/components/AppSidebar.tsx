@@ -28,7 +28,6 @@ const coreNav: NavItem[] = [
   { titleKey: "nav.verification", path: "/verification", icon: ShieldCheck, menuKey: "verification" },
   { titleKey: "nav.eventHistory", path: "/events", icon: Clock, permission: "view_events", menuKey: "events" },
   { titleKey: "nav.gateway", path: "/gateway", icon: Server, permission: "manage_settings", menuKey: "gateway" },
-  { titleKey: "nav.billing", path: "/billing", icon: CreditCard, permission: "manage_billing", menuKey: "billing" },
   { titleKey: "nav.integrations", path: "/integrations", icon: Key, permission: "manage_integrations", menuKey: "integrations" },
   { titleKey: "nav.settings", path: "/settings", icon: Settings, permission: "manage_settings", menuKey: "settings" },
 ];

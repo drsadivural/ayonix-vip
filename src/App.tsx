@@ -19,7 +19,6 @@ import Cameras from "./pages/Cameras";
 import Enrollment from "./pages/Enrollment";
 import Verification from "./pages/Verification";
 import EventHistory from "./pages/EventHistory";
-import Billing from "./pages/Billing";
 import Integrations from "./pages/Integrations";
 import SettingsPage from "./pages/SettingsPage";
 import GatewaysSettings from "./pages/GatewaysSettings";
@@ -112,7 +111,6 @@ const App = () => (
               <Route path="/enrollment" element={<ProtectedRoute><Enrollment /></ProtectedRoute>} />
               <Route path="/verification" element={<ProtectedRoute><Verification /></ProtectedRoute>} />
               <Route path="/events" element={<ProtectedRoute><EventHistory /></ProtectedRoute>} />
-              <Route path="/billing" element={<ProtectedRoute><Billing /></ProtectedRoute>} />
               <Route path="/integrations" element={<ProtectedRoute><Integrations /></ProtectedRoute>} />
               <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
               <Route path="/gateway" element={<ProtectedRoute><GatewaysSettings /></ProtectedRoute>} />
