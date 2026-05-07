@@ -134,12 +134,53 @@ async function preloadProviderStatus(): Promise<void> {
     providerCache.message = data.message || "";
     providerCache.ready = true;
     console.log(`[Preloader] Provider: ${providerCache.provider} — ${providerCache.message}`);
+    // Fire warmup as soon as we know a backend is configured.
+    // This pays the cold-start cost up-front so the first verification
+    // doesn't take 30–60s waiting for the model to wake.
+    if (providerCache.provider !== "disabled") {
+      warmupInferenceBackend();
+    }
   } catch (e) {
     console.warn("[Preloader] Provider check failed:", e);
     providerCache.provider = "disabled";
     providerCache.message = "Could not reach inference backend.";
     providerCache.ready = true;
   }
+}
+
+// ─── Inference backend warmup ───
+// HuggingFace / Cloudflare / Azure inference endpoints scale to zero when idle.
+// The first request after idle takes 30–60s; subsequent ones are ~200ms.
+// We hit /warmup on app startup and again every 4 minutes to keep it hot.
+
+let warmupInFlight = false;
+let warmupTimer: number | null = null;
+const WARMUP_INTERVAL_MS = 4 * 60 * 1000; // 4 min — shorter than typical scale-to-zero idle
+
+export function warmupInferenceBackend(): Promise<void> {
+  if (isOfflineMode) return Promise.resolve();
+  if (warmupInFlight) return Promise.resolve();
+  warmupInFlight = true;
+  const t0 = performance.now();
+  return fetch(`${FUNC_URL}/warmup`, { headers: { apikey: ANON_KEY } })
+    .then((r) => r.json())
+    .then((data) => {
+      const ms = Math.round(performance.now() - t0);
+      console.log(`[Preloader] Inference warmup (${data.provider}): ${data.warmed ? "ok" : "skipped"} in ${ms}ms`);
+    })
+    .catch((e) => console.warn("[Preloader] Warmup failed:", e))
+    .finally(() => { warmupInFlight = false; });
+}
+
+/** Start a background timer that re-warms the inference backend periodically. */
+export function startWarmupKeepAlive(): void {
+  if (isOfflineMode) return;
+  if (warmupTimer != null) return;
+  warmupTimer = setInterval(() => {
+    if (providerCache.ready && providerCache.provider !== "disabled") {
+      warmupInferenceBackend();
+    }
+  }, WARMUP_INTERVAL_MS) as unknown as number;
 }
 
 // ─── Enrolled Count Cache ───
@@ -201,6 +242,7 @@ export function startPreload(): void {
     console.warn("[Preloader] MediaPipe preload failed:", e)
   );
   preloadProviderStatus();
+  startWarmupKeepAlive();
 }
 
 /**
