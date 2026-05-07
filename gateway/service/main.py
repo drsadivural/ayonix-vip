@@ -33,6 +33,9 @@ from .config import GatewayConfig, SERVICE_HOST, SERVICE_PORT, VERSION, LOG_FILE
 from .cloud_client import CloudClient
 from . import onvif_handler, rtsp_handler, camera_registry
 from . import windows_service_manager as wsm
+from .discovery import engine as discovery_engine
+from .nvr import enumerate_channels as nvr_enumerate_channels
+from .streaming import router as streaming_router
 
 
 if sys.platform == "win32":
@@ -163,6 +166,7 @@ async def _auto_discovery_loop():
 
 app = FastAPI(title="Ayonix Camera Gateway", version=VERSION, lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.include_router(streaming_router)
 
 
 # ── Pydantic models ─────────────────────────────────────────
@@ -366,6 +370,97 @@ async def sync_cameras_to_frs():
         raise HTTPException(400, "Gateway not paired")
     payload = camera_registry.get_sync_payload()
     return await cloud.sync_cameras(payload)
+
+
+# ── Hybrid Discovery (ONVIF + Hikvision SADP + Dahua DHIP) ──
+
+class HybridDiscoverRequest(BaseModel):
+    timeoutSec: int = 8
+    protocols: list[str] | None = None  # default: all
+
+
+@app.post("/v1/discovery/scan")
+async def discovery_scan(req: HybridDiscoverRequest):
+    job_id = await discovery_engine.run_scan(req.protocols, float(req.timeoutSec))
+    return {"jobId": job_id}
+
+
+@app.get("/v1/discovery/scan/{job_id}")
+async def discovery_scan_result(job_id: str):
+    job = discovery_engine.get_scan(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    return job
+
+
+# ── NVR channel enumeration ─────────────────────────────────
+
+class NvrEnumerateRequest(BaseModel):
+    vendor: str
+    ip: str
+    port: int = 80
+    username: str
+    password: str
+
+
+@app.post("/v1/nvr/enumerate")
+async def nvr_enumerate(req: NvrEnumerateRequest):
+    try:
+        channels = await nvr_enumerate_channels(
+            req.vendor, req.ip, req.port, req.username, req.password,
+        )
+        return {"channels": channels, "count": len(channels)}
+    except Exception as e:
+        logger.exception("NVR enumerate failed")
+        raise HTTPException(502, f"Enumerate failed: {e}")
+
+
+class NvrAddRequest(NvrEnumerateRequest):
+    name: str
+    model: str | None = None
+    serial: str | None = None
+    mac: str | None = None
+
+
+@app.post("/v1/nvr/add")
+async def nvr_add(req: NvrAddRequest):
+    """Enumerate the NVR's channels and persist NVR + child cameras locally."""
+    channels = await nvr_enumerate_channels(
+        req.vendor, req.ip, req.port, req.username, req.password,
+    )
+    nvr_row = camera_registry.add_camera({
+        "name": req.name,
+        "type": "ONVIF",
+        "kind": "NVR",
+        "vendor": req.vendor,
+        "model": req.model,
+        "mac": req.mac,
+        "serial": req.serial,
+        "ip": req.ip,
+        "port": req.port,
+        "onvif_username": req.username,
+        "onvif_password": req.password,
+        "status": "ONLINE",
+    })
+    children = []
+    for ch in channels:
+        child = camera_registry.add_camera({
+            "name": ch["name"],
+            "type": "RTSP",
+            "kind": "CAMERA",
+            "parent_camera_id": nvr_row["id"],
+            "ip": req.ip,
+            "port": req.port,
+            "rtsp_url": ch["rtsp_url"],
+            "substream_url": ch.get("substream_url"),
+            "channel_number": ch["channel_number"],
+            "vendor": req.vendor,
+            "resolution": ch.get("resolution"),
+            "fps": ch.get("fps"),
+            "status": ch.get("status", "UNKNOWN"),
+        })
+        children.append(child)
+    return {"nvr": nvr_row, "channels": children, "count": len(children)}
 
 
 @app.get("/v1/logs")
