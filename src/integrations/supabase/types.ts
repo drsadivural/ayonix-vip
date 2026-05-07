@@ -254,60 +254,87 @@ export type Database = {
       }
       cameras: {
         Row: {
+          channel_number: number | null
           created_at: string
+          firmware: string | null
           fps: number | null
           gateway_id: string | null
           id: string
           ip: string | null
+          kind: string
           last_seen_at: string | null
+          mac: string | null
+          model: string | null
           name: string
           onvif_password: string | null
           onvif_username: string | null
+          parent_camera_id: string | null
           port: number | null
           resolution: string | null
           rtsp_url: string | null
+          serial: string | null
           status: Database["public"]["Enums"]["camera_status"]
+          substream_url: string | null
           tenant_id: string
           type: Database["public"]["Enums"]["camera_type"]
           updated_at: string
+          vendor: string | null
           xaddr: string | null
         }
         Insert: {
+          channel_number?: number | null
           created_at?: string
+          firmware?: string | null
           fps?: number | null
           gateway_id?: string | null
           id?: string
           ip?: string | null
+          kind?: string
           last_seen_at?: string | null
+          mac?: string | null
+          model?: string | null
           name: string
           onvif_password?: string | null
           onvif_username?: string | null
+          parent_camera_id?: string | null
           port?: number | null
           resolution?: string | null
           rtsp_url?: string | null
+          serial?: string | null
           status?: Database["public"]["Enums"]["camera_status"]
+          substream_url?: string | null
           tenant_id: string
           type?: Database["public"]["Enums"]["camera_type"]
           updated_at?: string
+          vendor?: string | null
           xaddr?: string | null
         }
         Update: {
+          channel_number?: number | null
           created_at?: string
+          firmware?: string | null
           fps?: number | null
           gateway_id?: string | null
           id?: string
           ip?: string | null
+          kind?: string
           last_seen_at?: string | null
+          mac?: string | null
+          model?: string | null
           name?: string
           onvif_password?: string | null
           onvif_username?: string | null
+          parent_camera_id?: string | null
           port?: number | null
           resolution?: string | null
           rtsp_url?: string | null
+          serial?: string | null
           status?: Database["public"]["Enums"]["camera_status"]
+          substream_url?: string | null
           tenant_id?: string
           type?: Database["public"]["Enums"]["camera_type"]
           updated_at?: string
+          vendor?: string | null
           xaddr?: string | null
         }
         Relationships: [
@@ -316,6 +343,13 @@ export type Database = {
             columns: ["gateway_id"]
             isOneToOne: false
             referencedRelation: "gateways"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cameras_parent_fk"
+            columns: ["parent_camera_id"]
+            isOneToOne: false
+            referencedRelation: "cameras"
             referencedColumns: ["id"]
           },
         ]
