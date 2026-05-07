@@ -166,6 +166,15 @@ def get_sync_payload() -> List[Dict[str, Any]]:
             "status": c.get("status", "UNKNOWN"),
             "resolution": c.get("resolution"),
             "fps": c.get("fps"),
+            "kind": c.get("kind") or "CAMERA",
+            "parent_local_id": c.get("parent_camera_id"),
+            "local_id": c.get("id"),
+            "vendor": c.get("vendor"),
+            "model": c.get("model"),
+            "mac": c.get("mac"),
+            "serial": c.get("serial"),
+            "channel_number": c.get("channel_number"),
+            "substream_url": c.get("substream_url"),
         })
     return payload
 
