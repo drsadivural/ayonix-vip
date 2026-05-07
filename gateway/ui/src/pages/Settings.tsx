@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Save, Loader2, Unlink, Link, RefreshCw, Trash2, Download, ShieldCheck } from "lucide-react";
+import { Save, Loader2, Unlink, Link, RefreshCw, Trash2, Download, ShieldCheck, ArrowUpCircle, ExternalLink } from "lucide-react";
 import {
   getStatus,
   pair,
@@ -8,6 +8,9 @@ import {
   cleanupDuplicateServices,
   restartCanonicalService,
   exportServiceLogsUrl,
+  checkForUpdate,
+  applyUpdate,
+  type UpdateInfo,
   type ServiceManagerStatus,
 } from "@/lib/api";
 import { toast } from "sonner";
@@ -23,6 +26,9 @@ export default function SettingsPage() {
   const [svcStatus, setSvcStatus] = useState<ServiceManagerStatus | null>(null);
   const [svcLoading, setSvcLoading] = useState(false);
   const [svcAction, setSvcAction] = useState<"" | "cleanup" | "restart">("");
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateApplying, setUpdateApplying] = useState(false);
 
   useEffect(() => { getStatus().then(setStatus).catch(() => {}); }, []);
 
@@ -34,6 +40,30 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => { refreshSvc(); }, [refreshSvc]);
+
+  const handleCheckUpdate = useCallback(async () => {
+    setUpdateChecking(true);
+    try {
+      const info = await checkForUpdate();
+      setUpdateInfo(info);
+      if (!info.update_available) toast.success(`Up to date (v${info.current})`);
+    } catch (e: any) { toast.error(`Update check failed: ${e.message}`); }
+    setUpdateChecking(false);
+  }, []);
+
+  // Auto-check on mount
+  useEffect(() => { handleCheckUpdate(); }, [handleCheckUpdate]);
+
+  const handleApplyUpdate = async () => {
+    if (!updateInfo?.update_available) return;
+    if (!confirm(`Update gateway from v${updateInfo.current} to v${updateInfo.latest}?\n\nThe service will briefly restart. Your pairing and cameras will be preserved.`)) return;
+    setUpdateApplying(true);
+    try {
+      const res = await applyUpdate();
+      toast.success(res.message || "Update launched");
+    } catch (e: any) { toast.error(e.message); }
+    setUpdateApplying(false);
+  };
 
   const handleCleanup = async () => {
     setSvcAction("cleanup");
@@ -129,6 +159,81 @@ export default function SettingsPage() {
           <div className="flex justify-between"><span className="text-xs text-muted-foreground">Version</span><span className="text-xs text-foreground">{status?.version || "—"}</span></div>
           <div className="flex justify-between"><span className="text-xs text-muted-foreground">Service Port</span><span className="text-xs text-foreground font-mono">127.0.0.1:17610</span></div>
           <div className="flex justify-between"><span className="text-xs text-muted-foreground">Config Dir</span><span className="text-xs text-foreground font-mono">~/.ayonix-gateway/</span></div>
+        </div>
+      </GlassCard>
+
+      {/* Updates */}
+      <GlassCard className="overflow-hidden" delay={150}>
+        <div className="px-6 py-5 border-b border-border/30 flex items-center justify-between">
+          <div>
+            <p className="text-sm text-foreground flex items-center gap-2">
+              <ArrowUpCircle className="w-4 h-4" strokeWidth={1.5} />
+              Updates
+            </p>
+            <p className="text-xs text-muted-foreground mt-0.5">Update the gateway in place — pairing and cameras are preserved</p>
+          </div>
+          <button
+            onClick={handleCheckUpdate}
+            disabled={updateChecking}
+            className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1 disabled:opacity-50"
+          >
+            {updateChecking ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" strokeWidth={1.5} />}
+            Check
+          </button>
+        </div>
+        <div className="px-6 py-5 space-y-4">
+          <div className="text-xs space-y-1">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Current version</span>
+              <span className="font-mono text-foreground">v{updateInfo?.current || status?.version || "—"}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Latest version</span>
+              <span className="font-mono text-foreground">{updateInfo?.latest ? `v${updateInfo.latest}` : "—"}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Platform</span>
+              <span className="font-mono text-foreground">{updateInfo?.platform || "—"}</span>
+            </div>
+          </div>
+
+          {updateInfo?.update_available ? (
+            <div className="space-y-3">
+              <div className="p-3 rounded border border-primary/30 bg-primary/5 text-xs text-foreground">
+                A new version is available. Click <span className="font-medium">Update now</span> to download and install it automatically.
+                {updateInfo.platform !== "windows" && (
+                  <span className="block text-muted-foreground mt-1">
+                    On {updateInfo.platform}, the installer will be downloaded; you'll need to open it to complete the update.
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={handleApplyUpdate}
+                  disabled={updateApplying}
+                  className="flex items-center gap-2 px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50"
+                >
+                  {updateApplying ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowUpCircle className="w-4 h-4" strokeWidth={1.5} />}
+                  Update now
+                </button>
+                {updateInfo.release_notes_url && (
+                  <a
+                    href={updateInfo.release_notes_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-2 px-4 py-2 text-sm border border-border/40 rounded hover:bg-secondary/40 transition-colors"
+                  >
+                    <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
+                    Release notes
+                  </a>
+                )}
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {updateInfo ? "You're on the latest version." : "Checking for updates…"}
+            </p>
+          )}
         </div>
       </GlassCard>
 

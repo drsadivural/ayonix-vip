@@ -113,3 +113,21 @@ export const restartCanonicalService = () =>
   request("/v1/service-manager/restart", { method: "POST" });
 
 export const exportServiceLogsUrl = () => "/api/v1/service-manager/logs/export";
+
+// ── In-app updater ──────────────────────────────────────────
+export type UpdateInfo = {
+  current: string;
+  latest: string | null;
+  update_available: boolean;
+  platform: "windows" | "macos" | "linux";
+  release_notes_url: string | null;
+  artifact: { url: string; sha256: string; filename: string };
+};
+
+export const checkForUpdate = () => request<UpdateInfo>("/v1/update/check");
+
+export const applyUpdate = () =>
+  request<{ status: string; installer?: string; version?: string; message?: string }>(
+    "/v1/update/apply",
+    { method: "POST", body: JSON.stringify({}) },
+  );

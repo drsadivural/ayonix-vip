@@ -401,6 +401,43 @@ async def service_manager_export_logs():
     )
 
 
+# ── In-app updater ───────────────────────────────────────────
+
+from . import updater as _updater
+
+
+@app.get("/v1/update/check")
+async def update_check():
+    """Query the cloud release manifest and compare with current version."""
+    try:
+        return await _updater.check_for_update(VERSION, config.cloud_api_base)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Update check failed: {e}")
+
+
+class ApplyUpdateRequest(BaseModel):
+    version: str | None = None  # optional pin; otherwise uses latest
+
+
+@app.post("/v1/update/apply")
+async def update_apply(req: ApplyUpdateRequest):
+    """Download the latest installer, verify SHA256, and launch it silently.
+    On Windows the Inno Setup installer is run with /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+    so the service is upgraded in place. Pairing/credentials in ~/.ayonix-gateway are preserved.
+    """
+    try:
+        info = await _updater.check_for_update(VERSION, config.cloud_api_base)
+        if not info.get("update_available") and not req.version:
+            return {"status": "up_to_date", "current": VERSION, "latest": info.get("latest")}
+        result = await _updater.download_and_launch(info, CONFIG_DIR)
+        return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Update apply failed")
+        raise HTTPException(status_code=500, detail=f"Update failed: {e}")
+
+
 # ── Entry point ──────────────────────────────────────────────
 
 def run():
