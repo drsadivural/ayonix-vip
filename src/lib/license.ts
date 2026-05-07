@@ -12,7 +12,7 @@ import { decodeBase64 } from "tweetnacl-util";
 import { supabase } from "@/integrations/supabase/client";
 
 // ─── Ed25519 PUBLIC KEY (replace with your real one from the CLI tool) ──────
-const PUBLIC_KEY_B64 = "UWs3xTm4xiNAmCBHfH-bYZxOg2_FrQwKjnO9j_UQRco";
+const PUBLIC_KEY_B64 = "UESYk3VkzCIYeKIdrelQv5jBU_YcjcbyanTdHX3fXmI";
 
 // ─── Config ─────────────────────────────────────────────────────────────────
 const REQUIRE_LICENSE = true;
