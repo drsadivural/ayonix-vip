@@ -19,6 +19,7 @@ import {
   UnknownCache,
   type UnknownRecord,
 } from "@/lib/faceProcessing";
+import { warmupInferenceBackend } from "@/lib/preloader";
 
 // FUNC_URL and ANON_KEY used for per-face embedding/identify calls
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
@@ -190,6 +191,14 @@ export function useWebcamRecognition(
       facesProcessed: 0,
     };
   });
+
+  // Kick a warmup whenever recognition becomes enabled — handles the case
+  // where the user opens Verification after the inference backend has gone
+  // cold. The /warmup endpoint is fire-and-forget; subsequent recognition
+  // calls will land on a hot worker.
+  useEffect(() => {
+    if (enabled) warmupInferenceBackend();
+  }, [enabled]);
 
   const busyRef = useRef(false);
   const lastCallRef = useRef(0);
