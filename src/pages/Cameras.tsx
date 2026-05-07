@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight } from "lucide-react";
+import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight, Grid3x3 } from "lucide-react";
+import { LiveGrid } from "@/components/cameras/LiveGrid";
 import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
 import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
@@ -176,6 +177,7 @@ const Cameras = () => {
   const [showAddModal, setShowAddModal] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
   const [showNvrModal, setShowNvrModal] = useState(false);
+  const [showLiveGrid, setShowLiveGrid] = useState(false);
   const [nvrForm, setNvrForm] = useState({ vendor: "hikvision", name: "", ip: "", port: 80, username: "admin", password: "" });
   const [nvrCommandId, setNvrCommandId] = useState<string | null>(null);
   const { data: nvrCmd } = usePollCommand(nvrCommandId);
@@ -836,6 +838,10 @@ const Cameras = () => {
             className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
             <Server className="w-4 h-4" strokeWidth={1.5} />Add NVR
           </button>
+          <button onClick={() => setShowLiveGrid(true)}
+            className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors">
+            <Grid3x3 className="w-4 h-4" strokeWidth={1.5} />Live View
+          </button>
           <button onClick={() => setShowAddModal(true)} className="flex items-center gap-2 px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity">
             <Plus className="w-4 h-4" strokeWidth={1.5} />{t("cameras.addCamera")}
           </button>
@@ -1358,6 +1364,9 @@ const Cameras = () => {
       )}
 
       {/* Add NVR Modal */}
+      {showLiveGrid && (
+        <LiveGrid cameras={cameras} onClose={() => setShowLiveGrid(false)} />
+      )}
       {showNvrModal && (
         <div className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 flex items-center justify-center" onClick={() => setShowNvrModal(false)}>
           <div className="glass-card rounded p-8 w-full max-w-lg animate-fade-in space-y-5" onClick={e => e.stopPropagation()}>

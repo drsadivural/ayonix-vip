@@ -76,3 +76,38 @@ export function getRecognitionWsUrl(cameraId: string): string {
 export function getMjpegUrl(cameraId: string): string {
   return `${API_BASE}/api/cameras/${cameraId}/mjpeg`;
 }
+
+/**
+ * Per-browser override for the LAN address of a Camera Gateway when running in
+ * cloud (online) mode. Operators on the same LAN as their gateway set this once
+ * so the multi-camera Live View can pull MJPEG directly from the gateway.
+ */
+const GATEWAY_LAN_BASE_KEY = "ayonix.gatewayLanBase";
+export function getGatewayLanBase(): string {
+  if (typeof window === "undefined") return "";
+  return (
+    localStorage.getItem(GATEWAY_LAN_BASE_KEY) ||
+    (import.meta.env.VITE_GATEWAY_LAN_BASE as string | undefined) ||
+    ""
+  );
+}
+export function setGatewayLanBase(url: string) {
+  if (typeof window === "undefined") return;
+  const trimmed = url.replace(/\/+$/, "");
+  if (trimmed) localStorage.setItem(GATEWAY_LAN_BASE_KEY, trimmed);
+  else localStorage.removeItem(GATEWAY_LAN_BASE_KEY);
+}
+
+/**
+ * Build the gateway MJPEG URL for the multi-camera live grid.
+ * - Offline mode: hits the local gateway/inference server directly.
+ * - Online mode: requires `getGatewayLanBase()` to be set (operator on LAN).
+ */
+export function getStreamMjpegUrl(cameraId: string, quality: "sub" | "main" = "sub"): string | null {
+  if (isOfflineMode) {
+    return `${API_BASE}/v1/stream/${cameraId}/mjpeg?quality=${quality}`;
+  }
+  const base = getGatewayLanBase();
+  if (!base) return null;
+  return `${base}/v1/stream/${cameraId}/mjpeg?quality=${quality}`;
+}
