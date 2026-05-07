@@ -62,9 +62,26 @@ _service_source_datas = [
 _onvif_datas = []
 for _pkg in ('onvif', 'wsdiscovery', 'zeep'):
     try:
-        _onvif_datas += collect_data_files(_pkg, includes=['**/*.wsdl', '**/*.xsd', '**/*.xml'])
+        # Collect ALL data files (wsdl, xsd, xml, etc.) — onvif-zeep ships its
+        # WSDL/XSD tree under onvif/wsdl/. Using an `includes` glob filter has
+        # historically dropped these on some PyInstaller versions, so collect
+        # everything for these packages.
+        _onvif_datas += collect_data_files(_pkg)
     except Exception:
         pass
+
+# Belt-and-suspenders: explicitly add the onvif wsdl directory if present.
+try:
+    import onvif as _onvif_mod
+    _onvif_pkg_dir = os.path.dirname(_onvif_mod.__file__)
+    _wsdl_dir = os.path.join(_onvif_pkg_dir, 'wsdl')
+    if os.path.isdir(_wsdl_dir):
+        for _root, _dirs, _files in os.walk(_wsdl_dir):
+            _rel = os.path.relpath(_root, _onvif_pkg_dir)
+            for _f in _files:
+                _onvif_datas.append((os.path.join(_root, _f), os.path.join('onvif', _rel)))
+except Exception:
+    pass
 
 a = Analysis(
     [os.path.join(gateway_root, 'service_entry.py')],
