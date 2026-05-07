@@ -100,6 +100,12 @@ def add_camera(cam: Dict[str, Any]) -> Dict[str, Any]:
             cam.get("last_seen_at"), now, now,
         ),
     )
+    extra = {k: cam.get(k) for k in ("parent_camera_id", "kind", "vendor", "model",
+                                     "mac", "serial", "firmware", "channel_number",
+                                     "substream_url") if cam.get(k) is not None}
+    if extra:
+        sets = ", ".join(f"{k} = ?" for k in extra)
+        conn.execute(f"UPDATE cameras SET {sets} WHERE id = ?", (*extra.values(), cam_id))
     conn.commit()
     row = conn.execute("SELECT * FROM cameras WHERE id = ?", (cam_id,)).fetchone()
     conn.close()
@@ -113,7 +119,9 @@ def update_camera(camera_id: str, updates: Dict[str, Any]) -> Optional[Dict[str,
         conn.close()
         return None
     allowed = ["name", "type", "ip", "port", "rtsp_url", "onvif_username", "onvif_password",
-               "xaddr", "status", "resolution", "fps", "location", "tags", "enabled", "last_seen_at"]
+               "xaddr", "status", "resolution", "fps", "location", "tags", "enabled", "last_seen_at",
+               "parent_camera_id", "kind", "vendor", "model", "mac", "serial", "firmware",
+               "channel_number", "substream_url"]
     sets = []
     vals = []
     for k, v in updates.items():
