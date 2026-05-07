@@ -7,7 +7,7 @@ import { useMenuVisibility } from "@/hooks/useMenuVisibility";
 import { supabase } from "@/integrations/supabase/client";
 import {
   LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
-  ChevronLeft, ChevronRight, Scan, CreditCard, Key, Server,
+  ChevronLeft, ChevronRight, Scan, Key, Server,
   Building2, Activity, FileText, Sliders, Workflow, Box, FlaskConical,
   Database, ClipboardCheck, Users, Menu,
 } from "lucide-react";
