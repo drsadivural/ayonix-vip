@@ -1279,37 +1279,101 @@ const Cameras = () => {
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        {cameras.map((cam, i) => (
-          <div key={cam.id}
-            className={`glass-card rounded overflow-hidden group cursor-pointer transition-all duration-500 hover:border-primary/20 opacity-0 animate-fade-in ${cam.status !== "ONLINE" ? "opacity-60" : ""}`}
-            style={{ animationDelay: `${i * 80}ms` }}
-            onClick={() => setSelectedCamera(cam.id)}>
-            <div className="aspect-video bg-background relative flex items-center justify-center">
-              <Camera className="w-8 h-8 text-muted-foreground/20" strokeWidth={1} />
-              {cam.status === "ONLINE" && (
-                <>
-                  <div className="absolute top-2 left-2"><span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">{cam.resolution} · {cam.fps}fps</span></div>
-                  <div className="absolute top-2 right-2"><span className="w-2 h-2 rounded-full bg-success block animate-pulse" /></div>
-                  <div className="absolute inset-0 bg-primary/0 group-hover:bg-primary/5 transition-colors duration-500 flex items-center justify-center">
-                    <Maximize2 className="w-6 h-6 text-foreground opacity-0 group-hover:opacity-50 transition-opacity duration-300" strokeWidth={1} />
+      {/* NVR groups */}
+      {nvrs.length > 0 && (
+        <div className="space-y-4">
+          {nvrs.map((nvr) => {
+            const children = childrenByParent.get(nvr.id) || [];
+            const collapsed = collapsedNvrs.has(nvr.id);
+            return (
+              <div key={nvr.id} className="glass-card rounded overflow-hidden">
+                <button type="button" onClick={() => toggleNvr(nvr.id)}
+                  className="w-full flex items-center justify-between p-4 hover:bg-accent/20 transition-colors">
+                  <div className="flex items-center gap-3">
+                    <ChevronRight className={`w-4 h-4 text-muted-foreground transition-transform ${collapsed ? "" : "rotate-90"}`} strokeWidth={1.5} />
+                    <Server className="w-5 h-5 text-gold" strokeWidth={1.5} />
+                    <div className="text-left">
+                      <p className="text-sm text-foreground">{nvr.name}</p>
+                      <p className="text-xs text-muted-foreground font-mono">
+                        {(nvr as any).vendor || "NVR"} · {nvr.ip || "—"} · {children.length} channel{children.length === 1 ? "" : "s"}
+                      </p>
+                    </div>
                   </div>
-                </>
-              )}
-            </div>
-            <div className="p-4 space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm text-foreground">{cam.name}</span>
-                  {cam.gateway_id && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-gold border border-primary/20 uppercase tracking-wider">Gateway</span>}
-                </div>
-                <StatusIndicator status={cam.status} t={t} />
+                  <StatusIndicator status={nvr.status} t={t} />
+                </button>
+                {!collapsed && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 p-4 pt-0 border-t border-border/30">
+                    {children.map((cam) => (
+                      <CameraTile key={cam.id} cam={cam} t={t} onClick={() => setSelectedCamera(cam.id)} />
+                    ))}
+                    {children.length === 0 && (
+                      <p className="text-xs text-muted-foreground col-span-full py-4 text-center">No channels enumerated.</p>
+                    )}
+                  </div>
+                )}
               </div>
-              <div className="flex items-center justify-between"><span className="text-xs text-muted-foreground font-mono">{cam.ip || "—"}</span><span className="text-xs text-muted-foreground uppercase">{cam.type}</span></div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Standalone cameras */}
+      {standaloneCameras.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          {standaloneCameras.map((cam, i) => (
+            <CameraTile key={cam.id} cam={cam} t={t} delayMs={i * 80} onClick={() => setSelectedCamera(cam.id)} />
+          ))}
+        </div>
+      )}
+
+      {/* Add NVR Modal */}
+      {showNvrModal && (
+        <div className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 flex items-center justify-center" onClick={() => setShowNvrModal(false)}>
+          <div className="glass-card rounded p-8 w-full max-w-lg animate-fade-in space-y-5" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-2xl text-foreground">Add NVR</h3>
+              <button type="button" onClick={() => setShowNvrModal(false)} className="text-muted-foreground hover:text-foreground"><X className="w-5 h-5" strokeWidth={1.5} /></button>
             </div>
+            <p className="text-xs text-muted-foreground">
+              Connect a Hikvision, Dahua, or generic ONVIF NVR. All channels will be enumerated and registered automatically.
+            </p>
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">Vendor</label>
+                <div className="flex gap-2">
+                  {(["hikvision", "dahua", "onvif"] as const).map(v => (
+                    <button key={v} type="button" onClick={() => updateNvrField("vendor", v)}
+                      className={`px-3 py-1.5 text-xs rounded border transition-all ${nvrForm.vendor === v ? "border-primary bg-primary/5 text-primary" : "border-border text-muted-foreground hover:border-primary/30"}`}>
+                      {v}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <StableInputField label="Display Name" value={nvrForm.name} onChange={v => updateNvrField("name", v)} placeholder="e.g., Main Building NVR" />
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <StableInputField label="IP Address" value={nvrForm.ip} onChange={v => updateNvrField("ip", v)} placeholder="192.168.1.64" />
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground tracking-widest uppercase block mb-2">Port</label>
+                  <input type="number" value={nvrForm.port} onChange={e => updateNvrField("port", parseInt(e.target.value) || 80)}
+                    className="w-full bg-background border border-border rounded px-3 py-2 text-sm text-foreground focus:border-primary/50 focus:outline-none" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <StableInputField label="Username" value={nvrForm.username} onChange={v => updateNvrField("username", v)} placeholder="admin" />
+                <StableInputField label="Password" value={nvrForm.password} onChange={v => updateNvrField("password", v)} placeholder="••••••" />
+              </div>
+            </div>
+            <button type="button" onClick={handleAddNvr}
+              disabled={!!nvrCommandId && nvrCmd?.status !== "DONE" && nvrCmd?.status !== "ERROR"}
+              className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
+              {nvrCommandId && nvrCmd?.status !== "DONE" && nvrCmd?.status !== "ERROR" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Server className="w-4 h-4" />}
+              Enumerate & Save
+            </button>
           </div>
-        ))}
-      </div>
+        </div>
+      )}
     </div>
   );
 };
