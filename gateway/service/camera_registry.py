@@ -42,8 +42,29 @@ def _connect() -> sqlite3.Connection:
             updated_at TEXT NOT NULL
         )
     """)
+    _ensure_columns(conn, "cameras", {
+        "parent_camera_id": "TEXT",
+        "kind": "TEXT NOT NULL DEFAULT 'CAMERA'",
+        "vendor": "TEXT",
+        "model": "TEXT",
+        "mac": "TEXT",
+        "serial": "TEXT",
+        "firmware": "TEXT",
+        "channel_number": "INTEGER",
+        "substream_url": "TEXT",
+    })
     conn.commit()
     return conn
+
+
+def _ensure_columns(conn: sqlite3.Connection, table: str, cols: dict) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    for name, decl in cols.items():
+        if name not in existing:
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+            except sqlite3.OperationalError:
+                pass
 
 
 def list_cameras() -> List[Dict[str, Any]]:
