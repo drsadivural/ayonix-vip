@@ -1364,6 +1364,9 @@ const Cameras = () => {
       )}
 
       {/* Add NVR Modal */}
+      {showLiveGrid && (
+        <LiveGrid cameras={cameras} onClose={() => setShowLiveGrid(false)} />
+      )}
       {showNvrModal && (
         <div className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 flex items-center justify-center" onClick={() => setShowNvrModal(false)}>
           <div className="glass-card rounded p-8 w-full max-w-lg animate-fade-in space-y-5" onClick={e => e.stopPropagation()}>
