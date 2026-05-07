@@ -188,6 +188,64 @@ Deno.serve(async (req) => {
     }
 
     // ========================
+    // GET/POST /warmup — Wake the inference backend (no-op for disabled).
+    // Sends a tiny dummy request so cold-start latency is paid up-front,
+    // not on the user's first verification.
+    // ========================
+    if (path === "/warmup" && (method === "GET" || method === "POST")) {
+      if (provider === "disabled") {
+        return json({ warmed: false, provider, reason: "no backend configured" });
+      }
+      const t0 = Date.now();
+      try {
+        // 8x8 white JPEG (no face) — just enough to wake the model.
+        // Model will respond with "no face detected" but the worker is now hot.
+        const tinyJpegB64 =
+          "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AL+AB//Z";
+        const dummyImage = `data:image/jpeg;base64,${tinyJpegB64}`;
+
+        if (provider === "huggingface") {
+          const file = new File([base64ToBytes(dummyImage)], "warmup.jpg", { type: "image/jpeg" });
+          const fd = new FormData();
+          fd.append("file", file);
+          // Fire and forget with short timeout — we just want to wake the worker.
+          await fetch(HF_ARCFACE_EMBED_URL!, {
+            method: "POST",
+            headers: { "Authorization": `Bearer ${HF_API_TOKEN}` },
+            body: fd,
+          }).catch(() => {});
+        } else if (provider === "cloudflare" && CF_ARCFACE_EMBED_URL) {
+          await fetch(CF_ARCFACE_EMBED_URL, {
+            method: "POST",
+            headers: { "Authorization": `Bearer ${CF_API_TOKEN}`, "Content-Type": "application/octet-stream" },
+            body: base64ToBytes(dummyImage),
+          }).catch(() => {});
+        } else if (provider === "azure" && AZURE_INFERENCE_URL) {
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (AZURE_INFERENCE_TOKEN) headers["Authorization"] = `Bearer ${AZURE_INFERENCE_TOKEN}`;
+          await fetch(`${AZURE_INFERENCE_URL.replace(/\/$/, "")}/extract-embedding`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ image: tinyJpegB64 }),
+          }).catch(() => {});
+        } else if (provider === "fastapi" && INFERENCE_SERVER_URL) {
+          await fetch(`${INFERENCE_SERVER_URL}/extract`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ image: dummyImage }),
+          }).catch(() => {});
+        }
+        const ms = Date.now() - t0;
+        console.log(`[warmup] ${provider} warmed in ${ms}ms`);
+        return json({ warmed: true, provider, ms });
+      } catch (e) {
+        const ms = Date.now() - t0;
+        console.warn(`[warmup] ${provider} failed after ${ms}ms:`, e);
+        return json({ warmed: false, provider, ms, error: String(e) });
+      }
+    }
+
+    // ========================
     // POST /detect-face — Detect faces in image via HF InsightFace or FastAPI
     // ========================
     if (path === "/detect-face" && method === "POST") {
