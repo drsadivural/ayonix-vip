@@ -124,10 +124,86 @@ async def _discover_and_register(params: Dict[str, Any]) -> Dict[str, Any]:
 async def handle_command(command_type: str, params: Dict[str, Any]) -> Dict[str, Any]:
     if command_type == "ONVIF_DISCOVER":
         return await _discover_and_register(params)
+    if command_type == "HYBRID_SCAN":
+        return await _hybrid_scan(params)
+    if command_type == "NVR_ENUMERATE":
+        return await _nvr_enumerate_cmd(params)
+    if command_type == "NVR_ADD":
+        return await _nvr_add_cmd(params)
     handler = COMMAND_HANDLERS.get(command_type)
     if not handler:
         return {"error": f"Unknown command type: {command_type}"}
     return await handler(params)
+
+
+async def _hybrid_scan(params: Dict[str, Any]) -> Dict[str, Any]:
+    """Run the hybrid (ONVIF + Hikvision SADP + Dahua DHIP) scan synchronously
+    and return the merged device list."""
+    timeout = float(params.get("timeoutSec", 8))
+    protocols = params.get("protocols")  # None == all
+    job_id = await discovery_engine.run_scan(protocols, timeout)
+    # Poll local job until done (bounded by timeout + 5s grace)
+    deadline = asyncio.get_event_loop().time() + timeout + 5
+    while asyncio.get_event_loop().time() < deadline:
+        job = discovery_engine.get_scan(job_id)
+        if job and job.get("status") == "done":
+            return {"devices": job.get("result", []), "count": len(job.get("result", []))}
+        await asyncio.sleep(0.4)
+    job = discovery_engine.get_scan(job_id) or {}
+    return {"devices": job.get("result", []), "count": len(job.get("result", [])), "partial": True}
+
+
+async def _nvr_enumerate_cmd(params: Dict[str, Any]) -> Dict[str, Any]:
+    channels = await nvr_enumerate_channels(
+        params["vendor"], params["ip"], int(params.get("port", 80)),
+        params["username"], params["password"],
+    )
+    return {"channels": channels, "count": len(channels)}
+
+
+async def _nvr_add_cmd(params: Dict[str, Any]) -> Dict[str, Any]:
+    channels = await nvr_enumerate_channels(
+        params["vendor"], params["ip"], int(params.get("port", 80)),
+        params["username"], params["password"],
+    )
+    nvr_row = camera_registry.add_camera({
+        "name": params.get("name") or f"{params['vendor']} NVR {params['ip']}",
+        "type": "ONVIF",
+        "kind": "NVR",
+        "vendor": params["vendor"],
+        "model": params.get("model"),
+        "mac": params.get("mac"),
+        "serial": params.get("serial"),
+        "ip": params["ip"],
+        "port": int(params.get("port", 80)),
+        "onvif_username": params["username"],
+        "onvif_password": params["password"],
+        "status": "ONLINE",
+    })
+    children = []
+    for ch in channels:
+        children.append(camera_registry.add_camera({
+            "name": ch["name"],
+            "type": "RTSP",
+            "kind": "CAMERA",
+            "parent_camera_id": nvr_row["id"],
+            "ip": params["ip"],
+            "port": int(params.get("port", 80)),
+            "rtsp_url": ch["rtsp_url"],
+            "substream_url": ch.get("substream_url"),
+            "channel_number": ch["channel_number"],
+            "vendor": params["vendor"],
+            "resolution": ch.get("resolution"),
+            "fps": ch.get("fps"),
+            "status": ch.get("status", "UNKNOWN"),
+        }))
+    # Push to cloud immediately so the tenant sees the NVR + channels
+    if config.is_paired:
+        try:
+            await cloud.sync_cameras(camera_registry.get_sync_payload())
+        except Exception as e:
+            logger.warning(f"Post-NVR sync push failed: {e}")
+    return {"nvr": nvr_row, "channels": children, "count": len(children)}
 
 
 # ── App lifecycle ────────────────────────────────────────────

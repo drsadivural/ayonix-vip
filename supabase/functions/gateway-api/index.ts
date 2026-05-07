@@ -495,13 +495,22 @@ Deno.serve(async (req) => {
       const cameras = body.cameras || [];
       if (!Array.isArray(cameras)) return err("cameras must be an array");
 
-      const results = [];
-      for (const cam of cameras) {
+      // Two-pass to resolve NVR -> child parent links by gateway-local IDs
+      const localToCloud: Record<string, string> = {};
+      const ordered = [
+        ...cameras.filter((c: any) => (c.kind || "CAMERA") === "NVR"),
+        ...cameras.filter((c: any) => (c.kind || "CAMERA") !== "NVR"),
+      ];
+      const results: any[] = [];
+      for (const cam of ordered) {
         if (!cam.name) continue;
-        // Mask RTSP credentials before storing
         const maskedUrl = cam.rtsp_url
           ? cam.rtsp_url.replace(/:\/\/([^:]+):([^@]+)@/, "://***:***@")
           : null;
+        const maskedSub = cam.substream_url
+          ? cam.substream_url.replace(/:\/\/([^:]+):([^@]+)@/, "://***:***@")
+          : null;
+        const parentCloudId = cam.parent_local_id ? localToCloud[cam.parent_local_id] || null : null;
 
         const { data, error } = await sb
           .from("cameras")
@@ -511,6 +520,14 @@ Deno.serve(async (req) => {
               gateway_id: gwAuth.gateway_id,
               name: cam.name,
               type: cam.type || "RTSP",
+              kind: cam.kind || "CAMERA",
+              parent_camera_id: parentCloudId,
+              vendor: cam.vendor || null,
+              model: cam.model || null,
+              mac: cam.mac || null,
+              serial: cam.serial || null,
+              channel_number: cam.channel_number ?? null,
+              substream_url: maskedSub,
               ip: cam.ip || null,
               port: cam.port || 80,
               rtsp_url: maskedUrl,
@@ -525,7 +542,10 @@ Deno.serve(async (req) => {
           .select()
           .single();
 
-        if (data) results.push(data);
+        if (data) {
+          results.push(data);
+          if (cam.local_id) localToCloud[cam.local_id] = data.id;
+        }
         if (error) console.error("Camera upsert error:", error.message);
       }
 
