@@ -276,6 +276,7 @@ def _subnet_scan_sync(subnets: List[str] | None = None, timeout: float = 2.0) ->
 async def discover(params: Dict[str, Any]) -> Dict[str, Any]:
     """Combined discovery: WS-Discovery multicast + subnet probe."""
     timeout = params.get("timeoutSec", 10)
+    mode = params.get("mode", "fast")
     loop = asyncio.get_event_loop()
     interfaces = _get_local_interfaces()
 
@@ -285,14 +286,17 @@ async def discover(params: Dict[str, Any]) -> Dict[str, Any]:
         )
         for i in interfaces
     ]
-    logger.info("Starting ONVIF discovery. Detected interfaces: %s", _iface_summary)
+    logger.info("Starting ONVIF discovery (mode=%s). Detected interfaces: %s", mode, _iface_summary)
 
     # Run both methods in parallel
     ws_task = loop.run_in_executor(_executor, _ws_discovery_raw, min(timeout, 8), 2)
-    subnet_task = loop.run_in_executor(_executor, _subnet_scan_sync, None, 2.0)
-
-    ws_result = await ws_task
-    subnet_result = await subnet_task
+    if mode == "deep":
+        subnet_task = loop.run_in_executor(_executor, _subnet_scan_sync, None, 2.0)
+        ws_result = await ws_task
+        subnet_result = await subnet_task
+    else:
+        ws_result = await ws_task
+        subnet_result = []
 
     # Merge results, deduplicate by IP
     seen_ips = set()

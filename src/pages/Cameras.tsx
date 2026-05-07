@@ -319,7 +319,7 @@ const Cameras = () => {
       const cmd = await createCommand.mutateAsync({
         gateway_id: selectedGatewayId,
         command_type: "ONVIF_DISCOVER",
-        params: { timeoutSec: 30 },
+        params: { timeoutSec: mode === "deep" ? 30 : 10, mode },
       });
       setScanCommandId(cmd.id);
     } catch {

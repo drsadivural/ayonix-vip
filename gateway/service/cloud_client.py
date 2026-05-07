@@ -108,18 +108,22 @@ class CloudClient:
             await self.heartbeat()
             await asyncio.sleep(HEARTBEAT_INTERVAL_SEC)
 
+    async def _run_one(self, handler, cmd):
+        try:
+            result = await handler(cmd["command_type"], cmd.get("params", {}))
+            error_msg = result.pop("error", None) if isinstance(result, dict) else None
+            await self.post_result(cmd["id"], result=result if not error_msg else None, error=error_msg)
+            logger.info(f"Command {cmd['id']} ({cmd['command_type']}): {'ERROR' if error_msg else 'OK'}")
+        except Exception as e:
+            await self.post_result(cmd["id"], error=str(e))
+            logger.error(f"Command {cmd['id']} failed: {e}")
+
     async def _poll_loop(self, handler):
         while self._running:
             commands = await self.pull_commands()
             for cmd in commands:
-                try:
-                    result = await handler(cmd["command_type"], cmd.get("params", {}))
-                    error_msg = result.pop("error", None) if isinstance(result, dict) else None
-                    await self.post_result(cmd["id"], result=result if not error_msg else None, error=error_msg)
-                    logger.info(f"Command {cmd['id']} ({cmd['command_type']}): {'ERROR' if error_msg else 'OK'}")
-                except Exception as e:
-                    await self.post_result(cmd["id"], error=str(e))
-                    logger.error(f"Command {cmd['id']} failed: {e}")
+                # Run each command concurrently so one slow scan doesn't block others
+                asyncio.create_task(self._run_one(handler, cmd))
             await asyncio.sleep(POLL_INTERVAL_SEC)
 
     async def _sync_loop(self):
