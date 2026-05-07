@@ -1,80 +1,178 @@
-## Goal
 
-Add a comprehensive trace log file in the **installation directory** that records *everything* the `AyonixCameraGateway` service does — startup, singleton acquisition, SCM dispatch, HTTP requests, ONVIF/RTSP/FFmpeg activity, background loops, and uncaught exceptions — without disturbing the existing `~/.ayonix-gateway/gateway.log`.
+# Enterprise Hybrid Camera + NVR Discovery & Multi-View
 
-## Where the file lives
+This plan upgrades discovery, channel enumeration, the Cameras page tree, and the FRSHUB viewer to enterprise-grade. All work is additive — existing analytics, verification pipeline, RLS policies, recognition hooks, and offline mode stay intact.
 
-- Path: `<InstallDir>\logs\AyonixGatewayService.log`
-  - On a normal install: `C:\Program Files\Ayonix Camera Gateway\logs\AyonixGatewayService.log`
-- Rotation: `RotatingFileHandler`, 10 MB per file, keep last 10 (`.1` … `.10`).
-- Level: `DEBUG` (captures everything; root logger and all `ayonix.*` / `uvicorn` / `fastapi` / `asyncio` loggers).
-- Format: `%(asctime)s.%(msecs)03d [PID %(process)d] [%(threadName)s] [%(name)s] %(levelname)s %(message)s` with ISO timestamps.
-- Permissions: directory created with best-effort `mkdir(parents=True, exist_ok=True)`. If the install dir is not writable (e.g. running unfrozen as a non-admin), we silently fall back to logging only to `~/.ayonix-gateway/gateway.log` so we never crash the service.
+---
 
-## Implementation steps
+## Step 1 — Hybrid Discovery Engine (Gateway)
 
-### 1. New module: `gateway/service/install_logging.py`
+Discovery runs in the **gateway** (LAN side), not the cloud. We extend `gateway/service/` with a unified discovery engine that fans out to multiple protocols in parallel and merges results.
 
-A single helper `setup_install_dir_logging() -> Path | None` that:
+New module: `gateway/service/discovery/` with sub-modules:
 
-- Resolves the install directory:
-  - Frozen build: `Path(sys.executable).parent` (this is the install dir for `AyonixCameraGateway.exe`).
-  - Dev/unfrozen: `Path(__file__).resolve().parents[2]` (repo root) so devs still get a trace file.
-- Creates `<install_dir>/logs/`.
-- Attaches a `RotatingFileHandler` to the **root logger** at `DEBUG` (so every module's logs are captured, not just `ayonix.service`).
-- Also attaches handlers for `uvicorn`, `uvicorn.access`, `uvicorn.error`, `fastapi`, `asyncio`, `ayonix` so propagation gaps are covered.
-- Installs a `sys.excepthook` and `threading.excepthook` that write full tracebacks to the same file.
-- Hooks `faulthandler.enable(file=<install_log>)` so hard crashes (segfaults from ffmpeg/onvif C ext) are captured.
-- Writes a one-line banner on startup: version, PID, executable path, argv, cwd, OS build, Python version, frozen flag.
-- Returns the resolved log path (or `None` if setup failed).
+- `onvif_probe.py` — refactor of existing `onvif_handler.py` WS-Discovery (kept).
+- `sadp.py` — **Hikvision SADP** (UDP multicast `239.255.255.250:37020` + unicast 37020). Sends the SADP `<Probe>` XML, parses replies for: `DeviceType`, `DeviceDescription` (model), `MAC`, `SerialNo`, `IPv4Address`, `Port`, `HttpPort`, `DSPVersion` (firmware), `Activated`, `SubSerialNumber`. Determines RTSP capability from device family lookup (Hik NVR/IPC always has 554) and ONVIF capability from `Support` field.
+- `dahua_discovery.py` — Dahua DHIP discovery on UDP 37810 (binary header + JSON payload `{"method":"DHDiscover.search"}`).
+- `rtsp_validator.py` — for each candidate device, probe RTSP/554 and HTTP/80 with short timeouts to confirm liveness.
+- `fingerprint.py` — pulls `/ISAPI/System/deviceInfo` (Hik), `/cgi-bin/magicBox.cgi?action=getSystemInfo` (Dahua), and ONVIF `GetDeviceInformation` to confirm vendor/model/firmware/serial.
+- `merge.py` — duplicate suppression with priority **MAC → Serial → ONVIF UUID → RTSP endpoint (host:port/path)**. Returns one canonical `DiscoveredDevice`.
 
-### 2. Wire it in at the **earliest** possible points
+New endpoint: `POST /v1/discovery/scan` with body `{ timeoutSec, protocols: ["onvif","sadp","dahua"] }` → returns `jobId`. `GET /v1/discovery/scan/{jobId}` returns merged device list with shape:
 
-- `gateway/service_entry.py`: call `setup_install_dir_logging()` immediately after the singleton mutex check (before importing `service.main`). Wrap in `try/except` — must never block service startup.
-- `gateway/service/main.py`: call it again (idempotent) at the top of the logging block, so console (`AyonixCameraGateway.exe console`) and direct `python -m service.main` runs also get the install-dir trace.
-- `_run_as_windows_service.SvcDoRun`: log SCM lifecycle events (`SERVICE_START_PENDING`, `SERVICE_RUNNING`, `SvcStop` requested, `SvcStop` completed) into the install-dir trace via the standard logger.
-- `_crash_log` in `service_entry.py`: in addition to writing `service-crash.log` in the user profile, also append the traceback through the standard `logging` system so it lands in `AyonixGatewayService.log`.
+```
+{
+  id, vendor, model, kind: "NVR"|"IPC", ip, port,
+  mac, serial, firmware, channels: number|null,
+  capabilities: { onvif, rtsp, isapi, sadp },
+  source: ["sadp","onvif"], onvif_xaddr, onvif_uuid
+}
+```
 
-### 3. Idempotency / duplicate-handler protection
+The existing `/v1/onvif/discover` endpoint is preserved for backward compatibility.
 
-`setup_install_dir_logging()` tags the handler with `handler._ayonix_install_trace = True` and returns early if a handler with that marker is already attached to the root logger. This prevents log duplication when the function is called from multiple entry points.
+---
 
-### 4. Installer changes (`gateway/packaging/windows/installer.iss`)
+## Step 2 — NVR Channel Enumeration
 
-- Add `[Dirs] Name: "{app}\logs"; Permissions: users-modify` so the LocalSystem service account *and* interactive users can write to the log directory.
-- Add `[UninstallDelete] Type: filesandordirs; Name: "{app}\logs"` so a clean uninstall removes the trace files.
-- No new files shipped — the log is created at runtime.
+New module `gateway/service/nvr/` with vendor adapters:
 
-### 5. Tray surface (small UX win, optional but cheap)
+- `hikvision.py`
+  - Login via Digest auth to `/ISAPI/ContentMgmt/InputProxy/channels` and `/ISAPI/Streaming/channels` to enumerate channels.
+  - For each channel pull: name, channel number, codec, resolution, FPS, mainstream URL `rtsp://user:pass@ip:554/Streaming/Channels/<ch>01`, substream `<ch>02`, online state from `/ISAPI/ContentMgmt/InputProxy/channels/<id>/status`.
+  - Confirmed working with **DS-7104NI-Q1/4P/M** (4-channel PoE NVR) — uses `/ISAPI/ContentMgmt/InputProxy/channels` for connected IP cameras.
+- `dahua.py` — uses `/cgi-bin/configManager.cgi?action=getConfig&name=ChannelTitle` and RTSP `rtsp://user:pass@ip:554/cam/realmonitor?channel=N&subtype=0|1`.
+- `onvif_nvr.py` — ONVIF `GetProfiles` per media service for generic NVRs.
 
-- Add a tray menu item "Open Service Log" that runs `os.startfile(<install_dir>/logs/AyonixGatewayService.log)` so support can grab it without hunting through Program Files. Falls back silently if missing.
+New endpoint `POST /v1/nvr/enumerate` body `{ ip, port, vendor, username, password }` → returns array of channel objects. Credentials stay in the gateway, never sent to the cloud.
 
-## What gets logged (by virtue of attaching at root @ DEBUG)
+### Storage model
 
-- `service_entry`: singleton acquisition, SCM dispatch, console vs service mode, crashes.
-- `service.main`: lifespan start/stop, pairing state, auto-discovery loop iterations and errors.
-- `service.cloud_client`: every poll, heartbeat, command dispatch and HTTP error.
-- `service.onvif_handler`: discovery scans, devices found, profile fetches.
-- `service.rtsp_handler`: every ffprobe/ffmpeg invocation with full args + return code + stderr.
-- `service.windows_service_manager` and `service.service_creation_guard`: any blocked service-creation attempts.
-- `uvicorn.access`: every HTTP request hitting `127.0.0.1:17610`.
-- Uncaught exceptions from any thread, asyncio task, or the main interpreter via `sys.excepthook` / `threading.excepthook` / `faulthandler`.
+`cameras` table already supports the needed fields. We add (migration):
 
-## Files to change
+- `parent_camera_id uuid NULL` — references parent NVR row.
+- `kind text NOT NULL DEFAULT 'CAMERA'` — `NVR` | `CAMERA` | `WEBCAM`.
+- `vendor text`, `model text`, `mac text`, `serial text`, `firmware text`, `channel_number int`, `substream_url text`.
 
-- `gateway/service/install_logging.py` (new)
-- `gateway/service_entry.py` (call setup early; route crashes through logging)
-- `gateway/service/main.py` (call setup; remove duplicate basicConfig handler conflict)
-- `gateway/tray/main.py` (optional "Open Service Log" menu item)
-- `gateway/packaging/windows/installer.iss` (`[Dirs]` + `[UninstallDelete]` for `{app}\logs`)
+NVR is stored as one row (`kind='NVR'`, no rtsp_url), each child channel as a row with `parent_camera_id` set. RLS unchanged — same `tenant_id` scoping. Local SQLite registry in `gateway/service/camera_registry.py` mirrors the same columns.
 
-## Acceptance criteria
+---
 
-1. After install, starting the service creates `C:\Program Files\Ayonix Camera Gateway\logs\AyonixGatewayService.log` with a startup banner.
-2. Hitting `http://127.0.0.1:17610/health` produces an entry in that file via `uvicorn.access`.
-3. Triggering an ONVIF discovery and an RTSP test produces detailed handler logs in that file.
-4. Killing the service mid-run (SvcStop) records `SvcStop requested` and `Gateway service stopped`.
-5. A forced exception in any background task is captured with full traceback.
-6. Log rotates at 10 MB; old files appear as `.1` … `.10`.
-7. Uninstall removes `<InstallDir>\logs\` entirely.
-8. If `<InstallDir>\logs\` cannot be written to, the service still starts and logs to `~/.ayonix-gateway/gateway.log` only (no crash, no duplicate process).
+## Step 3 — Cameras Page Tree UI
+
+`src/pages/Cameras.tsx` is restructured around a hierarchical tree. The current discovery drawer, add-camera flow, gateway integration, and analytics callouts are kept; only the list view changes.
+
+New components (`src/components/cameras/`):
+
+- `CameraTree.tsx` — virtualized tree (uses `@tanstack/react-virtual`, already in deps via shadcn). Roots:
+  - **Server AYONIX** (always present) → groups `Local Server` + each NVR.
+  - `Local Server` node — contains every camera with `parent_camera_id IS NULL` and `kind != 'NVR'` (RTSP/ONVIF cams added directly + WEBCAM).
+  - One node per NVR row, expandable to its channels.
+- `TreeNode.tsx` — expand/collapse chevron, vendor icon (Hik/Dahua/ONVIF/Webcam/Server), online badge, health dot, channel count chip for NVRs, stream status + detection status pill for cameras.
+- `CameraTreeToolbar.tsx` — Auto-Scan button (calls new `/v1/discovery/scan`), Add Camera, Add NVR, search filter, expand/collapse all.
+- `AddNvrDialog.tsx` — manual NVR add (vendor select, IP, port, creds, "Test & Enumerate" button → preview channels before saving).
+- `DiscoveryResultsDialog.tsx` — replaces current discovery drawer; shows merged devices grouped by NVR vs standalone, with per-row "Add" / "Enumerate channels & add all".
+
+Styling follows the existing luxury biometric theme (charcoal + gold, glass cards, smooth Framer-style transitions via Tailwind `transition-all`). Dark/light already handled by existing token system. All copy uses i18n keys (added to `src/locales/*`).
+
+The existing single-camera preview (`CameraPreview`) and webcam path remain reachable from a tree node's "Preview" action.
+
+---
+
+## Step 4 — FRSHUB Multi-Camera View (1 / 4 / 9 / 16)
+
+Upgrade `src/pages/Verification.tsx` + `src/components/verification/CameraGrid.tsx` (already exists with grid presets — extend, don't replace).
+
+### Frontend
+
+- `GridPresetSelector` already supports presets — extend to 1/4/9/16 with explicit aspect handling.
+- Each tile (`CameraTile.tsx`) uses **MJPEG over HTTP from the gateway** as the transport: gateway exposes `GET /v1/stream/{cameraId}/mjpeg?quality=sub|main` which is served by a **shared FFmpeg worker** (one per channel, many viewers). Browser `<img>` consumes the multipart MJPEG — zero browser codec issues, works with H.264/H.264+/H.265/H.265+ (FFmpeg decodes, re-encodes to MJPEG), low memory, no WebRTC complexity. This is the same approach Blue Iris uses for grid views.
+- **Substream auto-switch**: in 4/9/16 layouts each tile requests `quality=sub`; on maximize (existing `MatchInspectorModal` / fullscreen) it requests `quality=main`. Cap MJPEG at 10 FPS for 16-grid, 15 FPS for 9, 25 FPS for 1/4 (dynamic FPS scaling).
+- Virtualized rendering: only tiles in viewport mount the `<img>`; off-screen tiles unmount and the gateway worker is reference-counted so the FFmpeg process is killed when last viewer disconnects (prevents memory leaks).
+- Frame-skip under overload: tile measures decode time via `requestAnimationFrame`; if browser FPS < 20 it drops to a lower MJPEG quality endpoint (`?quality=sub&fps=5`).
+- Auto-reconnect: `<img>` `onerror` triggers exponential backoff (1s, 2s, 5s, max 10s) reload of the MJPEG URL with a cache-buster.
+
+### Gateway streaming worker
+
+New module `gateway/service/streaming/`:
+
+- `stream_manager.py` — registry keyed by `(cameraId, quality)`; reference-counted. Spawns `ffmpeg_worker.py` per stream.
+- `ffmpeg_worker.py` — `ffmpeg -rtsp_transport tcp -stimeout 5000000 -i <rtsp> -an -vf scale=...,fps=... -f mjpeg -q:v <q> pipe:1`. Watchdog thread: if no frame for 8 s, kill + restart with exponential backoff. Connection pool limits concurrent ffmpeg processes (configurable, default 32).
+- `mjpeg_router.py` — FastAPI streaming response that fans out the worker's stdout to N HTTP clients (one process, many sockets). Implements per-client buffer with drop-old policy so a slow client never stalls others.
+
+Result: **one RTSP pull per channel**, multiple viewers reuse the same worker, watchdog handles reconnects, no browser codec dependency, supports H.264/H.264+/H.265/H.265+/MJPEG transparently.
+
+---
+
+## Step 5 — Cloud-side glue
+
+- New edge function `gateway-discovery-proxy` (or extend existing `gateway-api`): receives `command_type='discovery_scan'` / `'nvr_enumerate'` / `'add_nvr_with_channels'`, writes to `gateway_commands`. Gateway already polls this table.
+- `useCameras` hook gains `parent_camera_id` and `kind` mapping. New `useCameraTree()` hook builds the tree client-side from the existing query (no extra round-trip).
+- New `useDiscoveryScan()` hook wraps gateway command create + poll.
+
+---
+
+## Step 6 — Performance & Safety
+
+- **Virtual scrolling** for both tree and grid via `@tanstack/react-virtual`.
+- **Lazy MJPEG mount** — off-screen tiles do not connect.
+- **Dynamic FPS** based on layout density.
+- **GPU**: ffmpeg uses `-hwaccel auto` (NVDEC/QSV/VideoToolbox/VAAPI auto-detected); falls back to CPU cleanly.
+- **Connection pool** in `stream_manager.py` with hard cap and FIFO eviction of idle streams.
+- **Memory leak guards**: tile cleanup on unmount, gateway worker SIGKILL on refcount=0, periodic `psutil` RSS check with auto-restart of any worker > 500 MB.
+- Existing recognition pipeline (`useWebcamRecognition`, `useOfflineRecognition`) is untouched — it can subscribe to the same MJPEG stream by URL if needed later, but current behavior is preserved.
+
+---
+
+## Files to add / modify
+
+**Gateway (new)**
+- `gateway/service/discovery/{__init__,sadp,dahua_discovery,rtsp_validator,fingerprint,merge}.py`
+- `gateway/service/nvr/{__init__,hikvision,dahua,onvif_nvr}.py`
+- `gateway/service/streaming/{__init__,stream_manager,ffmpeg_worker,mjpeg_router}.py`
+
+**Gateway (edit)**
+- `gateway/service/main.py` — register new routers, new endpoints `/v1/discovery/scan`, `/v1/nvr/enumerate`, `/v1/stream/{id}/mjpeg`.
+- `gateway/service/camera_registry.py` — add `parent_camera_id`, `kind`, `vendor`, `model`, `mac`, `serial`, `firmware`, `channel_number`, `substream_url` columns + migration.
+- `gateway/service/onvif_handler.py` — keep, called by new `discovery/onvif_probe.py`.
+- `gateway/ui/src/lib/api.ts` + `gateway/ui/src/pages/CameraDiscovery.tsx` — surface new endpoints in the local gateway UI too.
+- `gateway/requirements.txt` — no new deps (uses stdlib socket + existing httpx/ffmpeg).
+
+**Cloud DB**
+- New migration: add NVR columns to `public.cameras`, add CHECK on `kind`, index `(tenant_id, parent_camera_id)`. RLS policies unchanged.
+
+**Cloud frontend (new)**
+- `src/components/cameras/{CameraTree,TreeNode,CameraTreeToolbar,AddNvrDialog,DiscoveryResultsDialog}.tsx`
+- `src/hooks/useCameraTree.ts`, `src/hooks/useDiscoveryScan.ts`, `src/hooks/useNvrEnumerate.ts`
+- `src/components/verification/MjpegTile.tsx` — new MJPEG-based tile.
+
+**Cloud frontend (edit)**
+- `src/pages/Cameras.tsx` — replace flat list with `<CameraTree>`; keep existing add/preview/delete logic.
+- `src/hooks/useCameras.ts` — extend `CameraRow` with new fields.
+- `src/components/verification/{CameraGrid,GridPresetSelector,CameraTile}.tsx` — 1/4/9/16 presets, MJPEG tile, sub/main switch, virtualization.
+- `src/locales/{en,ja,ar,es,ru}.ts` — new keys: `cameras.tree.*`, `cameras.nvr.*`, `verification.grid.*`.
+
+**Edge functions**
+- `supabase/functions/gateway-api/index.ts` — accept new command types.
+
+---
+
+## Out of scope (kept as-is)
+
+- Recognition pipeline, embeddings, verification logs, billing, RBAC, license, integrations, evaluation — untouched.
+- Existing offline mode / inference server — untouched (MJPEG endpoint is gateway-only; offline server already has its own MJPEG path per memory).
+- Existing single-camera webcam capture flow.
+
+---
+
+## Hardware verification target
+
+Acceptance criteria includes a manual smoke test against a **Hikvision DS-7104NI-Q1/4P/M**:
+
+1. Auto-Scan from Cameras page → NVR appears under "Server AYONIX".
+2. Provide creds → 4 channels enumerated and stored as children.
+3. Open Verification, choose 4-grid → all 4 channels stream concurrently using substream, no freezes for 10 min.
+4. Maximize one tile → switches to mainstream automatically.
+5. Pull network on one channel → tile shows "reconnecting", recovers within 10 s when restored.
+
+After approval I'll implement gateway-side first (discovery + NVR + streaming), ship a new gateway version, then the cloud UI changes.
