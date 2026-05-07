@@ -132,6 +132,37 @@ const StatusIndicator = ({ status, t }: { status: string; t: (k: string) => stri
   return <span className="flex items-center gap-1.5 text-xs text-muted-foreground">Unknown</span>;
 };
 
+const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: string) => string; onClick: () => void; delayMs?: number }) => (
+  <div
+    className={`glass-card rounded overflow-hidden group cursor-pointer transition-all duration-500 hover:border-primary/20 opacity-0 animate-fade-in ${cam.status !== "ONLINE" ? "opacity-60" : ""}`}
+    style={{ animationDelay: `${delayMs}ms` }}
+    onClick={onClick}>
+    <div className="aspect-video bg-background relative flex items-center justify-center">
+      <Camera className="w-8 h-8 text-muted-foreground/20" strokeWidth={1} />
+      {cam.status === "ONLINE" && (
+        <>
+          <div className="absolute top-2 left-2"><span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">{cam.resolution} · {cam.fps}fps</span></div>
+          <div className="absolute top-2 right-2"><span className="w-2 h-2 rounded-full bg-success block animate-pulse" /></div>
+          <div className="absolute inset-0 bg-primary/0 group-hover:bg-primary/5 transition-colors duration-500 flex items-center justify-center">
+            <Maximize2 className="w-6 h-6 text-foreground opacity-0 group-hover:opacity-50 transition-opacity duration-300" strokeWidth={1} />
+          </div>
+        </>
+      )}
+    </div>
+    <div className="p-4 space-y-2">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <span className="text-sm text-foreground">{cam.name}</span>
+          {cam.gateway_id && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-gold border border-primary/20 uppercase tracking-wider">Gateway</span>}
+          {(cam as any).channel_number != null && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">CH {(cam as any).channel_number}</span>}
+        </div>
+        <StatusIndicator status={cam.status} t={t} />
+      </div>
+      <div className="flex items-center justify-between"><span className="text-xs text-muted-foreground font-mono">{cam.ip || "—"}</span><span className="text-xs text-muted-foreground uppercase">{cam.type}</span></div>
+    </div>
+  </div>
+);
+
 const Cameras = () => {
   const { t } = useI18n();
   const queryClient = useQueryClient();
