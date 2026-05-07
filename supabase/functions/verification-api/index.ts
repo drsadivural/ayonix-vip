@@ -128,7 +128,7 @@ Deno.serve(async (req) => {
   const provider = getProvider();
 
   // --- JWT Authentication & Tenant Resolution ---
-  const publicPaths = ["/provider-status", "/youtube-extract-status"];
+  const publicPaths = ["/provider-status", "/youtube-extract-status", "/warmup"];
   let authenticatedUserId: string | null = null;
   let userTenantId: string | null = null;
   let userIsPlatformAdmin = false;
