@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy } from "lucide-react";
+import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
 import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
@@ -144,6 +144,90 @@ const Cameras = () => {
   const [selectedCamera, setSelectedCamera] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
+  const [showNvrModal, setShowNvrModal] = useState(false);
+  const [nvrForm, setNvrForm] = useState({ vendor: "hikvision", name: "", ip: "", port: 80, username: "admin", password: "" });
+  const [nvrCommandId, setNvrCommandId] = useState<string | null>(null);
+  const { data: nvrCmd } = usePollCommand(nvrCommandId);
+  useEffect(() => {
+    if (nvrCmd?.status === "DONE") {
+      const r = nvrCmd.result as any;
+      toast.success(`NVR added with ${r?.count ?? 0} channel(s)`);
+      setShowNvrModal(false);
+      setNvrCommandId(null);
+      queryClient.invalidateQueries({ queryKey: ["cameras"] });
+    } else if (nvrCmd?.status === "ERROR") {
+      toast.error(`NVR add failed: ${nvrCmd.error}`);
+      setNvrCommandId(null);
+    }
+  }, [nvrCmd?.status, nvrCmd?.result, nvrCmd?.error, queryClient]);
+
+  const updateNvrField = useCallback((field: keyof typeof nvrForm, value: string | number) => {
+    setNvrForm(prev => ({ ...prev, [field]: value }));
+  }, []);
+
+  const handleAddNvr = async () => {
+    if (!nvrForm.ip || !nvrForm.username || !nvrForm.password) {
+      toast.error("IP, username, and password are required");
+      return;
+    }
+    if (isOfflineMode) {
+      try {
+        const res = await fetch(`${API_BASE}/v1/nvr/add`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(nvrForm),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        toast.success(`NVR added with ${data.count ?? 0} channel(s)`);
+        setShowNvrModal(false);
+        queryClient.invalidateQueries({ queryKey: ["cameras"] });
+      } catch (e: any) {
+        toast.error(`NVR add failed: ${e.message}`);
+      }
+      return;
+    }
+    if (!selectedGatewayId) {
+      toast.error("Select a gateway first");
+      return;
+    }
+    try {
+      const cmd = await createCommand.mutateAsync({
+        gateway_id: selectedGatewayId,
+        command_type: "NVR_ADD",
+        params: nvrForm,
+      });
+      setNvrCommandId(cmd.id);
+    } catch {
+      // toast handled by mutation
+    }
+  };
+
+  // Group cameras: NVRs at top with their channels nested under them
+  const { nvrs, standaloneCameras, childrenByParent } = (() => {
+    const nvrList: CameraRow[] = [];
+    const standalone: CameraRow[] = [];
+    const byParent = new Map<string, CameraRow[]>();
+    for (const c of cameras) {
+      const kind = (c as any).kind as string | undefined;
+      const parent = (c as any).parent_camera_id as string | undefined;
+      if (kind === "NVR") nvrList.push(c);
+      else if (parent) {
+        const arr = byParent.get(parent) || [];
+        arr.push(c);
+        byParent.set(parent, arr);
+      } else {
+        standalone.push(c);
+      }
+    }
+    return { nvrs: nvrList, standaloneCameras: standalone, childrenByParent: byParent };
+  })();
+  const [collapsedNvrs, setCollapsedNvrs] = useState<Set<string>>(new Set());
+  const toggleNvr = (id: string) => setCollapsedNvrs(prev => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
 
   // Scan state
   const [selectedGatewayId, setSelectedGatewayId] = useState<string>("");
