@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight } from "lucide-react";
+import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight, Grid3x3 } from "lucide-react";
+import { LiveGrid } from "@/components/cameras/LiveGrid";
 import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
 import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
@@ -176,6 +177,7 @@ const Cameras = () => {
   const [showAddModal, setShowAddModal] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
   const [showNvrModal, setShowNvrModal] = useState(false);
+  const [showLiveGrid, setShowLiveGrid] = useState(false);
   const [nvrForm, setNvrForm] = useState({ vendor: "hikvision", name: "", ip: "", port: 80, username: "admin", password: "" });
   const [nvrCommandId, setNvrCommandId] = useState<string | null>(null);
   const { data: nvrCmd } = usePollCommand(nvrCommandId);
