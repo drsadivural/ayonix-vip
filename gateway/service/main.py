@@ -635,6 +635,67 @@ async def update_apply(req: ApplyUpdateRequest):
 
 # ── Entry point ──────────────────────────────────────────────
 
+# ── Bundled Web UI ───────────────────────────────────────────
+# The packaged React UI (gateway/ui/dist) is mounted at "/" so that
+# http://127.0.0.1:17610 serves the management console directly. In dev
+# (running from source without a build) this gracefully degrades to a
+# small landing page that links to the API.
+
+def _resolve_ui_dir() -> "os.PathLike | None":
+    candidates = []
+    env_dir = os.environ.get("AYONIX_GATEWAY_UI_DIR")
+    if env_dir:
+        candidates.append(env_dir)
+    if getattr(sys, "frozen", False):
+        base = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+        exe_dir = os.path.dirname(sys.executable)
+        candidates += [
+            os.path.join(base, "ui"),
+            os.path.join(exe_dir, "ui"),
+        ]
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates += [
+        os.path.join(here, "..", "ui", "dist"),
+        os.path.join(here, "..", "..", "gateway", "ui", "dist"),
+    ]
+    for c in candidates:
+        try:
+            if c and os.path.isdir(c) and os.path.isfile(os.path.join(c, "index.html")):
+                return c
+        except Exception:
+            continue
+    return None
+
+
+_ui_dir = _resolve_ui_dir()
+if _ui_dir:
+    class _SpaStaticFiles(StaticFiles):
+        async def get_response(self, path: str, scope):
+            try:
+                return await super().get_response(path, scope)
+            except Exception:
+                # SPA fallback to index.html for client-side routes
+                return await super().get_response("index.html", scope)
+    try:
+        app.mount("/", _SpaStaticFiles(directory=str(_ui_dir), html=True), name="ui")
+        logger.info(f"Web UI mounted from {_ui_dir}")
+    except Exception as e:
+        logger.warning(f"Failed to mount Web UI from {_ui_dir}: {e}")
+else:
+    @app.get("/", response_class=HTMLResponse)
+    async def _root_landing():
+        return (
+            "<!doctype html><meta charset=utf-8>"
+            "<title>Ayonix Camera Gateway</title>"
+            "<style>body{font-family:system-ui;background:#0B0B0C;color:#eee;"
+            "padding:48px;max-width:640px;margin:auto}a{color:#D4AF37}</style>"
+            "<h1>Ayonix Camera Gateway</h1>"
+            f"<p>Service is running on port {SERVICE_PORT}. Web UI bundle was not found in this build.</p>"
+            "<p>Use the system-tray menu to pair, or call the API directly: "
+            "<a href='/health'>/health</a> · <a href='/status'>/status</a></p>"
+        )
+
+
 def run():
     import uvicorn
     uvicorn.run(app, host=SERVICE_HOST, port=SERVICE_PORT, log_level="info")
