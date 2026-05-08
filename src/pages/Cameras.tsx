@@ -634,11 +634,8 @@ const Cameras = () => {
     setFetchingProfiles(false);
   };
 
-  const handleGetStreamUri = async () => {
-    if (!addingDevice || !selectedProfile) return;
-    setOnvifError(null);
-    setFetchingStreamUri(true);
-
+  const fetchStreamUriNow = async (): Promise<string | null> => {
+    if (!addingDevice || !selectedProfile) return null;
     if (isOfflineMode) {
       try {
         const mUrl = mediaServiceUrl || deviceServiceUrl.replace("/device_service", "/media_service");
@@ -654,26 +651,27 @@ const Cameras = () => {
           setLastSoapAction(data?.detail?.lastSoapAction || "Media.GetStreamUri");
           setOnvifError(errMsg);
           toast.error(errMsg);
-        } else {
+          return null;
+        }
           setLastApiError(null);
           setLastSoapAction(data?.diagnostics?.lastSoapAction || "Media.GetStreamUri");
-          setRtspUrl(data.rtspUrl || "");
-        }
+          const url = data.rtspUrl || "";
+          setRtspUrl(url);
+          return url || null;
       } catch (err: any) {
         setOnvifError(err.message);
         toast.error(err.message);
+        return null;
       }
-      setFetchingStreamUri(false);
-      return;
     }
-    if (!selectedGatewayId) return;
-    try {
+    if (!selectedGatewayId) return null;
+    return await new Promise<string | null>(async (resolve) => {
+      try {
       const cmd = await createCommand.mutateAsync({
         gateway_id: selectedGatewayId,
         command_type: "ONVIF_STREAM_URI",
         params: { xaddr: addingDevice.xaddr, username: onvifCreds.username, password: onvifCreds.password, profileToken: selectedProfile },
       });
-      // Poll for result
       const poll = setInterval(async () => {
         try {
           const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/gateway-api/commands/${cmd.id}`, {
@@ -681,16 +679,27 @@ const Cameras = () => {
           });
           const data = await res.json();
           if (data.status === "DONE") {
-            setRtspUrl((data.result as any)?.rtspUrl || "");
+            const url = (data.result as any)?.rtspUrl || "";
+            setRtspUrl(url);
             clearInterval(poll);
+            resolve(url || null);
           }
           if (data.status === "ERROR") {
             toast.error("Failed to get stream URI");
             clearInterval(poll);
+            resolve(null);
           }
-        } catch { clearInterval(poll); }
+        } catch { clearInterval(poll); resolve(null); }
       }, 1500);
-    } catch {}
+      } catch { resolve(null); }
+    });
+  };
+
+  const handleGetStreamUri = async () => {
+    if (!addingDevice || !selectedProfile) return;
+    setOnvifError(null);
+    setFetchingStreamUri(true);
+    await fetchStreamUriNow();
     setFetchingStreamUri(false);
   };
 
@@ -730,6 +739,18 @@ const Cameras = () => {
 
     const cameraName = addForm.name.trim() || `${addingDevice.manufacturer} ${addingDevice.model}`;
 
+    // Auto-fetch the RTSP stream URI if it hasn't been resolved yet.
+    let resolvedRtspUrl = rtspUrl;
+    if (!resolvedRtspUrl && selectedProfile) {
+      setFetchingStreamUri(true);
+      const fetched = await fetchStreamUriNow();
+      setFetchingStreamUri(false);
+      if (!fetched) {
+        return;
+      }
+      resolvedRtspUrl = fetched;
+    }
+
     // In offline mode, use the new addFromOnvif endpoint
     if (isOfflineMode) {
       setConfirmingConnection(true);
@@ -744,7 +765,7 @@ const Cameras = () => {
             deviceServiceUrl: deviceServiceUrl || addingDevice.xaddr,
             mediaServiceUrl: mediaServiceUrl,
             profileToken: selectedProfile,
-            rtspUrl: rtspUrl,
+            rtspUrl: resolvedRtspUrl,
             username: onvifCreds.username,
             password: onvifCreds.password,
             ip: addingDevice.ip,
@@ -791,7 +812,7 @@ const Cameras = () => {
         port: addingDevice.port,
         onvif_username: onvifCreds.username,
         onvif_password: onvifCreds.password,
-        ...(rtspUrl ? { rtsp_url: rtspUrl } : {}),
+        ...(resolvedRtspUrl ? { rtsp_url: resolvedRtspUrl } : {}),
         xaddr: addingDevice.xaddr,
         gateway_id: selectedGatewayId || undefined,
       });
@@ -799,6 +820,8 @@ const Cameras = () => {
       setShowAddModal(false);
       setShowScanModal(false);
       setConfirmResult(null);
+      toast.success("Camera added successfully");
+      queryClient.invalidateQueries({ queryKey: ["cameras"] });
     } catch {
       // error already toasted by hook — keep modal open so user can retry
     }
