@@ -2,26 +2,11 @@ version: "3.9"
 
 # ─────────────────────────────────────────────────────────────
 # Ayonix FRS — Full On-Premise Docker Stack (Ubuntu 24.04)
+# Note: The Camera Gateway now runs as a native service.
+#       This stack only includes the inference server and cache.
 # ─────────────────────────────────────────────────────────────
 
 services:
-
-  # ── Camera Gateway (Node.js) ──────────────────────────────
-  camera-gateway:
-    build:
-      context: ../camera-gateway
-      dockerfile: Dockerfile
-    container_name: ayonix-camera-gateway
-    restart: unless-stopped
-    network_mode: host          # needed for ONVIF multicast discovery on LAN
-    env_file: .env
-    environment:
-      - GATEWAY_ID=${GATEWAY_ID}
-      - GATEWAY_TOKEN=${GATEWAY_TOKEN}
-      - CLOUD_API_BASE=${CLOUD_API_BASE}
-      - POLL_INTERVAL_MS=${POLL_INTERVAL_MS:-2000}
-    volumes:
-      - gateway-data:/app/data
 
   # ── Inference Server (InsightFace / ONNX) ─────────────────
   inference-server:
@@ -53,6 +38,5 @@ services:
       - redis-data:/data
 
 volumes:
-  gateway-data:
   model-cache:
   redis-data:

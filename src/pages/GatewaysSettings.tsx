@@ -142,8 +142,8 @@ const GatewaysSettings = () => {
         <div className="px-6 py-5 space-y-3">
           <div className="space-y-2 text-xs text-muted-foreground font-mono bg-background/50 p-4 rounded border border-border/20 leading-6">
             <p className="text-foreground"># 1. Clone the gateway</p>
-            <p>git clone https://github.com/Ayonix-FRSHUB/camera-gateway.git</p>
-            <p>cd camera-gateway/gateway</p>
+            <p>git clone https://github.com/drsadivural/Ayonix-FRSHUB.git</p>
+            <p>cd Ayonix-FRSHUB/gateway</p>
             <p className="text-foreground mt-3"># 2. Run installer (requires root)</p>
             <p>sudo bash installer/install.sh</p>
             <p className="text-foreground mt-3"># 3. Open the web UI and enter pairing code</p>
