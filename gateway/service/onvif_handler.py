@@ -5,8 +5,10 @@ Runs locally inside the customer LAN.
 
 import asyncio
 import logging
+import os
 import socket
 import struct
+import sys
 import urllib.request
 import uuid
 import time
@@ -16,6 +18,35 @@ from concurrent.futures import ThreadPoolExecutor
 
 logger = logging.getLogger("ayonix.onvif")
 _executor = ThreadPoolExecutor(max_workers=4)
+
+
+def _get_onvif_wsdl_dir() -> str | None:
+    """Resolve bundled ONVIF WSDLs in source and PyInstaller onefile builds."""
+    candidates: List[str] = []
+    env_dir = os.environ.get("ONVIF_WSDL_DIR")
+    if env_dir:
+        candidates.append(env_dir)
+    mei = getattr(sys, "_MEIPASS", None)
+    if mei:
+        candidates.extend([
+            os.path.join(mei, "wsdl"),
+            os.path.join(mei, "onvif", "wsdl"),
+        ])
+    try:
+        import onvif as _onvif_pkg
+        pkg_dir = os.path.dirname(_onvif_pkg.__file__)
+        candidates.extend([
+            os.path.join(pkg_dir, "wsdl"),
+            os.path.abspath(os.path.join(pkg_dir, "..", "wsdl")),
+        ])
+    except Exception:
+        pass
+
+    for path in candidates:
+        if path and os.path.exists(os.path.join(path, "devicemgmt.wsdl")):
+            return path
+    logger.warning("ONVIF WSDL directory not found; checked: %s", candidates)
+    return None
 
 # Common ONVIF ports to probe
 ONVIF_PORTS = [80, 8080, 8899, 2020, 8000]
