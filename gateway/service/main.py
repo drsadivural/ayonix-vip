@@ -27,6 +27,9 @@ except Exception:
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
 from pydantic import BaseModel
 
 from .config import GatewayConfig, SERVICE_HOST, SERVICE_PORT, VERSION, LOG_FILE, CONFIG_DIR
@@ -243,6 +246,27 @@ async def _auto_discovery_loop():
 app = FastAPI(title="Ayonix Camera Gateway", version=VERSION, lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.include_router(streaming_router)
+
+
+# ── /api alias middleware ───────────────────────────────────
+# The bundled gateway UI calls every endpoint under `/api/...` (Vite dev proxy
+# convention). In production the FastAPI service serves both the UI and the
+# API on the same port, so transparently strip the `/api` prefix before
+# routing. Direct calls to `/health`, `/status`, `/v1/...` still work.
+@app.middleware("http")
+async def _strip_api_prefix(request, call_next):
+    scope = request.scope
+    path = scope.get("path", "")
+    if path == "/api" or path.startswith("/api/"):
+        new_path = path[4:] or "/"
+        scope["path"] = new_path
+        raw = scope.get("raw_path")
+        if isinstance(raw, (bytes, bytearray)):
+            try:
+                scope["raw_path"] = raw[4:] or b"/"
+            except Exception:
+                pass
+    return await call_next(request)
 
 
 # ── Pydantic models ─────────────────────────────────────────
