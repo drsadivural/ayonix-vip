@@ -11,7 +11,7 @@ from typing import Optional
 try:
     from build_info import APP_VERSION
 except Exception:
-    APP_VERSION = "1.0.0"
+    APP_VERSION = "1.0.82"
 
 CONFIG_DIR = Path.home() / ".ayonix-gateway"
 CONFIG_FILE = CONFIG_DIR / "config.json"

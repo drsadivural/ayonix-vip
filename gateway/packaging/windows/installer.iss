@@ -2,7 +2,7 @@
 ; Builds: AyonixCameraGateway-Setup-{version}.exe
 
 #define MyAppName "Ayonix Camera Gateway"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.82"
 #define MyAppPublisher "Ayonix Corporation"
 #define MyAppURL "https://frs.ayonix.com"
 #define MyAppExeName "AyonixGatewayTray.exe"

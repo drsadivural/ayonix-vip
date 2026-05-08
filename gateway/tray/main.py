@@ -351,7 +351,7 @@ class TrayApp:
     def _build_menu_items(self):
         status_text = "● Online" if self.poller.online else "○ Offline"
         build = self.poller.build or identity_dict("AyonixGatewayTray")
-        version = build.get("app_version") or self.poller.version or "1.0.0"
+        version = build.get("app_version") or self.poller.version or "1.0.82"
         commit = build.get("git_commit") or "unknown"
         timestamp = build.get("build_timestamp") or "unknown"
         mode = build.get("build_mode") or "unknown"
