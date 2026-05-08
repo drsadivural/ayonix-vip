@@ -29,6 +29,31 @@ interface ApiDebugError {
   body: string;
 }
 
+// Detect known ONVIF gateway issues and convert raw backend errors into
+// actionable, user-friendly guidance shown in the camera onboarding modal.
+const detectOnvifIssue = (
+  message: string | null | undefined,
+): { kind: "wsdl_missing"; title: string; hint: string } | null => {
+  if (!message) return null;
+  const m = String(message);
+  // Matches: "No such file: C:\WINDOWS\TEMP\_MEI...\wsdl\devicemgmt.wsdl"
+  // Also matches generic missing-WSDL phrasing from onvif-zeep / PyInstaller bundles.
+  if (
+    /\bwsdl\b/i.test(m) &&
+    (/no such file/i.test(m) || /not found/i.test(m) || /_MEI[\w-]*/i.test(m) || /devicemgmt\.wsdl/i.test(m))
+  ) {
+    return {
+      kind: "wsdl_missing",
+      title: "Gateway is missing ONVIF WSDL files",
+      hint:
+        "Your Ayonix Gateway version cannot locate the bundled ONVIF schemas. " +
+        "Update the gateway to v1.0.82 or later — this release re-bundles the WSDL files into the installer. " +
+        "On Windows: right-click the Ayonix Gateway tray icon → Check for Updates…, or reinstall the latest gateway from the Gateways page.",
+    };
+  }
+  return null;
+};
+
 const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose: () => void; onDelete: () => void; t: (k: string) => string }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
