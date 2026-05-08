@@ -338,7 +338,15 @@ const Cameras = () => {
       setProfiles(r.profiles || []);
       if (r.profiles?.length > 0) setSelectedProfile(r.profiles[0].token);
     }
-    if (profileCmd?.status === "ERROR") toast.error(`Failed to get profiles: ${profileCmd.error}`);
+    if (profileCmd?.status === "ERROR") {
+      const issue = detectOnvifIssue(profileCmd.error);
+      if (issue) {
+        setOnvifError(`${issue.title}. ${issue.hint}`);
+        toast.error(issue.title, { description: issue.hint, duration: 10000 });
+      } else {
+        toast.error(`Failed to get profiles: ${profileCmd.error}`);
+      }
+    }
   }, [profileCmd?.status]);
 
   useEffect(() => {
