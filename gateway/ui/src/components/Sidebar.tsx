@@ -51,7 +51,7 @@ export default function Sidebar() {
 
       {/* Footer */}
       <div className="px-5 py-4 border-t border-border/30">
-        <p className="text-[10px] text-muted-foreground">v1.0.0</p>
+        <p className="text-[10px] text-muted-foreground">v1.0.82</p>
       </div>
     </aside>
   );
