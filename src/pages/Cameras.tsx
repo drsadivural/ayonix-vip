@@ -1200,9 +1200,22 @@ const Cameras = () => {
                     </div>
 
                     {/* Error display */}
-                    {onvifError && (
+                    {onvifError && (() => {
+                      const issue = detectOnvifIssue(onvifError);
+                      return (
                       <div className="text-xs p-3 rounded border border-destructive/30 bg-destructive/5 text-destructive space-y-2">
-                        <p>{onvifError}</p>
+                        {issue ? (
+                          <>
+                            <p className="font-semibold">{issue.title}</p>
+                            <p className="text-destructive/90">{issue.hint}</p>
+                            <div className="flex gap-2 pt-1">
+                              <a href="/gateways" className="px-2 py-1 rounded border border-destructive/40 hover:bg-destructive/10 transition-colors">Open Gateways</a>
+                              <a href="https://docs.ayonix.com/gateway/troubleshooting#onvif-wsdl-missing" target="_blank" rel="noreferrer" className="px-2 py-1 rounded border border-destructive/40 hover:bg-destructive/10 transition-colors">Troubleshooting</a>
+                            </div>
+                          </>
+                        ) : (
+                          <p>{onvifError}</p>
+                        )}
                         {lastApiError && (
                           <div className="space-y-1 text-[11px]">
                             <p className="font-mono break-all">{lastApiError.method} {lastApiError.status} {lastApiError.url}</p>
@@ -1221,7 +1234,8 @@ const Cameras = () => {
                           </div>
                         )}
                       </div>
-                    )}
+                      );
+                    })()}
 
                     <Drawer>
                       <DrawerTrigger asChild>
