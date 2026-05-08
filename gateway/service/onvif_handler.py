@@ -5,8 +5,10 @@ Runs locally inside the customer LAN.
 
 import asyncio
 import logging
+import os
 import socket
 import struct
+import sys
 import urllib.request
 import uuid
 import time
@@ -16,6 +18,35 @@ from concurrent.futures import ThreadPoolExecutor
 
 logger = logging.getLogger("ayonix.onvif")
 _executor = ThreadPoolExecutor(max_workers=4)
+
+
+def _get_onvif_wsdl_dir() -> str | None:
+    """Resolve bundled ONVIF WSDLs in source and PyInstaller onefile builds."""
+    candidates: List[str] = []
+    env_dir = os.environ.get("ONVIF_WSDL_DIR")
+    if env_dir:
+        candidates.append(env_dir)
+    mei = getattr(sys, "_MEIPASS", None)
+    if mei:
+        candidates.extend([
+            os.path.join(mei, "wsdl"),
+            os.path.join(mei, "onvif", "wsdl"),
+        ])
+    try:
+        import onvif as _onvif_pkg
+        pkg_dir = os.path.dirname(_onvif_pkg.__file__)
+        candidates.extend([
+            os.path.join(pkg_dir, "wsdl"),
+            os.path.abspath(os.path.join(pkg_dir, "..", "wsdl")),
+        ])
+    except Exception:
+        pass
+
+    for path in candidates:
+        if path and os.path.exists(os.path.join(path, "devicemgmt.wsdl")):
+            return path
+    logger.warning("ONVIF WSDL directory not found; checked: %s", candidates)
+    return None
 
 # Common ONVIF ports to probe
 ONVIF_PORTS = [80, 8080, 8899, 2020, 8000]
@@ -334,7 +365,9 @@ def _get_profiles_sync(xaddr: str, username: str, password: str) -> Dict[str, An
         from urllib.parse import urlparse
 
         parsed = urlparse(xaddr)
-        cam = ONVIFCamera(parsed.hostname, parsed.port or 80, username, password)
+        wsdl_dir = _get_onvif_wsdl_dir()
+        cam_kwargs = {"wsdl_dir": wsdl_dir} if wsdl_dir else {}
+        cam = ONVIFCamera(parsed.hostname, parsed.port or 80, username, password, **cam_kwargs)
         media_service = cam.create_media_service()
         profiles = media_service.GetProfiles()
 
@@ -356,7 +389,9 @@ def _get_stream_uri_sync(xaddr: str, username: str, password: str, profile_token
         from urllib.parse import urlparse
 
         parsed = urlparse(xaddr)
-        cam = ONVIFCamera(parsed.hostname, parsed.port or 80, username, password)
+        wsdl_dir = _get_onvif_wsdl_dir()
+        cam_kwargs = {"wsdl_dir": wsdl_dir} if wsdl_dir else {}
+        cam = ONVIFCamera(parsed.hostname, parsed.port or 80, username, password, **cam_kwargs)
         media_service = cam.create_media_service()
 
         stream_setup = {
