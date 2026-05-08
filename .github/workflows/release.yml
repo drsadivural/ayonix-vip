@@ -321,14 +321,6 @@ jobs:
       - name: Compute SHA256
         id: sha
         run: |
-          MAC_FILE=$(ls artifacts/macos-dmg/*.dmg 2>/dev/null | head -1)
-          if [ -z "$MAC_FILE" ]; then
-            echo "No DMG found in artifacts"
-            exit 1
-          fi
-          MAC_SHA=$(sha256sum "$MAC_FILE" | awk '{print $1}')
-          echo "mac_sha=$MAC_SHA" >> "$GITHUB_OUTPUT"
-          echo "macOS SHA256: $MAC_SHA"
           WIN_FILE=$(ls artifacts/windows-exe/*.exe 2>/dev/null | head -1)
           if [ -z "$WIN_FILE" ]; then
             echo "No Windows installer found in artifacts"
