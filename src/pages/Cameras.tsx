@@ -29,6 +29,31 @@ interface ApiDebugError {
   body: string;
 }
 
+// Detect known ONVIF gateway issues and convert raw backend errors into
+// actionable, user-friendly guidance shown in the camera onboarding modal.
+const detectOnvifIssue = (
+  message: string | null | undefined,
+): { kind: "wsdl_missing"; title: string; hint: string } | null => {
+  if (!message) return null;
+  const m = String(message);
+  // Matches: "No such file: C:\WINDOWS\TEMP\_MEI...\wsdl\devicemgmt.wsdl"
+  // Also matches generic missing-WSDL phrasing from onvif-zeep / PyInstaller bundles.
+  if (
+    /\bwsdl\b/i.test(m) &&
+    (/no such file/i.test(m) || /not found/i.test(m) || /_MEI[\w-]*/i.test(m) || /devicemgmt\.wsdl/i.test(m))
+  ) {
+    return {
+      kind: "wsdl_missing",
+      title: "Gateway is missing ONVIF WSDL files",
+      hint:
+        "Your Ayonix Gateway version cannot locate the bundled ONVIF schemas. " +
+        "Update the gateway to v1.0.82 or later — this release re-bundles the WSDL files into the installer. " +
+        "On Windows: right-click the Ayonix Gateway tray icon → Check for Updates…, or reinstall the latest gateway from the Gateways page.",
+    };
+  }
+  return null;
+};
+
 const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose: () => void; onDelete: () => void; t: (k: string) => string }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -313,7 +338,15 @@ const Cameras = () => {
       setProfiles(r.profiles || []);
       if (r.profiles?.length > 0) setSelectedProfile(r.profiles[0].token);
     }
-    if (profileCmd?.status === "ERROR") toast.error(`Failed to get profiles: ${profileCmd.error}`);
+    if (profileCmd?.status === "ERROR") {
+      const issue = detectOnvifIssue(profileCmd.error);
+      if (issue) {
+        setOnvifError(`${issue.title}. ${issue.hint}`);
+        toast.error(issue.title, { description: issue.hint, duration: 10000 });
+      } else {
+        toast.error(`Failed to get profiles: ${profileCmd.error}`);
+      }
+    }
   }, [profileCmd?.status]);
 
   useEffect(() => {
@@ -929,9 +962,25 @@ const Cameras = () => {
                     <StableInputField label="Password" value={onvifCreds.password} onChange={v => updateOnvifCredsField("password", v)} placeholder="••••••" />
                   </div>
                 )}
-                {onvifError && (
-                  <div className="text-xs p-3 rounded border border-destructive/30 bg-destructive/5 text-destructive">{onvifError}</div>
-                )}
+                {onvifError && (() => {
+                  const issue = detectOnvifIssue(onvifError);
+                  return (
+                    <div className="text-xs p-3 rounded border border-destructive/30 bg-destructive/5 text-destructive space-y-2">
+                      {issue ? (
+                        <>
+                          <p className="font-semibold">{issue.title}</p>
+                          <p className="text-destructive/90">{issue.hint}</p>
+                          <div className="flex gap-2 pt-1">
+                            <a href="/gateways" className="px-2 py-1 rounded border border-destructive/40 hover:bg-destructive/10 transition-colors">Open Gateways</a>
+                            <a href="https://docs.ayonix.com/gateway/troubleshooting#onvif-wsdl-missing" target="_blank" rel="noreferrer" className="px-2 py-1 rounded border border-destructive/40 hover:bg-destructive/10 transition-colors">Troubleshooting</a>
+                          </div>
+                        </>
+                      ) : (
+                        <p>{onvifError}</p>
+                      )}
+                    </div>
+                  );
+                })()}
                 <div className="flex gap-2 flex-wrap">
                   <button onClick={handleFetchProfiles} disabled={fetchingProfiles || profileCmd?.status === "IN_PROGRESS"}
                     className="px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors disabled:opacity-50">
@@ -1151,9 +1200,22 @@ const Cameras = () => {
                     </div>
 
                     {/* Error display */}
-                    {onvifError && (
+                    {onvifError && (() => {
+                      const issue = detectOnvifIssue(onvifError);
+                      return (
                       <div className="text-xs p-3 rounded border border-destructive/30 bg-destructive/5 text-destructive space-y-2">
-                        <p>{onvifError}</p>
+                        {issue ? (
+                          <>
+                            <p className="font-semibold">{issue.title}</p>
+                            <p className="text-destructive/90">{issue.hint}</p>
+                            <div className="flex gap-2 pt-1">
+                              <a href="/gateways" className="px-2 py-1 rounded border border-destructive/40 hover:bg-destructive/10 transition-colors">Open Gateways</a>
+                              <a href="https://docs.ayonix.com/gateway/troubleshooting#onvif-wsdl-missing" target="_blank" rel="noreferrer" className="px-2 py-1 rounded border border-destructive/40 hover:bg-destructive/10 transition-colors">Troubleshooting</a>
+                            </div>
+                          </>
+                        ) : (
+                          <p>{onvifError}</p>
+                        )}
                         {lastApiError && (
                           <div className="space-y-1 text-[11px]">
                             <p className="font-mono break-all">{lastApiError.method} {lastApiError.status} {lastApiError.url}</p>
@@ -1172,7 +1234,8 @@ const Cameras = () => {
                           </div>
                         )}
                       </div>
-                    )}
+                      );
+                    })()}
 
                     <Drawer>
                       <DrawerTrigger asChild>
