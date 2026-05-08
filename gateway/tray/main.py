@@ -376,6 +376,9 @@ class TrayApp:
 
         items.extend([
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Open Web UI", self._open_webui),
+            pystray.MenuItem("Check for Updates...", self._check_update),
+            pystray.Menu.SEPARATOR,
             pystray.MenuItem("Diagnostics — Copy Log Path", self._copy_logs),
             pystray.MenuItem("Open Service Log", self._open_service_log),
             pystray.Menu.SEPARATOR,
@@ -392,6 +395,50 @@ class TrayApp:
     def _open_portal(self, icon=None, item=None):
         # Open the SaaS portal in default browser
         webbrowser.open("https://frs.ayonix.com")
+
+    def _open_webui(self, icon=None, item=None):
+        webbrowser.open(SERVICE_URL)
+
+    def _check_update(self, icon=None, item=None):
+        """Check the cloud release manifest and offer to install if newer."""
+        def _worker():
+            try:
+                import tkinter as tk
+                from tkinter import messagebox
+            except Exception as e:
+                _log(f"Update dialog tkinter unavailable: {e}")
+                return
+            try:
+                resp = httpx.get(f"{SERVICE_URL}/v1/update/check", timeout=20.0)
+                if resp.status_code != 200:
+                    messagebox.showerror("Update", f"Update check failed: HTTP {resp.status_code}\n{resp.text[:300]}")
+                    return
+                info = resp.json()
+                current = info.get("current") or "unknown"
+                latest = info.get("latest") or "unknown"
+                if not info.get("update_available"):
+                    messagebox.showinfo("Ayonix Gateway", f"You are up to date.\n\nInstalled: v{current}\nLatest: v{latest}")
+                    return
+                if not messagebox.askyesno(
+                    "Update available",
+                    f"A new version is available.\n\nInstalled: v{current}\nLatest:    v{latest}\n\n"
+                    "Download and install now? The service will briefly restart.\n"
+                    "Pairing and cameras are preserved.",
+                ):
+                    return
+                apply_resp = httpx.post(f"{SERVICE_URL}/v1/update/apply", json={}, timeout=None)
+                if apply_resp.status_code != 200:
+                    messagebox.showerror("Update", f"Install failed: HTTP {apply_resp.status_code}\n{apply_resp.text[:300]}")
+                    return
+                data = apply_resp.json()
+                messagebox.showinfo("Update", data.get("message") or "Update launched.")
+            except Exception as e:
+                _log(f"Update flow error: {e}")
+                try:
+                    messagebox.showerror("Update", f"Update failed: {e}")
+                except Exception:
+                    pass
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _copy_logs(self, icon=None, item=None):
         log_path = str(LOG_FILE)

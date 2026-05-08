@@ -85,11 +85,25 @@ try:
 except Exception:
     pass
 
+# Bundle the built React Web UI (gateway/ui/dist) under "ui/" so the frozen
+# service can serve http://127.0.0.1:17610 with the management console. The
+# CI release pipeline runs `npm --prefix gateway/ui ci && npm run build`
+# before invoking PyInstaller; if that step is skipped this glob is empty
+# and the service falls back to a small landing page.
+_ui_datas = []
+_ui_dist = os.path.join(gateway_root, 'ui', 'dist')
+if os.path.isdir(_ui_dist):
+    for _root, _dirs, _files in os.walk(_ui_dist):
+        _rel = os.path.relpath(_root, _ui_dist)
+        target = 'ui' if _rel == '.' else os.path.join('ui', _rel)
+        for _f in _files:
+            _ui_datas.append((os.path.join(_root, _f), target))
+
 a = Analysis(
     [os.path.join(gateway_root, 'service_entry.py')],
     pathex=[gateway_root],
     binaries=[],
-    datas=_service_source_datas + _onvif_datas,
+    datas=_service_source_datas + _onvif_datas + _ui_datas,
     hiddenimports=[
         'uvicorn.logging',
         'uvicorn.loops',
