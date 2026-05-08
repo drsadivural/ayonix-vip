@@ -339,7 +339,6 @@ jobs:
           name: "Camera Gateway v${{ steps.version.outputs.version }}"
           generate_release_notes: true
           files: |
-            artifacts/macos-dmg/*.dmg
             artifacts/windows-exe/*.exe
 
       - name: Upload artifacts to Cloudflare R2
@@ -377,16 +376,10 @@ jobs:
           export AWS_DEFAULT_REGION=auto
           export AWS_EC2_METADATA_DISABLED=true
 
-          MAC_FILE=$(ls artifacts/macos-dmg/*.dmg 2>/dev/null | head -1)
           WIN_FILE=$(ls artifacts/windows-exe/*.exe 2>/dev/null | head -1)
 
-          MAC_KEY="gateway/v${V}/AyonixCameraGateway-${V}.dmg"
           WIN_KEY="gateway/v${V}/$(basename "$WIN_FILE")"
 
-          aws s3 cp "$MAC_FILE" "s3://${R2_BUCKET}/${MAC_KEY}" \
-            --endpoint-url "$ENDPOINT" \
-            --content-type "application/x-apple-diskimage" \
-            --content-disposition "attachment; filename=\"$(basename "$MAC_FILE")\""
           aws s3 cp "$WIN_FILE" "s3://${R2_BUCKET}/${WIN_KEY}" \
             --endpoint-url "$ENDPOINT" \
             --content-type "application/octet-stream" \
@@ -394,10 +387,8 @@ jobs:
 
           BASE="${R2_PUBLIC_BASE_URL%/}"
           echo "enabled=true" >> "$GITHUB_OUTPUT"
-          echo "mac_url=${BASE}/${MAC_KEY}" >> "$GITHUB_OUTPUT"
           echo "win_url=${BASE}/${WIN_KEY}" >> "$GITHUB_OUTPUT"
           echo "✅ Uploaded to R2:"
-          echo "   ${BASE}/${MAC_KEY}"
           echo "   ${BASE}/${WIN_KEY}"
 
       - name: Get asset download URL
@@ -410,13 +401,6 @@ jobs:
           sleep 5
           ASSETS=$(gh api "repos/${{ github.repository }}/releases/tags/${TAG}" --jq '.assets[] | "\(.name) \(.browser_download_url)"')
           echo "$ASSETS"
-          MAC_URL=$(echo "$ASSETS" | grep -E '\.dmg' | head -1 | awk '{print $2}')
-          if [ -z "$MAC_URL" ]; then
-            echo "Could not find DMG URL for tag ${TAG}"
-            exit 1
-          fi
-          echo "mac_url=$MAC_URL" >> "$GITHUB_OUTPUT"
-          echo "macOS URL: $MAC_URL"
           WIN_URL=$(echo "$ASSETS" | grep -E '\.exe' | head -1 | awk '{print $2}')
           if [ -z "$WIN_URL" ]; then
             echo "Could not find Windows installer URL for tag ${TAG}"
@@ -439,10 +423,8 @@ jobs:
           REPO="${{ github.repository }}"
 
           # Prefer Cloudflare R2 public URLs (no GitHub login required) when available.
-          MAC_URL="${{ steps.urls.outputs.mac_url }}"
           WIN_URL="${{ steps.urls.outputs.win_url }}"
           if [ "${{ steps.r2.outputs.enabled }}" = "true" ]; then
-            MAC_URL="${{ steps.r2.outputs.mac_url }}"
             WIN_URL="${{ steps.r2.outputs.win_url }}"
           fi
 
@@ -453,9 +435,6 @@ jobs:
           {
             "version": "${V}",
             "releaseNotesUrl": "https://github.com/${REPO}/releases/tag/gateway-v${V}",
-            "macosUrl": "${MAC_URL}",
-            "macosSha256": "${{ steps.sha.outputs.mac_sha }}",
-            "macosFilename": "AyonixCameraGateway-${V}.dmg",
             "windowsUrl": "${WIN_URL}",
             "windowsSha256": "${{ steps.sha.outputs.win_sha }}",
             "windowsFilename": "${{ steps.sha.outputs.win_name }}"
