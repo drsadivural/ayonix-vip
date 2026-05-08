@@ -131,6 +131,10 @@ def _run_frozen_import_self_test() -> None:
     for name in submodules:
         getattr(service, name)
         loaded.append(f"service.{name}")
+    wsdl_dir = service.onvif_handler._get_onvif_wsdl_dir()
+    if not wsdl_dir:
+        raise RuntimeError("Frozen service is missing bundled ONVIF WSDL files")
+    loaded.append(f"onvif.wsdl={wsdl_dir}")
     service.windows_service_manager.mark_singleton_acquired(_SERVICE_MUTEX_HANDLE)
     getattr(service, "main")
     loaded.append("service.main")

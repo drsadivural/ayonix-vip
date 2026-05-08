@@ -60,6 +60,16 @@ _service_source_datas = [
 # executable raises "No such file: ...\\wsdl\\devicemgmt.wsdl" when calling
 # create_media_service / GetProfiles.
 _onvif_datas = []
+
+
+def _append_data_tree(_source_dir, _target_dir):
+    for _root, _dirs, _files in os.walk(_source_dir):
+        _rel = os.path.relpath(_root, _source_dir)
+        _target = _target_dir if _rel == '.' else os.path.join(_target_dir, _rel)
+        for _f in _files:
+            _onvif_datas.append((os.path.join(_root, _f), _target))
+
+
 for _pkg in ('onvif', 'wsdiscovery', 'zeep'):
     try:
         # Collect ALL data files (wsdl, xsd, xml, etc.) — onvif-zeep ships its
@@ -70,18 +80,21 @@ for _pkg in ('onvif', 'wsdiscovery', 'zeep'):
     except Exception:
         pass
 
-# Belt-and-suspenders: explicitly add the onvif wsdl directory if present.
+# Belt-and-suspenders: explicitly add the ONVIF WSDL directory. onvif-zeep
+# installs WSDLs as package *data_files* beside the onvif package
+# (Lib/site-packages/wsdl on Windows), not inside onvif/wsdl, so PyInstaller's
+# collect_data_files('onvif') does not reliably include them.
 try:
     import onvif as _onvif_mod
     _onvif_pkg_dir = os.path.dirname(_onvif_mod.__file__)
-    _wsdl_dir = os.path.join(_onvif_pkg_dir, 'wsdl')
-    if os.path.isdir(_wsdl_dir):
-        for _root, _dirs, _files in os.walk(_wsdl_dir):
-            _rel = os.path.relpath(_root, _onvif_pkg_dir)
-            for _f in _files:
-                _onvif_datas.append((os.path.join(_root, _f), os.path.join('onvif', _rel)))
-                if _rel == 'wsdl':
-                    _onvif_datas.append((os.path.join(_root, _f), 'wsdl'))
+    _candidate_wsdl_dirs = [
+        os.path.join(_onvif_pkg_dir, 'wsdl'),
+        os.path.abspath(os.path.join(_onvif_pkg_dir, '..', 'wsdl')),
+    ]
+    for _wsdl_dir in _candidate_wsdl_dirs:
+        if os.path.isdir(_wsdl_dir):
+            _append_data_tree(_wsdl_dir, 'wsdl')
+            _append_data_tree(_wsdl_dir, os.path.join('onvif', 'wsdl'))
 except Exception:
     pass
 
