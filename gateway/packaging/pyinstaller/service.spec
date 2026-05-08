@@ -80,6 +80,8 @@ try:
             _rel = os.path.relpath(_root, _onvif_pkg_dir)
             for _f in _files:
                 _onvif_datas.append((os.path.join(_root, _f), os.path.join('onvif', _rel)))
+                if _rel == 'wsdl':
+                    _onvif_datas.append((os.path.join(_root, _f), 'wsdl'))
 except Exception:
     pass
 
