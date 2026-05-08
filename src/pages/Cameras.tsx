@@ -1336,12 +1336,37 @@ const Cameras = () => {
                       </div>
                     )}
 
-                    {/* Save button */}
-                    <button type="button" onClick={handleSaveFromDiscovery} disabled={addCamera.isPending || confirmingConnection || !selectedProfile}
-                      className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
-                      {(addCamera.isPending || confirmingConnection) ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                      {confirmingConnection ? "Saving…" : "Add Camera"}
-                    </button>
+                    {/* Sticky footer save button */}
+                    <div className="sticky bottom-0 -mx-5 -mb-5 mt-4 px-5 py-3 border-t border-border/30 bg-background/80 backdrop-blur flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAddingDevice(null)}
+                        className="px-4 py-2.5 text-sm border border-border rounded hover:bg-accent transition-colors">
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveFromDiscovery}
+                        disabled={
+                          addCamera.isPending ||
+                          confirmingConnection ||
+                          fetchingStreamUri ||
+                          !onvifCreds.username ||
+                          !onvifCreds.password ||
+                          profiles.length === 0 ||
+                          !selectedProfile
+                        }
+                        className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity disabled:opacity-50">
+                        {(addCamera.isPending || confirmingConnection || fetchingStreamUri)
+                          ? <Loader2 className="w-4 h-4 animate-spin" />
+                          : <Plus className="w-4 h-4" />}
+                        {confirmingConnection || addCamera.isPending
+                          ? "Saving…"
+                          : fetchingStreamUri
+                          ? "Resolving stream…"
+                          : "Add Camera"}
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
