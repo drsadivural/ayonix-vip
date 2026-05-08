@@ -365,7 +365,9 @@ def _get_profiles_sync(xaddr: str, username: str, password: str) -> Dict[str, An
         from urllib.parse import urlparse
 
         parsed = urlparse(xaddr)
-        cam = ONVIFCamera(parsed.hostname, parsed.port or 80, username, password)
+        wsdl_dir = _get_onvif_wsdl_dir()
+        cam_kwargs = {"wsdl_dir": wsdl_dir} if wsdl_dir else {}
+        cam = ONVIFCamera(parsed.hostname, parsed.port or 80, username, password, **cam_kwargs)
         media_service = cam.create_media_service()
         profiles = media_service.GetProfiles()
 
@@ -387,7 +389,9 @@ def _get_stream_uri_sync(xaddr: str, username: str, password: str, profile_token
         from urllib.parse import urlparse
 
         parsed = urlparse(xaddr)
-        cam = ONVIFCamera(parsed.hostname, parsed.port or 80, username, password)
+        wsdl_dir = _get_onvif_wsdl_dir()
+        cam_kwargs = {"wsdl_dir": wsdl_dir} if wsdl_dir else {}
+        cam = ONVIFCamera(parsed.hostname, parsed.port or 80, username, password, **cam_kwargs)
         media_service = cam.create_media_service()
 
         stream_setup = {
