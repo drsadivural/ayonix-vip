@@ -298,7 +298,7 @@ jobs:
 
   # ── Publish: GitHub Release + SaaS manifest ─────────────
   publish:
-    needs: [build-macos, build-windows]
+    needs: [build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
