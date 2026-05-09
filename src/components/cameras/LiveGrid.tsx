@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { Maximize2, Minimize2, X, Loader2, WifiOff, Camera as CameraIcon } from "lucide-react";
+import { Maximize2, Minimize2, X, Loader2, WifiOff, Camera as CameraIcon, Cloud, Wifi, Zap } from "lucide-react";
 import type { CameraRow } from "@/hooks/useCameras";
 import { getStreamMjpegUrl, isOfflineMode, getGatewayLanBase, setGatewayLanBase } from "@/lib/offlineMode";
+import { RelayPlayer } from "./RelayPlayer";
+
+type StreamMode = "auto" | "lan" | "relay";
 
 type Layout = 1 | 4 | 9 | 16;
 const LAYOUTS: Layout[] = [1, 4, 9, 16];
@@ -17,9 +20,9 @@ interface LiveGridProps {
   onClose: () => void;
 }
 
-/** One MJPEG cell. Uses an <img> tag so the browser handles the multipart stream
- *  natively. Includes a watchdog: if no `load` event fires for 10s, we tear it
- *  down and retry with exponential backoff. Keeps a single connection per cell. */
+/** One LAN-direct MJPEG cell. Uses an <img> tag so the browser handles the
+ *  multipart stream natively. Watchdog: if no `load` for 10s, retry with
+ *  exponential backoff. Used in `lan` and `auto` modes when LAN is reachable. */
 const StreamCell = ({
   cam,
   active,
@@ -131,6 +134,14 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
   const [page, setPage] = useState(0);
   const [maximizedId, setMaximizedId] = useState<string | null>(null);
   const [lanBaseInput, setLanBaseInput] = useState(getGatewayLanBase());
+  const [mode, setMode] = useState<StreamMode>(() => {
+    if (isOfflineMode) return "lan";
+    return (localStorage.getItem("ayonix.streamMode") as StreamMode) || "auto";
+  });
+  const setModeAndPersist = (m: StreamMode) => {
+    setMode(m);
+    if (!isOfflineMode) localStorage.setItem("ayonix.streamMode", m);
+  };
 
   // Streamable cameras only (need RTSP)
   const streamable = useMemo(
@@ -148,7 +159,29 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
   const cells: (CameraRow | null)[] = [...visible];
   while (cells.length < layout) cells.push(null);
 
-  const needsLanConfig = !isOfflineMode && !getGatewayLanBase();
+  // Resolve effective mode: in `auto`, use LAN if a base is configured, else relay.
+  const effectiveMode: "lan" | "relay" =
+    mode === "lan" ? "lan"
+    : mode === "relay" ? "relay"
+    : (isOfflineMode || getGatewayLanBase()) ? "lan" : "relay";
+
+  const needsLanConfig = effectiveMode === "lan" && !isOfflineMode && !getGatewayLanBase();
+
+  const renderCell = (cam: CameraRow, q: "sub" | "main", onMax: () => void) => {
+    if (effectiveMode === "relay") {
+      return (
+        <div className="relative bg-background border border-border/30 rounded overflow-hidden group">
+          <RelayPlayer cam={cam} quality={q} showStatusPanel={q === "main"} />
+          <div className="absolute top-0 right-0 p-1 opacity-0 group-hover:opacity-100">
+            <button onClick={onMax} className="text-muted-foreground hover:text-foreground bg-background/70 rounded p-1">
+              <Maximize2 className="w-3 h-3" strokeWidth={1.5} />
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return <StreamCell cam={cam} active quality={q} onMaximize={onMax} />;
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-background/95 backdrop-blur-md flex flex-col">
@@ -161,6 +194,26 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
           </span>
         </div>
         <div className="flex items-center gap-2">
+          {!isOfflineMode && (
+            <div className="flex items-center gap-1 mr-2 border border-border rounded">
+              {([
+                { id: "auto", icon: Zap, label: "Auto" },
+                { id: "lan", icon: Wifi, label: "LAN" },
+                { id: "relay", icon: Cloud, label: "Relay" },
+              ] as const).map(({ id, icon: Icon, label }) => (
+                <button
+                  key={id}
+                  onClick={() => setModeAndPersist(id)}
+                  className={`flex items-center gap-1 px-2 py-1 text-[10px] transition-colors ${
+                    mode === id ? "bg-primary/15 text-primary" : "text-muted-foreground hover:text-foreground"
+                  }`}
+                  title={`Stream mode: ${label}`}
+                >
+                  <Icon className="w-3 h-3" strokeWidth={1.5} /> {label}
+                </button>
+              ))}
+            </div>
+          )}
           {LAYOUTS.map(n => (
             <button
               key={n}
@@ -224,7 +277,7 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
                 <Minimize2 className="w-3 h-3" strokeWidth={1.5} /> Restore
               </button>
               <div className="w-full h-full">
-                <StreamCell cam={cam} active quality="main" onMaximize={() => setMaximizedId(null)} />
+                {renderCell(cam, "main", () => setMaximizedId(null))}
               </div>
             </div>
           );
@@ -239,13 +292,7 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
             <div className={`h-full grid ${GRID_COLS[layout]} gap-2 auto-rows-fr`}>
               {cells.map((cam, idx) =>
                 cam ? (
-                  <StreamCell
-                    key={cam.id}
-                    cam={cam}
-                    active
-                    quality="sub"
-                    onMaximize={() => setMaximizedId(cam.id)}
-                  />
+                  <div key={cam.id}>{renderCell(cam, "sub", () => setMaximizedId(cam.id))}</div>
                 ) : (
                   <div key={`empty-${idx}`} className="bg-background/40 border border-border/20 rounded" />
                 ),
