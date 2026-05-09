@@ -8,13 +8,44 @@ import base64
 import json
 import logging
 import shutil
+import sys
+from pathlib import Path
 from typing import Any, Dict
 
 logger = logging.getLogger("ayonix.rtsp")
 
 
+def _candidate_binary_paths(binary: str) -> list[str]:
+    names = [binary, f"{binary}.exe"] if not binary.endswith(".exe") else [binary]
+    roots: list[Path] = []
+
+    env_dir = os.environ.get("AYONIX_FFMPEG_DIR") if "os" in globals() else None
+    if env_dir:
+      roots.append(Path(env_dir))
+
+    exe_dir = Path(sys.executable).resolve().parent
+    roots.extend([exe_dir, exe_dir / "ffmpeg"])
+
+    mei = getattr(sys, "_MEIPASS", None)
+    if mei:
+        mei_dir = Path(mei)
+        roots.extend([mei_dir, mei_dir / "ffmpeg"])
+
+    here = Path(__file__).resolve()
+    roots.extend([here.parent, here.parent.parent, here.parent.parent / "ffmpeg"])
+
+    paths: list[str] = []
+    for root in roots:
+        for name in names:
+            paths.append(str(root / name))
+    return paths
+
+
 def _find_ffmpeg() -> str:
     """Find ffmpeg/ffprobe binary — bundled or system."""
+    for path in _candidate_binary_paths("ffmpeg"):
+        if Path(path).is_file():
+            return path
     for name in ["ffmpeg", "ffmpeg.exe"]:
         path = shutil.which(name)
         if path:
@@ -23,6 +54,9 @@ def _find_ffmpeg() -> str:
 
 
 def _find_ffprobe() -> str:
+    for path in _candidate_binary_paths("ffprobe"):
+        if Path(path).is_file():
+            return path
     for name in ["ffprobe", "ffprobe.exe"]:
         path = shutil.which(name)
         if path:
