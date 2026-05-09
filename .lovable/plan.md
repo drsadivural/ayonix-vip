@@ -1,93 +1,123 @@
-## Cloud Relay Streaming Architecture — Phased Build
+# Cloudflare-Native VMS Cloud Relay
 
-This is a multi-day, multi-component effort. Below is the build plan in shippable phases. Each phase is independently testable and leaves the system in a working state. **I'll wait for your approval before starting Phase 1.**
+Replace the current Supabase Realtime + Edge Function video relay with a Cloudflare-native data plane modeled on Nx Witness / Milestone / Genetec. Supabase remains only for auth + Postgres metadata (gateways, cameras, sessions, audit). It is **never** in the video path.
+
+## Target topology
 
 ```text
-RTSP Cameras / NVR
-        │
-        ▼
-┌──────────────────────┐
-│  Local Gateway       │  (already exists — Python/FastAPI + ffmpeg fan-out)
-│  Edge Media Server   │
-└──────┬───────────────┘
-       │ outbound WSS only (no port-forward, no public IP)
-       ▼
-┌──────────────────────┐
-│  Cloud Relay Broker  │  (NEW — Supabase Edge Function + Postgres session store)
-│  Auth + fan-out      │
-└──────┬───────────────┘
-       │ WSS (JWT-auth'd)
-       ▼
-┌──────────────────────┐
-│  Browser Client      │  (existing React app — new RelayPlayer component)
-│  MJPEG → <canvas>    │
-└──────────────────────┘
+RTSP/ONVIF cams ─► Local Gateway (Edge Media Server)
+                        │  outbound HTTPS/WSS only
+                        ▼
+              Cloudflare Tunnel ─► Cloudflare Worker (control plane)
+                                            │
+                                            ▼
+                          Durable Object  (1 per camera_id)
+                                  │  fan-out
+                                  ▼
+                          Browser viewers (WSS MJPEG → WebRTC later)
+                                  │
+                          R2 (snapshots, clips, diag frames)
 ```
 
-### Phase 0 — Database & contracts (≈1 hr)
-New tables, RLS, and TypeScript types shared across gateway, relay, and browser.
+Supabase Postgres still holds: `gateways`, `cameras`, `camera_stream_sessions`, `relay_viewer_sessions`, `stream_health_logs`, `stream_errors`, `camera_ip_change_events`, `relay_bandwidth_usage`, `relay_audit_logs`. Workers reach Postgres via PostgREST using a short-lived service token bound to a `relay_service` Postgres role.
 
-- `gateways` — extend existing table with `capabilities jsonb`, `branch_id`, `public_status`
-- `gateway_heartbeats` — rolling 24h, last_seen + metrics
-- `camera_stream_sessions` — one row per active source stream (gateway side)
-- `relay_viewer_sessions` — one row per browser viewer
-- `stream_health_logs` — fps/bitrate/latency timeseries (sampled 1/10s)
-- `stream_errors` — last N errors per camera with severity
-- `camera_ip_change_events` — discovery-detected IP changes awaiting operator decision
+## Components to build
 
-RLS: all scoped by `tenant_id`; relay-broker uses service role only.
+### 1. Cloudflare Worker `relay-edge` (new, separate repo `cloudflare/relay-edge/`)
+- Routes:
+  - `POST /v1/gateway/register` — gateway exchanges paired token for short-lived gateway JWT (HS256, 1 h).
+  - `WSS /v1/gateway/control` — persistent gateway control channel: heartbeats, command receipt (`STREAM_START`, `STREAM_STOP`), error reports.
+  - `WSS /v1/gateway/ingest/:camera_id` — gateway pushes binary JPEG frames (length-prefixed) per camera; one socket per active camera.
+  - `POST /v1/viewer/start` — browser asks for a stream; Worker validates Supabase JWT → tenant/branch/role/permission → mints **stream token** (JWT, 60 s, single-use refresh) and returns `{ ws_url, stream_token, do_id }`.
+  - `WSS /v1/viewer/stream/:camera_id?token=…` — browser receives MJPEG frames.
+  - `POST /v1/viewer/stop`, `GET /v1/viewer/status`.
+  - `POST /v1/snapshot/:camera_id` — proxy to gateway via control channel; result stored in R2.
+- All routes require WSS/HTTPS. CORS locked to known origins.
 
-### Phase 1 — Cloud Relay Broker (≈1 day)
-New Edge Function `relay-broker` (WebSocket upgrade) with two endpoints:
-- `/gateway` — gateway opens persistent WSS, authenticates via gateway token, sends heartbeats, receives stream-start/stop commands, pushes binary JPEG frames tagged `{session_id, seq, ts, frame}`.
-- `/viewer` — browser opens WSS with user JWT, requests `{camera_id, quality}`. Broker resolves camera→gateway, checks permission, asks gateway to start stream if not running, fans frames out to viewer.
+### 2. Durable Object `CameraRelay` (1 per `camera_id`)
+State:
+```
+{ camera_id, gateway_id, tenant_id,
+  ingest_socket, viewers:Map<id,WebSocket>,
+  source_fps, relay_fps, last_frame_at, last_error,
+  stream_status: idle|starting|rtsp_connected|frames_decoded|failed|stopping,
+  failover_stage: main|sub|h264|mjpeg|snapshot,
+  bytes_egress, frames_egress }
+```
+Behavior:
+- First viewer → asks Worker to send `STREAM_START` to gateway over control WS, awaits `frames_decoded` before flipping status.
+- Last viewer leaves → `STREAM_STOP`.
+- Frame fan-out: on each ingest binary message, `for (v of viewers) v.send(frame)`. Drop frames per-viewer if `bufferedAmount > 1MB`.
+- Health pulse every 5 s → write summary back to Postgres via Worker `flushHealth()`.
+- Reject duplicate ingest sockets (one ingest per camera). Reject viewer if token tenant ≠ camera tenant.
 
-Reference-counted sessions: stream stops when last viewer disconnects + 10s grace. Per-tenant bandwidth metering writes to `stream_health_logs`.
+### 3. Cloudflare Tunnel + Access
+- Gateway runs `cloudflared` as a child process (managed by `gateway/service/tunnel.py`) exposing only `https://localhost:<gateway_port>` to a per-tenant hostname `gw-<gateway_id>.relay.ayonix.com` behind Cloudflare Access (service token).
+- Used for LAN-mode bypass + secure control fetches; **not** for video fan-out.
 
-Tech notes: Supabase Edge Functions support Deno WebSocket upgrade. Frames travel as binary WS messages (≤256 KB each — sub-stream JPEGs are 30–80 KB, well under limit).
+### 4. Gateway changes (`gateway/service/relay/`)
+- Remove `manager.py` HTTP POST to `relay-publish`.
+- Add `tunnel.py` (cloudflared lifecycle), `control_ws.py` (persistent WSS to `/v1/gateway/control`, auto-reconnect with jitter), `ingest_ws.py` (per-camera WSS to `/v1/gateway/ingest/:id`, sends binary JPEG length-prefixed: `[u32 ts_ms][u32 seq][jpeg]`).
+- `session_manager.py`: starts shared `FFmpegWorker` (already ref-counted), reports lifecycle (`rtsp_connected` once first packet arrives, `frames_decoded` once first JPEG produced, `failed` with code/message). Failover chain main→sub→h264→mjpeg→snapshot. Never silent.
+- All RTSP URLs resolved from local SQLite registry. Cloud may only send `camera_id`.
 
-### Phase 2 — Gateway relay client (≈1 day)
-New module `gateway/service/relay/`:
-- `client.py` — outbound WSS to broker with exponential reconnect, heartbeat every 10s.
-- `session_manager.py` — handles `stream.start`/`stream.stop` commands, spins up `FFmpegWorker` (already exists), validates first decoded frame before reporting `RTSP_CONNECTED`, then reports `FRAMES_DECODED` once jpegs are flowing.
-- Pushes frames to broker as binary WS messages with session header.
-- FFmpeg flags upgraded to your spec (`-analyzeduration`, `-probesize`, `-max_delay`).
-- **Failover chain per camera**: main → sub → H.264-forced → MJPEG. Each attempt logged to `stream_errors`. No silent black screens.
+### 5. Browser (`src/`)
+- New `src/lib/relayClient.ts` (rewrite): talks to Cloudflare Worker, no Supabase channel.
+- New `src/components/cameras/RelayPlayer.tsx` (rewrite): opens WSS to `/v1/viewer/stream/:id`, expects binary frames, renders to `<canvas>` via `createImageBitmap`. LAN-mode probe first (HEAD `https://gw-<id>.relay.ayonix.com/health` with Access service token-less browser flow → falls back to relay).
+- `LiveGrid.tsx` toolbar already has Auto/LAN/Relay; extend with quality (sub/main), FPS, latency, gateway/relay/camera pill states, reconnect, diagnostics drawer with all fields listed in spec.
+- Diagnostics drawer fields: gateway_id, tunnel status, relay session id, camera_id, codec, source_fps, browser_fps, bitrate, frame size, dropped, last decoded ts, last browser ts, last error.
 
-### Phase 3 — Browser RelayPlayer + Auto Mode (≈½ day)
-New `src/components/cameras/RelayPlayer.tsx`:
-- `mode = "auto" | "lan" | "relay"` per camera.
-- Auto: tries `https://<gateway-lan-url>/v1/stream/...` with 1.5s timeout; on fail, opens WSS to relay broker.
-- Decodes binary JPEG frames onto `<canvas>` (no `<img>` MJPEG dependency for relay path).
-- Real status panel separating: `Gateway Online`, `Relay Connected`, `RTSP Connected`, `Frames Decoded (fps)`, `Browser FPS`, `Latency`, `Mode`, `Reconnects`, `Last Error`.
-- Buttons: Test Local, Test Relay, Restart Stream, View Diagnostics.
+### 6. Postgres migration
+Add `relay_bandwidth_usage`, `relay_audit_logs`. Extend `gateways` with `tunnel_hostname`, `tunnel_status`, `cf_tunnel_id`. Extend `camera_stream_sessions` with `do_id`, `failover_stage` (already), `transport` (mjpeg-ws|webrtc|hls). RLS tenant-scoped. Service role `relay_service` with row-restricted policies for the Worker.
 
-### Phase 4 — Camera safety rules (≈2 hrs)
-- Discovery results no longer auto-promote into `cameras` table — they live in a transient `discovery_results` view only.
-- Saved camera `ip` field never overwritten by background discovery.
-- When discovery sees a known serial/MAC at a different IP → insert `camera_ip_change_events` row → banner in Cameras page with **Keep Existing / Update IP / Test Stream** buttons (banner component already partially exists in `IpChangeBanner.tsx`, will be wired up).
+### 7. Decommission
+- Delete `supabase/functions/relay-publish` and `supabase/functions/relay-control` after Worker is live.
+- Delete Supabase Realtime channel usage in `relayClient.ts` / `RelayPlayer.tsx`.
+- Keep DB tables — only the transport changes.
 
-### Phase 5 — Hardening & acceptance (≈½ day)
-- Multi-viewer test (2 browsers, same camera, single ffmpeg)
-- Reconnect storm test
-- Codec coverage: H.264, H.265, MJPEG; Dahua, Hikvision, ONVIF
-- Bandwidth cap enforcement per tenant subscription tier
-- Acceptance checklist from your spec, ticked one by one
+### 8. Camera registry safety (already partially done)
+Enforce in code review:
+- `cameras` rows mutated **only** by explicit `Add Camera` / `Add from Discovery` user actions.
+- Discovery writes to `discovery_results` view only.
+- IP-change detector inserts `camera_ip_change_events`; `IpChangeBanner` surfaces Keep / Update / Test.
+
+## Phasing (ship incrementally)
+
+| Phase | Scope | Est |
+|---|---|---|
+| 0 | DB migration (`relay_bandwidth_usage`, `relay_audit_logs`, gateways/sessions cols) | 0.5 d |
+| 1 | Cloudflare Worker + Durable Object skeleton, gateway control WSS, viewer auth, MJPEG WSS fan-out | 2 d |
+| 2 | Gateway `control_ws` + `ingest_ws` + cloudflared lifecycle; remove `relay-publish` POST path | 1.5 d |
+| 3 | Browser `RelayPlayer` rewrite (binary WSS → canvas), diagnostics drawer | 1 d |
+| 4 | LAN-mode probe via Cloudflare Tunnel hostname + Access; Auto-mode selector | 0.5 d |
+| 5 | Snapshot endpoint + R2 storage; failover chain hardening; bandwidth metering + tier caps in Worker | 1 d |
+| 6 | Delete Supabase Realtime path; acceptance tests (Dahua, Hikvision, ONVIF, NVR; multi-viewer; reconnect storm) | 0.5 d |
+| 7 (later) | WebRTC transport via Cloudflare Calls, HLS playback for recordings | separate epic |
+
+## Required from you (cannot proceed without)
+
+1. **Cloudflare account** with Workers Paid plan (Durable Objects + WSS) and a zone (e.g. `relay.ayonix.com`).
+2. **Cloudflare API token** with: Workers Scripts Edit, Durable Objects, R2, Tunnel, Access, DNS Edit on the zone. Stored as Lovable Cloud secret `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_ZONE_ID`.
+3. **Tunnel strategy**: one shared `cloudflared` token rotated per gateway, **or** per-tenant tunnel? (Recommend per-gateway tunnel created on first heartbeat via API.)
+4. Confirm `cloudflared` may be bundled into the gateway PyInstaller build (adds ~25 MB).
+5. Confirm transport order: ship MJPEG-over-WSS first, WebRTC (Cloudflare Calls) in Phase 7.
+
+## What does NOT change
+
+- Supabase auth, RLS, tenancy, billing, Stripe, RBAC, license, enrollment, recognition, gateway packaging/installer, ONVIF/Dahua/Hik discovery — all untouched.
+- Existing `FFmpegWorker` and `stream_manager.py` (LAN MJPEG endpoint) stay; they become the source for the new ingest WSS.
+
+## Acceptance checklist (must all pass before closing)
+
+- Remote browser on LTE views LAN Hikvision via Cloudflare with no port-forward.
+- Two browsers on same camera = one FFmpeg worker (verify in `/v1/stream/stats`).
+- Closing both viewers stops the worker within 10 s.
+- Killing the gateway shows `Gateway: OFFLINE` in diagnostics within 15 s; no false "live".
+- RTSP creds never appear in any browser network request or Worker log.
+- `cameras.ip` not mutated by discovery — only via explicit Update IP click.
+- H.265 camera triggers transcode failover to H.264/MJPEG; no black screen.
+- Supabase Realtime channels show **zero** `cam:*` traffic after cutover.
 
 ---
 
-### Out of scope for v1 (called out so we don't surprise you later)
-- **WebRTC**: kept as a Phase 6 follow-up. MJPEG-over-WSS gives us reliable delivery on day one with zero NAT/STUN/TURN infra. WebRTC adds ~1 week of work (signaling, ICE, TURN server, codec negotiation) and is best added after the broker is proven.
-- **HLS recording/playback**: separate feature, not blocking live view.
-- **Adaptive bitrate**: hooks left in the session record (`bitrate` field), but actual rate-switching needs WebRTC or HLS.
-
-### Cost & infra notes
-- Supabase Edge Function bandwidth is **billed**. At 5 fps × 50 KB × one continuously-watched camera ≈ 650 GB/month per camera per viewer. We'll add a hard per-tenant daily-egress cap in `relay-broker` and surface remaining quota in the UI so nobody gets a surprise bill.
-- Edge Function execution time: WS connections are long-lived; Supabase supports this but each function instance has a connection cap. For >100 concurrent viewers we'd need to shard by tenant or move the broker to a dedicated container — flagged as Phase 7 if you scale past that.
-
-### What I need from you to start
-1. **Approve this plan** (or tell me what to cut).
-2. Confirm scope: should Phase 1's broker enforce a **per-tenant daily egress cap** (recommended) or run uncapped for now?
-3. Confirm Phase 4 is wanted in this same delivery, or split into a follow-up.
-
-On approval I'll start with **Phase 0 (database migration)** — it's the foundation everything else depends on, and you'll be asked to approve the SQL before it runs.
+**Reply `approve` to start Phase 0 (DB migration).** Or answer the 5 "Required from you" items inline and I'll proceed top-to-bottom.
