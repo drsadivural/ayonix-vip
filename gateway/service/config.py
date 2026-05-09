@@ -42,7 +42,7 @@ DEFAULT_CLOUD_API_BASE = "https://uixndefeaygcalhomppw.supabase.co/functions/v1/
 # (e.g. https://relay.ayonix.com or https://ayonix-relay-edge.<acct>.workers.dev).
 DEFAULT_RELAY_WORKER_URL = os.environ.get(
     "AYONIX_RELAY_WORKER_URL",
-    "https://ayonix-relay-edge.workers.dev",
+    "https://ayonix-relay-edge.ayonix-official-account.workers.dev",
 )
 
 
