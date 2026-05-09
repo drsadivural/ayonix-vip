@@ -67,7 +67,10 @@ export function RelayPlayer({ cam, quality = "sub", showStatusPanel = false }: {
           lastSeqRef.current = frame.seq;
           setLatencyMs(Math.max(0, Date.now() - frame.ts_ms));
           try {
-            const blob = new Blob([frame.jpeg], { type: "image/jpeg" });
+            // Copy into a fresh ArrayBuffer-backed Uint8Array (TS lib.dom requires ArrayBuffer, not SharedArrayBuffer)
+            const copy = new Uint8Array(frame.jpeg.byteLength);
+            copy.set(frame.jpeg);
+            const blob = new Blob([copy], { type: "image/jpeg" });
             const bmp = await createImageBitmap(blob);
             const canvas = canvasRef.current;
             if (!canvas) return;
