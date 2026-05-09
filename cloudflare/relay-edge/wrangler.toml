@@ -1,0 +1,33 @@
+name = "ayonix-relay-edge"
+main = "src/index.ts"
+compatibility_date = "2025-09-23"
+compatibility_flags = ["nodejs_compat"]
+
+# Bind your custom hostname after first deploy:
+#   wrangler route add 'relay.<your-zone>/*' ayonix-relay-edge
+# routes = [
+#   { pattern = "relay.example.com/*", zone_name = "example.com" }
+# ]
+
+[[durable_objects.bindings]]
+name = "CAMERA_RELAY"
+class_name = "CameraRelay"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["CameraRelay"]
+
+# R2 bucket for snapshot/clip storage. Create with:
+#   wrangler r2 bucket create ayonix-relay-snapshots
+[[r2_buckets]]
+binding = "SNAPSHOTS"
+bucket_name = "ayonix-relay-snapshots"
+
+[vars]
+ALLOWED_ORIGINS = "https://ayonixfrsystem.lovable.app,https://frs.ayonix.com,http://localhost:5173,http://localhost:8080"
+
+# Set with wrangler secret put <NAME>:
+#   SUPABASE_URL                 https://uixndefeaygcalhomppw.supabase.co
+#   SUPABASE_SERVICE_ROLE_KEY    (service role for PostgREST + auth/v1/user verify)
+#   SUPABASE_ANON_KEY            (apikey header value for PostgREST)
+#   RELAY_JWT_SECRET             (HS256 HMAC secret; min 32 random bytes)

@@ -1,8 +1,7 @@
-"""Cloud relay client — pushes JPEG frames from the local FFmpeg fan-out to
-the Lovable Cloud `relay-publish` edge function so remote browsers can view
-LAN cameras without port forwarding.
+"""Cloudflare cloud-relay client.
 
-The relay client is OUTBOUND ONLY: it makes HTTPS POST requests to the cloud.
-Cameras are never exposed to the internet.
+The gateway opens a single outbound control WebSocket to the Cloudflare
+Worker (`/v1/gateway/control`) and per-camera ingest WebSockets
+(`/v1/gateway/ingest`) on demand. RTSP credentials never leave this process.
 """
-from .manager import handle_stream_start, handle_stream_stop, RelayPublisher  # noqa: F401
+from .control_ws import start_control_loop, handle_stream_start, handle_stream_stop  # noqa: F401

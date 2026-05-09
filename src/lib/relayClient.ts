@@ -1,77 +1,110 @@
 /**
- * Cloud Relay client helpers.
+ * Cloudflare Relay client (browser side).
  *
- * Talks to the `relay-control` edge function for session lifecycle, and uses
- * Supabase Realtime broadcast to receive JPEG frames pushed from the local
- * gateway via `relay-publish`.
+ * - Talks to the `ayonix-relay-edge` Cloudflare Worker (NOT Supabase Realtime).
+ * - Mints a viewer session via REST, then opens a binary WSS to receive frames.
+ * - Frame wire format documented in `cloudflare/relay-edge/README.md`:
+ *     [u32 ts_ms LE][u32 seq LE][u16 fps LE][u16 codec_len LE][codec][JPEG]
  */
 import { supabase } from "@/integrations/supabase/client";
 
-const FN_BASE = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/relay-control`;
-const ANON = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string;
+/** Resolve Worker base URL. Order:
+ *  1. localStorage `ayonix.relayWorkerUrl` (operator override)
+ *  2. VITE_RELAY_WORKER_URL build-time
+ *  3. fallback workers.dev URL  */
+export function getRelayWorkerUrl(): string {
+  try {
+    const ls = localStorage.getItem("ayonix.relayWorkerUrl");
+    if (ls) return ls.replace(/\/$/, "");
+  } catch {}
+  const env = (import.meta as any).env?.VITE_RELAY_WORKER_URL as string | undefined;
+  if (env) return env.replace(/\/$/, "");
+  return "https://ayonix-relay-edge.workers.dev";
+}
 
-async function authHeaders() {
+export function setRelayWorkerUrl(url: string) {
+  if (url) localStorage.setItem("ayonix.relayWorkerUrl", url.replace(/\/$/, ""));
+  else localStorage.removeItem("ayonix.relayWorkerUrl");
+}
+
+async function authHeaders(): Promise<HeadersInit> {
   const { data: { session } } = await supabase.auth.getSession();
   return {
     "Content-Type": "application/json",
-    apikey: ANON,
-    Authorization: `Bearer ${session?.access_token ?? ANON}`,
+    Authorization: `Bearer ${session?.access_token ?? ""}`,
   };
 }
 
 export interface ViewerStartResult {
   viewer_session_id: string;
   stream_session_id: string;
-  channel: string;
-  stream_status: string;
+  stream_token: string;
+  ws_path: string;
   first_viewer: boolean;
-  tier: string;
-  cap: number;
 }
 
-export async function startViewer(camera_id: string, quality: "sub" | "main" = "sub"): Promise<ViewerStartResult> {
-  const r = await fetch(`${FN_BASE}/viewer/start`, {
-    method: "POST",
-    headers: await authHeaders(),
-    body: JSON.stringify({ camera_id, quality, mode: "relay",
-      user_agent: typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 200) : null }),
+export async function startViewer(camera_id: string, quality: "sub" | "main" = "sub")
+  : Promise<ViewerStartResult> {
+  const r = await fetch(`${getRelayWorkerUrl()}/v1/viewer/start`, {
+    method: "POST", headers: await authHeaders(),
+    body: JSON.stringify({ camera_id, quality }),
   });
   const data = await r.json();
-  if (!r.ok) throw new Error(data.error || `relay-control ${r.status}`);
+  if (!r.ok) throw new Error(data?.error || `relay ${r.status}`);
   return data;
 }
 
-export async function stopViewer(viewer_session_id: string): Promise<void> {
+export async function stopViewer(viewer_session_id: string, camera_id?: string): Promise<void> {
   try {
-    await fetch(`${FN_BASE}/viewer/stop`, {
+    await fetch(`${getRelayWorkerUrl()}/v1/viewer/stop`, {
       method: "POST", headers: await authHeaders(),
-      body: JSON.stringify({ viewer_session_id }),
+      body: JSON.stringify({ viewer_session_id, camera_id }),
     });
-  } catch {/* best-effort */}
+  } catch { /* best-effort */ }
 }
 
-export interface RelayStatus {
-  gateway?: { status: string; last_seen_at: string | null; version: string | null } | null;
-  stream?: {
-    status: string; codec: string | null; fps: number | null; bitrate_kbps: number | null;
-    last_frame_at: string | null; failover_stage: string;
-  } | null;
-  last_error?: { severity: string; code: string | null; message: string; created_at: string } | null;
+export interface RelayState {
+  camera_id: string | null;
+  tenant_id: string | null;
+  gateway_id: string | null;
+  stream_session_id: string | null;
+  status: string;
+  failover_stage: string;
+  source_fps: number;
+  last_frame_at: number;
+  last_error: { code: string; message: string; at: number } | null;
+  viewers: number;
 }
 
-export async function fetchRelayStatus(camera_id: string): Promise<RelayStatus> {
-  const r = await fetch(`${FN_BASE}/viewer/status?camera_id=${camera_id}`, {
-    headers: await authHeaders(),
-  });
-  if (!r.ok) return {};
-  return r.json();
+export async function fetchRelayState(camera_id: string): Promise<RelayState | null> {
+  try {
+    const r = await fetch(`${getRelayWorkerUrl()}/v1/viewer/status?camera_id=${camera_id}`, {
+      headers: await authHeaders(),
+    });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; }
 }
 
-/** Decode a base64 JPEG payload to a Blob URL for <img>/<canvas> consumption. */
-export function jpegBase64ToBlobUrl(b64: string): string {
-  const bin = atob(b64);
-  const len = bin.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
-  return URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+/** Decode the binary frame envelope. Returns the JPEG slice + header fields. */
+export interface DecodedFrame {
+  ts_ms: number; seq: number; fps: number; codec: string; jpeg: Uint8Array;
+}
+export function decodeFrame(buf: ArrayBuffer): DecodedFrame | null {
+  if (buf.byteLength < 12) return null;
+  const view = new DataView(buf);
+  const ts_ms = view.getUint32(0, true);
+  const seq = view.getUint32(4, true);
+  const fps = view.getUint16(8, true);
+  const codec_len = view.getUint16(10, true);
+  if (12 + codec_len > buf.byteLength) return null;
+  const codec = new TextDecoder().decode(new Uint8Array(buf, 12, codec_len));
+  const jpeg = new Uint8Array(buf, 12 + codec_len);
+  return { ts_ms, seq, fps, codec, jpeg };
+}
+
+/** Open the viewer WSS. Caller is responsible for `socket.close()` on cleanup. */
+export function openViewerSocket(ws_path: string): WebSocket {
+  const base = getRelayWorkerUrl().replace(/^https:/, "wss:").replace(/^http:/, "ws:");
+  return new WebSocket(`${base}${ws_path}`);
 }

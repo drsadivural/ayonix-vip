@@ -48,7 +48,8 @@ from . import windows_service_manager as wsm
 from .discovery import engine as discovery_engine
 from .nvr import enumerate_channels as nvr_enumerate_channels
 from .streaming import router as streaming_router
-from .relay import handle_stream_start, handle_stream_stop
+from .relay import handle_stream_start, handle_stream_stop, start_control_loop
+from .relay.control_ws import stop_control_loop
 
 
 if sys.platform == "win32":
@@ -221,11 +222,13 @@ async def lifespan(app: FastAPI):
     if config.is_paired:
         logger.info(f"Paired to tenant: {config.tenant_name} (gateway {config.gateway_id})")
         await cloud.start_background_loops(handle_command)
+        start_control_loop(config)
         # Kick off a background auto-discovery loop (every 10 minutes)
         asyncio.create_task(_auto_discovery_loop())
     else:
         logger.info("Not paired yet — waiting for pairing code via tray UI")
     yield
+    stop_control_loop()
     await cloud.close()
     logger.info("Gateway service stopped")
 
@@ -353,6 +356,7 @@ async def pair(req: PairRequest):
     # Reinitialize cloud client with new config
     cloud.config = config
     await cloud.start_background_loops(handle_command)
+    start_control_loop(config)
 
     logger.info(f"Paired to tenant: {config.tenant_name}")
     return {"ok": True, "tenant_name": config.tenant_name, "gateway_id": config.gateway_id}
