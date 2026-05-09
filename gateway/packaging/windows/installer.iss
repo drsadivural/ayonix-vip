@@ -82,6 +82,10 @@ Filename: "{sys}\sc.exe"; Parameters: "create AyonixCameraGateway binPath= ""\""
 Filename: "{sys}\sc.exe"; Parameters: "config {#MyServiceName} binPath= ""\""{app}\{#MyServiceExeName}\"""" DisplayName= ""{#MyServiceDisplayName}"" start= auto"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "description {#MyServiceName} ""Local agent that bridges ONVIF/RTSP cameras to the Ayonix cloud."""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Ayonix Camera Gateway HTTP 17610"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Ayonix Camera Gateway HTTPS 17611"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Ayonix Camera Gateway HTTP 17610"" dir=in action=allow protocol=TCP localport=17610 profile=private,domain"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Ayonix Camera Gateway HTTPS 17611"" dir=in action=allow protocol=TCP localport=17611 profile=private,domain"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
 
 ; Launch the tray UI immediately so the user sees the notification-area icon
@@ -106,6 +110,9 @@ Filename: "{sys}\sc.exe"; Parameters: "stop {#MyServiceName}"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidden
 ; 2) Sweep + delete EVERY Ayonix service (legacy + duplicates).
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& {{ $ErrorActionPreference='SilentlyContinue'; Get-Service | Where-Object {{ $_.Name -like '*Ayonix*' -or $_.DisplayName -like '*Ayonix*' }} | ForEach-Object {{ Stop-Service $_.Name -Force -ErrorAction SilentlyContinue; sc.exe delete $_.Name | Out-Null }}; Get-Process | Where-Object {{ @('AyonixGatewayTray','AyonixGatewayService','AyonixCameraGateway','gateway') -contains $_.ProcessName }} | Stop-Process -Force -ErrorAction SilentlyContinue }}"""; Flags: runhidden
+; 2a) Remove Windows Firewall rules created by the installer.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Ayonix Camera Gateway HTTP 17610"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Ayonix Camera Gateway HTTPS 17611"""; Flags: runhidden
 ; 3) Remove scheduled tasks for Ayonix gateway, if any.
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""& {{ $ErrorActionPreference='SilentlyContinue'; Get-ScheduledTask | Where-Object {{ ($_.TaskName -like '*Ayonix*') -or ($_.TaskPath -like '*Ayonix*') }} | ForEach-Object {{ & schtasks.exe /Delete /TN $_.TaskName /F | Out-Null }} }}"""; Flags: runhidden
 ; 4) Kill any lingering tray/service/orphan gateway processes.
@@ -145,6 +152,8 @@ begin
     //    exactly one canonical service.
     '$matches = @(Get-Service | Where-Object { ($_.Name -like ''*Ayonix*'') -or ($_.DisplayName -like ''*Ayonix*'') }); ' +
     '$matches | ForEach-Object { Stop-Service $_.Name -Force -ErrorAction SilentlyContinue; & sc.exe delete $_.Name | Out-Null }; Start-Sleep -Seconds 2; ' +
+    '& netsh.exe advfirewall firewall delete rule name="Ayonix Camera Gateway HTTP 17610" | Out-Null; ' +
+    '& netsh.exe advfirewall firewall delete rule name="Ayonix Camera Gateway HTTPS 17611" | Out-Null; ' +
     '$pnames = @(''Ayonix Camera Gateway'',''AyonixGatewayTray'',''AyonixGatewayService'',''AyonixCameraGateway'',''gateway''); ' +
     'Get-Process | Where-Object { $pnames -contains $_.ProcessName } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; ' +
     // 1a. Kill ONLY ffmpeg/ffprobe whose parent is a gateway process; we
