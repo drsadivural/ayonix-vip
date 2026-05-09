@@ -347,6 +347,7 @@ export type Database = {
           bitrate_kbps: number | null
           camera_id: string
           codec: string | null
+          do_id: string | null
           failover_stage: string
           fps: number | null
           gateway_id: string
@@ -360,11 +361,13 @@ export type Database = {
           status: string
           stopped_at: string | null
           tenant_id: string
+          transport: string | null
         }
         Insert: {
           bitrate_kbps?: number | null
           camera_id: string
           codec?: string | null
+          do_id?: string | null
           failover_stage?: string
           fps?: number | null
           gateway_id: string
@@ -378,11 +381,13 @@ export type Database = {
           status?: string
           stopped_at?: string | null
           tenant_id: string
+          transport?: string | null
         }
         Update: {
           bitrate_kbps?: number | null
           camera_id?: string
           codec?: string | null
+          do_id?: string | null
           failover_stage?: string
           fps?: number | null
           gateway_id?: string
@@ -396,6 +401,7 @@ export type Database = {
           status?: string
           stopped_at?: string | null
           tenant_id?: string
+          transport?: string | null
         }
         Relationships: []
       }
@@ -894,6 +900,7 @@ export type Database = {
         Row: {
           branch_id: string | null
           capabilities: Json
+          cf_tunnel_id: string | null
           created_at: string
           id: string
           last_seen_at: string | null
@@ -903,12 +910,15 @@ export type Database = {
           relay_connected_at: string | null
           status: string
           tenant_id: string
+          tunnel_hostname: string | null
+          tunnel_status: string | null
           updated_at: string
           version: string | null
         }
         Insert: {
           branch_id?: string | null
           capabilities?: Json
+          cf_tunnel_id?: string | null
           created_at?: string
           id?: string
           last_seen_at?: string | null
@@ -918,12 +928,15 @@ export type Database = {
           relay_connected_at?: string | null
           status?: string
           tenant_id: string
+          tunnel_hostname?: string | null
+          tunnel_status?: string | null
           updated_at?: string
           version?: string | null
         }
         Update: {
           branch_id?: string | null
           capabilities?: Json
+          cf_tunnel_id?: string | null
           created_at?: string
           id?: string
           last_seen_at?: string | null
@@ -933,6 +946,8 @@ export type Database = {
           relay_connected_at?: string | null
           status?: string
           tenant_id?: string
+          tunnel_hostname?: string | null
+          tunnel_status?: string | null
           updated_at?: string
           version?: string | null
         }
@@ -1339,6 +1354,78 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      relay_audit_logs: {
+        Row: {
+          action: string
+          camera_id: string | null
+          created_at: string
+          gateway_id: string | null
+          id: string
+          ip: unknown
+          metadata: Json
+          outcome: string
+          tenant_id: string | null
+          user_agent: string | null
+          user_id: string | null
+        }
+        Insert: {
+          action: string
+          camera_id?: string | null
+          created_at?: string
+          gateway_id?: string | null
+          id?: string
+          ip?: unknown
+          metadata?: Json
+          outcome?: string
+          tenant_id?: string | null
+          user_agent?: string | null
+          user_id?: string | null
+        }
+        Update: {
+          action?: string
+          camera_id?: string | null
+          created_at?: string
+          gateway_id?: string | null
+          id?: string
+          ip?: unknown
+          metadata?: Json
+          outcome?: string
+          tenant_id?: string | null
+          user_agent?: string | null
+          user_id?: string | null
+        }
+        Relationships: []
+      }
+      relay_bandwidth_usage: {
+        Row: {
+          bytes_egress: number
+          day: string
+          frames_egress: number
+          id: string
+          tenant_id: string
+          updated_at: string
+          viewer_seconds: number
+        }
+        Insert: {
+          bytes_egress?: number
+          day?: string
+          frames_egress?: number
+          id?: string
+          tenant_id: string
+          updated_at?: string
+          viewer_seconds?: number
+        }
+        Update: {
+          bytes_egress?: number
+          day?: string
+          frames_egress?: number
+          id?: string
+          tenant_id?: string
+          updated_at?: string
+          viewer_seconds?: number
+        }
+        Relationships: []
       }
       relay_viewer_sessions: {
         Row: {
