@@ -520,19 +520,74 @@ Deno.serve(async (req) => {
           : null;
         const parentCloudId = cam.parent_local_id ? localToCloud[cam.parent_local_id] || null : null;
 
+        // Look up the existing registered camera (if any).
         const { data: existingCamera } = await sb
           .from("cameras")
-          .select("id, rtsp_url")
+          .select("id, ip, rtsp_url, substream_url, xaddr, mac, serial, onvif_username, onvif_password, port, type, kind")
           .eq("gateway_id", gwAuth.gateway_id)
           .eq("name", cam.name)
           .maybeSingle();
-        const effectiveRtspUrl = maskedUrl || existingCamera?.rtsp_url || null;
-        const cameraStatus = normalizeCameraStatus(cam.status, !!effectiveRtspUrl);
 
-        const { data, error } = await sb
-          .from("cameras")
-          .upsert(
-            {
+        if (existingCamera) {
+          // ===== REGISTRY PROTECTION =====
+          // A registered camera's identity and connection settings are
+          // IMMUTABLE from the gateway sync path. We only update mutable
+          // runtime telemetry (status, resolution/fps, last_seen_at) and
+          // record `discovered_ip` if the network address has drifted, so
+          // the UI can prompt the user to confirm the change.
+          const incomingIp = cam.ip || null;
+          const ipChanged = !!incomingIp && !!existingCamera.ip && incomingIp !== existingCamera.ip;
+
+          const cameraStatus = normalizeCameraStatus(cam.status, !!existingCamera.rtsp_url);
+          const updatePayload: Record<string, unknown> = {
+            status: cameraStatus,
+            resolution: cam.resolution || null,
+            fps: cam.fps || null,
+            vendor: cam.vendor || null,
+            model: cam.model || null,
+            last_seen_at: cameraStatus === "ONLINE" ? new Date().toISOString() : null,
+          };
+          if (ipChanged) {
+            updatePayload.discovered_ip = incomingIp;
+            updatePayload.discovered_ip_at = new Date().toISOString();
+            console.warn(
+              `[registry-protection] IP drift on camera ${existingCamera.id}: ` +
+              `registered=${existingCamera.ip} discovered=${incomingIp} (NOT applied — awaiting user approval)`
+            );
+          }
+
+          const { data, error } = await sb
+            .from("cameras")
+            .update(updatePayload)
+            .eq("id", existingCamera.id)
+            .select()
+            .single();
+          if (data) {
+            results.push(data);
+            if (cam.local_id) localToCloud[cam.local_id] = data.id;
+          }
+          if (error) console.error("Camera update error:", error.message);
+        } else {
+          // No existing record — only NVR rows and explicitly-added cameras
+          // (kind === "NVR" or rows the user added through "Add Camera"
+          // / "NVR_ADD") should be inserted. Plain discovery payloads with
+          // no rtsp_url and no NVR kind are dropped to prevent the
+          // registry from being polluted by background scans.
+          const isNvrChannelOrUserAdded =
+            (cam.kind || "CAMERA") === "NVR" ||
+            !!parentCloudId ||
+            !!maskedUrl;
+          if (!isNvrChannelOrUserAdded) {
+            console.warn(
+              `[registry-protection] Skipped insert of unapproved discovered device "${cam.name}" (no rtsp_url, no NVR parent)`
+            );
+            continue;
+          }
+
+          const cameraStatus = normalizeCameraStatus(cam.status, !!maskedUrl);
+          const { data, error } = await sb
+            .from("cameras")
+            .insert({
               tenant_id: gwAuth.tenant_id,
               gateway_id: gwAuth.gateway_id,
               name: cam.name,
@@ -547,23 +602,21 @@ Deno.serve(async (req) => {
               substream_url: maskedSub,
               ip: cam.ip || null,
               port: cam.port || 80,
-              rtsp_url: effectiveRtspUrl,
+              rtsp_url: maskedUrl,
               status: cameraStatus,
               resolution: cam.resolution || null,
               fps: cam.fps || null,
               xaddr: cam.xaddr || null,
               last_seen_at: cameraStatus === "ONLINE" ? new Date().toISOString() : null,
-            },
-            { onConflict: "gateway_id,name", ignoreDuplicates: false }
-          )
-          .select()
-          .single();
-
-        if (data) {
-          results.push(data);
-          if (cam.local_id) localToCloud[cam.local_id] = data.id;
+            })
+            .select()
+            .single();
+          if (data) {
+            results.push(data);
+            if (cam.local_id) localToCloud[cam.local_id] = data.id;
+          }
+          if (error) console.error("Camera insert error:", error.message);
         }
-        if (error) console.error("Camera upsert error:", error.message);
       }
 
       return json({ synced: results.length, cameras: results });
