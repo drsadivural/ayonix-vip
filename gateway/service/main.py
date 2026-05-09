@@ -356,6 +356,7 @@ async def pair(req: PairRequest):
     # Reinitialize cloud client with new config
     cloud.config = config
     await cloud.start_background_loops(handle_command)
+    start_control_loop(config)
 
     logger.info(f"Paired to tenant: {config.tenant_name}")
     return {"ok": True, "tenant_name": config.tenant_name, "gateway_id": config.gateway_id}
