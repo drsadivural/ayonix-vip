@@ -5,4 +5,5 @@ netifaces==0.11.0
 onvif-zeep==0.2.12
 pystray==0.19.5
 Pillow==10.4.0
+cryptography>=42.0
 pywin32==306; sys_platform == "win32"

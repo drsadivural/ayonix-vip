@@ -22,6 +22,12 @@ LOG_FILE = CONFIG_DIR / "gateway.log"
 # AYONIX_GATEWAY_HOST env var if you want to restrict to loopback.
 SERVICE_HOST = os.environ.get("AYONIX_GATEWAY_HOST", "0.0.0.0")
 SERVICE_PORT = int(os.environ.get("AYONIX_GATEWAY_PORT", "17610"))
+# Companion HTTPS listener so cloud (HTTPS) browsers can reach the gateway
+# without mixed-content blocking. Uses a self-signed cert auto-generated on
+# first launch (see gateway/service/tls.py). Operators accept the cert once
+# per browser. Set AYONIX_GATEWAY_TLS=0 to disable.
+SERVICE_TLS_PORT = int(os.environ.get("AYONIX_GATEWAY_TLS_PORT", "17611"))
+SERVICE_TLS_ENABLED = os.environ.get("AYONIX_GATEWAY_TLS", "1").lower() not in ("0", "false", "no", "off")
 POLL_INTERVAL_SEC = 2
 HEARTBEAT_INTERVAL_SEC = 30
 VERSION = APP_VERSION
