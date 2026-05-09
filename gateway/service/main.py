@@ -32,7 +32,16 @@ from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 from pydantic import BaseModel
 
-from .config import GatewayConfig, SERVICE_HOST, SERVICE_PORT, VERSION, LOG_FILE, CONFIG_DIR
+from .config import (
+    GatewayConfig,
+    SERVICE_HOST,
+    SERVICE_PORT,
+    SERVICE_TLS_PORT,
+    SERVICE_TLS_ENABLED,
+    VERSION,
+    LOG_FILE,
+    CONFIG_DIR,
+)
 from .cloud_client import CloudClient
 from . import onvif_handler, rtsp_handler, camera_registry
 from . import windows_service_manager as wsm
@@ -686,6 +695,32 @@ else:
 
 def run():
     import uvicorn
+    import threading
+
+    if SERVICE_TLS_ENABLED:
+        try:
+            from .tls import ensure_self_signed_cert
+            cert_path, key_path = ensure_self_signed_cert()
+
+            def _run_tls():
+                try:
+                    uvicorn.run(
+                        app,
+                        host=SERVICE_HOST,
+                        port=SERVICE_TLS_PORT,
+                        log_level="info",
+                        ssl_certfile=str(cert_path),
+                        ssl_keyfile=str(key_path),
+                    )
+                except Exception as exc:
+                    logger.error(f"HTTPS listener crashed on port {SERVICE_TLS_PORT}: {exc}")
+
+            t = threading.Thread(target=_run_tls, name="ayonix-https", daemon=True)
+            t.start()
+            logger.info(f"HTTPS listener starting on {SERVICE_HOST}:{SERVICE_TLS_PORT}")
+        except Exception as exc:
+            logger.error(f"Failed to start HTTPS listener: {exc}")
+
     uvicorn.run(app, host=SERVICE_HOST, port=SERVICE_PORT, log_level="info")
 
 
