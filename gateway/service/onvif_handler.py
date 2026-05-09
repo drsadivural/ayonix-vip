@@ -18,6 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 logger = logging.getLogger("ayonix.onvif")
 _executor = ThreadPoolExecutor(max_workers=4)
+ONVIF_PROFILES_TIMEOUT_SEC = 20
+ONVIF_STREAM_URI_TIMEOUT_SEC = 20
 
 
 def _get_onvif_wsdl_dir() -> str | None:
@@ -416,7 +418,14 @@ async def get_profiles(params: Dict[str, Any]) -> Dict[str, Any]:
     if not xaddr:
         return {"error": "xaddr required"}
     loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(_executor, _get_profiles_sync, xaddr, username, password)
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(_executor, _get_profiles_sync, xaddr, username, password),
+            timeout=ONVIF_PROFILES_TIMEOUT_SEC,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("ONVIF profiles timed out for %s", xaddr)
+        return {"error": f"Timed out getting ONVIF profiles after {ONVIF_PROFILES_TIMEOUT_SEC}s"}
 
 
 async def get_stream_uri(params: Dict[str, Any]) -> Dict[str, Any]:
@@ -427,4 +436,11 @@ async def get_stream_uri(params: Dict[str, Any]) -> Dict[str, Any]:
     if not xaddr or not profile_token:
         return {"error": "xaddr and profileToken required"}
     loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(_executor, _get_stream_uri_sync, xaddr, username, password, profile_token)
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(_executor, _get_stream_uri_sync, xaddr, username, password, profile_token),
+            timeout=ONVIF_STREAM_URI_TIMEOUT_SEC,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("ONVIF stream URI timed out for %s profile=%s", xaddr, profile_token)
+        return {"error": f"Timed out getting ONVIF stream URI after {ONVIF_STREAM_URI_TIMEOUT_SEC}s"}
