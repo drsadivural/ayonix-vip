@@ -743,33 +743,62 @@ const Cameras = () => {
     }
     if (!selectedGatewayId) return null;
     return await new Promise<string | null>(async (resolve) => {
+      let poll: ReturnType<typeof setInterval> | null = null;
+      let timeout: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        if (poll) clearInterval(poll);
+        if (timeout) clearTimeout(timeout);
+      };
       try {
-      const cmd = await createCommand.mutateAsync({
-        gateway_id: selectedGatewayId,
-        command_type: "ONVIF_STREAM_URI",
-        params: { xaddr: addingDevice.xaddr, username: onvifCreds.username, password: onvifCreds.password, profileToken: selectedProfile },
-      });
-      const poll = setInterval(async () => {
+        const cmd = await createCommand.mutateAsync({
+          gateway_id: selectedGatewayId,
+          command_type: "ONVIF_STREAM_URI",
+          params: { xaddr: addingDevice.xaddr, username: onvifCreds.username, password: onvifCreds.password, profileToken: selectedProfile },
+        });
+        const commandUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/gateway-api/commands/${cmd.id}`;
+        timeout = setTimeout(() => {
+          cleanup();
+          _setStreamUriTimeoutError(commandUrl);
+          resolve(null);
+        }, STREAM_URI_TIMEOUT_MS);
+        poll = setInterval(async () => {
         try {
           const headers = await getAuthHeaders();
-          const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/gateway-api/commands/${cmd.id}`, {
-            headers,
-          });
+          const res = await fetch(commandUrl, { headers });
           const data = await res.json();
           if (data.status === "DONE") {
             const url = (data.result as any)?.rtspUrl || "";
+            if (!url) {
+              const errMsg = (data.result as any)?.error || "Gateway did not return an RTSP URL";
+              setOnvifError(errMsg);
+              setLastApiError({ title: "Get Stream URI", method: "GET", url: commandUrl, status: 200, body: _toDebugBody(data.result || data) });
+              toast.error(errMsg);
+            } else {
+              setLastApiError(null);
+            }
             setRtspUrl(url);
-            clearInterval(poll);
+            cleanup();
             resolve(url || null);
           }
           if (data.status === "ERROR") {
-            toast.error("Failed to get stream URI");
-            clearInterval(poll);
+            const errMsg = data.error || "Failed to get stream URI";
+            setOnvifError(errMsg);
+            setLastApiError({ title: "Get Stream URI", method: "GET", url: commandUrl, status: res.status, body: _toDebugBody(data) });
+            toast.error(errMsg);
+            cleanup();
             resolve(null);
           }
-        } catch { clearInterval(poll); resolve(null); }
-      }, 1500);
-      } catch { resolve(null); }
+        } catch (err: any) {
+          cleanup();
+          setOnvifError(err.message || "Failed to poll stream URI command");
+          resolve(null);
+        }
+        }, 1500);
+      } catch (err: any) {
+        cleanup();
+        setOnvifError(err.message || "Failed to request stream URI");
+        resolve(null);
+      }
     });
   };
 
