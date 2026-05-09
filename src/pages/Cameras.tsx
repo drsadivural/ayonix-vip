@@ -195,6 +195,13 @@ const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: s
           <span className="text-sm text-foreground">{cam.name}</span>
           {cam.gateway_id && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-gold border border-primary/20 uppercase tracking-wider">Gateway</span>}
           {(cam as any).channel_number != null && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">CH {(cam as any).channel_number}</span>}
+          {cam.discovered_ip && cam.discovered_ip !== cam.ip && (
+            <span
+              title={`Discovered on ${cam.discovered_ip} — needs review`}
+              className="flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded bg-warning/10 text-warning border border-warning/30 uppercase tracking-wider">
+              <AlertTriangle className="w-3 h-3" strokeWidth={2} /> IP Drift
+            </span>
+          )}
         </div>
         <StatusIndicator status={cam.status} t={t} />
       </div>
