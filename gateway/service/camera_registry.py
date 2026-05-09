@@ -193,27 +193,13 @@ def find_by_xaddr_or_ip(xaddr: Optional[str], ip: Optional[str]) -> Optional[Dic
 
 def upsert_discovered(devices: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
-    Insert any newly-discovered ONVIF devices into the local registry.
-    Returns the list of NEW cameras added (not already known).
+    REGISTRY PROTECTION:
+    Discovered devices are NEVER auto-inserted into the registered camera
+    list. They are only cached for the Auto-Scan UI to display. The user
+    must explicitly click "Add Camera" for one of them to become a
+    registered, persistent camera.
+
+    This function is intentionally a no-op on the `cameras` table and
+    returns an empty list so callers do not push anything to the cloud.
     """
-    new_cams: List[Dict[str, Any]] = []
-    for dev in devices or []:
-        ip = dev.get("ip")
-        xaddr = dev.get("xaddr")
-        if not ip and not xaddr:
-            continue
-        if find_by_xaddr_or_ip(xaddr, ip):
-            continue
-        manufacturer = dev.get("manufacturer") or "ONVIF"
-        model = dev.get("model") or ip or "Camera"
-        name = f"{manufacturer} {model}".strip()
-        cam = add_camera({
-            "name": name[:80] or f"Camera {ip}",
-            "type": "ONVIF",
-            "ip": ip,
-            "port": dev.get("port", 80),
-            "xaddr": xaddr,
-            "status": "DISCOVERED",
-        })
-        new_cams.append(cam)
-    return new_cams
+    return []

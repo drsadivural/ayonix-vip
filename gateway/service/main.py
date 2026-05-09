@@ -100,27 +100,15 @@ COMMAND_HANDLERS = {
 
 async def _discover_and_register(params: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Run ONVIF discovery, auto-register newly-found cameras to the local registry,
-    and immediately push them to FRSHUB (no need to wait for the 30s sync tick).
+    Run ONVIF discovery and return the raw device list.
+
+    REGISTRY PROTECTION: Discovered devices are NEVER auto-registered or
+    pushed to the cloud. The user must explicitly click "Add Camera" in
+    the Auto-Scan results UI for a device to become a registered camera.
     """
     result = await onvif_handler.discover(params)
-    devices = result.get("found", []) if isinstance(result, dict) else []
-    try:
-        new_cams = camera_registry.upsert_discovered(devices)
-    except Exception as e:
-        logger.warning(f"Auto-register failed: {e}")
-        new_cams = []
-    if new_cams:
-        logger.info(f"Auto-registered {len(new_cams)} new ONVIF camera(s) on discovery")
-        if config.is_paired:
-            try:
-                payload = camera_registry.get_sync_payload()
-                await cloud.sync_cameras(payload)
-                logger.info(f"Pushed {len(payload)} camera(s) to FRSHUB after discovery")
-            except Exception as e:
-                logger.warning(f"Immediate FRSHUB push failed: {e}")
     if isinstance(result, dict):
-        result["registered"] = len(new_cams)
+        result["registered"] = 0
     return result
 
 
