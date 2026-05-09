@@ -32,7 +32,16 @@ from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 from pydantic import BaseModel
 
-from .config import GatewayConfig, SERVICE_HOST, SERVICE_PORT, VERSION, LOG_FILE, CONFIG_DIR
+from .config import (
+    GatewayConfig,
+    SERVICE_HOST,
+    SERVICE_PORT,
+    SERVICE_TLS_PORT,
+    SERVICE_TLS_ENABLED,
+    VERSION,
+    LOG_FILE,
+    CONFIG_DIR,
+)
 from .cloud_client import CloudClient
 from . import onvif_handler, rtsp_handler, camera_registry
 from . import windows_service_manager as wsm
@@ -678,14 +687,45 @@ else:
             "<style>body{font-family:system-ui;background:#0B0B0C;color:#eee;"
             "padding:48px;max-width:640px;margin:auto}a{color:#D4AF37}</style>"
             "<h1>Ayonix Camera Gateway</h1>"
-            f"<p>Service is running on port {SERVICE_PORT}. Web UI bundle was not found in this build.</p>"
-            "<p>Use the system-tray menu to pair, or call the API directly: "
-            "<a href='/health'>/health</a> · <a href='/status'>/status</a></p>"
+            f"<p>Service is running on port {SERVICE_PORT} (HTTP) and "
+            f"port {SERVICE_TLS_PORT} (HTTPS, self-signed). "
+            "Web UI bundle was not found in this build.</p>"
+            "<p><strong>For the cloud web app at frs.ayonix.com</strong>, paste the HTTPS URL "
+            f"into the camera preview's Gateway LAN URL field, e.g. "
+            f"<code>https://&lt;this-machine-lan-ip&gt;:{SERVICE_TLS_PORT}</code>. "
+            "Visit that URL once in a new tab and accept the self-signed certificate.</p>"
+            "<p>API: <a href='/health'>/health</a> · <a href='/status'>/status</a></p>"
         )
 
 
 def run():
     import uvicorn
+    import threading
+
+    if SERVICE_TLS_ENABLED:
+        try:
+            from .tls import ensure_self_signed_cert
+            cert_path, key_path = ensure_self_signed_cert()
+
+            def _run_tls():
+                try:
+                    uvicorn.run(
+                        app,
+                        host=SERVICE_HOST,
+                        port=SERVICE_TLS_PORT,
+                        log_level="info",
+                        ssl_certfile=str(cert_path),
+                        ssl_keyfile=str(key_path),
+                    )
+                except Exception as exc:
+                    logger.error(f"HTTPS listener crashed on port {SERVICE_TLS_PORT}: {exc}")
+
+            t = threading.Thread(target=_run_tls, name="ayonix-https", daemon=True)
+            t.start()
+            logger.info(f"HTTPS listener starting on {SERVICE_HOST}:{SERVICE_TLS_PORT}")
+        except Exception as exc:
+            logger.error(f"Failed to start HTTPS listener: {exc}")
+
     uvicorn.run(app, host=SERVICE_HOST, port=SERVICE_PORT, log_level="info")
 
 

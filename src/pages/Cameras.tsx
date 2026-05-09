@@ -175,14 +175,17 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
             <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto" strokeWidth={1} />
             <p className="text-sm text-foreground">Live preview needs your Camera Gateway LAN URL</p>
             <p className="text-xs text-muted-foreground">
-              The browser pulls MJPEG directly from the gateway on your local network.
-              Enter its address (e.g. <code className="text-warning">http://192.168.1.50:17610</code>):
+              Because this app runs over HTTPS, browsers block plain-HTTP streams from the LAN.
+              Use the gateway's <strong className="text-foreground">HTTPS</strong> port
+              (<code className="text-warning">https://192.168.x.x:17611</code>). The first time you
+              visit it directly in a tab, accept the self-signed certificate warning — after that the
+              live preview will load here automatically.
             </p>
             <div className="flex items-center gap-2 justify-center">
               <input
                 value={lanBaseInput}
                 onChange={e => setLanBaseInput(e.target.value)}
-                placeholder="http://192.168.x.x:17610"
+                placeholder="https://192.168.x.x:17611"
                 className="bg-background border border-border rounded px-3 py-1.5 text-xs font-mono w-64 focus:border-primary/50 focus:outline-none"
               />
               <button

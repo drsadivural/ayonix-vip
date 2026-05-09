@@ -289,7 +289,46 @@ def _run_as_windows_service():
                 # Run uvicorn in a worker thread so SvcStop can signal it.
                 import uvicorn
                 from service.main import app
-                from service.config import SERVICE_HOST, SERVICE_PORT
+                from service.config import (
+                    SERVICE_HOST,
+                    SERVICE_PORT,
+                    SERVICE_TLS_PORT,
+                    SERVICE_TLS_ENABLED,
+                )
+                if SERVICE_TLS_ENABLED:
+                    try:
+                        from service.tls import ensure_self_signed_cert
+                        _cert, _key = ensure_self_signed_cert()
+                        tls_cfg = uvicorn.Config(
+                            app,
+                            host=SERVICE_HOST,
+                            port=SERVICE_TLS_PORT,
+                            log_level="info",
+                            lifespan="on",
+                            log_config=None,
+                            ssl_certfile=str(_cert),
+                            ssl_keyfile=str(_key),
+                        )
+                        tls_server = uvicorn.Server(tls_cfg)
+                        tls_thread = threading.Thread(target=tls_server.run, daemon=True)
+                        tls_thread.start()
+                        try:
+                            import logging as _logging
+                            _logging.getLogger("ayonix.service.scm").info(
+                                "SCM uvicorn HTTPS started host=%s port=%s",
+                                SERVICE_HOST,
+                                SERVICE_TLS_PORT,
+                            )
+                        except Exception:
+                            pass
+                    except Exception as _tls_exc:
+                        try:
+                            import logging as _logging
+                            _logging.getLogger("ayonix.service.scm").error(
+                                "SCM HTTPS listener failed to start: %s", _tls_exc
+                            )
+                        except Exception:
+                            pass
                 cfg = uvicorn.Config(
                     app,
                     host=SERVICE_HOST,
