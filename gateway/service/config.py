@@ -17,8 +17,11 @@ CONFIG_DIR = Path.home() / ".ayonix-gateway"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 LOG_FILE = CONFIG_DIR / "gateway.log"
 
-SERVICE_HOST = "127.0.0.1"
-SERVICE_PORT = 17610
+# Bind on all interfaces so the LAN-based web UI can pull MJPEG streams from
+# this gateway (e.g. http://192.168.x.x:17610/v1/stream/...). Override with the
+# AYONIX_GATEWAY_HOST env var if you want to restrict to loopback.
+SERVICE_HOST = os.environ.get("AYONIX_GATEWAY_HOST", "0.0.0.0")
+SERVICE_PORT = int(os.environ.get("AYONIX_GATEWAY_PORT", "17610"))
 POLL_INTERVAL_SEC = 2
 HEARTBEAT_INTERVAL_SEC = 30
 VERSION = APP_VERSION
