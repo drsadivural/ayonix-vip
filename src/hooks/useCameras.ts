@@ -78,6 +78,7 @@ export function useCameras() {
       return (data ?? []) as CameraRow[];
     },
     enabled: isOfflineMode || !!tenantId,
+    refetchInterval: 10000,
   });
 }
 
