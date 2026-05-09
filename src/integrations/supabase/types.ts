@@ -297,6 +297,108 @@ export type Database = {
         }
         Relationships: []
       }
+      camera_ip_change_events: {
+        Row: {
+          camera_id: string
+          detected_at: string
+          gateway_id: string | null
+          id: string
+          matched_by: string
+          metadata: Json
+          new_ip: string
+          old_ip: string
+          resolution: string | null
+          resolved_at: string | null
+          resolved_by: string | null
+          tenant_id: string
+        }
+        Insert: {
+          camera_id: string
+          detected_at?: string
+          gateway_id?: string | null
+          id?: string
+          matched_by?: string
+          metadata?: Json
+          new_ip: string
+          old_ip: string
+          resolution?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+          tenant_id: string
+        }
+        Update: {
+          camera_id?: string
+          detected_at?: string
+          gateway_id?: string | null
+          id?: string
+          matched_by?: string
+          metadata?: Json
+          new_ip?: string
+          old_ip?: string
+          resolution?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+          tenant_id?: string
+        }
+        Relationships: []
+      }
+      camera_stream_sessions: {
+        Row: {
+          bitrate_kbps: number | null
+          camera_id: string
+          codec: string | null
+          failover_stage: string
+          fps: number | null
+          gateway_id: string
+          id: string
+          last_frame_at: string | null
+          metadata: Json
+          quality: string
+          ref_count: number
+          resolution: string | null
+          started_at: string
+          status: string
+          stopped_at: string | null
+          tenant_id: string
+        }
+        Insert: {
+          bitrate_kbps?: number | null
+          camera_id: string
+          codec?: string | null
+          failover_stage?: string
+          fps?: number | null
+          gateway_id: string
+          id?: string
+          last_frame_at?: string | null
+          metadata?: Json
+          quality?: string
+          ref_count?: number
+          resolution?: string | null
+          started_at?: string
+          status?: string
+          stopped_at?: string | null
+          tenant_id: string
+        }
+        Update: {
+          bitrate_kbps?: number | null
+          camera_id?: string
+          codec?: string | null
+          failover_stage?: string
+          fps?: number | null
+          gateway_id?: string
+          id?: string
+          last_frame_at?: string | null
+          metadata?: Json
+          quality?: string
+          ref_count?: number
+          resolution?: string | null
+          started_at?: string
+          status?: string
+          stopped_at?: string | null
+          tenant_id?: string
+        }
+        Relationships: []
+      }
       cameras: {
         Row: {
           channel_number: number | null
@@ -666,6 +768,45 @@ export type Database = {
           },
         ]
       }
+      gateway_heartbeats: {
+        Row: {
+          active_streams: number
+          active_viewers: number
+          cpu_percent: number | null
+          created_at: string
+          gateway_id: string
+          id: string
+          memory_percent: number | null
+          metrics: Json
+          tenant_id: string
+          version: string | null
+        }
+        Insert: {
+          active_streams?: number
+          active_viewers?: number
+          cpu_percent?: number | null
+          created_at?: string
+          gateway_id: string
+          id?: string
+          memory_percent?: number | null
+          metrics?: Json
+          tenant_id: string
+          version?: string | null
+        }
+        Update: {
+          active_streams?: number
+          active_viewers?: number
+          cpu_percent?: number | null
+          created_at?: string
+          gateway_id?: string
+          id?: string
+          memory_percent?: number | null
+          metrics?: Json
+          tenant_id?: string
+          version?: string | null
+        }
+        Relationships: []
+      }
       gateway_releases: {
         Row: {
           created_at: string
@@ -751,33 +892,45 @@ export type Database = {
       }
       gateways: {
         Row: {
+          branch_id: string | null
+          capabilities: Json
           created_at: string
           id: string
           last_seen_at: string | null
           name: string
           os: string | null
+          public_status: string
+          relay_connected_at: string | null
           status: string
           tenant_id: string
           updated_at: string
           version: string | null
         }
         Insert: {
+          branch_id?: string | null
+          capabilities?: Json
           created_at?: string
           id?: string
           last_seen_at?: string | null
           name?: string
           os?: string | null
+          public_status?: string
+          relay_connected_at?: string | null
           status?: string
           tenant_id: string
           updated_at?: string
           version?: string | null
         }
         Update: {
+          branch_id?: string | null
+          capabilities?: Json
           created_at?: string
           id?: string
           last_seen_at?: string | null
           name?: string
           os?: string | null
+          public_status?: string
+          relay_connected_at?: string | null
           status?: string
           tenant_id?: string
           updated_at?: string
@@ -1187,6 +1340,51 @@ export type Database = {
           },
         ]
       }
+      relay_viewer_sessions: {
+        Row: {
+          bytes_sent: number
+          camera_id: string
+          client_ip: string | null
+          ended_at: string | null
+          frames_sent: number
+          id: string
+          mode: string
+          started_at: string
+          stream_session_id: string | null
+          tenant_id: string
+          user_agent: string | null
+          user_id: string
+        }
+        Insert: {
+          bytes_sent?: number
+          camera_id: string
+          client_ip?: string | null
+          ended_at?: string | null
+          frames_sent?: number
+          id?: string
+          mode?: string
+          started_at?: string
+          stream_session_id?: string | null
+          tenant_id: string
+          user_agent?: string | null
+          user_id: string
+        }
+        Update: {
+          bytes_sent?: number
+          camera_id?: string
+          client_ip?: string | null
+          ended_at?: string | null
+          frames_sent?: number
+          id?: string
+          mode?: string
+          started_at?: string
+          stream_session_id?: string | null
+          tenant_id?: string
+          user_agent?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
       service_event_subscriptions: {
         Row: {
           created_at: string
@@ -1218,6 +1416,93 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      stream_errors: {
+        Row: {
+          camera_id: string
+          code: string | null
+          context: Json
+          created_at: string
+          gateway_id: string | null
+          id: string
+          message: string
+          severity: string
+          source: string
+          stream_session_id: string | null
+          tenant_id: string
+        }
+        Insert: {
+          camera_id: string
+          code?: string | null
+          context?: Json
+          created_at?: string
+          gateway_id?: string | null
+          id?: string
+          message: string
+          severity?: string
+          source?: string
+          stream_session_id?: string | null
+          tenant_id: string
+        }
+        Update: {
+          camera_id?: string
+          code?: string | null
+          context?: Json
+          created_at?: string
+          gateway_id?: string | null
+          id?: string
+          message?: string
+          severity?: string
+          source?: string
+          stream_session_id?: string | null
+          tenant_id?: string
+        }
+        Relationships: []
+      }
+      stream_health_logs: {
+        Row: {
+          bitrate_kbps: number | null
+          camera_id: string
+          created_at: string
+          decoded_fps: number | null
+          delivered_fps: number | null
+          gateway_id: string
+          id: number
+          latency_ms: number | null
+          source_fps: number | null
+          stream_session_id: string | null
+          tenant_id: string
+          viewer_count: number
+        }
+        Insert: {
+          bitrate_kbps?: number | null
+          camera_id: string
+          created_at?: string
+          decoded_fps?: number | null
+          delivered_fps?: number | null
+          gateway_id: string
+          id?: number
+          latency_ms?: number | null
+          source_fps?: number | null
+          stream_session_id?: string | null
+          tenant_id: string
+          viewer_count?: number
+        }
+        Update: {
+          bitrate_kbps?: number | null
+          camera_id?: string
+          created_at?: string
+          decoded_fps?: number | null
+          delivered_fps?: number | null
+          gateway_id?: string
+          id?: number
+          latency_ms?: number | null
+          source_fps?: number | null
+          stream_session_id?: string | null
+          tenant_id?: string
+          viewer_count?: number
+        }
+        Relationships: []
       }
       tenant_licenses: {
         Row: {
