@@ -39,6 +39,7 @@ _required_service_submodules = [
     'service.rtsp_handler',
     'service.service_creation_guard',
     'service.windows_service_manager',
+    'service.tls',
     'service.main',
 ]
 _missing_service_submodules = sorted(set(_required_service_submodules) - set(_service_submodules))
@@ -144,6 +145,12 @@ a = Analysis(
         'onvif',
         'zeep',
         'httpx',
+        'cryptography',
+        'cryptography.hazmat.primitives.asymmetric.rsa',
+        'cryptography.hazmat.primitives.serialization',
+        'cryptography.hazmat.primitives.hashes',
+        'cryptography.x509',
+        'cryptography.x509.oid',
         'service',
         'build_info',
     ] + _required_service_submodules + _service_submodules + _win_hidden,
