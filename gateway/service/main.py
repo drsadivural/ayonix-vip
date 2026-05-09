@@ -687,9 +687,14 @@ else:
             "<style>body{font-family:system-ui;background:#0B0B0C;color:#eee;"
             "padding:48px;max-width:640px;margin:auto}a{color:#D4AF37}</style>"
             "<h1>Ayonix Camera Gateway</h1>"
-            f"<p>Service is running on port {SERVICE_PORT}. Web UI bundle was not found in this build.</p>"
-            "<p>Use the system-tray menu to pair, or call the API directly: "
-            "<a href='/health'>/health</a> · <a href='/status'>/status</a></p>"
+            f"<p>Service is running on port {SERVICE_PORT} (HTTP) and "
+            f"port {SERVICE_TLS_PORT} (HTTPS, self-signed). "
+            "Web UI bundle was not found in this build.</p>"
+            "<p><strong>For the cloud web app at frs.ayonix.com</strong>, paste the HTTPS URL "
+            f"into the camera preview's Gateway LAN URL field, e.g. "
+            f"<code>https://&lt;this-machine-lan-ip&gt;:{SERVICE_TLS_PORT}</code>. "
+            "Visit that URL once in a new tab and accept the self-signed certificate.</p>"
+            "<p>API: <a href='/health'>/health</a> · <a href='/status'>/status</a></p>"
         )
 
 
