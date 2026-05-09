@@ -32,6 +32,8 @@ interface ApiDebugError {
   body: string;
 }
 
+const STREAM_URI_TIMEOUT_MS = 30000;
+
 // Detect known ONVIF gateway issues and convert raw backend errors into
 // actionable, user-friendly guidance shown in the camera onboarding modal.
 const detectOnvifIssue = (
@@ -609,6 +611,15 @@ const Cameras = () => {
     if (errorCode === "RTSP_PROBE_FAILED") return "RTSP probe failed";
     if (errorCode === "MEDIA_SERVICE_NOT_SUPPORTED") return "Media service not supported";
     return `${title} failed: ${status} ${url} → ${body}`;
+  };
+
+  const _setStreamUriTimeoutError = (url: string) => {
+    const message = `Get Stream URI timed out after ${STREAM_URI_TIMEOUT_MS / 1000}s. Check the ONVIF profile, camera credentials, and that the camera is reachable from the gateway.`;
+    setOnvifError(message);
+    setLastApiError({ title: "Get Stream URI", method: "POST", url, status: 408, body: message });
+    setLastSoapAction("Media.GetStreamUri");
+    toast.error(message);
+    return message;
   };
 
   const handleFetchProfiles = async () => {
