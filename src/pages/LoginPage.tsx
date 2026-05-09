@@ -122,6 +122,8 @@ export default function LoginPage() {
               </Label>
               <Input
                 id="trial-name"
+                name="name"
+                autoComplete="name"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="John Smith"
@@ -135,7 +137,9 @@ export default function LoginPage() {
               </Label>
               <Input
                 id="trial-email"
+                name="email"
                 type="email"
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
@@ -167,24 +171,24 @@ export default function LoginPage() {
                   </Label>
                   <div className="relative">
                     <Building2 className="absolute start-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                    <Input id="company" value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Acme Corporation" required className="bg-card border-border ps-10" />
+                    <Input id="company" name="organization" autoComplete="organization" value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Acme Corporation" required className="bg-card border-border ps-10" />
                   </div>
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="name" className="text-xs text-muted-foreground tracking-wide">{t("auth.fullName")}</Label>
-                  <Input id="name" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Alexandra Noir" required className="bg-card border-border" />
+                  <Input id="name" name="name" autoComplete="name" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Alexandra Noir" required className="bg-card border-border" />
                 </div>
               </>
             )}
             <div className="space-y-2">
               <Label htmlFor="email" className="text-xs text-muted-foreground tracking-wide">{t("auth.email")}</Label>
-              <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="admin@ayonix.com" required className="bg-card border-border" />
+              <Input id="email" name="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="admin@ayonix.com" required className="bg-card border-border" />
             </div>
             <div className="space-y-2">
               <Label htmlFor="password" className="text-xs text-muted-foreground tracking-wide">{t("auth.password")}</Label>
               <div className="relative">
-                <Input id="password" type={showPw ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required minLength={6} className="bg-card border-border pe-10" />
-                <button type="button" onClick={() => setShowPw(!showPw)} className="absolute end-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                <Input id="password" name="password" type={showPw ? "text" : "password"} autoComplete={isSignup ? "new-password" : "current-password"} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required minLength={6} className="bg-card border-border pe-10" />
+                <button type="button" aria-label={showPw ? "Hide password" : "Show password"} onClick={() => setShowPw(!showPw)} className="absolute end-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
                   {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
