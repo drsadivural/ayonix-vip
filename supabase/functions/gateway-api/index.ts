@@ -20,6 +20,14 @@ function err(message: string, status = 400) {
   return json({ error: message }, status);
 }
 
+function normalizeCameraStatus(status: unknown, hasRtspUrl: boolean): "ONLINE" | "OFFLINE" | "ERROR" | "UNKNOWN" {
+  if (hasRtspUrl) return "ONLINE";
+  if (status === "ONLINE" || status === "OFFLINE" || status === "ERROR" || status === "UNKNOWN") {
+    return status;
+  }
+  return "UNKNOWN";
+}
+
 // Simple hash for gateway tokens (production should use bcrypt)
 async function hashToken(token: string): Promise<string> {
   const encoder = new TextEncoder();
@@ -504,7 +512,6 @@ Deno.serve(async (req) => {
       const results: any[] = [];
       for (const cam of ordered) {
         if (!cam.name) continue;
-        const cameraStatus = cam.status === "ONLINE" || cam.rtsp_url ? "ONLINE" : (cam.status || "UNKNOWN");
         const maskedUrl = cam.rtsp_url
           ? cam.rtsp_url.replace(/:\/\/([^:]+):([^@]+)@/, "://***:***@")
           : null;
@@ -512,6 +519,15 @@ Deno.serve(async (req) => {
           ? cam.substream_url.replace(/:\/\/([^:]+):([^@]+)@/, "://***:***@")
           : null;
         const parentCloudId = cam.parent_local_id ? localToCloud[cam.parent_local_id] || null : null;
+
+        const { data: existingCamera } = await sb
+          .from("cameras")
+          .select("id, rtsp_url")
+          .eq("gateway_id", gwAuth.gateway_id)
+          .eq("name", cam.name)
+          .maybeSingle();
+        const effectiveRtspUrl = maskedUrl || existingCamera?.rtsp_url || null;
+        const cameraStatus = normalizeCameraStatus(cam.status, !!effectiveRtspUrl);
 
         const { data, error } = await sb
           .from("cameras")
@@ -531,7 +547,7 @@ Deno.serve(async (req) => {
               substream_url: maskedSub,
               ip: cam.ip || null,
               port: cam.port || 80,
-              rtsp_url: maskedUrl,
+              rtsp_url: effectiveRtspUrl,
               status: cameraStatus,
               resolution: cam.resolution || null,
               fps: cam.fps || null,
