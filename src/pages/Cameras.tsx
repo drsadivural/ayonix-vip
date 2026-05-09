@@ -8,6 +8,7 @@ import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayComman
 import { toast } from "sonner";
 import StableInputField from "@/components/StableInputField";
 import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
+import { getAuthHeaders } from "@/lib/apiAuth";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerDescription, DrawerTrigger } from "@/components/ui/drawer";
 
 interface DiscoveredDevice {
@@ -674,8 +675,9 @@ const Cameras = () => {
       });
       const poll = setInterval(async () => {
         try {
+          const headers = await getAuthHeaders();
           const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/gateway-api/commands/${cmd.id}`, {
-            headers: { apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}` },
+            headers,
           });
           const data = await res.json();
           if (data.status === "DONE") {
