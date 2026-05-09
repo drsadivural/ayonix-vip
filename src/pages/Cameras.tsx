@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight, Grid3x3 } from "lucide-react";
+import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight, Grid3x3, Pencil, AlertTriangle } from "lucide-react";
 import { LiveGrid } from "@/components/cameras/LiveGrid";
 import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
@@ -10,6 +10,8 @@ import StableInputField from "@/components/StableInputField";
 import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerDescription, DrawerTrigger } from "@/components/ui/drawer";
+import IpChangeBanner from "@/components/cameras/IpChangeBanner";
+import EditCameraDialog from "@/components/cameras/EditCameraDialog";
 
 interface DiscoveredDevice {
   ip: string;
@@ -60,6 +62,7 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
   const streamRef = useRef<MediaStream | null>(null);
   const [webcamActive, setWebcamActive] = useState(false);
   const [webcamError, setWebcamError] = useState<string | null>(null);
+  const [showEdit, setShowEdit] = useState(false);
 
   const stopStream = useCallback(() => {
     streamRef.current?.getTracks().forEach(track => track.stop());
@@ -102,6 +105,14 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
       <div className="flex items-center justify-between mb-4">
         <h3 className="font-display text-xl text-foreground">{cam.name}</h3>
         <div className="flex items-center gap-3">
+          {cam.type !== "WEBCAM" && (
+            <button
+              onClick={() => setShowEdit(true)}
+              className="text-muted-foreground hover:text-foreground transition-colors"
+              title="Edit camera">
+              <Pencil className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+          )}
           <button onClick={onDelete} className="text-destructive hover:text-destructive/80 transition-colors"><Trash2 className="w-4 h-4" strokeWidth={1.5} /></button>
           <button onClick={handleClose} className="text-muted-foreground hover:text-foreground transition-colors text-sm">{t("cameras.close")}</button>
         </div>
@@ -148,6 +159,8 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
           </div>
         )}
       </div>
+      <IpChangeBanner camera={cam} />
+      {showEdit && <EditCameraDialog camera={cam} onClose={() => setShowEdit(false)} />}
     </div>
   );
 };
@@ -182,6 +195,13 @@ const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: s
           <span className="text-sm text-foreground">{cam.name}</span>
           {cam.gateway_id && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-gold border border-primary/20 uppercase tracking-wider">Gateway</span>}
           {(cam as any).channel_number != null && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">CH {(cam as any).channel_number}</span>}
+          {cam.discovered_ip && cam.discovered_ip !== cam.ip && (
+            <span
+              title={`Discovered on ${cam.discovered_ip} — needs review`}
+              className="flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded bg-warning/10 text-warning border border-warning/30 uppercase tracking-wider">
+              <AlertTriangle className="w-3 h-3" strokeWidth={2} /> IP Drift
+            </span>
+          )}
         </div>
         <StatusIndicator status={cam.status} t={t} />
       </div>

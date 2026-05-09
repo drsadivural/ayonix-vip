@@ -252,6 +252,51 @@ export type Database = {
           },
         ]
       }
+      camera_change_audit: {
+        Row: {
+          action: string
+          actor_email: string | null
+          actor_id: string | null
+          camera_id: string
+          created_at: string
+          field_name: string | null
+          id: string
+          metadata: Json
+          new_value: string | null
+          old_value: string | null
+          source: string
+          tenant_id: string
+        }
+        Insert: {
+          action: string
+          actor_email?: string | null
+          actor_id?: string | null
+          camera_id: string
+          created_at?: string
+          field_name?: string | null
+          id?: string
+          metadata?: Json
+          new_value?: string | null
+          old_value?: string | null
+          source?: string
+          tenant_id: string
+        }
+        Update: {
+          action?: string
+          actor_email?: string | null
+          actor_id?: string | null
+          camera_id?: string
+          created_at?: string
+          field_name?: string | null
+          id?: string
+          metadata?: Json
+          new_value?: string | null
+          old_value?: string | null
+          source?: string
+          tenant_id?: string
+        }
+        Relationships: []
+      }
       cameras: {
         Row: {
           channel_number: number | null
