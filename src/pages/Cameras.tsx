@@ -62,6 +62,7 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
   const streamRef = useRef<MediaStream | null>(null);
   const [webcamActive, setWebcamActive] = useState(false);
   const [webcamError, setWebcamError] = useState<string | null>(null);
+  const [showEdit, setShowEdit] = useState(false);
 
   const stopStream = useCallback(() => {
     streamRef.current?.getTracks().forEach(track => track.stop());
@@ -104,6 +105,14 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
       <div className="flex items-center justify-between mb-4">
         <h3 className="font-display text-xl text-foreground">{cam.name}</h3>
         <div className="flex items-center gap-3">
+          {cam.type !== "WEBCAM" && (
+            <button
+              onClick={() => setShowEdit(true)}
+              className="text-muted-foreground hover:text-foreground transition-colors"
+              title="Edit camera">
+              <Pencil className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+          )}
           <button onClick={onDelete} className="text-destructive hover:text-destructive/80 transition-colors"><Trash2 className="w-4 h-4" strokeWidth={1.5} /></button>
           <button onClick={handleClose} className="text-muted-foreground hover:text-foreground transition-colors text-sm">{t("cameras.close")}</button>
         </div>
@@ -150,6 +159,8 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
           </div>
         )}
       </div>
+      <IpChangeBanner camera={cam} />
+      {showEdit && <EditCameraDialog camera={cam} onClose={() => setShowEdit(false)} />}
     </div>
   );
 };
