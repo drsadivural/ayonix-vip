@@ -24,18 +24,20 @@ export async function logCameraChange(input: {
   try {
     const { data: userRes } = await supabase.auth.getUser();
     const actor = userRes?.user;
-    const { error } = await supabase.from("camera_change_audit").insert({
-      tenant_id: input.tenantId,
-      camera_id: input.cameraId,
-      action: input.action,
-      field_name: input.field ?? null,
-      old_value: input.oldValue ?? null,
-      new_value: input.newValue ?? null,
-      source: "user",
-      actor_id: actor?.id ?? null,
-      actor_email: actor?.email ?? null,
-      metadata: input.metadata ?? {},
-    });
+    const { error } = await supabase.from("camera_change_audit").insert([
+      {
+        tenant_id: input.tenantId,
+        camera_id: input.cameraId,
+        action: input.action,
+        field_name: input.field ?? null,
+        old_value: input.oldValue ?? null,
+        new_value: input.newValue ?? null,
+        source: "user",
+        actor_id: actor?.id ?? null,
+        actor_email: actor?.email ?? null,
+        metadata: (input.metadata ?? {}) as never,
+      },
+    ]);
     if (error) console.warn("[cameraAudit] insert failed:", error.message);
   } catch (e) {
     console.warn("[cameraAudit] unexpected:", e);
