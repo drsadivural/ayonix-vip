@@ -22,6 +22,8 @@ export interface CameraRow {
   xaddr: string | null;
   created_at: string;
   updated_at: string;
+  discovered_ip?: string | null;
+  discovered_ip_at?: string | null;
 }
 
 export function useCameras() {
