@@ -504,6 +504,7 @@ Deno.serve(async (req) => {
       const results: any[] = [];
       for (const cam of ordered) {
         if (!cam.name) continue;
+        const cameraStatus = cam.status === "ONLINE" || cam.rtsp_url ? "ONLINE" : (cam.status || "UNKNOWN");
         const maskedUrl = cam.rtsp_url
           ? cam.rtsp_url.replace(/:\/\/([^:]+):([^@]+)@/, "://***:***@")
           : null;
@@ -531,11 +532,11 @@ Deno.serve(async (req) => {
               ip: cam.ip || null,
               port: cam.port || 80,
               rtsp_url: maskedUrl,
-              status: cam.status || "UNKNOWN",
+              status: cameraStatus,
               resolution: cam.resolution || null,
               fps: cam.fps || null,
               xaddr: cam.xaddr || null,
-              last_seen_at: cam.status === "ONLINE" ? new Date().toISOString() : null,
+              last_seen_at: cameraStatus === "ONLINE" ? new Date().toISOString() : null,
             },
             { onConflict: "gateway_id,name", ignoreDuplicates: false }
           )
