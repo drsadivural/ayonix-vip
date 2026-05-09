@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight, Grid3x3 } from "lucide-react";
+import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight, Grid3x3, Pencil, AlertTriangle } from "lucide-react";
 import { LiveGrid } from "@/components/cameras/LiveGrid";
 import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
@@ -10,6 +10,8 @@ import StableInputField from "@/components/StableInputField";
 import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerDescription, DrawerTrigger } from "@/components/ui/drawer";
+import IpChangeBanner from "@/components/cameras/IpChangeBanner";
+import EditCameraDialog from "@/components/cameras/EditCameraDialog";
 
 interface DiscoveredDevice {
   ip: string;
