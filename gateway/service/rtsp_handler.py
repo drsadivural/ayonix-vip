@@ -7,6 +7,7 @@ import asyncio
 import base64
 import json
 import logging
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -19,9 +20,9 @@ def _candidate_binary_paths(binary: str) -> list[str]:
     names = [binary, f"{binary}.exe"] if not binary.endswith(".exe") else [binary]
     roots: list[Path] = []
 
-    env_dir = os.environ.get("AYONIX_FFMPEG_DIR") if "os" in globals() else None
+    env_dir = os.environ.get("AYONIX_FFMPEG_DIR")
     if env_dir:
-      roots.append(Path(env_dir))
+        roots.append(Path(env_dir))
 
     exe_dir = Path(sys.executable).resolve().parent
     roots.extend([exe_dir, exe_dir / "ffmpeg"])
