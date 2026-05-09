@@ -48,6 +48,7 @@ from . import windows_service_manager as wsm
 from .discovery import engine as discovery_engine
 from .nvr import enumerate_channels as nvr_enumerate_channels
 from .streaming import router as streaming_router
+from .relay import handle_stream_start, handle_stream_stop
 
 
 if sys.platform == "win32":
@@ -130,6 +131,10 @@ async def handle_command(command_type: str, params: Dict[str, Any]) -> Dict[str,
         return await _nvr_enumerate_cmd(params)
     if command_type == "NVR_ADD":
         return await _nvr_add_cmd(params)
+    if command_type == "STREAM_START":
+        return await handle_stream_start(params, config=config)
+    if command_type == "STREAM_STOP":
+        return await handle_stream_stop(params, config=config)
     handler = COMMAND_HANDLERS.get(command_type)
     if not handler:
         return {"error": f"Unknown command type: {command_type}"}
