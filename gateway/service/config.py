@@ -36,6 +36,15 @@ VERSION = APP_VERSION
 # Can be overridden via CLOUD_API_BASE env var or stored config.
 DEFAULT_CLOUD_API_BASE = "https://uixndefeaygcalhomppw.supabase.co/functions/v1/gateway-api"
 
+# Cloudflare relay edge Worker base URL (no trailing slash, no path).
+# Override via AYONIX_RELAY_WORKER_URL env var or stored config.
+# Once you deploy `cloudflare/relay-edge/`, set this to the Worker hostname
+# (e.g. https://relay.ayonix.com or https://ayonix-relay-edge.<acct>.workers.dev).
+DEFAULT_RELAY_WORKER_URL = os.environ.get(
+    "AYONIX_RELAY_WORKER_URL",
+    "https://ayonix-relay-edge.workers.dev",
+)
+
 
 @dataclass
 class GatewayConfig:
@@ -43,6 +52,7 @@ class GatewayConfig:
     gateway_token: Optional[str] = None
     cloud_api_base: Optional[str] = DEFAULT_CLOUD_API_BASE
     tenant_name: Optional[str] = None
+    relay_worker_url: Optional[str] = DEFAULT_RELAY_WORKER_URL
 
     @property
     def is_paired(self) -> bool:
