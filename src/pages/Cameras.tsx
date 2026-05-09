@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight, Grid3x3, Pencil, AlertTriangle } from "lucide-react";
 import { LiveGrid } from "@/components/cameras/LiveGrid";
@@ -7,7 +7,7 @@ import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hoo
 import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
 import { toast } from "sonner";
 import StableInputField from "@/components/StableInputField";
-import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
+import { isOfflineMode, API_BASE, getStreamMjpegUrl, getGatewayLanBase, setGatewayLanBase } from "@/lib/offlineMode";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerDescription, DrawerTrigger } from "@/components/ui/drawer";
 import IpChangeBanner from "@/components/cameras/IpChangeBanner";
@@ -63,6 +63,14 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
   const [webcamActive, setWebcamActive] = useState(false);
   const [webcamError, setWebcamError] = useState<string | null>(null);
   const [showEdit, setShowEdit] = useState(false);
+  const [streamAttempt, setStreamAttempt] = useState(0);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [lanBaseInput, setLanBaseInput] = useState(getGatewayLanBase());
+  const mjpegBase = useMemo(() => getStreamMjpegUrl(cam.id, "main"), [cam.id, streamAttempt]);
+  const mjpegSrc = useMemo(
+    () => (mjpegBase ? `${mjpegBase}&_=${streamAttempt}_${Date.now()}` : null),
+    [mjpegBase, streamAttempt],
+  );
 
   const stopStream = useCallback(() => {
     streamRef.current?.getTracks().forEach(track => track.stop());
@@ -138,19 +146,53 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
               </div>
             )}
           </>
-        ) : isOfflineMode && cam.status === "ONLINE" ? (
+        ) : cam.status === "ONLINE" && mjpegSrc ? (
           <>
             <img
-              src={`${API_BASE}/api/cameras/${cam.id}/mjpeg`}
+              key={mjpegSrc}
+              src={mjpegSrc}
               alt={`${cam.name} live stream`}
               className="w-full h-full object-contain"
+              onError={() => {
+                setStreamError("Stream unavailable — check gateway connectivity");
+                setTimeout(() => setStreamAttempt(a => a + 1), 4000);
+              }}
+              onLoad={() => setStreamError(null)}
             />
             <div className="absolute top-2 left-2">
               <span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">
                 <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" /> Live · RTSP
               </span>
             </div>
+            {streamError && (
+              <div className="absolute bottom-2 left-2 right-2 text-[10px] text-destructive bg-background/80 rounded px-2 py-1 truncate">
+                {streamError}
+              </div>
+            )}
           </>
+        ) : cam.status === "ONLINE" && !isOfflineMode && !getGatewayLanBase() ? (
+          <div className="text-center max-w-md px-4 space-y-3">
+            <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto" strokeWidth={1} />
+            <p className="text-sm text-foreground">Live preview needs your Camera Gateway LAN URL</p>
+            <p className="text-xs text-muted-foreground">
+              The browser pulls MJPEG directly from the gateway on your local network.
+              Enter its address (e.g. <code className="text-warning">http://192.168.1.50:17610</code>):
+            </p>
+            <div className="flex items-center gap-2 justify-center">
+              <input
+                value={lanBaseInput}
+                onChange={e => setLanBaseInput(e.target.value)}
+                placeholder="http://192.168.x.x:17610"
+                className="bg-background border border-border rounded px-3 py-1.5 text-xs font-mono w-64 focus:border-primary/50 focus:outline-none"
+              />
+              <button
+                onClick={() => { setGatewayLanBase(lanBaseInput); setStreamAttempt(a => a + 1); }}
+                className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90"
+              >
+                Save
+              </button>
+            </div>
+          </div>
         ) : (
           <div className="text-center">
             <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto mb-3" strokeWidth={1} />
