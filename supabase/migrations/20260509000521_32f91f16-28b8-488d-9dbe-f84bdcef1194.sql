@@ -1,0 +1,1 @@
+ALTER TABLE public.cameras ADD CONSTRAINT cameras_gateway_id_name_key UNIQUE (gateway_id, name);
