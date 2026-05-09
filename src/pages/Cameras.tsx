@@ -8,6 +8,7 @@ import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayComman
 import { toast } from "sonner";
 import StableInputField from "@/components/StableInputField";
 import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
+import { getAuthHeaders } from "@/lib/apiAuth";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerDescription, DrawerTrigger } from "@/components/ui/drawer";
 
 interface DiscoveredDevice {
