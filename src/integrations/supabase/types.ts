@@ -256,6 +256,8 @@ export type Database = {
         Row: {
           channel_number: number | null
           created_at: string
+          discovered_ip: string | null
+          discovered_ip_at: string | null
           firmware: string | null
           fps: number | null
           gateway_id: string | null
@@ -284,6 +286,8 @@ export type Database = {
         Insert: {
           channel_number?: number | null
           created_at?: string
+          discovered_ip?: string | null
+          discovered_ip_at?: string | null
           firmware?: string | null
           fps?: number | null
           gateway_id?: string | null
@@ -312,6 +316,8 @@ export type Database = {
         Update: {
           channel_number?: number | null
           created_at?: string
+          discovered_ip?: string | null
+          discovered_ip_at?: string | null
           firmware?: string | null
           fps?: number | null
           gateway_id?: string | null
