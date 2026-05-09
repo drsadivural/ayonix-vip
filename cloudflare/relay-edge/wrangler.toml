@@ -24,7 +24,7 @@ binding = "SNAPSHOTS"
 bucket_name = "ayonix-relay-snapshots"
 
 [vars]
-ALLOWED_ORIGINS = "https://ayonixfrsystem.lovable.app,https://frs.ayonix.com,http://localhost:5173,http://localhost:8080"
+ALLOWED_ORIGINS = "https://ayonixfrsystem.lovable.app,https://frs.ayonix.com,https://id-preview--653bf45c-122b-4658-bc8d-40d8e53e15cb.lovable.app,http://localhost:5173,http://localhost:8080"
 
 # Set with wrangler secret put <NAME>:
 #   SUPABASE_URL                 https://uixndefeaygcalhomppw.supabase.co

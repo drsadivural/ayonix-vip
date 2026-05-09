@@ -19,7 +19,7 @@ export function getRelayWorkerUrl(): string {
   } catch {}
   const env = (import.meta as any).env?.VITE_RELAY_WORKER_URL as string | undefined;
   if (env) return env.replace(/\/$/, "");
-  return "https://ayonix-relay-edge.workers.dev";
+  return "https://ayonix-relay-edge.ayonix-official-account.workers.dev";
 }
 
 export function setRelayWorkerUrl(url: string) {
