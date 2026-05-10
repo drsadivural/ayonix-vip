@@ -18,8 +18,31 @@ logger = logging.getLogger("ayonix.cloud")
 class CloudClient:
     def __init__(self, config: GatewayConfig):
         self.config = config
-        self._client = httpx.AsyncClient(timeout=15.0)
         self._running = False
+        # httpx.AsyncClient binds internal asyncio primitives (locks/events) to
+        # the loop that first uses them. The gateway runs uvicorn in one
+        # worker thread and background loops may end up on a different loop,
+        # which produces "Event ... is bound to a different event loop"
+        # errors. Keep one client per event-loop instead of sharing one.
+        self._clients: Dict[int, httpx.AsyncClient] = {}
+
+    def _get_client(self) -> httpx.AsyncClient:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # Fallback (no running loop) — create a fresh client; caller
+            # will await on it inside its own loop.
+            return httpx.AsyncClient(timeout=15.0)
+        key = id(loop)
+        client = self._clients.get(key)
+        if client is None:
+            client = httpx.AsyncClient(timeout=15.0)
+            self._clients[key] = client
+        return client
+
+    @property
+    def _client(self) -> httpx.AsyncClient:
+        return self._get_client()
 
     @property
     def _headers(self) -> Dict[str, str]:
