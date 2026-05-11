@@ -755,6 +755,8 @@ def run():
     import uvicorn
     import threading
 
+    _ensure_windows_firewall_rules()
+
     if SERVICE_TLS_ENABLED:
         try:
             from .tls import ensure_self_signed_cert
