@@ -521,13 +521,43 @@ Deno.serve(async (req) => {
           : null;
         const parentCloudId = cam.parent_local_id ? localToCloud[cam.parent_local_id] || null : null;
 
-        // Look up the existing registered camera (if any).
-        const { data: existingCamera } = await sb
-          .from("cameras")
-          .select("id, ip, rtsp_url, substream_url, xaddr, mac, serial, onvif_username, onvif_password, port, type, kind")
-          .eq("gateway_id", gwAuth.gateway_id)
-          .eq("name", cam.name)
-          .maybeSingle();
+        // Look up the existing registered camera by stable identifiers FIRST
+        // (mac → serial → xaddr) and only fall back to name as a last resort.
+        // Matching by name alone is unsafe: two physical cameras of the same
+        // model often advertise identical default names, which previously
+        // caused one device's IP/telemetry to overwrite the other's record
+        // (e.g. surfacing as a false "Possible IP Change Detected").
+        let existingCamera: any = null;
+        const tryFind = async (col: string, val: any) => {
+          if (!val) return null;
+          const { data } = await sb
+            .from("cameras")
+            .select("id, ip, rtsp_url, substream_url, xaddr, mac, serial, onvif_username, onvif_password, port, type, kind, name")
+            .eq("gateway_id", gwAuth.gateway_id)
+            .eq(col, val)
+            .maybeSingle();
+          return data || null;
+        };
+        existingCamera = await tryFind("mac", cam.mac);
+        if (!existingCamera) existingCamera = await tryFind("serial", cam.serial);
+        if (!existingCamera) existingCamera = await tryFind("xaddr", cam.xaddr);
+        if (!existingCamera) {
+          // Fall back to name ONLY when it is unambiguous within this gateway.
+          const { data: nameMatches } = await sb
+            .from("cameras")
+            .select("id, ip, rtsp_url, substream_url, xaddr, mac, serial, onvif_username, onvif_password, port, type, kind, name")
+            .eq("gateway_id", gwAuth.gateway_id)
+            .eq("name", cam.name);
+          if (nameMatches && nameMatches.length === 1) {
+            existingCamera = nameMatches[0];
+          } else if (nameMatches && nameMatches.length > 1) {
+            console.warn(
+              `[registry-protection] Skipping name-based match for "${cam.name}" — ${nameMatches.length} ambiguous rows on gateway ${gwAuth.gateway_id}. ` +
+              `Provide mac/serial/xaddr to disambiguate.`
+            );
+            continue;
+          }
+        }
 
         if (existingCamera) {
           // ===== REGISTRY PROTECTION =====
