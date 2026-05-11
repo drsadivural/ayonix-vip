@@ -528,7 +528,7 @@ Deno.serve(async (req) => {
         // caused one device's IP/telemetry to overwrite the other's record
         // (e.g. surfacing as a false "Possible IP Change Detected").
         let existingCamera: any = null;
-        let matchedByStableIdentifier = false;
+        let matchedBy: "mac" | "serial" | "xaddr" | "name" | null = null;
         const tryFind = async (col: string, val: any) => {
           if (!val) return null;
           const { data } = await sb
@@ -540,14 +540,14 @@ Deno.serve(async (req) => {
           return data || null;
         };
         existingCamera = await tryFind("mac", cam.mac);
-        if (existingCamera) matchedByStableIdentifier = true;
+        if (existingCamera) matchedBy = "mac";
         if (!existingCamera) {
           existingCamera = await tryFind("serial", cam.serial);
-          if (existingCamera) matchedByStableIdentifier = true;
+          if (existingCamera) matchedBy = "serial";
         }
         if (!existingCamera) {
           existingCamera = await tryFind("xaddr", cam.xaddr);
-          if (existingCamera) matchedByStableIdentifier = true;
+          if (existingCamera) matchedBy = "xaddr";
         }
         if (!existingCamera) {
           // Fall back to name ONLY when it is unambiguous within this gateway.
@@ -558,6 +558,7 @@ Deno.serve(async (req) => {
             .eq("name", cam.name);
           if (nameMatches && nameMatches.length === 1) {
             existingCamera = nameMatches[0];
+            matchedBy = "name";
           } else if (nameMatches && nameMatches.length > 1) {
             console.warn(
               `[registry-protection] Skipping name-based match for "${cam.name}" — ${nameMatches.length} ambiguous rows on gateway ${gwAuth.gateway_id}. ` +
@@ -577,10 +578,10 @@ Deno.serve(async (req) => {
           const incomingIp = cam.ip || null;
           const ipChanged = !!incomingIp && !!existingCamera.ip && incomingIp !== existingCamera.ip;
 
-          if (ipChanged && !matchedByStableIdentifier) {
+          if (ipChanged && matchedBy !== "mac" && matchedBy !== "serial") {
             console.warn(
-              `[registry-protection] Ignoring name-only IP drift for camera ${existingCamera.id}: ` +
-              `registered=${existingCamera.ip} discovered=${incomingIp}. Stable identifier required.`
+              `[registry-protection] Ignoring weak-match IP drift for camera ${existingCamera.id}: ` +
+              `registered=${existingCamera.ip} discovered=${incomingIp} matched_by=${matchedBy}. MAC or serial required.`
             );
             continue;
           }
