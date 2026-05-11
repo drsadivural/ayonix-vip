@@ -100,8 +100,11 @@ export default {
             const msg = JSON.parse(ev.data);
             if (msg.type === "heartbeat") {
               await dbInsert(env, "gateway_heartbeats", {
-                gateway_id: gw.gateway_id, cpu: msg.cpu ?? null, memory: msg.memory ?? null,
-                active_streams: msg.active_streams ?? 0, version: msg.version ?? null,
+                gateway_id: gw.gateway_id, tenant_id: gw.tenant_id,
+                cpu_percent: msg.cpu ?? null, memory_percent: msg.memory ?? null,
+                active_streams: msg.active_streams ?? 0,
+                active_viewers: msg.active_viewers ?? 0,
+                version: msg.version ?? null,
                 metrics: msg.metrics ?? {},
               });
             }
