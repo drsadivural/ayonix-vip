@@ -528,6 +528,7 @@ Deno.serve(async (req) => {
         // caused one device's IP/telemetry to overwrite the other's record
         // (e.g. surfacing as a false "Possible IP Change Detected").
         let existingCamera: any = null;
+        let matchedByStableIdentifier = false;
         const tryFind = async (col: string, val: any) => {
           if (!val) return null;
           const { data } = await sb
@@ -539,8 +540,15 @@ Deno.serve(async (req) => {
           return data || null;
         };
         existingCamera = await tryFind("mac", cam.mac);
-        if (!existingCamera) existingCamera = await tryFind("serial", cam.serial);
-        if (!existingCamera) existingCamera = await tryFind("xaddr", cam.xaddr);
+        if (existingCamera) matchedByStableIdentifier = true;
+        if (!existingCamera) {
+          existingCamera = await tryFind("serial", cam.serial);
+          if (existingCamera) matchedByStableIdentifier = true;
+        }
+        if (!existingCamera) {
+          existingCamera = await tryFind("xaddr", cam.xaddr);
+          if (existingCamera) matchedByStableIdentifier = true;
+        }
         if (!existingCamera) {
           // Fall back to name ONLY when it is unambiguous within this gateway.
           const { data: nameMatches } = await sb
@@ -568,6 +576,14 @@ Deno.serve(async (req) => {
           // the UI can prompt the user to confirm the change.
           const incomingIp = cam.ip || null;
           const ipChanged = !!incomingIp && !!existingCamera.ip && incomingIp !== existingCamera.ip;
+
+          if (ipChanged && !matchedByStableIdentifier) {
+            console.warn(
+              `[registry-protection] Ignoring name-only IP drift for camera ${existingCamera.id}: ` +
+              `registered=${existingCamera.ip} discovered=${incomingIp}. Stable identifier required.`
+            );
+            continue;
+          }
 
           const cameraStatus = normalizeCameraStatus(cam.status, !!existingCamera.rtsp_url);
           const updatePayload: Record<string, unknown> = {
