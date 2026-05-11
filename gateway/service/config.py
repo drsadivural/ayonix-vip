@@ -69,7 +69,15 @@ class GatewayConfig:
             try:
                 with open(CONFIG_FILE) as f:
                     data = json.load(f)
-                return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
+                inst = cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
+                # Backfill new defaults for fields that were absent or null in
+                # configs written by older gateway versions (e.g. relay_worker_url
+                # was null before cloud relay rollout).
+                if not inst.relay_worker_url:
+                    inst.relay_worker_url = DEFAULT_RELAY_WORKER_URL
+                if not inst.cloud_api_base:
+                    inst.cloud_api_base = DEFAULT_CLOUD_API_BASE
+                return inst
             except Exception:
                 pass
         return cls()
