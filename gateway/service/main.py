@@ -755,7 +755,15 @@ def run():
     import uvicorn
     import threading
 
-    _ensure_windows_firewall_rules()
+    # Apply firewall rules in the background — netsh calls can take several
+    # seconds each and have caused Windows SCM start timeouts (60s) when run
+    # synchronously before uvicorn binds the listener.
+    if sys.platform == "win32":
+        threading.Thread(
+            target=_ensure_windows_firewall_rules,
+            name="ayonix-firewall-init",
+            daemon=True,
+        ).start()
 
     if SERVICE_TLS_ENABLED:
         try:
