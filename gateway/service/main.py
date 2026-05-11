@@ -6,6 +6,7 @@ Listens on 127.0.0.1:17610 (localhost only, no external exposure).
 import asyncio
 import logging
 import os
+import subprocess
 import sys
 import traceback
 import uuid
@@ -79,6 +80,49 @@ logging.basicConfig(
     handlers=_log_handlers,
 )
 logger = logging.getLogger("ayonix.service")
+
+
+def _ensure_windows_firewall_rules() -> None:
+    """Best-effort LAN access rules for the gateway service.
+
+    The installer creates these too, but runtime enforcement fixes machines whose
+    active network profile is Public or whose rules were removed after install.
+    """
+    if sys.platform != "win32":
+        return
+    rules = [
+        ("Ayonix Camera Gateway HTTP 17610", "TCP", str(SERVICE_PORT)),
+        ("Ayonix Camera Gateway HTTPS 17611", "TCP", str(SERVICE_TLS_PORT)),
+        ("Ayonix Gateway WS-Discovery 3702", "UDP", "3702"),
+    ]
+    for name, protocol, port in rules:
+        try:
+            subprocess.run(
+                ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={name}"],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(
+                [
+                    "netsh",
+                    "advfirewall",
+                    "firewall",
+                    "add",
+                    "rule",
+                    f"name={name}",
+                    "dir=in",
+                    "action=allow",
+                    f"protocol={protocol}",
+                    f"localport={port}",
+                    "profile=any",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        except Exception as exc:
+            logger.warning(f"Unable to ensure Windows Firewall rule {name}: {exc}")
 
 # Install-directory trace log (verbose, rotating). Idempotent if already
 # initialized by service_entry.py.
