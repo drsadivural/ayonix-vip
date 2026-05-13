@@ -24,6 +24,19 @@ logger = logging.getLogger("ayonix.relay.control")
 
 _control_task: Optional[asyncio.Task] = None
 
+# Public diagnostic state. Read by the local /relay/status endpoint so the
+# operator can tell — without log files — whether the persistent cloud control
+# WebSocket is up, why it failed, and when it last connected.
+state: Dict[str, Any] = {
+    "configured": False,
+    "connected": False,
+    "worker_url": None,
+    "last_connected_at": None,
+    "last_error": None,
+    "last_error_at": None,
+    "reconnect_attempts": 0,
+}
+
 
 async def handle_stream_start(params: Dict[str, Any], *, config) -> Dict[str, Any]:
     """Resolve camera locally → start ingest socket. RTSP URL stays in this process."""
@@ -69,8 +82,15 @@ async def _heartbeat_loop(ws, config) -> None:
 
 
 async def _control_loop(config) -> None:
+    state["worker_url"] = config.relay_worker_url
+    state["configured"] = bool(config.relay_worker_url and config.gateway_token)
     if not config.relay_worker_url or not config.gateway_token:
-        logger.warning("Cloud relay control loop skipped (worker_url or gateway_token missing)")
+        msg = (f"Cloud relay control loop skipped "
+               f"(worker_url={'set' if config.relay_worker_url else 'MISSING'}, "
+               f"gateway_token={'set' if config.gateway_token else 'MISSING'})")
+        logger.warning(msg)
+        state["last_error"] = msg
+        state["last_error_at"] = int(time.time())
         return
     base = config.relay_worker_url.rstrip("/").replace("https://", "wss://").replace("http://", "ws://")
     url = f"{base}/v1/gateway/control?token={config.gateway_token}"
@@ -78,8 +98,12 @@ async def _control_loop(config) -> None:
     while True:
         try:
             logger.info(f"Cloud relay control connecting → {config.relay_worker_url}")
+            state["reconnect_attempts"] += 1
             async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
                 logger.info("Cloud relay control connected")
+                state["connected"] = True
+                state["last_connected_at"] = int(time.time())
+                state["last_error"] = None
                 backoff = 1.0
                 hb = asyncio.create_task(_heartbeat_loop(ws, config))
                 try:
@@ -97,11 +121,17 @@ async def _control_loop(config) -> None:
                             asyncio.create_task(handle_stream_stop(msg, config=config))
                 finally:
                     hb.cancel()
+                    state["connected"] = False
         except asyncio.CancelledError:
             ingest_ws.stop_all()
+            state["connected"] = False
             return
         except Exception as e:
-            logger.warning(f"Cloud relay control error: {e}; reconnect in {backoff:.1f}s")
+            err = f"{type(e).__name__}: {e}"
+            logger.warning(f"Cloud relay control error: {err}; reconnect in {backoff:.1f}s")
+            state["connected"] = False
+            state["last_error"] = err
+            state["last_error_at"] = int(time.time())
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 30.0)
 
