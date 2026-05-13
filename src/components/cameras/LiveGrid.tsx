@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { Maximize2, Minimize2, X, Loader2, WifiOff, Camera as CameraIcon, Cloud, Wifi, Zap } from "lucide-react";
+import { Maximize2, Minimize2, X, Loader2, WifiOff, Camera as CameraIcon, Cloud } from "lucide-react";
 import type { CameraRow } from "@/hooks/useCameras";
 import { getStreamMjpegUrl, isOfflineMode } from "@/lib/offlineMode";
 import { RelayPlayer } from "./RelayPlayer";
