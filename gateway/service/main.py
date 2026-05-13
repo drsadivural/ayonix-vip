@@ -371,6 +371,23 @@ async def status():
     }
 
 
+@app.get("/relay/status")
+async def relay_status():
+    """Diagnostic snapshot of the persistent cloud relay control WebSocket.
+
+    Use this when the cloud UI shows "Camera offline" but the gateway is
+    visibly online — it tells you exactly why STREAM_START commands cannot
+    reach this gateway (worker URL missing, token missing, TLS failure, etc.).
+    """
+    from .relay import control_ws as _cws  # local import to avoid cycle at boot
+    return {
+        "version": VERSION,
+        "gateway_id": config.gateway_id,
+        "relay_worker_url": config.relay_worker_url,
+        "control_ws": _cws.state,
+    }
+
+
 # ── Pairing ──────────────────────────────────────────────────
 
 @app.post("/pair")
