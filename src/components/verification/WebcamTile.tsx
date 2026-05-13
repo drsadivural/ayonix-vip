@@ -3,7 +3,7 @@
  * and live recognition overlay.
  */
 import { useRef, useEffect, useCallback, useState, memo } from "react";
-import { Video, VideoOff, Circle, Maximize2, Camera as CameraIcon, Bug, Loader2 } from "lucide-react";
+import { Video, VideoOff, Circle, Maximize2, Camera as CameraIcon, Bug, Loader2, ChevronDown } from "lucide-react";
 import { useWebcamStream } from "@/hooks/useWebcamStream";
 import { useMediaPipeFaceDetection } from "@/hooks/useMediaPipeFaceDetection";
 import { useWebcamRecognition, type RecognitionState } from "@/hooks/useWebcamRecognition";
@@ -24,7 +24,7 @@ interface WebcamTileProps {
 }
 
 const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot, onRecognitionUpdate, webcamDetectionsRef, webcamUnknownRecordsRef }: WebcamTileProps) {
-  const { videoRef, active, error, start, stop, captureFrame } = useWebcamStream();
+  const { videoRef, active, error, start, stop, captureFrame, devices, activeDeviceId, selectDevice } = useWebcamStream();
   const { facesRef, rawFacesRef, ready: mpReady, error: mpError, inferenceTimeRef, fpsRef } =
     useMediaPipeFaceDetection(videoRef, { enabled: active });
   const { recognitionState, detectionsRef: recDetectionsRef, unknownRecordsRef } = useWebcamRecognition(videoRef, facesRef, { enabled: active });
@@ -35,6 +35,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
   const flashRef = useRef(false);
   const [faceCount, setFaceCount] = useState(0);
   const [debugMode, setDebugMode] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const frameCounter = useRef(0);
 
   // Sync recognition detections + unknown records to parent
@@ -203,6 +204,52 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
           )}
         </div>
         <div className="flex items-center gap-1.5">
+          {active && devices.length > 1 && (
+            <div className="relative">
+              <button
+                onClick={() => setPickerOpen((o) => !o)}
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white/80 text-[9px] tracking-wider uppercase transition-colors"
+                title="Switch camera"
+              >
+                <Video className="w-3 h-3" strokeWidth={1.5} />
+                <ChevronDown className="w-2.5 h-2.5" strokeWidth={1.5} />
+              </button>
+              {pickerOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setPickerOpen(false)}
+                  />
+                  <div className="absolute right-0 top-full mt-1 z-50 min-w-[200px] max-w-[280px] bg-[hsl(0,0%,8%)] border border-border/40 rounded shadow-xl py-1">
+                    <div className="px-3 py-1.5 text-[9px] text-muted-foreground/60 tracking-widest uppercase border-b border-border/20">
+                      Select Camera
+                    </div>
+                    {devices.map((d, i) => {
+                      const isActive = d.deviceId === activeDeviceId;
+                      return (
+                        <button
+                          key={d.deviceId || i}
+                          onClick={() => {
+                            setPickerOpen(false);
+                            if (!isActive) selectDevice(d.deviceId);
+                          }}
+                          className={`w-full text-left px-3 py-1.5 text-[11px] truncate transition-colors ${
+                            isActive
+                              ? "bg-primary/10 text-primary"
+                              : "text-foreground/80 hover:bg-accent/30"
+                          }`}
+                          title={d.label || `Camera ${i + 1}`}
+                        >
+                          {isActive && "✓ "}
+                          {d.label || `Camera ${i + 1}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           {active && (
             <button
               onClick={() => setDebugMode((d) => !d)}
