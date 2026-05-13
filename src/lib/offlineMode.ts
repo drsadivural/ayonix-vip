@@ -101,13 +101,36 @@ export function setGatewayLanBase(url: string) {
 /**
  * Build the gateway MJPEG URL for the multi-camera live grid.
  * - Offline mode: hits the local gateway/inference server directly.
- * - Online mode: requires `getGatewayLanBase()` to be set (operator on LAN).
+ * - Online mode (cloud): ALWAYS returns null. The browser must never load a
+ *   LAN HTTP URL when the app is served from HTTPS — it would trigger Mixed
+ *   Content blocking and expose the LAN topology. Use the Cloudflare relay
+ *   (`RelayPlayer`) instead. We keep this function around so callers that
+ *   still ask for an MJPEG URL get a clean `null` and fall through to the
+ *   relay code path.
  */
 export function getStreamMjpegUrl(cameraId: string, quality: "sub" | "main" = "sub"): string | null {
   if (isOfflineMode) {
     return `${API_BASE}/v1/stream/${cameraId}/mjpeg?quality=${quality}`;
   }
-  const base = getGatewayLanBase();
-  if (!base) return null;
-  return `${base}/v1/stream/${cameraId}/mjpeg?quality=${quality}`;
+  // Cloud mode: never expose LAN/HTTP URLs to the browser. Streams must go
+  // through the Cloudflare relay (HTTPS/WSS).
+  return null;
+}
+
+/**
+ * Hard guard for any URL we are about to hand to the browser as a media
+ * source. Refuses `http://` URLs whenever the page itself is loaded over
+ * HTTPS — those would either be blocked by Mixed Content or silently leak
+ * the LAN address. Returns `null` if the URL must not be used.
+ */
+export function assertSecureMediaUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  if (typeof window === "undefined") return url;
+  const pageHttps = window.location.protocol === "https:";
+  if (pageHttps && /^http:\/\//i.test(url)) {
+    // eslint-disable-next-line no-console
+    console.error("[ayonix] refusing insecure LAN media URL on HTTPS page:", url);
+    return null;
+  }
+  return url;
 }
