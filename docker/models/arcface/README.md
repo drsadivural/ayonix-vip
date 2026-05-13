@@ -9,6 +9,19 @@ models/arcface/
 └── w600k_r50.onnx       # ArcFace recognition (ResNet50, 512-d)
 ```
 
+## Automatic download (recommended)
+
+`docker/install-offline.sh` will auto-download missing models from the
+official Ayonix Yandex Disk mirror on first run (requires internet on the
+install machine):
+
+- `det_10g.onnx`     — https://disk.yandex.com/d/2TZZOB5P7UGuEA
+- `2d106det.onnx`    — https://disk.yandex.com/d/_8ss7GStU-KXbQ
+- `w600k_r50.onnx`   — https://disk.yandex.com/d/_8ss7GStU-KXbQ
+
+For fully air-gapped installs, download these on a connected machine and
+copy the three `.onnx` files into this folder before running the installer.
+
 ## Download (while you have internet)
 
 These models are part of the InsightFace `buffalo_l` model pack:
