@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { Maximize2, Minimize2, X, Loader2, WifiOff, Camera as CameraIcon, Cloud, Wifi, Zap } from "lucide-react";
+import { Maximize2, Minimize2, X, Loader2, WifiOff, Camera as CameraIcon, Cloud } from "lucide-react";
 import type { CameraRow } from "@/hooks/useCameras";
-import { getStreamMjpegUrl, isOfflineMode, getGatewayLanBase, setGatewayLanBase } from "@/lib/offlineMode";
+import { getStreamMjpegUrl, isOfflineMode } from "@/lib/offlineMode";
 import { RelayPlayer } from "./RelayPlayer";
 
 type StreamMode = "auto" | "lan" | "relay";
@@ -133,15 +133,10 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
   const [layout, setLayout] = useState<Layout>(4);
   const [page, setPage] = useState(0);
   const [maximizedId, setMaximizedId] = useState<string | null>(null);
-  const [lanBaseInput, setLanBaseInput] = useState(getGatewayLanBase());
-  const [mode, setMode] = useState<StreamMode>(() => {
-    if (isOfflineMode) return "lan";
-    return (localStorage.getItem("ayonix.streamMode") as StreamMode) || "auto";
-  });
-  const setModeAndPersist = (m: StreamMode) => {
-    setMode(m);
-    if (!isOfflineMode) localStorage.setItem("ayonix.streamMode", m);
-  };
+  // Cloud (HTTPS) mode is ALWAYS relay — the browser must never load LAN
+  // HTTP MJPEG URLs (Mixed Content) and must never see LAN IPs. Offline /
+  // on-prem mode stays on the local LAN MJPEG endpoint.
+  const [mode] = useState<StreamMode>(isOfflineMode ? "lan" : "relay");
 
   // Streamable cameras only (need RTSP)
   const streamable = useMemo(
@@ -159,13 +154,7 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
   const cells: (CameraRow | null)[] = [...visible];
   while (cells.length < layout) cells.push(null);
 
-  // Resolve effective mode: in `auto`, use LAN if a base is configured, else relay.
-  const effectiveMode: "lan" | "relay" =
-    mode === "lan" ? "lan"
-    : mode === "relay" ? "relay"
-    : (isOfflineMode || getGatewayLanBase()) ? "lan" : "relay";
-
-  const needsLanConfig = effectiveMode === "lan" && !isOfflineMode && !getGatewayLanBase();
+  const effectiveMode: "lan" | "relay" = isOfflineMode ? "lan" : "relay";
 
   const renderCell = (cam: CameraRow, q: "sub" | "main", onMax: () => void) => {
     if (effectiveMode === "relay") {
@@ -195,23 +184,8 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
         </div>
         <div className="flex items-center gap-2">
           {!isOfflineMode && (
-            <div className="flex items-center gap-1 mr-2 border border-border rounded">
-              {([
-                { id: "auto", icon: Zap, label: "Auto" },
-                { id: "lan", icon: Wifi, label: "LAN" },
-                { id: "relay", icon: Cloud, label: "Relay" },
-              ] as const).map(({ id, icon: Icon, label }) => (
-                <button
-                  key={id}
-                  onClick={() => setModeAndPersist(id)}
-                  className={`flex items-center gap-1 px-2 py-1 text-[10px] transition-colors ${
-                    mode === id ? "bg-primary/15 text-primary" : "text-muted-foreground hover:text-foreground"
-                  }`}
-                  title={`Stream mode: ${label}`}
-                >
-                  <Icon className="w-3 h-3" strokeWidth={1.5} /> {label}
-                </button>
-              ))}
+            <div className="flex items-center gap-1 mr-2 px-2 py-1 text-[10px] border border-border rounded text-muted-foreground">
+              <Cloud className="w-3 h-3" strokeWidth={1.5} /> Cloud Relay
             </div>
           )}
           {LAYOUTS.map(n => (
@@ -241,27 +215,6 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
           </button>
         </div>
       </div>
-
-      {needsLanConfig && (
-        <div className="px-6 py-3 border-b border-warning/30 bg-warning/5 flex items-center gap-3">
-          <p className="text-xs text-foreground flex-1">
-            Live MJPEG streams are pulled directly from your Camera Gateway on the LAN.
-            Enter the gateway's local URL (e.g. <code className="text-warning">http://192.168.1.50:17610</code>):
-          </p>
-          <input
-            value={lanBaseInput}
-            onChange={e => setLanBaseInput(e.target.value)}
-            placeholder="http://192.168.1.50:17610"
-            className="bg-background border border-border rounded px-3 py-1.5 text-xs font-mono w-72 focus:border-primary/50 focus:outline-none"
-          />
-          <button
-            onClick={() => { setGatewayLanBase(lanBaseInput); window.location.reload(); }}
-            className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90"
-          >
-            Save
-          </button>
-        </div>
-      )}
 
       {/* Maximized single view */}
       {maximizedId ? (

@@ -7,11 +7,12 @@ import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hoo
 import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
 import { toast } from "sonner";
 import StableInputField from "@/components/StableInputField";
-import { isOfflineMode, API_BASE, getStreamMjpegUrl, getGatewayLanBase, setGatewayLanBase } from "@/lib/offlineMode";
+import { isOfflineMode, API_BASE, getStreamMjpegUrl, assertSecureMediaUrl } from "@/lib/offlineMode";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerDescription, DrawerTrigger } from "@/components/ui/drawer";
 import IpChangeBanner from "@/components/cameras/IpChangeBanner";
 import EditCameraDialog from "@/components/cameras/EditCameraDialog";
+import { RelayPlayer } from "@/components/cameras/RelayPlayer";
 
 interface DiscoveredDevice {
   ip: string;
@@ -67,10 +68,9 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
   const [showEdit, setShowEdit] = useState(false);
   const [streamAttempt, setStreamAttempt] = useState(0);
   const [streamError, setStreamError] = useState<string | null>(null);
-  const [lanBaseInput, setLanBaseInput] = useState(getGatewayLanBase());
   const mjpegBase = useMemo(() => getStreamMjpegUrl(cam.id, "main"), [cam.id, streamAttempt]);
   const mjpegSrc = useMemo(
-    () => (mjpegBase ? `${mjpegBase}&_=${streamAttempt}_${Date.now()}` : null),
+    () => assertSecureMediaUrl(mjpegBase ? `${mjpegBase}&_=${streamAttempt}_${Date.now()}` : null),
     [mjpegBase, streamAttempt],
   );
 
@@ -148,7 +148,7 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
               </div>
             )}
           </>
-        ) : cam.status === "ONLINE" && mjpegSrc ? (
+        ) : cam.status === "ONLINE" && isOfflineMode && mjpegSrc ? (
           <>
             <img
               key={mjpegSrc}
@@ -172,31 +172,11 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
               </div>
             )}
           </>
-        ) : cam.status === "ONLINE" && !isOfflineMode && !getGatewayLanBase() ? (
-          <div className="text-center max-w-md px-4 space-y-3">
-            <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto" strokeWidth={1} />
-            <p className="text-sm text-foreground">Live preview needs your Camera Gateway LAN URL</p>
-            <p className="text-xs text-muted-foreground">
-              Because this app runs over HTTPS, browsers block plain-HTTP streams from the LAN.
-              Use the gateway's <strong className="text-foreground">HTTPS</strong> port
-              (<code className="text-warning">https://192.168.x.x:17611</code>). The first time you
-              visit it directly in a tab, accept the self-signed certificate warning — after that the
-              live preview will load here automatically.
-            </p>
-            <div className="flex items-center gap-2 justify-center">
-              <input
-                value={lanBaseInput}
-                onChange={e => setLanBaseInput(e.target.value)}
-                placeholder="https://192.168.x.x:17611"
-                className="bg-background border border-border rounded px-3 py-1.5 text-xs font-mono w-64 focus:border-primary/50 focus:outline-none"
-              />
-              <button
-                onClick={() => { setGatewayLanBase(lanBaseInput); setStreamAttempt(a => a + 1); }}
-                className="px-3 py-1.5 text-xs bg-primary text-primary-foreground rounded hover:opacity-90"
-              >
-                Save
-              </button>
-            </div>
+        ) : cam.status === "ONLINE" && !isOfflineMode ? (
+          // Cloud mode: stream exclusively over the Cloudflare HTTPS/WSS relay.
+          // Never load LAN HTTP URLs from the browser.
+          <div className="w-full h-full">
+            <RelayPlayer cam={cam} quality="main" showStatusPanel />
           </div>
         ) : (
           <div className="text-center">
