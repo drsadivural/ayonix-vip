@@ -36,21 +36,60 @@ echo "  ✓ Docker found: $(docker --version)"
 # ── Check model files ──────────────────────────────────────
 echo ""
 echo "→ Checking model files in $MODELS_DIR..."
+mkdir -p "$MODELS_DIR"
+
+# Yandex Disk public links provided by Ayonix for offline installs.
+# Format: <filename>|<yandex public url>
+YANDEX_MODELS=(
+  "det_10g.onnx|https://disk.yandex.com/d/2TZZOB5P7UGuEA"
+  "2d106det.onnx|https://disk.yandex.com/d/_8ss7GStU-KXbQ"
+  "w600k_r50.onnx|https://disk.yandex.com/d/_8ss7GStU-KXbQ"
+)
+
+download_from_yandex() {
+  local out="$1"
+  local public_url="$2"
+  local api="https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=${public_url}"
+  echo "    ↻ Resolving Yandex Disk link..."
+  local href
+  href=$(curl -fsSL "$api" | sed -n 's/.*"href"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
+  if [ -z "$href" ]; then
+    echo "    ✗ Could not resolve direct download URL from Yandex Disk."
+    return 1
+  fi
+  echo "    ↓ Downloading $(basename "$out")..."
+  curl -fL --retry 3 --retry-delay 2 -o "$out.part" "$href" || return 1
+  mv "$out.part" "$out"
+}
+
 MISSING=0
 for model in det_10g.onnx 2d106det.onnx w600k_r50.onnx; do
   if [ -f "$MODELS_DIR/$model" ]; then
     SIZE=$(du -h "$MODELS_DIR/$model" | cut -f1)
     echo "  ✓ $model ($SIZE)"
   else
-    echo "  ❌ Missing: $model"
-    MISSING=1
+    echo "  ⚠  Missing: $model — attempting auto-download from Yandex Disk"
+    url=""
+    for entry in "${YANDEX_MODELS[@]}"; do
+      name="${entry%%|*}"
+      link="${entry##*|}"
+      if [ "$name" = "$model" ]; then url="$link"; break; fi
+    done
+    if [ -n "$url" ] && download_from_yandex "$MODELS_DIR/$model" "$url"; then
+      SIZE=$(du -h "$MODELS_DIR/$model" | cut -f1)
+      echo "  ✓ $model ($SIZE) downloaded"
+    else
+      echo "  ❌ Failed to download: $model"
+      MISSING=1
+    fi
   fi
 done
 
 if [ "$MISSING" -eq 1 ]; then
   echo ""
-  echo "❌ Model files missing. See docker/models/arcface/README.md for download instructions."
-  echo "   Download models on a connected machine, then copy to this directory."
+  echo "❌ One or more model files could not be downloaded automatically."
+  echo "   Download manually (see docker/models/arcface/README.md) and place into:"
+  echo "     $MODELS_DIR"
   exit 1
 fi
 
