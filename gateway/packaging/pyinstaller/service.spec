@@ -153,6 +153,24 @@ a = Analysis(
         'cryptography.x509.oid',
         'service',
         'build_info',
+        # Cloud relay control/ingest WebSocket client. Without these explicit
+        # entries PyInstaller has historically dropped the `websockets` package
+        # from the frozen exe, leaving the relay control loop silently dead
+        # (gateway shows ONLINE via heartbeat polling, but relay_connected_at
+        # stays NULL and no STREAM_START ever reaches the gateway).
+        'websockets',
+        'websockets.client',
+        'websockets.legacy',
+        'websockets.legacy.client',
+        'websockets.exceptions',
+        'websockets.uri',
+        'service.relay',
+        'service.relay.control_ws',
+        'service.relay.ingest_ws',
+        'service.streaming',
+        'service.streaming.ffmpeg_worker',
+        'service.streaming.mjpeg_router',
+        'service.streaming.stream_manager',
     ] + _required_service_submodules + _service_submodules + _win_hidden,
     hookspath=[],
     hooksconfig={},
