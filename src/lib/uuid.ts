@@ -4,10 +4,14 @@
  */
 export function safeUUID(): string {
   const c: Crypto | undefined =
-    typeof crypto !== "undefined" ? crypto : undefined;
+    typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
   if (c && typeof (c as any).randomUUID === "function") {
     return (c as any).randomUUID();
   }
+  return fallbackUUID(c);
+}
+
+export function fallbackUUID(c?: Crypto): string {
   // RFC4122 v4 fallback using getRandomValues if available, else Math.random
   const bytes = new Uint8Array(16);
   if (c && typeof c.getRandomValues === "function") {
