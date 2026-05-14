@@ -109,20 +109,21 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
 
     const s = getSettings();
     const overlayOpts = { showLandmarks: s.showLandmarks, showBbox: s.showBbox, showMesh: s.showMesh, showLandmarkPoints: s.showLandmarkPoints };
+    const showRaw = debugMode || s.showRejectedDetections;
 
     if (faces.length > 0) {
       drawFaceOverlays(
         ctx, faces, rect.width, rect.height, videoW, videoH,
         flashRef.current,
-        debugMode ? rawFacesRef.current : undefined,
+        showRaw ? rawFacesRef.current : undefined,
         debugInfo,
         overlayOpts
       );
       frameCounter.current++;
       if (frameCounter.current % 15 === 0) setFaceCount(faces.length);
     } else {
-      if (debugInfo) {
-        drawFaceOverlays(ctx, [], rect.width, rect.height, videoW, videoH, false, undefined, debugInfo, overlayOpts);
+      if (debugInfo || showRaw) {
+        drawFaceOverlays(ctx, [], rect.width, rect.height, videoW, videoH, false, showRaw ? rawFacesRef.current : undefined, debugInfo, overlayOpts);
       } else {
         ctx.clearRect(0, 0, rect.width, rect.height);
       }
