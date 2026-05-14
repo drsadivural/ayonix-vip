@@ -1030,12 +1030,128 @@ async def _fetch_onvif_profiles(device_url: str, username: str, password: str, m
     for media_ns, url in attempts:
         try:
             profiles = await _fetch_profiles_from_media(url, username, password, media_ns, time_offset_ms)
+            # Some firmwares return profiles without inline VideoEncoderConfiguration data.
+            # Backfill missing width/height from GetVideoEncoderConfigurations so ranking is accurate.
+            if any(not (p.get("video") or {}).get("width") for p in profiles):
+                try:
+                    encoders = await _fetch_video_encoder_configs(url, username, password, media_ns, time_offset_ms)
+                    if encoders:
+                        # Best-effort: assign encoders in document order to profiles missing data.
+                        encoder_iter = iter(encoders)
+                        for p in profiles:
+                            if (p.get("video") or {}).get("width"):
+                                continue
+                            try:
+                                enc = next(encoder_iter)
+                            except StopIteration:
+                                break
+                            p_video = p.setdefault("video", {})
+                            for k in ("width", "height", "fps", "bitrate_kbps"):
+                                if k in enc and k not in p_video:
+                                    p_video[k] = enc[k]
+                            if not p.get("encoding") and enc.get("codec"):
+                                p["encoding"] = enc["codec"]
+                except Exception as exc:  # pragma: no cover — diagnostic only
+                    logger.warning(f"[ONVIF] GetVideoEncoderConfigurations backfill failed: {exc}")
+            logger.info(
+                "[ONVIF] Discovered %d profiles via %s: %s",
+                len(profiles), media_ns,
+                [
+                    f"{p['name']}({(p.get('video') or {}).get('width', '?')}x"
+                    f"{(p.get('video') or {}).get('height', '?')}@"
+                    f"{(p.get('video') or {}).get('fps', '?')}fps,{p.get('encoding') or '?'})"
+                    for p in profiles
+                ],
+            )
             return url, profiles
         except OnvifServiceError as e:
             last_error = e
             continue
 
     raise last_error or OnvifServiceError("MEDIA_SERVICE_NOT_SUPPORTED", "Unable to load profiles from Media1/Media2 service", 502)
+
+
+async def _fetch_video_encoder_configs(media_url: str, username: str, password: str, media_ns: str, time_offset_ms: int) -> list[dict]:
+    """Fetch encoder configurations as a fallback for cameras that omit
+    width/height inside <Profiles>. Returns [{width,height,fps,bitrate_kbps,codec}]."""
+    import re
+
+    if media_ns == "media2":
+        soap_body = "<tr2:GetVideoEncoderConfigurations/>"
+        action = "Media2.GetVideoEncoderConfigurations"
+    else:
+        soap_body = "<trt:GetVideoEncoderConfigurations/>"
+        action = "Media1.GetVideoEncoderConfigurations"
+
+    status, body = await _onvif_soap_request(
+        media_url, soap_body, soap_action=action,
+        username=username, password=password, time_offset_ms=time_offset_ms,
+    )
+    if status >= 400:
+        return []
+
+    out: list[dict] = []
+    for m in re.finditer(
+        r"<[^>]*Configurations[^>]*>(.*?)</[^>]*Configurations>", body, re.DOTALL
+    ):
+        block = m.group(1)
+        w = re.search(r"<[^>]*Width[^>]*>(\d+)", block)
+        h = re.search(r"<[^>]*Height[^>]*>(\d+)", block)
+        f = re.search(r"<[^>]*FrameRate(?:Limit)?[^>]*>([\d.]+)", block)
+        b = re.search(r"<[^>]*BitrateLimit[^>]*>(\d+)", block) or re.search(r"<[^>]*Bitrate[^>]*>(\d+)", block)
+        e = re.search(r"<[^>]*Encoding[^>]*>([^<]+)", block)
+        item: dict = {}
+        if w: item["width"] = int(w.group(1))
+        if h: item["height"] = int(h.group(1))
+        if f:
+            try: item["fps"] = int(float(f.group(1)))
+            except ValueError: pass
+        if b: item["bitrate_kbps"] = int(b.group(1))
+        if e:
+            raw = e.group(1).strip().upper().replace(".", "").replace("-", "")
+            item["codec"] = "H265" if raw in {"HEVC", "H265"} else ("H264" if raw == "H264" else ("MJPEG" if raw in {"JPEG", "MJPEG"} else e.group(1).strip()))
+        if item:
+            out.append(item)
+    return out
+
+
+_SUB_HINT_KEYS = ("sub", "secondary", "extra", "low", "third", "minor")
+_MAIN_HINT_KEYS = ("main", "primary", "high", "first")
+_CODEC_RANK = {"H265": 3, "HEVC": 3, "H264": 2, "MJPEG": 1}
+
+
+def _profile_score(p: dict) -> tuple:
+    """Score a profile so the highest-quality stream wins.
+    Sort key (descending): area, fps, bitrate, codec preference, main-hint, name."""
+    name = (p.get("name") or "").lower()
+    video = p.get("video") or {}
+    area = int(video.get("width") or 0) * int(video.get("height") or 0)
+    fps = int(video.get("fps") or 0)
+    bitrate = int(video.get("bitrate_kbps") or 0)
+    codec = (p.get("encoding") or "").upper().replace(".", "").replace("-", "")
+    codec_pref = _CODEC_RANK.get(codec, 0)
+    main_hint = 1 if any(k in name for k in _MAIN_HINT_KEYS) else 0
+    sub_hint = 1 if any(k in name for k in _SUB_HINT_KEYS) else 0
+    # Higher tuple sorts first when reverse=True.
+    return (area, fps, bitrate, codec_pref, main_hint, -sub_hint)
+
+
+def pick_best_profile(profiles: list[dict], mode: str = "auto", token: str | None = None) -> dict | None:
+    """Select a profile according to the requested quality mode.
+    mode: 'auto' | 'main' | 'sub' | 'custom'."""
+    if not profiles:
+        return None
+    if mode == "custom" and token:
+        for p in profiles:
+            if p.get("token") == token:
+                return p
+    ranked = sorted(profiles, key=_profile_score, reverse=True)
+    if mode == "main":
+        return ranked[0]
+    if mode == "sub":
+        return ranked[-1]
+    # auto / fallback
+    return ranked[0]
 
 
 async def _fetch_stream_uri_from_media(media_url: str, username: str, password: str, profile_token: str, media_ns: str, time_offset_ms: int) -> str:
