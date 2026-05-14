@@ -1250,6 +1250,7 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
             )
             rtsp_url = stream_result["rtspUrl"]
 
+        probe = {}
         # Embed credentials into RTSP URL for probe (cameras require auth)
         if rtsp_url:
             probe_url = _inject_rtsp_credentials(rtsp_url, req.username, req.password)
