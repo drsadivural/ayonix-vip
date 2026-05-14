@@ -102,9 +102,16 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
   const startWebcam = useCallback(async (deviceId?: string) => {
     setWebcamError(null);
     // Guard: getUserMedia requires a secure context (HTTPS or localhost).
-    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+    if (!window.isSecureContext || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+      const origin = window.location.origin;
+      const host = window.location.hostname;
+      const httpsUrl = `https://${host}${window.location.port && window.location.port !== "80" ? `:${window.location.port}` : ""}${window.location.pathname}`;
       setWebcamError(
-        "Camera API unavailable. Open the app over HTTPS or http://localhost — browsers block getUserMedia on insecure origins.",
+        `Camera API blocked on insecure origin (${origin}). Browsers only expose getUserMedia on HTTPS or http://localhost.\n\n` +
+        `Fix options:\n` +
+        `1) Open the app via HTTPS: ${httpsUrl}\n` +
+        `2) Or via http://localhost (not an IP) on the same machine.\n` +
+        `3) Chrome workaround for LAN testing: open chrome://flags/#unsafely-treat-insecure-origin-as-secure, add "${origin}", set to Enabled, and relaunch Chrome.`,
       );
       return;
     }
@@ -190,7 +197,7 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
             {!webcamActive && (
               <div className="text-center space-y-3">
                 <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto" strokeWidth={1} />
-                {webcamError && <p className="text-xs text-destructive max-w-xs">{webcamError}</p>}
+                {webcamError && <p className="text-xs text-destructive max-w-xs whitespace-pre-line">{webcamError}</p>}
                 {webcamDevices.length > 1 && (
                   <select
                     value={selectedWebcamId}
