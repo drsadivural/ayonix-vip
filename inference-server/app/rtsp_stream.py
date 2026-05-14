@@ -459,9 +459,11 @@ class RTSPCapture:
         self._stderr_thread = threading.Thread(target=_reader, daemon=True, name=f"rtsp-stderr-{self.camera_id}")
         self._stderr_thread.start()
 
-    def _build_ffmpeg_cmd(self) -> tuple[str, list[str]]:
+    def _build_ffmpeg_cmd(self, out_w: int, out_h: int) -> tuple[str, list[str]]:
         """Build a single stable universal ffmpeg command.
-        Uses scale=960:-2 and fps=15 to reduce load from high-res ONVIF streams.
+        Uses an EXPLICIT scale={out_w}:{out_h} (not -2 auto) so the raw
+        bgr24 frame size matches what the Python side reshapes. Mismatch here
+        causes side-by-side / scanline artifacts.
         """
         return (
             "stable_tcp",
@@ -480,16 +482,16 @@ class RTSPCapture:
                 "-an",
                 "-dn",
                 "-sn",
-                "-vf", "scale=960:-2,fps=15",
+                "-vf", f"scale={out_w}:{out_h}:flags=bilinear,setsar=1,format=bgr24,fps=15",
                 "-f", "rawvideo",
                 "-pix_fmt", "bgr24",
                 "pipe:1",
             ],
         )
 
-    def _spawn_ffmpeg(self) -> tuple[subprocess.Popen, str, int, int]:
+    def _spawn_ffmpeg(self, out_w: int, out_h: int) -> tuple[subprocess.Popen, str, int, int]:
         """Start ffmpeg, return (proc, profile_name, out_w, out_h)."""
-        profile_name, cmd = self._build_ffmpeg_cmd()
+        profile_name, cmd = self._build_ffmpeg_cmd(out_w, out_h)
 
         masked_cmd = [(_mask_rtsp_url(v) if i > 0 and cmd[i - 1] == "-i" else v) for i, v in enumerate(cmd)]
         self._last_cmd = " ".join(shlex.quote(v) for v in masked_cmd)
@@ -580,7 +582,12 @@ class RTSPCapture:
 
         logger.info(f"[RTSP:{self.camera_id}] Source {src_w}x{src_h} → output {out_w}x{out_h}, frameBytes={out_w*out_h*3}")
 
-        proc, active_profile, _, _ = self._spawn_ffmpeg()
+        # Ensure both dims are even (required by many filters / yuv chains)
+        if out_w % 2 == 1:
+            out_w += 1
+        if out_h % 2 == 1:
+            out_h += 1
+        proc, active_profile, _, _ = self._spawn_ffmpeg(out_w, out_h)
         self._start_stderr_reader(proc)
 
         frame_bytes = out_w * out_h * 3
