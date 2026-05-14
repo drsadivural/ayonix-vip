@@ -384,6 +384,7 @@ export function useWebcamRecognition(
           mirrorPreviewOnly: true,
           originalFrameSize: { width: video.videoWidth, height: video.videoHeight },
           displaySize: { width: video.clientWidth || video.videoWidth, height: video.clientHeight || video.videoHeight },
+          detectedFaceBox: face.bbox,
         }),
       });
 
