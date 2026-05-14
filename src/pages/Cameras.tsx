@@ -7,7 +7,7 @@ import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hoo
 import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
 import { toast } from "sonner";
 import StableInputField from "@/components/StableInputField";
-import { isOfflineMode, API_BASE, getStreamMjpegUrl, assertSecureMediaUrl } from "@/lib/offlineMode";
+import { isOfflineMode, API_BASE, getStreamMjpegUrl, assertSecureMediaUrl, getCameraThumbnailUrl } from "@/lib/offlineMode";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerDescription, DrawerTrigger } from "@/components/ui/drawer";
 import IpChangeBanner from "@/components/cameras/IpChangeBanner";
@@ -299,7 +299,7 @@ const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: s
     style={{ animationDelay: `${delayMs}ms` }}
     onClick={onClick}>
     <div className="aspect-video bg-background relative flex items-center justify-center">
-      <Camera className="w-8 h-8 text-muted-foreground/20" strokeWidth={1} />
+      <CameraThumbnail cam={cam} />
       {cam.status === "ONLINE" && (
         <>
           <div className="absolute top-2 left-2"><span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">{cam.resolution} · {cam.fps}fps</span></div>
