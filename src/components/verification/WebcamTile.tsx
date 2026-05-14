@@ -3,7 +3,7 @@
  * and live recognition overlay.
  */
 import { useRef, useEffect, useCallback, useState, memo } from "react";
-import { Video, VideoOff, Circle, Maximize2, Camera as CameraIcon, Bug, Loader2, ChevronDown } from "lucide-react";
+import { Video, VideoOff, Circle, Maximize2, Camera as CameraIcon, Bug, Loader2, ChevronDown, RefreshCw } from "lucide-react";
 import { useWebcamStream } from "@/hooks/useWebcamStream";
 import { useMediaPipeFaceDetection } from "@/hooks/useMediaPipeFaceDetection";
 import { useWebcamRecognition, type RecognitionState } from "@/hooks/useWebcamRecognition";
@@ -24,7 +24,11 @@ interface WebcamTileProps {
 }
 
 const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot, onRecognitionUpdate, webcamDetectionsRef, webcamUnknownRecordsRef }: WebcamTileProps) {
-  const { videoRef, active, error, start, stop, captureFrame, devices, activeDeviceId, selectDevice } = useWebcamStream();
+  const {
+    videoRef, active, error, health, fps: streamFps, resolution,
+    start, stop, reconnect, captureFrame,
+    devices, activeDeviceId, selectDevice,
+  } = useWebcamStream();
   const { facesRef, rawFacesRef, ready: mpReady, error: mpError, inferenceTimeRef, fpsRef } =
     useMediaPipeFaceDetection(videoRef, { enabled: active });
   const { recognitionState, detectionsRef: recDetectionsRef, unknownRecordsRef } = useWebcamRecognition(videoRef, facesRef, { enabled: active });
@@ -163,6 +167,33 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
           className="absolute inset-0 z-10 pointer-events-none"
           style={{ transform: "scaleX(-1)" }}
         />
+      )}
+
+      {/* Health / metrics chip */}
+      {active && (
+        <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2 py-0.5 rounded bg-black/50 backdrop-blur text-[9px] tracking-wider uppercase text-white/80">
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              health === "ok" ? "bg-emerald-400" :
+              health === "reconnecting" ? "bg-amber-400 animate-pulse" :
+              health === "black" ? "bg-rose-500 animate-pulse" :
+              health === "starting" ? "bg-sky-400 animate-pulse" :
+              "bg-zinc-500"
+            }`}
+          />
+          <span>{health}</span>
+          {resolution && <span className="text-white/50">· {resolution.label}</span>}
+          {streamFps > 0 && <span className="text-white/50">· {streamFps}fps</span>}
+          {(health === "black" || health === "reconnecting" || health === "error") && (
+            <button
+              onClick={reconnect}
+              className="ml-1 p-0.5 rounded hover:bg-white/10 text-white/70"
+              title="Reconnect"
+            >
+              <RefreshCw className="w-2.5 h-2.5" strokeWidth={1.5} />
+            </button>
+          )}
+        </div>
       )}
 
       {/* Recognition banner at top */}
