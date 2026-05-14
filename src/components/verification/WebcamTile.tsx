@@ -316,10 +316,20 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
 
       {/* Bottom bar */}
       <div className="absolute bottom-0 left-0 right-0 z-20 flex items-center justify-between px-3 py-2 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {faceCount > 0 && (
             <span className="text-[10px] text-white/70 bg-white/10 px-2 py-0.5 rounded">
               {faceCount} face{faceCount !== 1 ? "s" : ""}
+            </span>
+          )}
+          {active && (
+            <span className="text-[10px] text-white/70 bg-white/10 px-2 py-0.5 rounded">
+              Detection {diagnostics.detectionLoopRunning ? "running" : "idle"}
+            </span>
+          )}
+          {active && (
+            <span className="text-[10px] text-white/70 bg-white/10 px-2 py-0.5 rounded">
+              Recognition {recognitionState.status}
             </span>
           )}
           {mpError && (
@@ -329,6 +339,22 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
           )}
         </div>
         <div className="flex items-center gap-1">
+          <button onClick={handleRefreshDevices} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Refresh webcam devices">
+            <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </button>
+          <button onClick={active ? reconnect : start} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title={active ? "Reconnect webcam" : "Start webcam"}>
+            {active ? <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} /> : <Play className="w-3.5 h-3.5" strokeWidth={1.5} />}
+          </button>
+          {active && (
+            <button onClick={stop} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Stop webcam">
+              <Square className="w-3.5 h-3.5" strokeWidth={1.5} />
+            </button>
+          )}
+          {active && (
+            <button onClick={handleDebugFace} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Debug Face uses the live detection function">
+              <Bug className="w-3.5 h-3.5" strokeWidth={1.5} />
+            </button>
+          )}
           <button onClick={handleSnapshot} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Snapshot">
             <CameraIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
           </button>
@@ -337,6 +363,30 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
           </button>
         </div>
       </div>
+
+      {debugMode && active && (
+        <div className="absolute left-2 top-16 z-30 w-[280px] max-w-[calc(100%-1rem)] rounded border border-border/40 bg-background/90 p-3 text-[10px] text-muted-foreground shadow-xl backdrop-blur">
+          <div className="mb-2 text-[9px] uppercase tracking-widest text-foreground/70">Webcam Debug</div>
+          <div className="grid grid-cols-[110px_1fr] gap-x-2 gap-y-1">
+            <span>devices</span><span className="truncate">{devices.length}</span>
+            <span>selectedDeviceId</span><span className="truncate">{activeDeviceId || "default"}</span>
+            <span>videoReady</span><span>{String(videoReady)}</span>
+            <span>detectionLoop</span><span>{diagnostics.detectionLoopRunning ? "running" : "stopped"}</span>
+            <span>lastDetection</span><span>{diagnostics.lastDetectionTime ? new Date(diagnostics.lastDetectionTime).toLocaleTimeString() : "none"}</span>
+            <span>detectionCount</span><span>{diagnostics.detectionCount}</span>
+            <span>recognition</span><span>{recognitionState.status}</span>
+            <span>enrollments</span><span>{recognitionState.enrolledCount}</span>
+            <span>lastResult</span><span className="truncate">{recognitionState.lastRecognitionResult || recognitionState.currentMatch?.name || "none"}</span>
+            <span>permission</span><span>{permissionStatus}</span>
+            <span>lastError</span><span className="truncate">{diagnostics.lastError || recognitionState.error || error || "none"}</span>
+          </div>
+          <div className="mt-2 max-h-20 overflow-y-auto border-t border-border/20 pt-2">
+            {devices.map((d, i) => (
+              <div key={d.deviceId || i} className="truncate">{i + 1}. {d.label || `Camera ${i + 1}`} · {d.deviceId || "pending"}</div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Error / Loading overlay */}
       {!active && (
@@ -348,14 +398,28 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
               <button onClick={start} className="px-4 py-2 text-[11px] bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity tracking-wider uppercase">
                 Retry
               </button>
+              <button onClick={handleRefreshDevices} className="text-[10px] text-muted-foreground hover:text-foreground">Refresh Devices</button>
             </>
           ) : (
             <>
               <Video className="w-8 h-8 text-muted-foreground/30" strokeWidth={1} />
+              {devices.length > 0 && (
+                <select
+                  value={activeDeviceId || ""}
+                  onChange={(e) => e.target.value && selectDevice(e.target.value)}
+                  className="max-w-[240px] rounded border border-border/40 bg-background px-2 py-1 text-xs text-foreground"
+                >
+                  <option value="">Default camera</option>
+                  {devices.map((d, i) => (
+                    <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>
+                  ))}
+                </select>
+              )}
               <button onClick={start} className="px-4 py-2 text-[11px] bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity tracking-wider uppercase">
                 Start Webcam
               </button>
-              <span className="text-[10px] text-muted-foreground/50">Click to enable camera</span>
+              <button onClick={handleRefreshDevices} className="text-[10px] text-muted-foreground hover:text-foreground">Refresh Devices</button>
+              <span className="text-[10px] text-muted-foreground/50">Permission: {permissionStatus}</span>
             </>
           )}
         </div>
