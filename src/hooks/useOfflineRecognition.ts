@@ -23,6 +23,7 @@ export interface CameraStreamHealth {
   state: "CONNECTING" | "ONLINE" | "DEGRADED" | "RECONNECTING" | "OFFLINE";
   lastFrameAgeMs: number | null;
   fpsIn: number;
+  resolution?: string;
   decodeErrors: number;
   reconnectCount: number;
   lastError: string | null;
