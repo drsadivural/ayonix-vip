@@ -582,7 +582,12 @@ class RTSPCapture:
 
         logger.info(f"[RTSP:{self.camera_id}] Source {src_w}x{src_h} → output {out_w}x{out_h}, frameBytes={out_w*out_h*3}")
 
-        proc, active_profile, _, _ = self._spawn_ffmpeg()
+        # Ensure both dims are even (required by many filters / yuv chains)
+        if out_w % 2 == 1:
+            out_w += 1
+        if out_h % 2 == 1:
+            out_h += 1
+        proc, active_profile, _, _ = self._spawn_ffmpeg(out_w, out_h)
         self._start_stderr_reader(proc)
 
         frame_bytes = out_w * out_h * 3
