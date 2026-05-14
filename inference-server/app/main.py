@@ -15,7 +15,7 @@ import httpx
 import numpy as np
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException, WebSocket, WebSocketDisconnect, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -1604,7 +1604,32 @@ class PersonRequest(BaseModel):
     email: Optional[str] = None
     phone: Optional[str] = None
     notes: Optional[str] = None
+    external_id: Optional[str] = None
+    status: str = "active"
     tags: list = []
+
+
+class PersonUpdateRequest(BaseModel):
+    tenant_id: str = "default"
+    display_name: Optional[str] = None
+    surname: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    notes: Optional[str] = None
+    external_id: Optional[str] = None
+    status: Optional[str] = None
+    tags: Optional[list] = None
+
+
+class EmbeddingRequest(BaseModel):
+    image: str
+
+
+class RegisterEmbeddingRequest(BaseModel):
+    tenant_id: str = "default"
+    person_id: str
+    embedding: list
+    model_version: str = "arcface-v1.0"
 
 
 @app.get("/api/persons")
@@ -1623,6 +1648,18 @@ async def create_person(req: PersonRequest):
     return db.create_person(req.model_dump())
 
 
+@app.patch("/api/persons/{person_id}")
+async def update_person(person_id: str, req: PersonUpdateRequest):
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+    db = _get_offline_db()
+    data = {k: v for k, v in req.model_dump().items() if k != "tenant_id" and v is not None}
+    updated = db.update_person(person_id, data)
+    if not updated:
+        raise HTTPException(404, "Person not found")
+    return updated
+
+
 @app.delete("/api/persons/{person_id}")
 async def delete_person(person_id: str):
     if not settings.offline_mode:
@@ -1630,6 +1667,87 @@ async def delete_person(person_id: str):
     db = _get_offline_db()
     if not db.delete_person(person_id):
         raise HTTPException(404, "Person not found")
+    return {"ok": True}
+
+
+@app.post("/api/extract-embedding")
+async def extract_embedding_offline(req: EmbeddingRequest):
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+    img = image_from_base64(req.image)
+    faces = _detect(img, max_faces=1)
+    if not faces:
+        return {"embedding": None, "no_face": True}
+    embedding = faces[0].get("embedding")
+    if not embedding:
+        raise HTTPException(400, "Failed to extract embedding")
+    return {"embedding": embedding, "no_face": False, "confidence": faces[0].get("confidence", 0)}
+
+
+@app.post("/api/register")
+async def register_embedding_offline(req: RegisterEmbeddingRequest):
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+    db = _get_offline_db()
+    result = db.add_embedding(req.tenant_id, req.person_id, req.embedding, req.model_version)
+    return {"ok": True, **result}
+
+
+@app.get("/api/enrollment-images")
+async def list_enrollment_images(tenant_id: str = "default", person_id: str = ""):
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+    db = _get_offline_db()
+    rows = db.list_enrollment_images(tenant_id, person_id)
+    for row in rows:
+        row["image_url"] = f"/api/enrollment-images/{row['id']}/file"
+    return rows
+
+
+@app.post("/api/enrollment-images")
+async def add_enrollment_image(
+    image: UploadFile = File(...),
+    tenant_id: str = Form(default="default"),
+    person_id: str = Form(...),
+    image_path: str = Form(default=""),
+):
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+    from pathlib import Path
+    safe_path = image_path or f"{tenant_id}/{person_id}/{int(time.time() * 1000)}.jpg"
+    target = Path("/data/enrollment") / safe_path.strip("/")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(await image.read())
+    db = _get_offline_db()
+    row = db.add_enrollment_image(tenant_id, person_id, str(target), 100, "UPLOAD")
+    row["image_url"] = f"/api/enrollment-images/{row['id']}/file"
+    return row
+
+
+@app.get("/api/enrollment-images/{image_id}/file")
+async def get_enrollment_image_file(image_id: str):
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+    db = _get_offline_db()
+    matches = [r for r in db.list_enrollment_images("default") if r["id"] == image_id]
+    if not matches:
+        raise HTTPException(404, "Enrollment image not found")
+    return FileResponse(matches[0]["image_path"], media_type="image/jpeg")
+
+
+@app.delete("/api/enrollment-images/{image_id}")
+async def delete_enrollment_image(image_id: str):
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+    db = _get_offline_db()
+    row = db.delete_enrollment_image(image_id)
+    if not row:
+        raise HTTPException(404, "Enrollment image not found")
+    try:
+        import os
+        os.remove(row["image_path"])
+    except OSError:
+        pass
     return {"ok": True}
 
 

@@ -8,6 +8,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { resolveEnrollmentImageUrls } from "@/lib/enrollmentImages";
 import { getAuthHeaders } from "@/lib/apiAuth";
+import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import BatchEnrollDialog from "@/components/enrollment/BatchEnrollDialog";
@@ -68,6 +69,19 @@ const Enrollment = () => {
     let cancelled = false;
     const fetchThumbnails = async () => {
       const ids = persons.map(p => p.id);
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/enrollment-images?tenant_id=default`);
+        const data = await res.json().catch(() => []);
+        if (!Array.isArray(data) || cancelled) return;
+        const map: Record<string, string> = {};
+        for (const row of data) {
+          if (ids.includes(row.person_id) && !map[row.person_id]) {
+            map[row.person_id] = row.image_url || `${API_BASE}/api/enrollment-images/${row.id}/file`;
+          }
+        }
+        if (!cancelled) setPersonThumbnails(map);
+        return;
+      }
       const { data } = await supabase
         .from("enrollment_images")
         .select("person_id, image_url")

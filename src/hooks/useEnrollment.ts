@@ -5,9 +5,19 @@ import { toast } from "sonner";
 import { resolveEnrollmentImageUrl } from "@/lib/enrollmentImages";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { safeUUID } from "@/lib/uuid";
+import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
 
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+const activeTenantId = (tenantId: string) => isOfflineMode ? "default" : tenantId;
+const parseTags = (tags: unknown): string[] => {
+  if (Array.isArray(tags)) return tags as string[];
+  if (typeof tags === "string") {
+    try { return JSON.parse(tags); } catch { return tags ? [tags] : []; }
+  }
+  return [];
+};
 
 export interface PersonRow {
   id: string;
@@ -42,6 +52,16 @@ export function usePersons() {
   return useQuery({
     queryKey: ["persons", tenantId],
     queryFn: async () => {
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/persons?tenant_id=default`);
+        const data = await res.json().catch(() => []);
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return (Array.isArray(data) ? data : []).map((p: any) => ({
+          ...p,
+          tags: parseTags(p.tags),
+          status: p.status === "active" ? "enrolled" : (p.status || "enrolled"),
+        })) as PersonRow[];
+      }
       const { data, error } = await supabase
         .from("persons")
         .select("*")
@@ -50,7 +70,7 @@ export function usePersons() {
       if (error) throw error;
       return (data ?? []) as PersonRow[];
     },
-    enabled: !!tenantId,
+    enabled: isOfflineMode || !!tenantId,
   });
 }
 
@@ -61,6 +81,22 @@ export function usePersonImages(personId: string | null) {
   return useQuery({
     queryKey: ["enrollment-images", tenantId, personId],
     queryFn: async () => {
+      if (isOfflineMode) {
+        const params = new URLSearchParams({ tenant_id: "default", person_id: personId! });
+        const res = await fetch(`${API_BASE}/api/enrollment-images?${params}`);
+        const rows = await res.json().catch(() => []);
+        if (!res.ok) throw new Error(rows.detail || rows.error || `HTTP ${res.status}`);
+        return (Array.isArray(rows) ? rows : []).map((img: any) => ({
+          id: img.id,
+          tenant_id: img.tenant_id,
+          person_id: img.person_id,
+          source: img.source || "UPLOAD",
+          camera_id: null,
+          image_url: img.image_url || `${API_BASE}/api/enrollment-images/${img.id}/file`,
+          quality_score: img.quality_score || 100,
+          created_at: img.created_at,
+        })) as EnrollmentImageRow[];
+      }
       const { data, error } = await supabase
         .from("enrollment_images")
         .select("*")
@@ -79,7 +115,7 @@ export function usePersonImages(personId: string | null) {
       );
       return resolved;
     },
-    enabled: !!tenantId && !!personId,
+    enabled: (isOfflineMode || !!tenantId) && !!personId,
   });
 }
 
@@ -98,6 +134,26 @@ export function useCreatePerson() {
       external_id?: string;
       tags?: string[];
     }) => {
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/persons`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenant_id: activeTenantId(tenantId),
+            display_name: person.display_name,
+            surname: person.surname || "",
+            email: person.email || null,
+            phone: person.phone || null,
+            notes: person.notes || null,
+            external_id: person.external_id || null,
+            tags: person.tags || [],
+            status: "pending",
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return { ...data, tags: parseTags(data.tags) } as PersonRow;
+      }
       const { data, error } = await supabase
         .from("persons")
         .insert([{
@@ -135,6 +191,21 @@ export function useUploadEnrollmentImage() {
     mutationFn: async (params: { personId: string; file: File }) => {
       const ext = params.file.name.split(".").pop() || "jpg";
       const path = `${tenantId}/${params.personId}/${safeUUID()}.${ext}`;
+
+      if (isOfflineMode) {
+        const form = new FormData();
+        form.append("image", params.file, params.file.name || `enrollment.${ext}`);
+        form.append("tenant_id", activeTenantId(tenantId));
+        form.append("person_id", params.personId);
+        form.append("image_path", path);
+        const res = await fetch(`${API_BASE}/api/enrollment-images`, {
+          method: "POST",
+          body: form,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return data;
+      }
 
       const { error: uploadError } = await supabase.storage
         .from("enrollment-images")
@@ -179,6 +250,12 @@ export function useDeleteEnrollmentImage() {
 
   return useMutation({
     mutationFn: async (params: { id: string; personId: string; imageUrl: string }) => {
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/enrollment-images/${params.id}`, { method: "DELETE" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return;
+      }
       // Delete from storage — imageUrl is now a storage path
       const storagePath = params.imageUrl;
       if (storagePath && !storagePath.startsWith("http")) {
@@ -227,6 +304,16 @@ export function useUpdatePerson() {
       status?: string;
     }) => {
       const { id, ...updates } = params;
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/persons/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tenant_id: activeTenantId(tenantId), ...updates }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return { ...data, tags: parseTags(data.tags) } as PersonRow;
+      }
       const { data, error } = await supabase
         .from("persons")
         .update(updates)
@@ -254,6 +341,12 @@ export function useDeletePerson() {
 
   return useMutation({
     mutationFn: async (personId: string) => {
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/persons/${personId}`, { method: "DELETE" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return;
+      }
       // Delete face embeddings
       await supabase
         .from("face_embeddings")
@@ -363,6 +456,16 @@ export function useFinalizePerson() {
       }
 
       // 5. Set status to enrolled
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/persons/${personId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tenant_id: activeTenantId(tenantId), status: "enrolled" }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return;
+      }
       const { error } = await supabase
         .from("persons")
         .update({ status: "enrolled" })
