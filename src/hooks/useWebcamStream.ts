@@ -282,7 +282,7 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
         setHealth("error");
       }
     }
-  }, [stopInternal, acquireWithFallback, attachAndPlay]);
+  }, [stopInternal, acquireWithFallback, attachAndPlay, refreshDevices]);
 
   const stop = useCallback(() => {
     stopInternal();
