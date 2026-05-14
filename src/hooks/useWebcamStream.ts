@@ -214,11 +214,12 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
       blackStreakRef.current = 0;
       setActive(true);
       setHealth("ok");
+      setPermissionStatus("granted");
       refreshDevices();
     } catch (e: any) {
       const name = e?.name;
       let msg = e?.message || String(e);
-      if (name === "NotAllowedError") msg = "Camera permission denied. Allow camera access in your browser settings.";
+      if (name === "NotAllowedError") { msg = "Camera permission denied. Allow camera access in your browser settings."; setPermissionStatus("denied"); }
       else if (name === "NotFoundError") msg = "No camera found. Connect a camera and try again.";
       else if (name === "NotReadableError") msg = "Camera is in use by another app. Close it and retry.";
       else if (name === "OverconstrainedError") msg = "Camera doesn't support requested settings.";
@@ -266,9 +267,12 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
         blackStreakRef.current = 0;
         setActive(true);
         setHealth("ok");
+        setPermissionStatus("granted");
         setError(null);
+        refreshDevices();
       } catch (e: any) {
         console.error(TAG, "switch failed", e);
+        if (e?.name === "NotAllowedError") setPermissionStatus("denied");
         setError(e?.message || "Camera switch failed");
         setActive(false);
         setHealth("error");
@@ -280,6 +284,7 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
     stopInternal();
     setActive(false);
     setHealth("idle");
+    setVideoReady(false);
     blackStreakRef.current = 0;
     setFps(0);
     setResolution(null);
@@ -397,6 +402,8 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
     active,
     error,
     health,
+    permissionStatus,
+    videoReady,
     fps,
     resolution,
     start,
@@ -404,6 +411,7 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
     reconnect,
     captureFrame,
     devices,
+    refreshDevices,
     activeDeviceId,
     selectDevice,
   };
