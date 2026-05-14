@@ -36,6 +36,43 @@ export interface DetectedFace {
   landmarks: FaceLandmarks;
   quality: number;
   recognition: FaceRecognitionResult | null;
+  /**
+   * Result of the strict post-detection validation pipeline.
+   * When omitted, callers may treat the face as unvalidated (legacy).
+   */
+  validation?: FaceValidationResult;
+}
+
+export type FaceRejectionReason =
+  | "FACE_TOO_SMALL"
+  | "INVALID_ASPECT_RATIO"
+  | "LANDMARKS_MISSING"
+  | "LANDMARKS_OUTSIDE_BBOX"
+  | "INVALID_LANDMARK_GEOMETRY"
+  | "FACE_TOO_BLURRY"
+  | "BAD_BRIGHTNESS"
+  | "LOW_CONTRAST"
+  | "BAD_POSE"
+  | "DUPLICATE_FACE"
+  | "TEMPORAL_VALIDATION_FAILED";
+
+export interface FaceValidationMetrics {
+  bboxPxW: number;
+  bboxPxH: number;
+  aspect: number;
+  eyeDistRatio: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  blur: number;       // Laplacian variance proxy (higher = sharper)
+  brightness: number; // 0..255
+  contrast: number;   // stddev luminance
+}
+
+export interface FaceValidationResult {
+  valid: boolean;
+  reason?: FaceRejectionReason;
+  metrics: FaceValidationMetrics;
 }
 
 export interface AnalyticsFrame {
