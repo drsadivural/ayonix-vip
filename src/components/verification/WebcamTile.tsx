@@ -2,8 +2,8 @@
  * Real webcam tile with browser-side MediaPipe face detection
  * and live recognition overlay.
  */
-import { useRef, useEffect, useCallback, useState, memo } from "react";
-import { Video, VideoOff, Circle, Maximize2, Camera as CameraIcon, Bug, Loader2, ChevronDown, RefreshCw } from "lucide-react";
+import { useRef, useEffect, useCallback, useState, memo, useMemo } from "react";
+import { Video, VideoOff, Circle, Maximize2, Camera as CameraIcon, Bug, ChevronDown, RefreshCw, Play, Square } from "lucide-react";
 import { useWebcamStream } from "@/hooks/useWebcamStream";
 import { useMediaPipeFaceDetection } from "@/hooks/useMediaPipeFaceDetection";
 import { useWebcamRecognition, type RecognitionState } from "@/hooks/useWebcamRecognition";
@@ -25,12 +25,12 @@ interface WebcamTileProps {
 
 const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot, onRecognitionUpdate, webcamDetectionsRef, webcamUnknownRecordsRef }: WebcamTileProps) {
   const {
-    videoRef, active, error, health, fps: streamFps, resolution,
+    videoRef, active, error, health, permissionStatus, videoReady, fps: streamFps, resolution,
     start, stop, reconnect, captureFrame,
-    devices, activeDeviceId, selectDevice,
+    devices, refreshDevices, activeDeviceId, selectDevice,
   } = useWebcamStream();
-  const { facesRef, rawFacesRef, ready: mpReady, error: mpError, inferenceTimeRef, fpsRef } =
-    useMediaPipeFaceDetection(videoRef, { enabled: active });
+  const { facesRef, rawFacesRef, ready: mpReady, error: mpError, inferenceTimeRef, fpsRef, diagnostics, runFaceDetectionOnce } =
+    useMediaPipeFaceDetection(videoRef, { enabled: active && videoReady, sourceType: "WEB_CAMERA", selectedDeviceId: activeDeviceId });
   const { recognitionState, detectionsRef: recDetectionsRef, unknownRecordsRef } = useWebcamRecognition(videoRef, facesRef, { enabled: active });
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -41,6 +41,11 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
   const [debugMode, setDebugMode] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const frameCounter = useRef(0);
+
+  const activeDeviceLabel = useMemo(() => {
+    const idx = devices.findIndex((d) => d.deviceId === activeDeviceId);
+    return idx >= 0 ? (devices[idx].label || `Camera ${idx + 1}`) : (label || "Local Webcam");
+  }, [devices, activeDeviceId, label]);
 
   // Sync recognition detections + unknown records to parent
   useEffect(() => {
