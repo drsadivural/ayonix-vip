@@ -21,7 +21,8 @@ _lock = asyncio.Lock()
 
 
 _FPS_BY_QUALITY = {"sub": 10, "main": 20, "low": 5}
-_SCALE_BY_QUALITY = {"sub": "640:-2", "main": "1280:-2", "low": "320:-2"}
+# main = native camera resolution. Only low/sub are intentionally capped.
+_SCALE_BY_QUALITY = {"sub": "640:-2", "main": None, "low": "320:-2"}
 
 
 async def get_or_create(camera_id: str, rtsp_url: str, quality: str = "sub") -> FFmpegWorker:
@@ -41,7 +42,7 @@ async def get_or_create(camera_id: str, rtsp_url: str, quality: str = "sub") -> 
             worker = FFmpegWorker(
                 rtsp_url,
                 fps=_FPS_BY_QUALITY.get(quality, 10),
-                scale=_SCALE_BY_QUALITY.get(quality, "640:-2"),
+                scale=_SCALE_BY_QUALITY.get(quality),
             )
             _workers[key] = worker
             await worker.start()

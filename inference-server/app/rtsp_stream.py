@@ -341,6 +341,7 @@ class RTSPCapture:
             "state": self.metrics.state.value,
             "lastFrameAgeMs": round((now - self.metrics.last_frame_at) * 1000) if self.metrics.last_frame_at else None,
             "fpsIn": round(self.metrics.fps_in, 1),
+            "resolution": self.metrics.resolution,
             "decodeErrors": self.metrics.decode_errors,
             "reconnectCount": self.metrics.reconnect_count,
             "lastError": self.metrics.last_error,

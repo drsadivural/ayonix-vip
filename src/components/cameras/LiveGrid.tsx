@@ -245,7 +245,7 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
             <div className={`h-full grid ${GRID_COLS[layout]} gap-2 auto-rows-fr`}>
               {cells.map((cam, idx) =>
                 cam ? (
-                  <div key={cam.id}>{renderCell(cam, "sub", () => setMaximizedId(cam.id))}</div>
+                  <div key={cam.id}>{renderCell(cam, "main", () => setMaximizedId(cam.id))}</div>
                 ) : (
                   <div key={`empty-${idx}`} className="bg-background/40 border border-border/20 rounded" />
                 ),

@@ -43,7 +43,7 @@ export interface ViewerStartResult {
   first_viewer: boolean;
 }
 
-export async function startViewer(camera_id: string, quality: "sub" | "main" = "sub")
+export async function startViewer(camera_id: string, quality: "sub" | "main" = "main")
   : Promise<ViewerStartResult> {
   const r = await fetch(`${getRelayWorkerUrl()}/v1/viewer/start`, {
     method: "POST", headers: await authHeaders(),
