@@ -1381,15 +1381,36 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
         resolved_device_url = device_info["deviceServiceUrl"]
         resolved_media_url = req.mediaServiceUrl or device_info.get("mediaServiceUrl", "")
 
+        # Always discover profiles so we can persist canonical metadata and
+        # auto-select the best stream when the caller did not pin one.
+        profiles_result = await onvif_get_profiles(
+            OnvifGetProfilesRequest(
+                deviceServiceUrl=resolved_device_url,
+                username=req.username,
+                password=req.password,
+            )
+        )
+        all_profiles: list[dict] = profiles_result.get("profiles") or []
+        chosen_token = req.profileToken or profiles_result.get("defaultProfileToken") or ""
+        chosen = pick_best_profile(
+            all_profiles,
+            mode="custom" if req.profileToken else "auto",
+            token=req.profileToken or None,
+        )
+        if not chosen and all_profiles:
+            chosen = all_profiles[0]
+        if chosen:
+            chosen_token = chosen.get("token") or chosen_token
+
         rtsp_url = req.rtspUrl
-        if not rtsp_url and req.profileToken:
+        if not rtsp_url and chosen_token:
             stream_result = await onvif_get_stream_uri(
                 OnvifGetStreamUriRequest(
                     mediaServiceUrl=resolved_media_url,
                     deviceServiceUrl=resolved_device_url,
                     username=req.username,
                     password=req.password,
-                    profileToken=req.profileToken,
+                    profileToken=chosen_token,
                 )
             )
             rtsp_url = stream_result["rtspUrl"]
@@ -1409,7 +1430,7 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
                 )
             logger.info(
                 "[ONVIF] Selected RTSP profile %s for %s resolves to %s",
-                req.profileToken or "default",
+                chosen_token or "default",
                 req.ip or resolved_device_url,
                 probe.get("resolution") or "unknown",
             )
@@ -1418,6 +1439,13 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
 
         parsed = urlparse(resolved_device_url)
         db = _get_offline_db()
+        chosen_video = (chosen or {}).get("video") or {}
+        # Probe results are authoritative when present (they reflect the actual
+        # encoded stream the camera will deliver, not the advertised config).
+        stream_w = int(probe.get("width") or chosen_video.get("width") or 0)
+        stream_h = int(probe.get("height") or chosen_video.get("height") or 0)
+        stream_codec = (probe.get("codec") or (chosen or {}).get("encoding") or "").upper() or None
+        stream_fps_val = int(chosen_video.get("fps") or 0) or 30
         cam_data = {
             "name": req.name,
             "type": "ONVIF",
@@ -1428,9 +1456,19 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
             "rtsp_url": _inject_rtsp_credentials(rtsp_url, req.username, req.password) if rtsp_url else "",
             "xaddr": resolved_device_url,
             "fps": 10,
-            "resolution": probe.get("resolution") or "native",
+            "resolution": (f"{stream_w}x{stream_h}" if stream_w and stream_h else (probe.get("resolution") or "native")),
             "status": "UNKNOWN",
             "tenant_id": "default",
+            # Canonical stream metadata so the UI can show "Main Stream • 2688×1520 • H.265 • 25 FPS"
+            # without re-querying the camera, and so the operator can switch quality later.
+            "onvif_profile_token": chosen_token,
+            "stream_uri": rtsp_url or "",
+            "stream_width": stream_w,
+            "stream_height": stream_h,
+            "stream_fps": stream_fps_val,
+            "stream_bitrate": int(chosen_video.get("bitrate_kbps") or 0),
+            "stream_codec": stream_codec or "",
+            "stream_quality_mode": "custom" if req.profileToken else "auto",
         }
 
         result = db.add_camera(cam_data)
