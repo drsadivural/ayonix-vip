@@ -375,6 +375,66 @@ async def mjpeg_stream(camera_id: str):
     return StreamingResponse(generate(), media_type="multipart/x-mixed-replace; boundary=frame")
 
 
+# ── Camera thumbnail (latest decoded frame) ───────────────
+@app.get("/api/cameras/{camera_id}/thumbnail")
+async def camera_thumbnail(camera_id: str, q: int = 75, w: int = 0):
+    """Return the latest decoded JPEG frame for a camera.
+
+    Used by the cameras list to render live preview thumbnails. Reuses the
+    existing FFmpeg-based RTSP pipeline (no extra ffmpeg processes) and
+    returns the last good frame on transient stream errors so the UI does
+    not flash to a black placeholder.
+    """
+    if not settings.offline_mode:
+        raise HTTPException(404, "Thumbnails only available in offline mode")
+
+    from .rtsp_stream import stream_manager
+    import cv2
+    import numpy as np
+
+    # Ensure the stream is running for this camera (e.g. after restart, or
+    # for a camera that was added without immediately receiving a frame).
+    if stream_manager.get_frame(camera_id) is None and stream_manager.get_camera_health(camera_id) is None:
+        try:
+            db = _get_offline_db()
+            cam = db.get_camera(camera_id) if hasattr(db, "get_camera") else None
+            if cam and cam.get("rtsp_url"):
+                from html import unescape
+                stream_manager.start_stream(camera_id, unescape(cam["rtsp_url"]), int(cam.get("fps") or 10))
+        except Exception as e:
+            logger.debug(f"[thumbnail] could not auto-start stream for {camera_id}: {e}")
+
+    # Prefer last_good_frame (sticky on disconnect); fall back to current.
+    jpeg = stream_manager.get_snapshot_jpeg(camera_id, quality=max(40, min(95, q)))
+    if jpeg is None:
+        jpeg = stream_manager.get_jpeg_frame(camera_id, quality=max(40, min(95, q)))
+
+    if jpeg is None:
+        # No frame available yet — let the client keep polling.
+        return JSONResponse({"ready": False}, status_code=503, headers={"Cache-Control": "no-store"})
+
+    # Optional downscale for thumbnail size (keep aspect ratio).
+    if w and w > 0:
+        try:
+            arr = np.frombuffer(jpeg, dtype=np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if img is not None and img.shape[1] > w:
+                scale = w / float(img.shape[1])
+                new_h = max(1, int(img.shape[0] * scale))
+                img = cv2.resize(img, (w, new_h), interpolation=cv2.INTER_AREA)
+                ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, max(40, min(95, q))])
+                if ok:
+                    jpeg = buf.tobytes()
+        except Exception as e:
+            logger.debug(f"[thumbnail] resize failed for {camera_id}: {e}")
+
+    return StreamingResponse(
+        iter([jpeg]),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store", "X-Frame-Source": "rtsp-pipeline"},
+    )
+
+
 # ── Camera management (offline) ──────────────────────────
 
 class OfflineCameraRequest(BaseModel):
