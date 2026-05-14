@@ -379,11 +379,13 @@ export function useWebcamRecognition(
           sourceType: "WEB_CAMERA",
           tenant_id: tenantId,
           camera_id: null,
+          threshold,
           frameImage,
           isMirrored: true,
           mirrorPreviewOnly: true,
           originalFrameSize: { width: video.videoWidth, height: video.videoHeight },
           displaySize: { width: video.clientWidth || video.videoWidth, height: video.clientHeight || video.videoHeight },
+          detectedFaceBox: face.bbox,
         }),
       });
 
