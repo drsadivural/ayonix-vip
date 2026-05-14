@@ -594,6 +594,11 @@ class AddFromOnvifRequest(BaseModel):
     ip: str = ""
 
 
+class CameraStreamQualityRequest(BaseModel):
+    mode: str = "auto"  # auto | main | sub | custom
+    profileToken: str = ""
+
+
 def _onvif_error_payload(err: OnvifServiceError) -> dict:
     payload = {
         "error": err.error,
@@ -950,25 +955,58 @@ async def _fetch_profiles_from_media(media_url: str, username: str, password: st
         token = m.group(1)
         block = m.group(2)
         name_match = re.search(r"<[^>]*Name[^>]*>([^<]*)</[^>]*Name>", block)
-        width_match = re.search(r"<[^>]*Width[^>]*>(\d+)", block)
-        height_match = re.search(r"<[^>]*Height[^>]*>(\d+)", block)
-        fps_match = re.search(r"<[^>]*FrameRateLimit[^>]*>(\d+)", block)
-        encoding_match = re.search(r"<[^>]*Encoding[^>]*>([^<]+)", block)
+        # Restrict resolution lookup to the VideoEncoderConfiguration block when present —
+        # otherwise we may pick up the VideoSourceConfiguration's sensor resolution which
+        # bears no relation to the encoded stream the camera will actually deliver.
+        enc_block = block
+        enc_scope = re.search(
+            r"<[^>]*VideoEncoder(?:2)?Configuration[^>]*>(.*?)</[^>]*VideoEncoder(?:2)?Configuration>",
+            block,
+            re.DOTALL,
+        )
+        if enc_scope:
+            enc_block = enc_scope.group(1)
 
-        video = {}
+        width_match = re.search(r"<[^>]*Width[^>]*>(\d+)", enc_block)
+        height_match = re.search(r"<[^>]*Height[^>]*>(\d+)", enc_block)
+        # FrameRateLimit (Media1) or FrameRate (Media2). Media2 may also expose float values.
+        fps_match = re.search(r"<[^>]*FrameRate(?:Limit)?[^>]*>([\d.]+)", enc_block)
+        bitrate_match = re.search(r"<[^>]*BitrateLimit[^>]*>(\d+)", enc_block)
+        if not bitrate_match:
+            bitrate_match = re.search(r"<[^>]*Bitrate[^>]*>(\d+)", enc_block)
+        encoding_match = re.search(r"<[^>]*Encoding[^>]*>([^<]+)", enc_block)
+
+        video: dict = {}
         if width_match:
             video["width"] = int(width_match.group(1))
         if height_match:
             video["height"] = int(height_match.group(1))
         if fps_match:
-            video["fps"] = int(fps_match.group(1))
+            try:
+                video["fps"] = int(float(fps_match.group(1)))
+            except ValueError:
+                pass
+        if bitrate_match:
+            video["bitrate_kbps"] = int(bitrate_match.group(1))
+
+        codec_raw = encoding_match.group(1).strip() if encoding_match else ""
+        # Normalise vendor-specific encoding names: "H264", "H.264", "JPEG", "MJPEG", "H265", "HEVC".
+        codec_norm = codec_raw.upper().replace(".", "").replace("-", "")
+        if codec_norm in {"HEVC", "H265"}:
+            codec = "H265"
+        elif codec_norm == "H264":
+            codec = "H264"
+        elif codec_norm in {"JPEG", "MJPEG"}:
+            codec = "MJPEG"
+        else:
+            codec = codec_raw or None
 
         profile_name = name_match.group(1).strip() if name_match else token
         profiles.append({
             "token": token,
             "name": profile_name,
             "video": video,
-            "encoding": encoding_match.group(1).strip() if encoding_match else None,
+            "encoding": codec,
             "source": media_ns,
         })
 
@@ -997,12 +1035,128 @@ async def _fetch_onvif_profiles(device_url: str, username: str, password: str, m
     for media_ns, url in attempts:
         try:
             profiles = await _fetch_profiles_from_media(url, username, password, media_ns, time_offset_ms)
+            # Some firmwares return profiles without inline VideoEncoderConfiguration data.
+            # Backfill missing width/height from GetVideoEncoderConfigurations so ranking is accurate.
+            if any(not (p.get("video") or {}).get("width") for p in profiles):
+                try:
+                    encoders = await _fetch_video_encoder_configs(url, username, password, media_ns, time_offset_ms)
+                    if encoders:
+                        # Best-effort: assign encoders in document order to profiles missing data.
+                        encoder_iter = iter(encoders)
+                        for p in profiles:
+                            if (p.get("video") or {}).get("width"):
+                                continue
+                            try:
+                                enc = next(encoder_iter)
+                            except StopIteration:
+                                break
+                            p_video = p.setdefault("video", {})
+                            for k in ("width", "height", "fps", "bitrate_kbps"):
+                                if k in enc and k not in p_video:
+                                    p_video[k] = enc[k]
+                            if not p.get("encoding") and enc.get("codec"):
+                                p["encoding"] = enc["codec"]
+                except Exception as exc:  # pragma: no cover — diagnostic only
+                    logger.warning(f"[ONVIF] GetVideoEncoderConfigurations backfill failed: {exc}")
+            logger.info(
+                "[ONVIF] Discovered %d profiles via %s: %s",
+                len(profiles), media_ns,
+                [
+                    f"{p['name']}({(p.get('video') or {}).get('width', '?')}x"
+                    f"{(p.get('video') or {}).get('height', '?')}@"
+                    f"{(p.get('video') or {}).get('fps', '?')}fps,{p.get('encoding') or '?'})"
+                    for p in profiles
+                ],
+            )
             return url, profiles
         except OnvifServiceError as e:
             last_error = e
             continue
 
     raise last_error or OnvifServiceError("MEDIA_SERVICE_NOT_SUPPORTED", "Unable to load profiles from Media1/Media2 service", 502)
+
+
+async def _fetch_video_encoder_configs(media_url: str, username: str, password: str, media_ns: str, time_offset_ms: int) -> list[dict]:
+    """Fetch encoder configurations as a fallback for cameras that omit
+    width/height inside <Profiles>. Returns [{width,height,fps,bitrate_kbps,codec}]."""
+    import re
+
+    if media_ns == "media2":
+        soap_body = "<tr2:GetVideoEncoderConfigurations/>"
+        action = "Media2.GetVideoEncoderConfigurations"
+    else:
+        soap_body = "<trt:GetVideoEncoderConfigurations/>"
+        action = "Media1.GetVideoEncoderConfigurations"
+
+    status, body = await _onvif_soap_request(
+        media_url, soap_body, soap_action=action,
+        username=username, password=password, time_offset_ms=time_offset_ms,
+    )
+    if status >= 400:
+        return []
+
+    out: list[dict] = []
+    for m in re.finditer(
+        r"<[^>]*Configurations[^>]*>(.*?)</[^>]*Configurations>", body, re.DOTALL
+    ):
+        block = m.group(1)
+        w = re.search(r"<[^>]*Width[^>]*>(\d+)", block)
+        h = re.search(r"<[^>]*Height[^>]*>(\d+)", block)
+        f = re.search(r"<[^>]*FrameRate(?:Limit)?[^>]*>([\d.]+)", block)
+        b = re.search(r"<[^>]*BitrateLimit[^>]*>(\d+)", block) or re.search(r"<[^>]*Bitrate[^>]*>(\d+)", block)
+        e = re.search(r"<[^>]*Encoding[^>]*>([^<]+)", block)
+        item: dict = {}
+        if w: item["width"] = int(w.group(1))
+        if h: item["height"] = int(h.group(1))
+        if f:
+            try: item["fps"] = int(float(f.group(1)))
+            except ValueError: pass
+        if b: item["bitrate_kbps"] = int(b.group(1))
+        if e:
+            raw = e.group(1).strip().upper().replace(".", "").replace("-", "")
+            item["codec"] = "H265" if raw in {"HEVC", "H265"} else ("H264" if raw == "H264" else ("MJPEG" if raw in {"JPEG", "MJPEG"} else e.group(1).strip()))
+        if item:
+            out.append(item)
+    return out
+
+
+_SUB_HINT_KEYS = ("sub", "secondary", "extra", "low", "third", "minor")
+_MAIN_HINT_KEYS = ("main", "primary", "high", "first")
+_CODEC_RANK = {"H265": 3, "HEVC": 3, "H264": 2, "MJPEG": 1}
+
+
+def _profile_score(p: dict) -> tuple:
+    """Score a profile so the highest-quality stream wins.
+    Sort key (descending): area, fps, bitrate, codec preference, main-hint, name."""
+    name = (p.get("name") or "").lower()
+    video = p.get("video") or {}
+    area = int(video.get("width") or 0) * int(video.get("height") or 0)
+    fps = int(video.get("fps") or 0)
+    bitrate = int(video.get("bitrate_kbps") or 0)
+    codec = (p.get("encoding") or "").upper().replace(".", "").replace("-", "")
+    codec_pref = _CODEC_RANK.get(codec, 0)
+    main_hint = 1 if any(k in name for k in _MAIN_HINT_KEYS) else 0
+    sub_hint = 1 if any(k in name for k in _SUB_HINT_KEYS) else 0
+    # Higher tuple sorts first when reverse=True.
+    return (area, fps, bitrate, codec_pref, main_hint, -sub_hint)
+
+
+def pick_best_profile(profiles: list[dict], mode: str = "auto", token: str | None = None) -> dict | None:
+    """Select a profile according to the requested quality mode.
+    mode: 'auto' | 'main' | 'sub' | 'custom'."""
+    if not profiles:
+        return None
+    if mode == "custom" and token:
+        for p in profiles:
+            if p.get("token") == token:
+                return p
+    ranked = sorted(profiles, key=_profile_score, reverse=True)
+    if mode == "main":
+        return ranked[0]
+    if mode == "sub":
+        return ranked[-1]
+    # auto / fallback
+    return ranked[0]
 
 
 async def _fetch_stream_uri_from_media(media_url: str, username: str, password: str, profile_token: str, media_ns: str, time_offset_ms: int) -> str:
@@ -1170,21 +1324,16 @@ async def onvif_get_profiles(req: OnvifGetProfilesRequest):
         time_offset = await _get_device_time_offset(req.deviceServiceUrl)
         media_service_url, profiles = await _fetch_onvif_profiles(req.deviceServiceUrl, req.username, req.password, time_offset_ms=time_offset)
 
-        def _profile_rank(p: dict) -> tuple:
-            """Sort profiles so the MAIN (highest-resolution) stream comes
-            first. Most cameras expose a 640x480 sub-stream alongside a
-            full-HD main stream — operators expect the native/main feed."""
-            name = (p.get("name") or "").lower()
-            video = p.get("video") or {}
-            width = int(video.get("width") or 0)
-            height = int(video.get("height") or 0)
-            area = width * height
-            # 0 = main (preferred), 1 = sub. Negative area so larger sorts first.
-            main_hint = 1 if any(k in name for k in ["sub", "secondary", "extra", "low", "third"]) else 0
-            return (main_hint, -area)
-
-        profiles = sorted(profiles, key=_profile_rank)
-        default_profile_token = profiles[0].get("token") if profiles else None
+        profiles = sorted(profiles, key=_profile_score, reverse=True)
+        best = pick_best_profile(profiles, "auto")
+        default_profile_token = best.get("token") if best else None
+        if best:
+            v = best.get("video") or {}
+            logger.info(
+                "[ONVIF] Auto-selected best profile token=%s name=%s %sx%s@%sfps codec=%s",
+                best.get("token"), best.get("name"),
+                v.get("width"), v.get("height"), v.get("fps"), best.get("encoding"),
+            )
 
         return {
             "mediaServiceUrl": media_service_url,
@@ -1237,15 +1386,36 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
         resolved_device_url = device_info["deviceServiceUrl"]
         resolved_media_url = req.mediaServiceUrl or device_info.get("mediaServiceUrl", "")
 
+        # Always discover profiles so we can persist canonical metadata and
+        # auto-select the best stream when the caller did not pin one.
+        profiles_result = await onvif_get_profiles(
+            OnvifGetProfilesRequest(
+                deviceServiceUrl=resolved_device_url,
+                username=req.username,
+                password=req.password,
+            )
+        )
+        all_profiles: list[dict] = profiles_result.get("profiles") or []
+        chosen_token = req.profileToken or profiles_result.get("defaultProfileToken") or ""
+        chosen = pick_best_profile(
+            all_profiles,
+            mode="custom" if req.profileToken else "auto",
+            token=req.profileToken or None,
+        )
+        if not chosen and all_profiles:
+            chosen = all_profiles[0]
+        if chosen:
+            chosen_token = chosen.get("token") or chosen_token
+
         rtsp_url = req.rtspUrl
-        if not rtsp_url and req.profileToken:
+        if not rtsp_url and chosen_token:
             stream_result = await onvif_get_stream_uri(
                 OnvifGetStreamUriRequest(
                     mediaServiceUrl=resolved_media_url,
                     deviceServiceUrl=resolved_device_url,
                     username=req.username,
                     password=req.password,
-                    profileToken=req.profileToken,
+                    profileToken=chosen_token,
                 )
             )
             rtsp_url = stream_result["rtspUrl"]
@@ -1265,7 +1435,7 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
                 )
             logger.info(
                 "[ONVIF] Selected RTSP profile %s for %s resolves to %s",
-                req.profileToken or "default",
+                chosen_token or "default",
                 req.ip or resolved_device_url,
                 probe.get("resolution") or "unknown",
             )
@@ -1274,6 +1444,13 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
 
         parsed = urlparse(resolved_device_url)
         db = _get_offline_db()
+        chosen_video = (chosen or {}).get("video") or {}
+        # Probe results are authoritative when present (they reflect the actual
+        # encoded stream the camera will deliver, not the advertised config).
+        stream_w = int(probe.get("width") or chosen_video.get("width") or 0)
+        stream_h = int(probe.get("height") or chosen_video.get("height") or 0)
+        stream_codec = (probe.get("codec") or (chosen or {}).get("encoding") or "").upper() or None
+        stream_fps_val = int(chosen_video.get("fps") or 0) or 30
         cam_data = {
             "name": req.name,
             "type": "ONVIF",
@@ -1284,9 +1461,19 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
             "rtsp_url": _inject_rtsp_credentials(rtsp_url, req.username, req.password) if rtsp_url else "",
             "xaddr": resolved_device_url,
             "fps": 10,
-            "resolution": probe.get("resolution") or "native",
+            "resolution": (f"{stream_w}x{stream_h}" if stream_w and stream_h else (probe.get("resolution") or "native")),
             "status": "UNKNOWN",
             "tenant_id": "default",
+            # Canonical stream metadata so the UI can show "Main Stream • 2688×1520 • H.265 • 25 FPS"
+            # without re-querying the camera, and so the operator can switch quality later.
+            "onvif_profile_token": chosen_token,
+            "stream_uri": rtsp_url or "",
+            "stream_width": stream_w,
+            "stream_height": stream_h,
+            "stream_fps": stream_fps_val,
+            "stream_bitrate": int(chosen_video.get("bitrate_kbps") or 0),
+            "stream_codec": stream_codec or "",
+            "stream_quality_mode": "custom" if req.profileToken else "auto",
         }
 
         result = db.add_camera(cam_data)
@@ -1365,6 +1552,93 @@ async def camera_onvif_profiles(camera_id: str):
         return {"profiles": result.get("profiles", []), "cameraId": camera_id}
     except HTTPException as e:
         raise e
+
+
+@app.post("/api/cameras/{camera_id}/stream-quality")
+async def camera_set_stream_quality(camera_id: str, req: CameraStreamQualityRequest):
+    """Re-discover ONVIF profiles for a camera, re-select the requested
+    quality profile, persist the chosen stream URI + metadata, and restart
+    the ingest worker so the new resolution is delivered immediately."""
+    db = _get_offline_db()
+    cam = db.get_camera(camera_id)
+    if not cam:
+        raise HTTPException(404, detail={"error": "NOT_FOUND", "details": f"Camera {camera_id} not found"})
+    if cam.get("type") != "ONVIF":
+        raise HTTPException(400, detail={"error": "NOT_ONVIF", "details": "Stream quality selection requires ONVIF"})
+    xaddr = cam.get("xaddr") or ""
+    if not xaddr:
+        raise HTTPException(400, detail={"error": "NO_XADDR", "details": "Camera has no ONVIF xaddr configured"})
+
+    mode = (req.mode or "auto").lower()
+    if mode not in {"auto", "main", "sub", "custom"}:
+        raise HTTPException(400, detail={"error": "INVALID_MODE", "details": f"Unknown mode: {req.mode}"})
+    if mode == "custom" and not req.profileToken:
+        raise HTTPException(400, detail={"error": "MISSING_PROFILE", "details": "profileToken is required for custom mode"})
+
+    username = cam.get("onvif_username") or ""
+    password = cam.get("onvif_password") or ""
+
+    try:
+        profiles_result = await onvif_get_profiles(
+            OnvifGetProfilesRequest(deviceServiceUrl=xaddr, username=username, password=password)
+        )
+        all_profiles = profiles_result.get("profiles") or []
+        chosen = pick_best_profile(all_profiles, mode=mode, token=req.profileToken or None)
+        if not chosen:
+            raise HTTPException(404, detail={"error": "NO_PROFILE", "details": "No matching ONVIF profile available"})
+
+        stream_result = await onvif_get_stream_uri(
+            OnvifGetStreamUriRequest(
+                mediaServiceUrl=profiles_result.get("mediaServiceUrl", ""),
+                deviceServiceUrl=xaddr,
+                username=username,
+                password=password,
+                profileToken=chosen["token"],
+            )
+        )
+        rtsp_url = _inject_rtsp_credentials(stream_result["rtspUrl"], username, password)
+
+        probe = await _probe_rtsp_with_ffprobe(rtsp_url, timeout_sec=8)
+        if not probe.get("ok"):
+            raise HTTPException(400, detail={"error": "RTSP_PROBE_FAILED", "details": probe.get("error", "ffprobe failed")})
+
+        chosen_video = chosen.get("video") or {}
+        stream_w = int(probe.get("width") or chosen_video.get("width") or 0)
+        stream_h = int(probe.get("height") or chosen_video.get("height") or 0)
+        stream_codec = (probe.get("codec") or chosen.get("encoding") or "").upper() or ""
+
+        updated = db.update_camera_stream(camera_id, {
+            "rtsp_url": rtsp_url,
+            "stream_uri": stream_result["rtspUrl"],
+            "onvif_profile_token": chosen["token"],
+            "stream_width": stream_w,
+            "stream_height": stream_h,
+            "stream_fps": int(chosen_video.get("fps") or 0),
+            "stream_bitrate": int(chosen_video.get("bitrate_kbps") or 0),
+            "stream_codec": stream_codec,
+            "stream_quality_mode": mode,
+            "resolution": f"{stream_w}x{stream_h}" if stream_w and stream_h else (probe.get("resolution") or "native"),
+            "stream_degraded": 0,
+            "stream_degraded_reason": "",
+        })
+
+        # Restart the live worker so the new resolution is delivered immediately.
+        try:
+            from .rtsp_stream import stream_manager
+            stream_manager.stop_stream(camera_id)
+            stream_manager.start_stream(camera_id, rtsp_url, int(cam.get("fps") or 10))
+        except Exception as exc:  # pragma: no cover — best-effort
+            logger.warning(f"[ONVIF] Could not restart stream for {camera_id}: {exc}")
+
+        logger.info(
+            "[ONVIF] Stream quality changed for %s: mode=%s token=%s %sx%s codec=%s",
+            camera_id, mode, chosen["token"], stream_w, stream_h, stream_codec,
+        )
+        return {"ok": True, "camera": updated, "selectedProfile": chosen}
+    except HTTPException:
+        raise
+    except OnvifServiceError as e:
+        raise HTTPException(status_code=e.status_code, detail=_onvif_error_payload(e))
 
 
 
