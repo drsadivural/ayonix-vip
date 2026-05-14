@@ -2212,6 +2212,7 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
       )
 
     crop_meta = None
+    debug_source_key = source_key
     try:
       faces = _detect_uploaded_frame(frame)
 
@@ -2245,13 +2246,14 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
                           f["landmarks"] = [[float(p[0] + x1), float(p[1] + y1)] for p in f["landmarks"]]
                   faces = crop_faces
                   crop_meta = {"x": x1, "y": y1, "w": x2 - x1, "h": y2 - y1}
+                  debug_source_key = f"{source_key}:crop"
           except Exception:
               logger.exception("[identify-frame] crop retry failed")
     except Exception as exc:
       logger.exception("[identify-frame] production pipeline failed")
       raise HTTPException(500, {"error": "Recognition service error", "detail": str(exc)})
 
-    debug = get_last_inference_debug(source_key)
+    debug = get_last_inference_debug(debug_source_key)
     enrollment_count = 0
     candidate_count = 0
     match_result = {"matches": [], "top_match": None}
