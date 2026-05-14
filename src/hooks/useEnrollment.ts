@@ -5,9 +5,19 @@ import { toast } from "sonner";
 import { resolveEnrollmentImageUrl } from "@/lib/enrollmentImages";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { safeUUID } from "@/lib/uuid";
+import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
 
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+const activeTenantId = (tenantId: string) => isOfflineMode ? "default" : tenantId;
+const parseTags = (tags: unknown): string[] => {
+  if (Array.isArray(tags)) return tags as string[];
+  if (typeof tags === "string") {
+    try { return JSON.parse(tags); } catch { return tags ? [tags] : []; }
+  }
+  return [];
+};
 
 export interface PersonRow {
   id: string;
@@ -42,6 +52,16 @@ export function usePersons() {
   return useQuery({
     queryKey: ["persons", tenantId],
     queryFn: async () => {
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/persons?tenant_id=default`);
+        const data = await res.json().catch(() => []);
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return (Array.isArray(data) ? data : []).map((p: any) => ({
+          ...p,
+          tags: parseTags(p.tags),
+          status: p.status === "active" ? "enrolled" : (p.status || "enrolled"),
+        })) as PersonRow[];
+      }
       const { data, error } = await supabase
         .from("persons")
         .select("*")
@@ -50,7 +70,7 @@ export function usePersons() {
       if (error) throw error;
       return (data ?? []) as PersonRow[];
     },
-    enabled: !!tenantId,
+    enabled: isOfflineMode || !!tenantId,
   });
 }
 
