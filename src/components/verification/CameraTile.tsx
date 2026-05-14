@@ -126,6 +126,11 @@ const CameraTile = memo(function CameraTile({
   const isReconnecting = streamState === "RECONNECTING";
   const isDegraded = streamState === "DEGRADED";
   const StateIcon = stateInfo.icon;
+  const liveResolution = streamHealth?.resolution && streamHealth.resolution !== "unknown"
+    ? streamHealth.resolution
+    : wsDebug?.frameWidth && wsDebug?.frameHeight
+      ? `${wsDebug.frameWidth}×${wsDebug.frameHeight}`
+      : resolution;
 
   return (
     <div
@@ -171,7 +176,7 @@ const CameraTile = memo(function CameraTile({
           ) : isOnline ? (
             <span>{fps} FPS</span>
           ) : null}
-          <span>{resolution}</span>
+          <span>{liveResolution}</span>
         </div>
       </div>
 
