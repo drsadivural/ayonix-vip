@@ -110,7 +110,7 @@ export function setGatewayLanBase(url: string) {
  */
 export function getStreamMjpegUrl(cameraId: string, quality: "sub" | "main" = "sub"): string | null {
   if (isOfflineMode) {
-    return `${API_BASE}/v1/stream/${cameraId}/mjpeg?quality=${quality}`;
+    return `${API_BASE}/api/cameras/${cameraId}/mjpeg?quality=${quality}`;
   }
   // Cloud mode: never expose LAN/HTTP URLs to the browser. Streams must go
   // through the Cloudflare relay (HTTPS/WSS).
