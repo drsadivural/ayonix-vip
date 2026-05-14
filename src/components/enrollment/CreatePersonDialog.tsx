@@ -79,6 +79,21 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
   const deleteEnrollmentImage = useDeleteEnrollmentImage();
   const isEditMode = !!editPerson?.id;
 
+  const rollbackCreatedPerson = useCallback(async (personId: string) => {
+    try {
+      if (isOfflineMode) {
+        await fetch(`${API_BASE}/api/persons/${personId}`, { method: "DELETE" });
+      } else {
+        await supabase.from("face_embeddings").delete().eq("person_id", personId).eq("tenant_id", tenantId);
+        await supabase.from("enrollment_images").delete().eq("person_id", personId).eq("tenant_id", tenantId);
+        await supabase.from("persons").delete().eq("id", personId).eq("tenant_id", tenantId);
+      }
+      queryClient.invalidateQueries({ queryKey: ["persons", tenantId] });
+    } catch (rollbackErr) {
+      console.error("[Enrollment] rollback failed:", rollbackErr);
+    }
+  }, [queryClient, tenantId]);
+
   // Load existing images for edit mode
   const { data: existingImages = [] } = usePersonImages(isEditMode ? editPerson!.id : null);
 
@@ -409,6 +424,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
     setEnrolling(true);
     setVerification(null);
     setExtractionError(null);
+    let createdPersonId: string | null = null;
 
     try {
       const t0 = performance.now();
@@ -479,6 +495,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
           tags: [category],
         });
         personId = person.id;
+        createdPersonId = person.id;
       }
 
       // 6. Upload best thumbnail image
@@ -489,9 +506,9 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
       for (const face of validFaces) {
         const regRes = await fetch(`${FUNC_URL}/register`, {
           method: "POST",
-          headers: await getAuthHeaders(),
+          headers: await apiHeaders(),
           body: JSON.stringify({
-            tenant_id: tenantId,
+            tenant_id: isOfflineMode ? "default" : tenantId,
             person_id: personId,
             embedding: face.embedding,
             model_version: "arcface-v1.0",
@@ -504,35 +521,50 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
       }
 
       // 8. Verify round-trip: read back the embedding from DB
-      const { data: savedEmbeddings } = await supabase
-        .from("face_embeddings")
-        .select("embedding")
-        .eq("person_id", personId)
-        .eq("tenant_id", tenantId)
-        .limit(1)
-        .single();
+      if (!isOfflineMode) {
+        const { data: savedEmbeddings } = await supabase
+          .from("face_embeddings")
+          .select("embedding")
+          .eq("person_id", personId)
+          .eq("tenant_id", tenantId)
+          .limit(1)
+          .single();
 
-      if (savedEmbeddings?.embedding) {
-        const roundTripSim = cosineSimilarity(firstEmb, savedEmbeddings.embedding);
-        if (roundTripSim < 0.999) {
-          console.warn(`[Enrollment] Round-trip similarity: ${roundTripSim.toFixed(4)} — possible serialization issue`);
-        } else {
-          console.log(`[Enrollment] Round-trip verification PASS: similarity=${roundTripSim.toFixed(4)}`);
+        if (savedEmbeddings?.embedding) {
+          const roundTripSim = cosineSimilarity(firstEmb, savedEmbeddings.embedding);
+          if (roundTripSim < 0.999) {
+            console.warn(`[Enrollment] Round-trip similarity: ${roundTripSim.toFixed(4)} — possible serialization issue`);
+          } else {
+            console.log(`[Enrollment] Round-trip verification PASS: similarity=${roundTripSim.toFixed(4)}`);
+          }
         }
       }
 
       // 9. Set status to enrolled and invalidate cache
-      await supabase.from("persons").update({ status: "enrolled" }).eq("id", personId).eq("tenant_id", tenantId);
+      if (isOfflineMode) {
+        const statusRes = await fetch(`${API_BASE}/api/persons/${personId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tenant_id: "default", status: "enrolled" }),
+        });
+        const statusData = await statusRes.json().catch(() => ({}));
+        if (!statusRes.ok) throw new Error(statusData.detail || statusData.error || `Status update failed (${statusRes.status})`);
+      } else {
+        await supabase.from("persons").update({ status: "enrolled" }).eq("id", personId).eq("tenant_id", tenantId);
+      }
       queryClient.invalidateQueries({ queryKey: ["persons", tenantId] });
 
       toast.success(`${displayName} enrolled successfully with ${validFaces.length} embedding(s)`);
       handleClose();
     } catch (err: any) {
+      if (createdPersonId) {
+        await rollbackCreatedPerson(createdPersonId);
+      }
       toast.error(`Enrollment failed: ${err.message}`);
     } finally {
       setEnrolling(false);
     }
-  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, updatePerson, uploadImage, extractEmbeddings, extractionError, isEditMode, editPerson, queryClient]);
+  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, updatePerson, uploadImage, extractEmbeddings, extractionError, isEditMode, editPerson, queryClient, rollbackCreatedPerson]);
 
   // Handle edit-mode profile-only save (no new faces)
   const handleSaveProfile = useCallback(async () => {
