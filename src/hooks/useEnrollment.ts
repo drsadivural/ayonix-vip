@@ -288,6 +288,16 @@ export function useUpdatePerson() {
       status?: string;
     }) => {
       const { id, ...updates } = params;
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/persons/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tenant_id: activeTenantId(tenantId), ...updates }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return { ...data, tags: parseTags(data.tags) } as PersonRow;
+      }
       const { data, error } = await supabase
         .from("persons")
         .update(updates)
@@ -315,6 +325,12 @@ export function useDeletePerson() {
 
   return useMutation({
     mutationFn: async (personId: string) => {
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/persons/${personId}`, { method: "DELETE" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return;
+      }
       // Delete face embeddings
       await supabase
         .from("face_embeddings")
