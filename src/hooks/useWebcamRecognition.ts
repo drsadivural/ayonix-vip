@@ -366,7 +366,7 @@ export function useWebcamRecognition(
   const processSingleFace = useCallback(async (
     face: DetectedFace,
     video: HTMLVideoElement,
-  ): Promise<{ detection: LiveDetection | null; match: RecognitionMatch | null }> => {
+  ): Promise<{ detection: LiveDetection | null; match: RecognitionMatch | null; diagnostics?: WebcamVerificationDiagnostics; debugImages?: RecognitionState["debugImages"] }> => {
     if (isOfflineMode) {
       const frameImage = captureUnmirroredFrame(video);
       if (!frameImage) return { detection: null, match: null };
@@ -434,7 +434,7 @@ export function useWebcamRecognition(
           detectedFaceThumbnail: data.debugImages?.selectedFaceCrop || frameImage,
         };
         detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
-        return { detection: det, match: currentMatch };
+        return { detection: det, match: currentMatch, diagnostics, debugImages: data.debugImages };
       }
 
       face.recognition = null;
@@ -450,7 +450,7 @@ export function useWebcamRecognition(
         };
         detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
       }
-      return { detection: null, match: null };
+      return { detection: null, match: null, diagnostics, debugImages: data.debugImages };
     }
 
     const { raw: rawImage, processed: processedImage } = cropAndProcessFace(video, face);
