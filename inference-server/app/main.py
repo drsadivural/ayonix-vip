@@ -173,6 +173,13 @@ async def health():
     return info
 
 
+@app.get("/api/health")
+async def api_health():
+    """Alias of /health reachable through the UI nginx proxy (which only
+    forwards /api/ and /ws/ to the inference server)."""
+    return await health()
+
+
 # ── Detect ───────────────────────────────────────────────
 @app.post("/detect")
 async def detect(
