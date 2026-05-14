@@ -9,7 +9,7 @@ import logging
 import time
 import json
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Optional, Any
 
 import httpx
 import numpy as np
@@ -51,6 +51,38 @@ def _detect(image, max_faces=20, threshold=None):
     if settings.offline_mode:
         return detect_faces_offline(image, settings.models_dir, settings.gpu_enabled, max_faces, thresh)
     return detect_faces(image, max_faces, thresh)
+
+
+def _embedding_stats(embedding: Optional[list]) -> dict:
+    """Small diagnostics block for validating FR output without logging vectors."""
+    if not embedding:
+        return {"length": 0, "norm": 0.0, "nanCount": 0, "allZero": True, "valid": False}
+    arr = np.array(embedding, dtype=np.float32)
+    nan_count = int(np.isnan(arr).sum())
+    finite = arr[np.isfinite(arr)]
+    norm = float(np.linalg.norm(finite)) if finite.size else 0.0
+    all_zero = bool(finite.size == 0 or np.allclose(finite, 0.0))
+    return {
+        "length": int(arr.size),
+        "norm": round(norm, 6),
+        "nanCount": nan_count,
+        "allZero": all_zero,
+        "valid": bool(arr.size >= 64 and nan_count == 0 and not all_zero and norm > 0),
+    }
+
+
+def _normalize_bbox_for_debug(face: dict, frame_w: int, frame_h: int) -> dict:
+    bbox = face.get("bbox") or []
+    if len(bbox) < 4 or frame_w <= 0 or frame_h <= 0:
+        return {}
+    x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
+    return {
+        "x": round(x1 / frame_w, 6),
+        "y": round(y1 / frame_h, 6),
+        "w": round((x2 - x1) / frame_w, 6),
+        "h": round((y2 - y1) / frame_h, 6),
+        "px": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
+    }
 
 
 # ── App lifecycle ──
