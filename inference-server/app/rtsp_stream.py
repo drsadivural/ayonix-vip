@@ -464,7 +464,9 @@ class RTSPCapture:
         """Build a single stable universal ffmpeg command.
         Uses an EXPLICIT scale={out_w}:{out_h} (not -2 auto) so the raw
         bgr24 frame size matches what the Python side reshapes. Mismatch here
-        causes side-by-side / scanline artifacts.
+        causes side-by-side / scanline artifacts. We do NOT cap the source
+        FPS — operators see the camera's native cadence; the consumer side
+        (pipeline / MJPEG) throttles as needed.
         """
         return (
             "stable_tcp",
@@ -483,7 +485,7 @@ class RTSPCapture:
                 "-an",
                 "-dn",
                 "-sn",
-                "-vf", f"scale={out_w}:{out_h}:flags=bilinear,setsar=1,format=bgr24,fps=15",
+                "-vf", f"scale={out_w}:{out_h}:flags=bilinear,setsar=1,format=bgr24",
                 "-f", "rawvideo",
                 "-pix_fmt", "bgr24",
                 "pipe:1",
