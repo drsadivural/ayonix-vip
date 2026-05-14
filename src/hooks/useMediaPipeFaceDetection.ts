@@ -223,11 +223,11 @@ export function useMediaPipeFaceDetection(
         }
         candidates = stableValid;
       } else {
-        // Permissive mode: drop only the cheapest hard failures (size).
-        // Other rejection reasons remain visible in raw debug overlay.
-        candidates = annotated.filter(
-          (f) => !f.validation || f.validation.valid || f.validation.reason !== "FACE_TOO_SMALL"
-        );
+        // Production webcam mode must behave like the IP/ONVIF live pipeline:
+        // the detector output is the source of truth for live boxes, tracking,
+        // landmarks/mesh, and recognition. Validation metadata is still kept
+        // only for the optional debug overlay, not for gating production draw.
+        candidates = annotated;
       }
 
       // ─── NMS over candidate faces ───
