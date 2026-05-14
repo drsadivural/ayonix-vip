@@ -69,6 +69,17 @@ export interface AppSettings {
 }
 
 const STORAGE_KEY = "ayonix_app_settings";
+const VALIDATION_RESET_VERSION_KEY = "ayonix_validation_reset_v2";
+
+// Keys whose persisted values should be force-reset to the new permissive
+// defaults once (so users with stale strict thresholds get working webcam
+// detection without needing to manually reset settings).
+const VALIDATION_KEYS_TO_RESET: Array<keyof AppSettings> = [
+  "faceAspectMin", "faceAspectMax", "minEyeDistRatio",
+  "maxYaw", "maxPitch", "maxRoll",
+  "minBlurScore", "minBrightness", "maxBrightness", "minContrast",
+  "consecutiveFramesRequired", "invalidFramesToDrop",
+];
 
 export const DEFAULT_SETTINGS: AppSettings = {
   defaultCameraId: "",
@@ -88,19 +99,19 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
   minFaceWidth: 64,
   minFaceHeight: 64,
-  faceAspectMin: 0.65,
-  faceAspectMax: 1.45,
-  minEyeDistRatio: 0.20,
-  maxYaw: 45,
-  maxPitch: 35,
-  maxRoll: 35,
-  minBlurScore: 8,
-  minBrightness: 35,
-  maxBrightness: 235,
-  minContrast: 8,
+  faceAspectMin: 0.55,
+  faceAspectMax: 1.6,
+  minEyeDistRatio: 0.12,
+  maxYaw: 60,
+  maxPitch: 50,
+  maxRoll: 50,
+  minBlurScore: 2,
+  minBrightness: 15,
+  maxBrightness: 250,
+  minContrast: 4,
   nmsIou: 0.35,
-  consecutiveFramesRequired: 2,
-  invalidFramesToDrop: 5,
+  consecutiveFramesRequired: 1,
+  invalidFramesToDrop: 8,
   verificationLargestOnly: true,
   showRejectedDetections: false,
 
@@ -135,7 +146,17 @@ export function getSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      _cache = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      const stored = JSON.parse(raw);
+      // One-time migration: drop stale strict validation thresholds so the
+      // new permissive defaults take effect for existing users.
+      if (!localStorage.getItem(VALIDATION_RESET_VERSION_KEY)) {
+        for (const k of VALIDATION_KEYS_TO_RESET) delete stored[k];
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+          localStorage.setItem(VALIDATION_RESET_VERSION_KEY, "1");
+        } catch { /* ignore */ }
+      }
+      _cache = { ...DEFAULT_SETTINGS, ...stored };
     } else {
       _cache = { ...DEFAULT_SETTINGS };
     }
