@@ -3,7 +3,7 @@
  *
  * In offline/on-premise mode:
  *   - VITE_OFFLINE_MODE=true (set at build time)
- *   - VITE_API_BASE=http://localhost:8100 (the local inference server)
+ *   - VITE_API_BASE empty by default, so browser API calls use the UI nginx proxy
  *   - All API calls go to the local backend instead of Supabase Edge Functions
  *   - No external CDN, font, or telemetry calls
  */
@@ -14,11 +14,11 @@ export const isOfflineMode = import.meta.env.VITE_OFFLINE_MODE === "true";
 
 /**
  * Base URL for the inference/matching API.
- * - Offline: http://localhost:8100 (local backend)
+ * - Offline: same-origin nginx proxy by default
  * - Online:  Supabase Edge Function URL
  */
 export const API_BASE = isOfflineMode
-  ? (import.meta.env.VITE_API_BASE ?? "http://localhost:8100")
+  ? (import.meta.env.VITE_API_BASE ?? "")
   : `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 
 /**
@@ -65,7 +65,7 @@ export async function callApi(path: string, options: RequestInit = {}) {
  * WebSocket URL for realtime recognition results (offline only).
  */
 export function getRecognitionWsUrl(cameraId: string): string {
-  const base = import.meta.env.VITE_API_BASE ?? "http://localhost:8100";
+  const base = import.meta.env.VITE_API_BASE ?? "";
   const wsBase = base.replace(/^http/, "ws");
   return `${wsBase}/ws/recognition/${cameraId}`;
 }
