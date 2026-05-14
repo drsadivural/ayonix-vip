@@ -13,6 +13,7 @@ import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerDescription, Dr
 import IpChangeBanner from "@/components/cameras/IpChangeBanner";
 import EditCameraDialog from "@/components/cameras/EditCameraDialog";
 import { RelayPlayer } from "@/components/cameras/RelayPlayer";
+import WebcamTile from "@/components/verification/WebcamTile";
 
 interface DiscoveredDevice {
   ip: string;
@@ -192,56 +193,7 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
       </div>
       <div className="aspect-video bg-background rounded flex items-center justify-center border border-border/30 overflow-hidden relative">
         {cam.type === "WEBCAM" ? (
-          <>
-            <video ref={videoRef} autoPlay playsInline muted className={`w-full h-full object-cover ${webcamActive ? "block" : "hidden"}`} />
-            {!webcamActive && (
-              <div className="text-center space-y-3">
-                <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto" strokeWidth={1} />
-                {webcamError && <p className="text-xs text-destructive max-w-xs whitespace-pre-line">{webcamError}</p>}
-                {webcamDevices.length > 1 && (
-                  <select
-                    value={selectedWebcamId}
-                    onChange={(e) => setSelectedWebcamId(e.target.value)}
-                    className="text-xs bg-background border border-border rounded px-2 py-1 text-foreground max-w-xs"
-                  >
-                    <option value="">Default camera</option>
-                    {webcamDevices.map((d, i) => (
-                      <option key={d.deviceId} value={d.deviceId}>
-                        {d.label || `Camera ${i + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <button onClick={handleOpenWebcam} className="px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity">
-                  Open Webcam
-                </button>
-              </div>
-            )}
-            {webcamActive && (
-              <>
-                <div className="absolute top-2 left-2">
-                  <span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">
-                    <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" /> Live
-                  </span>
-                </div>
-                {webcamDevices.length > 1 && (
-                  <div className="absolute top-2 right-2">
-                    <select
-                      value={selectedWebcamId}
-                      onChange={(e) => handleSelectWebcam(e.target.value)}
-                      className="text-[10px] bg-background/80 border border-border rounded px-1.5 py-0.5 text-foreground max-w-[160px]"
-                    >
-                      {webcamDevices.map((d, i) => (
-                        <option key={d.deviceId} value={d.deviceId}>
-                          {d.label || `Camera ${i + 1}`}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-              </>
-            )}
-          </>
+          <WebcamTile tileId={`camera-page-${cam.id}`} label={cam.name} />
         ) : cam.status === "ONLINE" && isOfflineMode && mjpegSrc ? (
           <>
             <img
