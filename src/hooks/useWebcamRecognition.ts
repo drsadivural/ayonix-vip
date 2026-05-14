@@ -664,11 +664,15 @@ export function useWebcamRecognition(
       let processedCount = 0;
       let attemptedCount = 0;
       let errorCount = 0;
+      let latestDiagnostics: WebcamVerificationDiagnostics | undefined;
+      let latestDebugImages: RecognitionState["debugImages"] | undefined;
 
       for (const r of results) {
         attemptedCount++;
         if (r.status === "fulfilled" && r.value) {
           processedCount++;
+          latestDiagnostics = r.value.diagnostics ?? latestDiagnostics;
+          latestDebugImages = r.value.debugImages ?? latestDebugImages;
           if (r.value.match) {
             allMatches.push(r.value.match);
             if (!bestMatch || r.value.match.confidence > bestMatch.confidence) {
@@ -689,10 +693,12 @@ export function useWebcamRecognition(
       // This avoids the stuck "Detection only" state when the cache was
       // stale, while still showing the correct empty-DB message when it's
       // truly empty.
-      const cachedCount = getCachedEnrolledCount(tenantId).count;
+      const diagnosticCount = latestDiagnostics?.enrollmentCount;
+      const cachedCount = diagnosticCount ?? getCachedEnrolledCount(tenantId).count;
       const nextStatus: RecognitionState["status"] =
         bestMatch ? "matched"
         : attemptedCount > 0 && errorCount === attemptedCount ? "error"
+        : latestDiagnostics?.finalDecision === "Face detected, but embedding failed" ? "error"
         : attemptedCount > 0 && cachedCount === 0 ? "no_enrolled"
         : attemptedCount > 0 ? "unknown"
         : "no_face";
@@ -712,7 +718,7 @@ export function useWebcamRecognition(
         topMatches: allMatches.sort((a, b) => b.confidence - a.confidence).slice(0, 5),
         threshold,
         lastUpdated: Date.now(),
-        enrolledCount: s.enrolledCount,
+        enrolledCount: diagnosticCount ?? s.enrolledCount,
         provider: s.provider,
         providerMessage: s.providerMessage,
         facesProcessed: sortedFaces.length,
@@ -721,7 +727,9 @@ export function useWebcamRecognition(
           : nextStatus === "unknown"
             ? "Unknown"
             : nextStatus,
-        error: nextStatus === "error" ? "Embedding extraction failed for all faces" : undefined,
+        diagnostics: latestDiagnostics ?? s.diagnostics,
+        debugImages: latestDebugImages ?? s.debugImages,
+        error: nextStatus === "error" ? (latestDiagnostics?.lastVerificationError || latestDiagnostics?.finalDecision || "Embedding extraction failed for all faces") : undefined,
       }));
     } catch (e) {
       console.error("[Recognition] Error:", e);
