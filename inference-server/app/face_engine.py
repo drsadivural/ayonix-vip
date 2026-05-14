@@ -381,7 +381,8 @@ def _extract_embedding_offline(rec_session, aligned_face: np.ndarray) -> list:
 
 
 def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
-                         max_faces: int = 20, threshold: float = 0.5, source: str = "offline") -> list:
+                         max_faces: int = 20, threshold: float = 0.5, source: str = "offline",
+                         include_debug_images: bool = False) -> list:
     """
     Detect faces and extract embeddings using individual ONNX models (offline mode).
     Uses one shared FD/LM/FR pipeline for all sources (webcam + ONVIF).
@@ -464,12 +465,24 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
         aligned = _align_face(image, landmarks_5)
         embedding = _extract_embedding_offline(rec_session, aligned)
 
-        results.append({
+        result = {
             "bbox": [float(x1), float(y1), float(x2), float(y2)],
             "confidence": float(score),
             "landmarks": landmarks_5.tolist(),
             "embedding": embedding,
-        })
+        }
+        if include_debug_images:
+            debug_images = {}
+            face_crop = image[y1:y2, x1:x2]
+            for key, img in (("selectedFaceCrop", face_crop), ("alignedFaceCrop", aligned)):
+                if img is not None and img.size:
+                    ok, enc = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    if ok:
+                        import base64
+                        debug_images[key] = "data:image/jpeg;base64," + base64.b64encode(enc.tobytes()).decode("ascii")
+            result["debugImages"] = debug_images
+
+        results.append(result)
 
     debug_info["lastFacesCount"] = int(len(results))
     debug_info["lastModelStage"] = "FR" if results else "LM"

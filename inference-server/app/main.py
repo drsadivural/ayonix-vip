@@ -9,7 +9,7 @@ import logging
 import time
 import json
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Optional, Any
 
 import httpx
 import numpy as np
@@ -51,6 +51,38 @@ def _detect(image, max_faces=20, threshold=None):
     if settings.offline_mode:
         return detect_faces_offline(image, settings.models_dir, settings.gpu_enabled, max_faces, thresh)
     return detect_faces(image, max_faces, thresh)
+
+
+def _embedding_stats(embedding: Optional[list]) -> dict:
+    """Small diagnostics block for validating FR output without logging vectors."""
+    if not embedding:
+        return {"length": 0, "norm": 0.0, "nanCount": 0, "allZero": True, "valid": False}
+    arr = np.array(embedding, dtype=np.float32)
+    nan_count = int(np.isnan(arr).sum())
+    finite = arr[np.isfinite(arr)]
+    norm = float(np.linalg.norm(finite)) if finite.size else 0.0
+    all_zero = bool(finite.size == 0 or np.allclose(finite, 0.0))
+    return {
+        "length": int(arr.size),
+        "norm": round(norm, 6),
+        "nanCount": nan_count,
+        "allZero": all_zero,
+        "valid": bool(arr.size >= 64 and nan_count == 0 and not all_zero and norm > 0),
+    }
+
+
+def _normalize_bbox_for_debug(face: dict, frame_w: int, frame_h: int) -> dict:
+    bbox = face.get("bbox") or []
+    if len(bbox) < 4 or frame_w <= 0 or frame_h <= 0:
+        return {}
+    x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
+    return {
+        "x": round(x1 / frame_w, 6),
+        "y": round(y1 / frame_h, 6),
+        "w": round((x2 - x1) / frame_w, 6),
+        "h": round((y2 - y1) / frame_h, 6),
+        "px": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
+    }
 
 
 # ── App lifecycle ──
@@ -2136,6 +2168,141 @@ async def identify_offline(req: IdentifyRequest):
         raise HTTPException(404, "Offline-only endpoint")
     db = _get_offline_db()
     return db.identify(req.tenant_id, req.embedding, req.threshold, req.limit)
+
+
+class FrameIdentifyRequest(BaseModel):
+    sourceType: str = "WEB_CAMERA"
+    tenant_id: str = "default"
+    branch_id: Optional[str] = None
+    camera_id: Optional[str] = None
+    frameImage: str
+    threshold: Optional[float] = None
+    isMirrored: bool = False
+    mirrorPreviewOnly: bool = True
+    displaySize: Optional[dict[str, Any]] = None
+    originalFrameSize: Optional[dict[str, Any]] = None
+
+
+@app.post("/api/identify-frame")
+async def identify_frame_offline(req: FrameIdentifyRequest):
+    """Production source-agnostic identify path for browser-captured frames.
+
+    This intentionally reuses the same detect_faces_offline -> ArcFace embedding
+    -> OfflineDB.identify pipeline as the ONVIF/RTSP loop instead of accepting a
+    frontend-generated embedding or webcam-only crop.
+    """
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+
+    frame = image_from_base64(req.frameImage)
+    frame_h, frame_w = frame.shape[:2]
+    threshold = req.threshold if req.threshold is not None else settings.recognition_threshold
+    source_key = f"frame:{req.sourceType.lower()}"
+
+    try:
+      faces = detect_faces_offline(
+          frame,
+          models_dir=settings.models_dir,
+          gpu=settings.gpu_enabled,
+          max_faces=settings.max_faces,
+          threshold=settings.detection_threshold,
+          source=source_key,
+          include_debug_images=req.sourceType == "WEB_CAMERA",
+      )
+    except Exception as exc:
+      logger.exception("[identify-frame] production pipeline failed")
+      raise HTTPException(500, {"error": "Recognition service error", "detail": str(exc)})
+
+    debug = get_last_inference_debug(source_key)
+    enrollment_count = 0
+    candidate_count = 0
+    match_result = {"matches": [], "top_match": None}
+    selected_face = None
+    embedding_stats = _embedding_stats(None)
+
+    db = _get_offline_db()
+    try:
+        enrollment_count = db.enrolled_count(req.tenant_id)
+        gallery = db._get_cached_embeddings(req.tenant_id) if hasattr(db, "_get_cached_embeddings") else []
+        candidate_count = len(gallery)
+    except Exception:
+        logger.exception("[identify-frame] enrollment diagnostics failed")
+
+    if faces:
+        selected_face = max(faces, key=lambda f: max(0.0, (float(f["bbox"][2]) - float(f["bbox"][0]))) * max(0.0, (float(f["bbox"][3]) - float(f["bbox"][1]))))
+        embedding = selected_face.get("embedding") or []
+        embedding_stats = _embedding_stats(embedding)
+        if embedding_stats["valid"]:
+            match_result = db.identify(req.tenant_id, embedding, threshold, 5)
+
+    top_match = match_result.get("top_match")
+    final_decision = (
+        "Match found" if top_match else
+        "No valid face detected" if not faces else
+        "Face detected, but embedding failed" if not embedding_stats["valid"] else
+        "No enrollments loaded" if enrollment_count == 0 else
+        "No match above threshold"
+    )
+
+    diagnostics = {
+        "sourceType": req.sourceType,
+        "tenantId": req.tenant_id,
+        "branchId": req.branch_id,
+        "cameraId": req.camera_id,
+        "enrollmentCount": enrollment_count,
+        "detectionCount": len(faces),
+        "selectedFaceBox": _normalize_bbox_for_debug(selected_face, frame_w, frame_h) if selected_face else None,
+        "landmarksCount": len(selected_face.get("landmarks") or []) if selected_face else 0,
+        "isMirrored": req.isMirrored,
+        "mirrorPreviewOnly": req.mirrorPreviewOnly,
+        "originalFrameSize": req.originalFrameSize or {"width": frame_w, "height": frame_h},
+        "canvasFrameSize": {"width": frame_w, "height": frame_h},
+        "displaySize": req.displaySize,
+        "cropSize": None,
+        "alignedFaceSize": "112x112",
+        "embeddingLength": embedding_stats["length"],
+        "embeddingNorm": embedding_stats["norm"],
+        "embeddingNaNCount": embedding_stats["nanCount"],
+        "matcherCandidateCount": candidate_count,
+        "bestMatchName": top_match.get("display_name") if top_match else None,
+        "bestMatchScore": top_match.get("confidence") if top_match else None,
+        "threshold": threshold,
+        "detectionThreshold": settings.detection_threshold,
+        "recognitionThreshold": settings.recognition_threshold,
+        "verificationThreshold": threshold,
+        "modelName": "offline-onnx:w600k_r50",
+        "finalDecision": final_decision,
+        "lastVerificationError": None if top_match or faces else "No valid face detected",
+        "pipelineStage": debug.get("lastModelStage"),
+    }
+
+    debug_images = selected_face.get("debugImages", {}) if selected_face else {}
+    debug_images["capturedFrame"] = req.frameImage
+
+    safe_faces = [
+        {
+            "bbox": f.get("bbox", []),
+            "confidence": f.get("confidence", 0),
+            "landmarks": f.get("landmarks", []),
+            "embeddingLength": len(f.get("embedding") or []),
+        }
+        for f in faces
+    ]
+
+    return {
+        "matches": match_result.get("matches", []),
+        "top_match": top_match,
+        "faces": safe_faces,
+        "face": {
+            "bbox": selected_face.get("bbox") if selected_face else None,
+            "confidence": selected_face.get("confidence", 0) if selected_face else 0,
+            "landmarks": selected_face.get("landmarks", []) if selected_face else [],
+        },
+        "enrollment_count": enrollment_count,
+        "candidate_count": candidate_count,
+        "diagnostics": diagnostics,
+        "debugImages": debug_images,
+    }
 
 
 class VerifyRequest(BaseModel):

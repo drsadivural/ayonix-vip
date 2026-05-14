@@ -61,6 +61,36 @@ export interface RecognitionMatch {
   tags: string[];
 }
 
+export interface WebcamVerificationDiagnostics {
+  sourceType: "WEB_CAMERA" | "IP_CAMERA";
+  tenantId: string;
+  branchId?: string | null;
+  cameraId?: string | null;
+  enrollmentCount: number;
+  detectionCount: number;
+  selectedFaceBox?: unknown;
+  landmarksCount: number;
+  isMirrored: boolean;
+  originalFrameSize: { width: number; height: number };
+  canvasFrameSize: { width: number; height: number };
+  displaySize?: { width: number; height: number } | null;
+  cropSize?: string | null;
+  alignedFaceSize?: string | null;
+  embeddingLength: number;
+  embeddingNorm: number;
+  embeddingNaNCount: number;
+  matcherCandidateCount: number;
+  bestMatchName?: string | null;
+  bestMatchScore?: number | null;
+  threshold: number;
+  detectionThreshold?: number;
+  recognitionThreshold?: number;
+  verificationThreshold?: number;
+  modelName?: string;
+  finalDecision: string;
+  lastVerificationError?: string | null;
+}
+
 export interface RecognitionState {
   status: "idle" | "loading_models" | "no_enrolled" | "no_face" | "recognizing" | "matched" | "unknown" | "error" | "disabled";
   currentMatch: RecognitionMatch | null;
@@ -74,6 +104,12 @@ export interface RecognitionState {
   /** How many faces were processed in the last tick */
   facesProcessed: number;
   lastRecognitionResult?: string;
+  diagnostics?: WebcamVerificationDiagnostics;
+  debugImages?: {
+    capturedFrame?: string;
+    selectedFaceCrop?: string;
+    alignedFaceCrop?: string;
+  };
 }
 
 function tagToCategory(tags: string[] | null): PersonCategory {
@@ -140,6 +176,23 @@ function cropAndProcessFace(
 
   const processedDataUrl = processedCanvas.toDataURL("image/jpeg", 0.92);
   return { raw: rawDataUrl, processed: processedDataUrl };
+}
+
+function captureUnmirroredFrame(video: HTMLVideoElement): string | null {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh || video.readyState < 2) return null;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = vw;
+  canvas.height = vh;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  // The preview is mirrored in CSS only. drawImage(video) captures the real,
+  // unmirrored camera frame, which is the correct orientation for ArcFace.
+  ctx.drawImage(video, 0, 0, vw, vh);
+  return canvas.toDataURL("image/jpeg", 0.9);
 }
 
 /** Upload detected face crop to storage, return public URL */
@@ -313,7 +366,93 @@ export function useWebcamRecognition(
   const processSingleFace = useCallback(async (
     face: DetectedFace,
     video: HTMLVideoElement,
-  ): Promise<{ detection: LiveDetection | null; match: RecognitionMatch | null }> => {
+  ): Promise<{ detection: LiveDetection | null; match: RecognitionMatch | null; diagnostics?: WebcamVerificationDiagnostics; debugImages?: RecognitionState["debugImages"] }> => {
+    if (isOfflineMode) {
+      const frameImage = captureUnmirroredFrame(video);
+      if (!frameImage) return { detection: null, match: null };
+
+      const headers = await getAuthHeaders();
+      const res = await fetch(`${FUNC_URL}/identify-frame`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          sourceType: "WEB_CAMERA",
+          tenant_id: tenantId,
+          camera_id: null,
+          frameImage,
+          isMirrored: true,
+          mirrorPreviewOnly: true,
+          originalFrameSize: { width: video.videoWidth, height: video.videoHeight },
+          displaySize: { width: video.clientWidth || video.videoWidth, height: video.clientHeight || video.videoHeight },
+        }),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || "Recognition service error");
+      }
+
+      const data = await res.json();
+      const diagnostics = data.diagnostics as WebcamVerificationDiagnostics | undefined;
+      const top = data.top_match;
+      const currentMatch: RecognitionMatch | null = top
+        ? {
+            personId: top.person_id,
+            name: top.display_name,
+            category: tagToCategory(top.tags),
+            confidence: top.confidence,
+            tags: top.tags || [],
+          }
+        : null;
+
+      if (diagnostics) {
+        setState((s) => ({
+          ...s,
+          enrolledCount: diagnostics.enrollmentCount,
+          threshold: diagnostics.threshold,
+          diagnostics,
+          debugImages: data.debugImages,
+        }));
+      }
+
+      if (currentMatch) {
+        const photoUrl = await fetchPersonThumbnailUrl(tenantId, currentMatch.personId);
+        face.recognition = {
+          personId: currentMatch.personId,
+          name: currentMatch.name,
+          category: currentMatch.category,
+          confidence: currentMatch.confidence,
+          photoUrl: photoUrl ?? undefined,
+        };
+        const det: LiveDetection = {
+          id: `webcam_${Date.now()}_${face.trackId}`,
+          trackId: face.trackId,
+          cameraId: "webcam",
+          cameraName: "Local Webcam",
+          face: { ...face },
+          timestamp: Date.now(),
+          detectedFaceThumbnail: data.debugImages?.selectedFaceCrop || frameImage,
+        };
+        detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
+        return { detection: det, match: currentMatch, diagnostics, debugImages: data.debugImages };
+      }
+
+      face.recognition = null;
+      if (diagnostics?.embeddingLength && diagnostics.embeddingLength > 0) {
+        const det: LiveDetection = {
+          id: `unknown_${Date.now()}_${face.trackId}`,
+          trackId: face.trackId,
+          cameraId: "webcam",
+          cameraName: "Local Webcam",
+          face: { ...face },
+          timestamp: Date.now(),
+          detectedFaceThumbnail: data.debugImages?.selectedFaceCrop || frameImage,
+        };
+        detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
+      }
+      return { detection: null, match: null, diagnostics, debugImages: data.debugImages };
+    }
+
     const { raw: rawImage, processed: processedImage } = cropAndProcessFace(video, face);
     if (!rawImage || !processedImage) return { detection: null, match: null };
 
@@ -525,11 +664,15 @@ export function useWebcamRecognition(
       let processedCount = 0;
       let attemptedCount = 0;
       let errorCount = 0;
+      let latestDiagnostics: WebcamVerificationDiagnostics | undefined;
+      let latestDebugImages: RecognitionState["debugImages"] | undefined;
 
       for (const r of results) {
         attemptedCount++;
         if (r.status === "fulfilled" && r.value) {
           processedCount++;
+          latestDiagnostics = r.value.diagnostics ?? latestDiagnostics;
+          latestDebugImages = r.value.debugImages ?? latestDebugImages;
           if (r.value.match) {
             allMatches.push(r.value.match);
             if (!bestMatch || r.value.match.confidence > bestMatch.confidence) {
@@ -550,10 +693,12 @@ export function useWebcamRecognition(
       // This avoids the stuck "Detection only" state when the cache was
       // stale, while still showing the correct empty-DB message when it's
       // truly empty.
-      const cachedCount = getCachedEnrolledCount(tenantId).count;
+      const diagnosticCount = latestDiagnostics?.enrollmentCount;
+      const cachedCount = diagnosticCount ?? getCachedEnrolledCount(tenantId).count;
       const nextStatus: RecognitionState["status"] =
         bestMatch ? "matched"
         : attemptedCount > 0 && errorCount === attemptedCount ? "error"
+        : latestDiagnostics?.finalDecision === "Face detected, but embedding failed" ? "error"
         : attemptedCount > 0 && cachedCount === 0 ? "no_enrolled"
         : attemptedCount > 0 ? "unknown"
         : "no_face";
@@ -573,7 +718,7 @@ export function useWebcamRecognition(
         topMatches: allMatches.sort((a, b) => b.confidence - a.confidence).slice(0, 5),
         threshold,
         lastUpdated: Date.now(),
-        enrolledCount: s.enrolledCount,
+        enrolledCount: diagnosticCount ?? s.enrolledCount,
         provider: s.provider,
         providerMessage: s.providerMessage,
         facesProcessed: sortedFaces.length,
@@ -582,7 +727,9 @@ export function useWebcamRecognition(
           : nextStatus === "unknown"
             ? "Unknown"
             : nextStatus,
-        error: nextStatus === "error" ? "Embedding extraction failed for all faces" : undefined,
+        diagnostics: latestDiagnostics ?? s.diagnostics,
+        debugImages: latestDebugImages ?? s.debugImages,
+        error: nextStatus === "error" ? (latestDiagnostics?.lastVerificationError || latestDiagnostics?.finalDecision || "Embedding extraction failed for all faces") : undefined,
       }));
     } catch (e) {
       console.error("[Recognition] Error:", e);
