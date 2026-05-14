@@ -10,6 +10,7 @@
 
 import { supabase } from "@/integrations/supabase/client";
 import { getAuthHeaders } from "@/lib/apiAuth";
+import { safeUUID } from "@/lib/uuid";
 
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 
@@ -138,7 +139,7 @@ async function uploadImageToPerson(
   file: File,
 ): Promise<string> {
   const ext = file.name.split(".").pop() || "jpg";
-  const path = `${tenantId}/${personId}/${crypto.randomUUID()}.${ext}`;
+  const path = `${tenantId}/${personId}/${safeUUID()}.${ext}`;
 
   const { error: uploadError } = await supabase.storage
     .from("enrollment-images")
