@@ -565,10 +565,12 @@ class RTSPCapture:
             "audioDisabled": probe.get("audioDisabled", True),
         }
 
-        # Compute expected output dimensions matching ffmpeg scale=960:-2 exactly
-        # ffmpeg formula: out_h = trunc(960/src_w * src_h / 2) * 2
-        target_w = 960
-        if src_w <= target_w:
+        # Compute output dimensions. settings.max_stream_width = 0 means
+        # "keep native camera resolution" (no downscale). Anything > 0 caps
+        # the width and scales height proportionally to even pixels.
+        from app.config import settings as _settings
+        target_w = int(getattr(_settings, "max_stream_width", 0) or 0)
+        if target_w <= 0 or src_w <= target_w:
             out_w = src_w
             out_h = src_h
         else:
