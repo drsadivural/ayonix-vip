@@ -248,11 +248,63 @@ class OfflineDB:
         person = conn.execute("SELECT tenant_id FROM persons WHERE id = ?", (person_id,)).fetchone()
         cur = conn.execute("DELETE FROM persons WHERE id = ?", (person_id,))
         conn.execute("DELETE FROM face_embeddings WHERE person_id = ?", (person_id,))
+        conn.execute("DELETE FROM enrollment_images WHERE person_id = ?", (person_id,))
         conn.commit()
         conn.close()
         if person:
             self._invalidate_cache(person["tenant_id"])
         return cur.rowcount > 0
+
+    def update_person(self, person_id: str, data: Dict) -> Optional[Dict]:
+        allowed = {"display_name", "surname", "email", "phone", "notes", "external_id", "status", "tags"}
+        updates = {k: v for k, v in data.items() if k in allowed}
+        if "tags" in updates:
+            updates["tags"] = json.dumps(updates["tags"] or [])
+        updates["updated_at"] = datetime.utcnow().isoformat()
+        conn = self._connect()
+        row = conn.execute("SELECT tenant_id FROM persons WHERE id = ?", (person_id,)).fetchone()
+        if not row:
+            conn.close()
+            return None
+        assignments = ", ".join([f"{k} = ?" for k in updates.keys()])
+        conn.execute(f"UPDATE persons SET {assignments} WHERE id = ?", (*updates.values(), person_id))
+        conn.commit()
+        updated = conn.execute("SELECT * FROM persons WHERE id = ?", (person_id,)).fetchone()
+        conn.close()
+        self._invalidate_cache(row["tenant_id"])
+        return dict(updated) if updated else None
+
+    def add_enrollment_image(self, tenant_id: str, person_id: str, image_path: str, quality_score: float = 100, source: str = "UPLOAD") -> Dict:
+        conn = self._connect()
+        eid = str(uuid.uuid4())
+        now = datetime.utcnow().isoformat()
+        conn.execute(
+            "INSERT INTO enrollment_images (id, person_id, tenant_id, image_path, quality_score, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (eid, person_id, tenant_id, image_path, quality_score, source, now),
+        )
+        conn.commit()
+        conn.close()
+        return {"id": eid, "person_id": person_id, "tenant_id": tenant_id, "image_path": image_path, "quality_score": quality_score, "source": source, "created_at": now}
+
+    def list_enrollment_images(self, tenant_id: str, person_id: str = "") -> List[Dict]:
+        conn = self._connect()
+        if person_id:
+            rows = conn.execute("SELECT * FROM enrollment_images WHERE tenant_id = ? AND person_id = ? ORDER BY created_at ASC", (tenant_id, person_id)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM enrollment_images WHERE tenant_id = ? ORDER BY created_at ASC", (tenant_id,)).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def delete_enrollment_image(self, image_id: str) -> Optional[Dict]:
+        conn = self._connect()
+        row = conn.execute("SELECT * FROM enrollment_images WHERE id = ?", (image_id,)).fetchone()
+        if not row:
+            conn.close()
+            return None
+        conn.execute("DELETE FROM enrollment_images WHERE id = ?", (image_id,))
+        conn.commit()
+        conn.close()
+        return dict(row)
 
     # ── Embeddings ──
 
