@@ -2207,6 +2207,7 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
           max_faces=settings.max_faces,
           threshold=settings.detection_threshold,
           source=source_key,
+          include_debug_images=req.sourceType == "WEB_CAMERA",
       )
     except Exception as exc:
       logger.exception("[identify-frame] production pipeline failed")
@@ -2275,6 +2276,9 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
         "pipelineStage": debug.get("lastModelStage"),
     }
 
+    debug_images = selected_face.get("debugImages", {}) if selected_face else {}
+    debug_images["capturedFrame"] = req.frameImage
+
     safe_faces = [
         {
             "bbox": f.get("bbox", []),
@@ -2297,6 +2301,7 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
         "enrollment_count": enrollment_count,
         "candidate_count": candidate_count,
         "diagnostics": diagnostics,
+        "debugImages": debug_images,
     }
 
 
