@@ -20,9 +20,13 @@ import {
   type UnknownRecord,
 } from "@/lib/faceProcessing";
 import { warmupInferenceBackend } from "@/lib/preloader";
+import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
 
-// FUNC_URL and ANON_KEY used for per-face embedding/identify calls
-const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
+// FUNC_URL and ANON_KEY used for per-face embedding/identify calls.
+// In offline mode, route to the local inference server instead of the cloud edge function.
+const FUNC_URL = isOfflineMode
+  ? `${API_BASE}/api`
+  : `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
 /** Cached auth headers — refreshed every 30s instead of every tick */
@@ -172,7 +176,10 @@ export function useWebcamRecognition(
   const threshold = settings.matchThreshold;
   const intervalMs = Math.max(100, Math.round(1000 / settings.recognitionFps));
   const { currentTenant } = useTenant();
-  const tenantId = currentTenant?.id ?? "";
+  // In offline mode there's no Supabase auth/tenant; the local backend stores
+  // everything under the "default" tenant. Fall back to that so webcam
+  // recognition can find enrolled persons just like ONVIF cameras do.
+  const tenantId = currentTenant?.id ?? (isOfflineMode ? "default" : "");
 
   const [state, setState] = useState<RecognitionState>(() => {
     // Use preloaded provider + enrolled data for instant start
@@ -378,7 +385,7 @@ export function useWebcamRecognition(
       detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
 
       // Persist match event (fire-and-forget) with cooldown
-      if (canEmitEvent(currentMatch.personId)) {
+      if (canEmitEvent(currentMatch.personId) && !isOfflineMode) {
         uploadDetectedFace(tenantId, rawImage).then((thumbUrl) => {
           supabase
             .from("verification_logs")
