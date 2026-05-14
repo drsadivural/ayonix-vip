@@ -1089,6 +1089,7 @@ def _inject_rtsp_credentials(rtsp_url: str, username: str, password: str) -> str
 
 async def _probe_rtsp_with_ffprobe(rtsp_url: str, timeout_sec: int = 8) -> dict:
     import asyncio as _asyncio
+    import json as _json
 
     proc = await _asyncio.create_subprocess_exec(
         "ffprobe",
@@ -1112,7 +1113,23 @@ async def _probe_rtsp_with_ffprobe(rtsp_url: str, timeout_sec: int = 8) -> dict:
     if proc.returncode != 0:
         return {"ok": False, "error": (stderr.decode("utf-8", errors="ignore") or "ffprobe failed").strip()[:500]}
 
-    return {"ok": True, "raw": stdout.decode("utf-8", errors="ignore")[:500]}
+    raw = stdout.decode("utf-8", errors="ignore")
+    try:
+        data = _json.loads(raw or "{}")
+        stream = (data.get("streams") or [{}])[0]
+        width = int(stream.get("width") or 0)
+        height = int(stream.get("height") or 0)
+        return {
+            "ok": True,
+            "raw": raw[:500],
+            "width": width,
+            "height": height,
+            "resolution": f"{width}x{height}" if width and height else "",
+            "codec": stream.get("codec_name") or "unknown",
+            "fps": stream.get("r_frame_rate") or "",
+        }
+    except Exception:
+        return {"ok": True, "raw": raw[:500]}
 
 
 @app.post("/api/onvif/device-info")
