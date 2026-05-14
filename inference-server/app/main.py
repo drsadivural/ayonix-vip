@@ -594,6 +594,11 @@ class AddFromOnvifRequest(BaseModel):
     ip: str = ""
 
 
+class CameraStreamQualityRequest(BaseModel):
+    mode: str = "auto"  # auto | main | sub | custom
+    profileToken: str = ""
+
+
 def _onvif_error_payload(err: OnvifServiceError) -> dict:
     payload = {
         "error": err.error,
