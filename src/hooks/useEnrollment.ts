@@ -118,6 +118,26 @@ export function useCreatePerson() {
       external_id?: string;
       tags?: string[];
     }) => {
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/persons`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenant_id: activeTenantId(tenantId),
+            display_name: person.display_name,
+            surname: person.surname || "",
+            email: person.email || null,
+            phone: person.phone || null,
+            notes: person.notes || null,
+            external_id: person.external_id || null,
+            tags: person.tags || [],
+            status: "pending",
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return { ...data, tags: parseTags(data.tags) } as PersonRow;
+      }
       const { data, error } = await supabase
         .from("persons")
         .insert([{
@@ -155,6 +175,21 @@ export function useUploadEnrollmentImage() {
     mutationFn: async (params: { personId: string; file: File }) => {
       const ext = params.file.name.split(".").pop() || "jpg";
       const path = `${tenantId}/${params.personId}/${safeUUID()}.${ext}`;
+
+      if (isOfflineMode) {
+        const form = new FormData();
+        form.append("image", params.file, params.file.name || `enrollment.${ext}`);
+        form.append("tenant_id", activeTenantId(tenantId));
+        form.append("person_id", params.personId);
+        form.append("image_path", path);
+        const res = await fetch(`${API_BASE}/api/enrollment-images`, {
+          method: "POST",
+          body: form,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return data;
+      }
 
       const { error: uploadError } = await supabase.storage
         .from("enrollment-images")
@@ -199,6 +234,12 @@ export function useDeleteEnrollmentImage() {
 
   return useMutation({
     mutationFn: async (params: { id: string; personId: string; imageUrl: string }) => {
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/enrollment-images/${params.id}`, { method: "DELETE" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return;
+      }
       // Delete from storage — imageUrl is now a storage path
       const storagePath = params.imageUrl;
       if (storagePath && !storagePath.startsWith("http")) {
