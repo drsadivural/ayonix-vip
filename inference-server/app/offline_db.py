@@ -118,6 +118,7 @@ class OfflineDB:
         """)
         # Migrate existing tables: add tracking columns if missing
         self._migrate_verification_logs(conn)
+        self._migrate_cameras(conn)
         # Create tracking index AFTER migration ensures columns exist
         try:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_vlogs_track ON verification_logs(track_id)")
@@ -146,6 +147,30 @@ class OfflineDB:
                     logger.info(f"[DB Migration] Added column {col} to verification_logs")
                 except Exception as e:
                     logger.warning(f"[DB Migration] Failed to add {col}: {e}")
+
+    def _migrate_cameras(self, conn):
+        """Add ONVIF stream-quality metadata columns when missing."""
+        cursor = conn.execute("PRAGMA table_info(cameras)")
+        existing_cols = {row[1] for row in cursor.fetchall()}
+        migrations = {
+            "onvif_profile_token": "ALTER TABLE cameras ADD COLUMN onvif_profile_token TEXT DEFAULT ''",
+            "stream_uri": "ALTER TABLE cameras ADD COLUMN stream_uri TEXT DEFAULT ''",
+            "stream_width": "ALTER TABLE cameras ADD COLUMN stream_width INTEGER DEFAULT 0",
+            "stream_height": "ALTER TABLE cameras ADD COLUMN stream_height INTEGER DEFAULT 0",
+            "stream_fps": "ALTER TABLE cameras ADD COLUMN stream_fps INTEGER DEFAULT 0",
+            "stream_bitrate": "ALTER TABLE cameras ADD COLUMN stream_bitrate INTEGER DEFAULT 0",
+            "stream_codec": "ALTER TABLE cameras ADD COLUMN stream_codec TEXT DEFAULT ''",
+            "stream_quality_mode": "ALTER TABLE cameras ADD COLUMN stream_quality_mode TEXT DEFAULT 'auto'",
+            "stream_degraded": "ALTER TABLE cameras ADD COLUMN stream_degraded INTEGER DEFAULT 0",
+            "stream_degraded_reason": "ALTER TABLE cameras ADD COLUMN stream_degraded_reason TEXT DEFAULT ''",
+        }
+        for col, sql in migrations.items():
+            if col not in existing_cols:
+                try:
+                    conn.execute(sql)
+                    logger.info(f"[DB Migration] Added column {col} to cameras")
+                except Exception as e:
+                    logger.warning(f"[DB Migration] Failed to add {col} to cameras: {e}")
 
     # ── Cameras ──
 
@@ -178,14 +203,21 @@ class OfflineDB:
             return {"id": existing["id"], "duplicate": True}
         conn.execute(
             """INSERT INTO cameras (id, tenant_id, name, type, ip, port, onvif_username, onvif_password,
-               rtsp_url, xaddr, status, resolution, fps, gateway_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               rtsp_url, xaddr, status, resolution, fps, gateway_id,
+               onvif_profile_token, stream_uri, stream_width, stream_height,
+               stream_fps, stream_bitrate, stream_codec, stream_quality_mode,
+               created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (cam_id, data.get("tenant_id", "default"), data["name"], data.get("type", "RTSP"),
              data.get("ip", ""), data.get("port", 80),
              data.get("onvif_username", ""), data.get("onvif_password", ""),
              data.get("rtsp_url", ""), data.get("xaddr", ""),
              data.get("status", "UNKNOWN"), data.get("resolution", "1080p"),
              data.get("fps", 30), data.get("gateway_id"),
+             data.get("onvif_profile_token", ""), data.get("stream_uri", ""),
+             int(data.get("stream_width") or 0), int(data.get("stream_height") or 0),
+             int(data.get("stream_fps") or 0), int(data.get("stream_bitrate") or 0),
+             data.get("stream_codec", ""), data.get("stream_quality_mode", "auto"),
              now, now)
         )
         conn.commit()
@@ -210,6 +242,26 @@ class OfflineDB:
         )
         conn.commit()
         conn.close()
+
+    def update_camera_stream(self, camera_id: str, fields: Dict[str, Any]) -> Optional[Dict]:
+        """Update stream metadata columns. Unknown keys are ignored."""
+        allowed = {
+            "rtsp_url", "stream_uri", "onvif_profile_token",
+            "stream_width", "stream_height", "stream_fps", "stream_bitrate",
+            "stream_codec", "stream_quality_mode", "resolution", "fps",
+            "stream_degraded", "stream_degraded_reason",
+        }
+        sets = {k: v for k, v in fields.items() if k in allowed}
+        if not sets:
+            return self.get_camera(camera_id)
+        cols = ", ".join(f"{k} = ?" for k in sets.keys())
+        vals = list(sets.values()) + [datetime.utcnow().isoformat(), camera_id]
+        conn = self._connect()
+        conn.execute(f"UPDATE cameras SET {cols}, updated_at = ? WHERE id = ?", vals)
+        conn.commit()
+        row = conn.execute("SELECT * FROM cameras WHERE id = ?", (camera_id,)).fetchone()
+        conn.close()
+        return dict(row) if row else None
 
     # ── Persons ──
 
