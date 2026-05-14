@@ -21,6 +21,25 @@ export interface AppSettings {
   bboxPadding: number; // 0-0.5
   minFaceSize: number; // 20-512 px (square edge)
 
+  // ─── Strict face validation pipeline ───
+  minFaceWidth: number;        // px, min bbox width for webcam/live
+  minFaceHeight: number;       // px, min bbox height for webcam/live
+  faceAspectMin: number;       // bbox w/h ratio lower bound (~0.65)
+  faceAspectMax: number;       // bbox w/h ratio upper bound (~1.45)
+  minEyeDistRatio: number;     // eye distance / bbox width (~0.20)
+  maxYaw: number;              // degrees
+  maxPitch: number;            // degrees
+  maxRoll: number;             // degrees
+  minBlurScore: number;        // Laplacian variance proxy
+  minBrightness: number;       // 0..255
+  maxBrightness: number;       // 0..255
+  minContrast: number;         // luminance stddev
+  nmsIou: number;              // post-validation NMS IoU
+  consecutiveFramesRequired: number; // temporal stability
+  invalidFramesToDrop: number;       // remove after N invalid frames
+  verificationLargestOnly: boolean;  // verification mode
+  showRejectedDetections: boolean;   // debug overlay toggle
+
   // Overlay
   showLandmarks: boolean;
   showBbox: boolean;
@@ -66,6 +85,24 @@ export const DEFAULT_SETTINGS: AppSettings = {
   detectionConfidence: 0.5,
   bboxPadding: 0.50,
   minFaceSize: 64,
+
+  minFaceWidth: 80,
+  minFaceHeight: 80,
+  faceAspectMin: 0.65,
+  faceAspectMax: 1.45,
+  minEyeDistRatio: 0.20,
+  maxYaw: 45,
+  maxPitch: 35,
+  maxRoll: 35,
+  minBlurScore: 25,
+  minBrightness: 35,
+  maxBrightness: 235,
+  minContrast: 12,
+  nmsIou: 0.35,
+  consecutiveFramesRequired: 3,
+  invalidFramesToDrop: 5,
+  verificationLargestOnly: true,
+  showRejectedDetections: false,
 
   showLandmarks: true,
   showBbox: true,
