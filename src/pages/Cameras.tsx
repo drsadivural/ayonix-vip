@@ -197,7 +197,7 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
             {!webcamActive && (
               <div className="text-center space-y-3">
                 <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto" strokeWidth={1} />
-                {webcamError && <p className="text-xs text-destructive max-w-xs">{webcamError}</p>}
+                {webcamError && <p className="text-xs text-destructive max-w-xs whitespace-pre-line">{webcamError}</p>}
                 {webcamDevices.length > 1 && (
                   <select
                     value={selectedWebcamId}
