@@ -130,8 +130,14 @@ export function validateFace(
   const pxW = bbox.w * videoW;
   const pxH = bbox.h * videoH;
 
-  // A) Minimum size
-  if (pxW < s.minFaceWidth || pxH < s.minFaceHeight) {
+  // A) Minimum size — driven by `minFaceSize` (user-configurable square edge).
+  // We fall back to legacy minFaceWidth/minFaceHeight when present so existing
+  // configurations don't silently drop to 0.
+  const minEdge = Math.max(
+    1,
+    s.minFaceSize ?? Math.max(s.minFaceWidth ?? 0, s.minFaceHeight ?? 0),
+  );
+  if (pxW < minEdge || pxH < minEdge) {
     return reject("FACE_TOO_SMALL", { pxW, pxH, video, bbox, landmarks, videoW, videoH, s });
   }
 
