@@ -58,10 +58,14 @@ export function drawFaceOverlays(
   // ─── Debug overlay (raw dots + info) ───
   if (debug) {
     drawDebugInfo(ctx, debug, mapping);
-    if (rawFaces) {
-      for (const face of rawFaces) {
-        drawRawLandmarks(ctx, face, videoWidth, videoHeight, mapping);
+  }
+  if (rawFaces) {
+    for (const face of rawFaces) {
+      if (!face.validation || face.validation.valid) {
+        if (debug) drawRawLandmarks(ctx, face, videoWidth, videoHeight, mapping);
+        continue;
       }
+      drawRejectedFace(ctx, face, videoWidth, videoHeight, mapping);
     }
   }
 
@@ -203,6 +207,46 @@ function drawRawLandmarks(
     ctx.arc(cp.x, cp.y, 2, 0, Math.PI * 2);
     ctx.fill();
   }
+}
+
+function drawRejectedFace(
+  ctx: CanvasRenderingContext2D,
+  face: DetectedFace,
+  vw: number,
+  vh: number,
+  m: VideoDisplayMapping,
+) {
+  if (!face.validation) return;
+  const tl = mapPt(face.bbox.x, face.bbox.y, vw, vh, m);
+  const br = mapPt(face.bbox.x + face.bbox.w, face.bbox.y + face.bbox.h, vw, vh, m);
+  const x = tl.x, y = tl.y, w = br.x - tl.x, h = br.y - tl.y;
+
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,80,80,0.8)";
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([4, 3]);
+  ctx.strokeRect(x, y, w, h);
+  ctx.setLineDash([]);
+
+  const reason = face.validation.reason ?? "INVALID";
+  const m2 = face.validation.metrics;
+  const lines = [
+    reason,
+    `${Math.round(m2.bboxPxW)}x${Math.round(m2.bboxPxH)} a=${m2.aspect.toFixed(2)}`,
+    `yaw=${m2.yaw.toFixed(0)} pitch=${m2.pitch.toFixed(0)} roll=${m2.roll.toFixed(0)}`,
+    `blur=${m2.blur.toFixed(0)} br=${m2.brightness.toFixed(0)} c=${m2.contrast.toFixed(0)}`,
+  ];
+  ctx.font = '500 10px "JetBrains Mono", monospace';
+  ctx.fillStyle = "rgba(0,0,0,0.75)";
+  const padX = 4, padY = 3, lh = 12;
+  const boxW = Math.max(...lines.map((l) => ctx.measureText(l).width)) + padX * 2;
+  const boxH = lines.length * lh + padY * 2;
+  ctx.fillRect(x, y - boxH - 2, boxW, boxH);
+  ctx.fillStyle = "rgba(255,120,120,0.95)";
+  for (let i = 0; i < lines.length; i++) {
+    ctx.fillText(lines[i], x + padX, y - boxH + padY + (i + 1) * lh - 3);
+  }
+  ctx.restore();
 }
 
 function drawDebugInfo(

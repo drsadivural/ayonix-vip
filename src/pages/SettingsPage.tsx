@@ -195,6 +195,27 @@ const SettingsPage = () => {
             <SettingToggle label="Show Bounding Box" settingKey="showBbox" />
             <SettingToggle label="Show Face Mesh" settingKey="showMesh" disabled={!settings.showLandmarks} />
             <SettingToggle label="Show Landmark Points" settingKey="showLandmarkPoints" disabled={!settings.showLandmarks} />
+
+            <div className="pt-4 mt-2 border-t border-border/30">
+              <p className="text-xs text-muted-foreground tracking-widest uppercase mb-2">Strict Validation</p>
+              <SettingSlider label="Min Face Width" settingKey="minFaceWidth" min={20} max={400} step={1} unit=" px" />
+              <SettingSlider label="Min Face Height" settingKey="minFaceHeight" min={20} max={400} step={1} unit=" px" />
+              <SettingSlider label="Min Eye Distance Ratio" settingKey="minEyeDistRatio" min={0.05} max={0.5} step={0.01} unit="" />
+              <SettingSlider label="Aspect Ratio Min" settingKey="faceAspectMin" min={0.3} max={1.0} step={0.01} unit="" />
+              <SettingSlider label="Aspect Ratio Max" settingKey="faceAspectMax" min={1.0} max={2.0} step={0.01} unit="" />
+              <SettingSlider label="Max Yaw" settingKey="maxYaw" min={5} max={90} step={1} unit="°" />
+              <SettingSlider label="Max Pitch" settingKey="maxPitch" min={5} max={90} step={1} unit="°" />
+              <SettingSlider label="Max Roll" settingKey="maxRoll" min={5} max={90} step={1} unit="°" />
+              <SettingSlider label="Min Blur Score" settingKey="minBlurScore" min={0} max={500} step={1} unit="" />
+              <SettingSlider label="Min Brightness" settingKey="minBrightness" min={0} max={255} step={1} unit="" />
+              <SettingSlider label="Max Brightness" settingKey="maxBrightness" min={0} max={255} step={1} unit="" />
+              <SettingSlider label="Min Contrast" settingKey="minContrast" min={0} max={128} step={1} unit="" />
+              <SettingSlider label="NMS IoU Threshold" settingKey="nmsIou" min={0.1} max={0.9} step={0.01} unit="" />
+              <SettingSlider label="Consecutive Frames Required" settingKey="consecutiveFramesRequired" min={1} max={15} step={1} unit=" frames" />
+              <SettingSlider label="Drop After Invalid Frames" settingKey="invalidFramesToDrop" min={1} max={30} step={1} unit=" frames" />
+              <SettingToggle label="Verification: Largest Valid Face Only" settingKey="verificationLargestOnly" />
+              <SettingToggle label="Show Rejected Detections (Debug)" settingKey="showRejectedDetections" />
+            </div>
           </div>
         )}
 
