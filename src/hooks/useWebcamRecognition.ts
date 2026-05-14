@@ -96,18 +96,35 @@ function cropAndProcessFace(
   const vh = video.videoHeight;
   if (!vw || !vh) return { raw: null, processed: null };
 
-  const pad = 0.60; // 60% padding — extra context helps with occlusion (sunglasses, masks)
+  // Generous padding so the offline detector re-detects the face with the
+  // same proportions as enrolled photos (face occupies ~30–40% of the crop,
+  // not ~60%). Tight crops produce a different bbox geometry → the offline
+  // pipeline's bbox-derived 5-point alignment yields a different embedding
+  // and the gallery never matches, regardless of threshold.
+  const pad = 1.5;
   const x = Math.max(0, (face.bbox.x - pad * face.bbox.w)) * vw;
   const y = Math.max(0, (face.bbox.y - pad * face.bbox.h)) * vh;
   const w = Math.min(vw - x, face.bbox.w * (1 + 2 * pad) * vw);
   const h = Math.min(vh - y, face.bbox.h * (1 + 2 * pad) * vh);
 
+  // Preserve aspect ratio when upscaling — otherwise small crops get
+  // stretched non-uniformly to 160×160 and the embedding is geometrically
+  // distorted vs the gallery.
+  const minDim = 320;
+  let cw = Math.round(w);
+  let ch = Math.round(h);
+  if (cw < minDim || ch < minDim) {
+    const scale = minDim / Math.min(cw, ch);
+    cw = Math.round(cw * scale);
+    ch = Math.round(ch * scale);
+  }
+
   const rawCanvas = document.createElement("canvas");
-  rawCanvas.width = Math.max(160, Math.round(w));
-  rawCanvas.height = Math.max(160, Math.round(h));
+  rawCanvas.width = cw;
+  rawCanvas.height = ch;
   const rawCtx = rawCanvas.getContext("2d");
   if (!rawCtx) return { raw: null, processed: null };
-  rawCtx.drawImage(video, Math.round(x), Math.round(y), Math.round(w), Math.round(h), 0, 0, rawCanvas.width, rawCanvas.height);
+  rawCtx.drawImage(video, Math.round(x), Math.round(y), Math.round(w), Math.round(h), 0, 0, cw, ch);
 
   const rawDataUrl = rawCanvas.toDataURL("image/jpeg", 0.92);
 
