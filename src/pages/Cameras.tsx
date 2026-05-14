@@ -62,115 +62,16 @@ const detectOnvifIssue = (
 };
 
 const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose: () => void; onDelete: () => void; t: (k: string) => string }) => {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const [webcamActive, setWebcamActive] = useState(false);
-  const [webcamError, setWebcamError] = useState<string | null>(null);
   const [showEdit, setShowEdit] = useState(false);
   const [streamAttempt, setStreamAttempt] = useState(0);
   const [streamError, setStreamError] = useState<string | null>(null);
-  const [webcamDevices, setWebcamDevices] = useState<MediaDeviceInfo[]>([]);
-  const [selectedWebcamId, setSelectedWebcamId] = useState<string>("");
   const mjpegBase = useMemo(() => getStreamMjpegUrl(cam.id, "main"), [cam.id, streamAttempt]);
   const mjpegSrc = useMemo(
     () => assertSecureMediaUrl(mjpegBase ? `${mjpegBase}&_=${streamAttempt}_${Date.now()}` : null),
     [mjpegBase, streamAttempt],
   );
 
-  const stopStream = useCallback(() => {
-    streamRef.current?.getTracks().forEach(track => track.stop());
-    streamRef.current = null;
-    if (videoRef.current) videoRef.current.srcObject = null;
-    setWebcamActive(false);
-  }, []);
-
-  useEffect(() => {
-    return () => { stopStream(); };
-  }, [stopStream]);
-
-  const refreshWebcams = useCallback(async () => {
-    try {
-      if (!navigator.mediaDevices?.enumerateDevices) return [] as MediaDeviceInfo[];
-      const all = await navigator.mediaDevices.enumerateDevices();
-      const cams = all.filter((d) => d.kind === "videoinput");
-      setWebcamDevices(cams);
-      return cams;
-    } catch {
-      return [] as MediaDeviceInfo[];
-    }
-  }, []);
-
-  const startWebcam = useCallback(async (deviceId?: string) => {
-    setWebcamError(null);
-    // Guard: getUserMedia requires a secure context (HTTPS or localhost).
-    if (!window.isSecureContext || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
-      const origin = window.location.origin;
-      const host = window.location.hostname;
-      const httpsUrl = `https://${host}${window.location.port && window.location.port !== "80" ? `:${window.location.port}` : ""}${window.location.pathname}`;
-      setWebcamError(
-        `Camera API blocked on insecure origin (${origin}). Browsers only expose getUserMedia on HTTPS or http://localhost.\n\n` +
-        `Fix options:\n` +
-        `1) Open the app via HTTPS: ${httpsUrl}\n` +
-        `2) Or via http://localhost (not an IP) on the same machine.\n` +
-        `3) Chrome workaround for LAN testing: open chrome://flags/#unsafely-treat-insecure-origin-as-secure, add "${origin}", set to Enabled, and relaunch Chrome.`,
-      );
-      return;
-    }
-    try {
-      // Stop any prior stream before switching device.
-      streamRef.current?.getTracks().forEach((tr) => tr.stop());
-      streamRef.current = null;
-      const videoConstraints: MediaTrackConstraints = deviceId
-        ? { deviceId: { exact: deviceId } }
-        : { facingMode: "user" };
-      const stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        try { await videoRef.current.play(); } catch { /* ignore autoplay race */ }
-      }
-      setWebcamActive(true);
-      const track = stream.getVideoTracks()[0];
-      const settings = track?.getSettings?.();
-      if (settings?.deviceId) setSelectedWebcamId(settings.deviceId);
-      // Labels are only populated after permission is granted.
-      refreshWebcams();
-    } catch (error: any) {
-      if (error?.name === "NotAllowedError") {
-        setWebcamError("Webcam access denied. Please allow camera permission in your browser.");
-      } else if (error?.name === "NotFoundError" || error?.name === "OverconstrainedError") {
-        setWebcamError("No webcam found or selected device is unavailable.");
-      } else if (error?.name === "NotReadableError") {
-        setWebcamError("Webcam is in use by another application.");
-      } else {
-        setWebcamError(`Webcam error: ${error?.message || error}`);
-      }
-      setWebcamActive(false);
-    }
-  }, [refreshWebcams]);
-
-  const handleOpenWebcam = useCallback(async () => {
-    const cams = await refreshWebcams();
-    await startWebcam(selectedWebcamId || cams[0]?.deviceId);
-  }, [refreshWebcams, startWebcam, selectedWebcamId]);
-
-  const handleSelectWebcam = useCallback(async (id: string) => {
-    setSelectedWebcamId(id);
-    if (streamRef.current) await startWebcam(id);
-  }, [startWebcam]);
-
-  // Best-effort enumeration on mount (labels may be empty before permission).
-  useEffect(() => {
-    if (cam.type === "WEBCAM") {
-      refreshWebcams();
-      const handler = () => refreshWebcams();
-      navigator.mediaDevices?.addEventListener?.("devicechange", handler);
-      return () => navigator.mediaDevices?.removeEventListener?.("devicechange", handler);
-    }
-  }, [cam.type, refreshWebcams]);
-
   const handleClose = () => {
-    stopStream();
     onClose();
   };
 
