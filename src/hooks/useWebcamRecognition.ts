@@ -379,6 +379,7 @@ export function useWebcamRecognition(
           sourceType: "WEB_CAMERA",
           tenant_id: tenantId,
           camera_id: null,
+          threshold,
           frameImage,
           isMirrored: true,
           mirrorPreviewOnly: true,
