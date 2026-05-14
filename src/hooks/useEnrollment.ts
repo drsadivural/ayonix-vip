@@ -440,6 +440,16 @@ export function useFinalizePerson() {
       }
 
       // 5. Set status to enrolled
+      if (isOfflineMode) {
+        const res = await fetch(`${API_BASE}/api/persons/${personId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tenant_id: activeTenantId(tenantId), status: "enrolled" }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+        return;
+      }
       const { error } = await supabase
         .from("persons")
         .update({ status: "enrolled" })
