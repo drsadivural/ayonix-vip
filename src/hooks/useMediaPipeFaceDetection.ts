@@ -13,9 +13,20 @@ import { getSettings } from "@/stores/settingsStore";
 
 interface UseMediaPipeFaceDetectionOptions {
   enabled?: boolean;
+  sourceType?: "WEB_CAMERA" | "IP_CAMERA";
+  selectedDeviceId?: string;
   maxFaces?: number;
   minConfidence?: number;
   smoothingFactor?: number; // 0 = no smoothing, 1 = full lock
+}
+
+export interface FaceDetectionDiagnostics {
+  detectionLoopRunning: boolean;
+  lastDetectionTime: number;
+  detectionCount: number;
+  lastError: string | null;
+  sourceType: "WEB_CAMERA" | "IP_CAMERA";
+  selectedDeviceId?: string;
 }
 
 // ─── Smoothing helpers ───
@@ -91,9 +102,17 @@ export function useMediaPipeFaceDetection(
   videoRef: React.RefObject<HTMLVideoElement | null>,
   options: UseMediaPipeFaceDetectionOptions = {}
 ) {
-  const { enabled = true, maxFaces = 10, minConfidence = 0.3, smoothingFactor = 0.45 } = options;
+  const { enabled = true, sourceType = "WEB_CAMERA", selectedDeviceId, maxFaces = 10, minConfidence = 0.3, smoothingFactor = 0.45 } = options;
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [diagnostics, setDiagnostics] = useState<FaceDetectionDiagnostics>({
+    detectionLoopRunning: false,
+    lastDetectionTime: 0,
+    detectionCount: 0,
+    lastError: null,
+    sourceType,
+    selectedDeviceId,
+  });
   const facesRef = useRef<DetectedFace[]>([]);        // smoothed
   const rawFacesRef = useRef<DetectedFace[]>([]);      // ALL raw detections + validation info (for debug overlay)
   const prevFacesRef = useRef<DetectedFace[]>([]);     // previous smoothed frame
@@ -104,6 +123,8 @@ export function useMediaPipeFaceDetection(
   const inferenceTimeRef = useRef<number>(0);
   const fpsCounterRef = useRef({ frames: 0, lastTime: performance.now(), fps: 0 });
   const diagRef = useRef({ lastLog: 0, frames: 0, rawTotal: 0, keptTotal: 0, rejReasons: new Map<string, number>() });
+  const runningRef = useRef(false);
+  const statsRef = useRef({ lastDetectionTime: 0, detectionCount: 0, lastError: null as string | null });
   // Temporal stability: per-trackId consecutive valid / invalid counters
   const stabilityRef = useRef<Map<string, { validStreak: number; invalidStreak: number; emitted: boolean }>>(new Map());
 
