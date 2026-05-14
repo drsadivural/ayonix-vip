@@ -183,9 +183,10 @@ const SettingsPage = () => {
         {openSection === "recognition" && (
           <div className="px-6 py-4 border-b border-border/30 space-y-1">
             <SettingToggle label="Recognition Enabled" settingKey="recognitionEnabled" />
-            <SettingSlider label="Recognition FPS" settingKey="recognitionFps" min={1} max={10} step={1} unit=" fps" />
+            <SettingSlider label="Recognition FPS" settingKey="recognitionFps" min={1} max={30} step={1} unit=" fps" />
             <SettingSlider label="Match Threshold" settingKey="matchThreshold" min={0} max={1} step={0.01} unit="" />
-            <SettingSlider label="Max Faces" settingKey="maxFaces" min={1} max={5} step={1} unit="" />
+            <SettingSlider label="Max Faces" settingKey="maxFaces" min={1} max={50} step={1} unit="" />
+            <SettingSlider label="Min Face Size" settingKey="minFaceSize" min={20} max={512} step={1} unit=" px" />
             <SettingSlider label={t("settings.detectionThreshold")} settingKey="detectionConfidence" min={0} max={1} step={0.01} unit="" />
             <SettingSlider label="BBox Padding" settingKey="bboxPadding" min={0} max={0.5} step={0.01} unit="" />
             <SettingSlider label={t("settings.livenessDetection")} settingKey="livenessDetection" min={0} max={100} step={1} unit="%" />

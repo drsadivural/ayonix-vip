@@ -14,11 +14,12 @@ export interface AppSettings {
 
   // Face recognition
   recognitionEnabled: boolean;
-  recognitionFps: number; // 1-10
+  recognitionFps: number; // 1-30
   matchThreshold: number; // 0.0-1.0
-  maxFaces: number; // 1-5
+  maxFaces: number; // 1-50
   detectionConfidence: number; // 0.0-1.0
   bboxPadding: number; // 0-0.5
+  minFaceSize: number; // 20-512 px (square edge)
 
   // Overlay
   showLandmarks: boolean;
@@ -64,6 +65,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   maxFaces: 3,
   detectionConfidence: 0.5,
   bboxPadding: 0.50,
+  minFaceSize: 64,
 
   showLandmarks: true,
   showBbox: true,
