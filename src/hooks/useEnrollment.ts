@@ -81,6 +81,22 @@ export function usePersonImages(personId: string | null) {
   return useQuery({
     queryKey: ["enrollment-images", tenantId, personId],
     queryFn: async () => {
+      if (isOfflineMode) {
+        const params = new URLSearchParams({ tenant_id: "default", person_id: personId! });
+        const res = await fetch(`${API_BASE}/api/enrollment-images?${params}`);
+        const rows = await res.json().catch(() => []);
+        if (!res.ok) throw new Error(rows.detail || rows.error || `HTTP ${res.status}`);
+        return (Array.isArray(rows) ? rows : []).map((img: any) => ({
+          id: img.id,
+          tenant_id: img.tenant_id,
+          person_id: img.person_id,
+          source: img.source || "UPLOAD",
+          camera_id: null,
+          image_url: img.image_url || `${API_BASE}/api/enrollment-images/${img.id}/file`,
+          quality_score: img.quality_score || 100,
+          created_at: img.created_at,
+        })) as EnrollmentImageRow[];
+      }
       const { data, error } = await supabase
         .from("enrollment_images")
         .select("*")
@@ -99,7 +115,7 @@ export function usePersonImages(personId: string | null) {
       );
       return resolved;
     },
-    enabled: !!tenantId && !!personId,
+    enabled: (isOfflineMode || !!tenantId) && !!personId,
   });
 }
 
