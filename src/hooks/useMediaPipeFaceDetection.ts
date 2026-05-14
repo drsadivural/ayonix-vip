@@ -171,9 +171,10 @@ export function useMediaPipeFaceDetection(
       const results = detector.detectForVideo(video, t0);
       lastDetectRef.current = t0;
       inferenceTimeRef.current = performance.now() - t0;
+      const settings = getSettings();
 
       const raw = (results.detections || [])
-        .slice(0, maxFaces)
+        .slice(0, Math.min(maxFaces, settings.maxFaces))
         .map((d, i) => toDetectedFace(d as any, i, video.videoWidth, video.videoHeight));
 
       // Assign stable trackIds via IoU tracker
@@ -183,7 +184,6 @@ export function useMediaPipeFaceDetection(
       }
 
       // ─── Strict validation pipeline ───
-      const settings = getSettings();
       const vw = video.videoWidth;
       const vh = video.videoHeight;
       const annotated: DetectedFace[] = raw.map((f) => ({
