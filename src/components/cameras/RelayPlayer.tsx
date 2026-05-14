@@ -13,7 +13,7 @@ import type { CameraRow } from "@/hooks/useCameras";
  * JPEG frames from the local gateway. Frames are rendered to a <canvas> via
  * `createImageBitmap` (off-main-thread decode). No Supabase Realtime is used.
  */
-export function RelayPlayer({ cam, quality = "sub", showStatusPanel = false }: {
+export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: {
   cam: CameraRow;
   quality?: "sub" | "main";
   showStatusPanel?: boolean;
