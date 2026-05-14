@@ -39,6 +39,14 @@ export interface AppSettings {
   invalidFramesToDrop: number;       // remove after N invalid frames
   verificationLargestOnly: boolean;  // verification mode
   showRejectedDetections: boolean;   // debug overlay toggle
+  /**
+   * When false (default), emitted faces only need to pass detector confidence
+   * and minimum face size — same behavior as IP camera frames coming from the
+   * backend. The full pose/quality/temporal validation pipeline still runs and
+   * its result is attached to each face for the debug overlay, but it does NOT
+   * gate emission. Set to true to require the full strict pipeline.
+   */
+  strictValidation: boolean;
 
   // Overlay
   showLandmarks: boolean;
@@ -114,6 +122,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   invalidFramesToDrop: 8,
   verificationLargestOnly: true,
   showRejectedDetections: false,
+  strictValidation: false,
 
   showLandmarks: true,
   showBbox: true,
