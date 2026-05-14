@@ -148,8 +148,15 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
     (async () => {
       try {
         if (isOfflineMode) {
-          const res = await fetch(`${API_BASE}/health`);
-          if (!res.ok) throw new Error(`Status check failed: ${res.status}`);
+          const res = await fetch(`${API_BASE}/api/health`);
+          if (!res.ok) {
+            const txt = await res.text().catch(() => "");
+            throw new Error(`Status check failed: ${res.status} ${txt.slice(0, 80)}`);
+          }
+          const ctype = res.headers.get("content-type") || "";
+          if (!ctype.includes("application/json")) {
+            throw new Error("Offline server unreachable (proxy returned non-JSON). Check nginx /api/ proxy and inference server.");
+          }
           const data = await res.json();
           setEngineStatus({
             status: data.status === "ok" ? "available" : "error",
