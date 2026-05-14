@@ -24,6 +24,9 @@ const RES_LADDER: Array<{ width: number; height: number; label: string }> = [
   { width: 640, height: 480, label: "480p" },
 ];
 
+const getErrorName = (e: unknown) => e instanceof DOMException ? e.name : undefined;
+const getErrorMessage = (e: unknown) => e instanceof Error ? e.message : String(e);
+
 export type WebcamHealth = "idle" | "starting" | "ok" | "black" | "reconnecting" | "error";
 
 interface UseWebcamStreamOptions {
@@ -76,9 +79,10 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
           const tmp = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
           tmp.getTracks().forEach((t) => { try { t.stop(); } catch {/*noop*/} });
           setPermissionStatus("granted");
-        } catch (e: any) {
-          setPermissionStatus(e?.name === "NotAllowedError" ? "denied" : "unknown");
-          console.warn(TAG, "temporary permission request failed", e?.name || e);
+        } catch (e: unknown) {
+          const name = getErrorName(e);
+          setPermissionStatus(name === "NotAllowedError" ? "denied" : "unknown");
+          console.warn(TAG, "temporary permission request failed", name || e);
         }
       }
       const all = await navigator.mediaDevices.enumerateDevices();
@@ -131,7 +135,7 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
   const acquireWithFallback = useCallback(async (
     base: MediaTrackConstraints
   ): Promise<MediaStream> => {
-    let lastErr: any = null;
+    let lastErr: unknown = null;
     for (const r of RES_LADDER) {
       const constraints: MediaTrackConstraints = {
         ...base,
@@ -153,10 +157,10 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
           targetLabel: r.label,
         });
         return s;
-      } catch (e: any) {
+      } catch (e: unknown) {
         lastErr = e;
         // Only retry on Overconstrained; bail on permission/notfound
-        if (e?.name !== "OverconstrainedError") throw e;
+        if (getErrorName(e) !== "OverconstrainedError") throw e;
         console.warn(TAG, "overconstrained, trying lower res", r.label);
       }
     }
@@ -216,9 +220,9 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
       setHealth("ok");
       setPermissionStatus("granted");
       refreshDevices();
-    } catch (e: any) {
-      const name = e?.name;
-      let msg = e?.message || String(e);
+    } catch (e: unknown) {
+      const name = getErrorName(e);
+      let msg = getErrorMessage(e);
       if (name === "NotAllowedError") { msg = "Camera permission denied. Allow camera access in your browser settings."; setPermissionStatus("denied"); }
       else if (name === "NotFoundError") msg = "No camera found. Connect a camera and try again.";
       else if (name === "NotReadableError") msg = "Camera is in use by another app. Close it and retry.";
@@ -270,10 +274,10 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
         setPermissionStatus("granted");
         setError(null);
         refreshDevices();
-      } catch (e: any) {
+      } catch (e: unknown) {
         console.error(TAG, "switch failed", e);
-        if (e?.name === "NotAllowedError") setPermissionStatus("denied");
-        setError(e?.message || "Camera switch failed");
+        if (getErrorName(e) === "NotAllowedError") setPermissionStatus("denied");
+        setError(e instanceof Error ? e.message : "Camera switch failed");
         setActive(false);
         setHealth("error");
       }
