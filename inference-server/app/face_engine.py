@@ -393,6 +393,8 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     h, w = image.shape[:2]
 
     is_rtsp_source = source.startswith("rtsp:")
+    is_browser_frame_source = source.startswith("frame:web_camera") or source.startswith("frame:ip_camera")
+    needs_robust_fd = is_rtsp_source or is_browser_frame_source
     det_session = sessions["det"]
     rec_session = sessions["rec"]
 
@@ -407,7 +409,12 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     model_h, model_w = _resolve_fd_input_size(det_session, fallback=det_size)
     input_size = (model_h, model_w)
 
-    primary_thresh = max(0.25, min(threshold, 0.40)) if is_rtsp_source else threshold
+    # Browser webcam frames and RTSP frames must use the same forgiving FD gate.
+    # The browser-side MediaPipe overlay may see a valid face while det_10g misses
+    # it at 0.50 because of laptop/Continuity camera exposure, scaling, or motion.
+    # IP camera recognition already benefits from the RTSP lowering; apply it to
+    # identify-frame uploads too so both sources enter the same FD→LM→FR pipeline.
+    primary_thresh = max(0.25, min(threshold, 0.40)) if needs_robust_fd else threshold
 
     tensor, prep_meta = preprocess_for_fd(image, input_size=input_size)
     input_name = det_session.get_inputs()[0].name
@@ -416,8 +423,8 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
 
     logger.info(f"[FD] source={source} detSize={input_size} thresh={primary_thresh:.2f} rawDetections={len(bboxes)} frameShape={h}x{w}")
 
-    # Fallback pass for challenging ONVIF streams (contrast/lighting artifacts).
-    if len(bboxes) == 0 and is_rtsp_source:
+    # Fallback pass for challenging camera streams (contrast/lighting artifacts).
+    if len(bboxes) == 0 and needs_robust_fd:
         enhanced = _enhance_rtsp_frame(image)
         tensor2, prep_meta2 = preprocess_for_fd(enhanced, input_size=input_size)
         det_outputs2 = det_session.run(None, {input_name: tensor2})
