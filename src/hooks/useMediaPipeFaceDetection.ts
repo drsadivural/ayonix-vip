@@ -175,7 +175,7 @@ export function useMediaPipeFaceDetection(
 
       const raw = (results.detections || [])
         .slice(0, Math.min(maxFaces, settings.maxFaces))
-        .map((d, i) => toDetectedFace(d as any, i, video.videoWidth, video.videoHeight));
+        .map((d, i) => toDetectedFace(d, i, video.videoWidth, video.videoHeight));
 
       // Assign stable trackIds via IoU tracker
       const trackIds = trackerRef.current.update(raw);
@@ -263,7 +263,7 @@ export function useMediaPipeFaceDetection(
       statsRef.current.lastDetectionTime = Date.now();
       statsRef.current.detectionCount += smoothed.length;
       statsRef.current.lastError = null;
-      if (error) setError(null);
+      setError(null);
 
       // FPS counter
       const counter = fpsCounterRef.current;
@@ -327,12 +327,13 @@ export function useMediaPipeFaceDetection(
 
     setDiagnostics((d) => ({ ...d, detectionLoopRunning: true, sourceType, selectedDeviceId }));
     animFrameRef.current = requestAnimationFrame(loop);
+    const stability = stabilityRef.current;
     return () => {
       cancelAnimationFrame(animFrameRef.current);
       facesRef.current = [];
       rawFacesRef.current = [];
       prevFacesRef.current = [];
-      stabilityRef.current.clear();
+      stability.clear();
       setDiagnostics((d) => ({ ...d, detectionLoopRunning: false }));
     };
   }, [ready, enabled, runFaceDetectionOnce, sourceType, selectedDeviceId]);
