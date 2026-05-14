@@ -263,6 +263,7 @@ export function useMediaPipeFaceDetection(
       statsRef.current.lastDetectionTime = Date.now();
       statsRef.current.detectionCount += smoothed.length;
       statsRef.current.lastError = null;
+      if (error) setError(null);
 
       // FPS counter
       const counter = fpsCounterRef.current;
