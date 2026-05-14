@@ -5,6 +5,7 @@ import { CATEGORY_COLORS } from "@/types/verification";
 import type { RecognitionState, InferenceProvider } from "@/hooks/useWebcamRecognition";
 import type { UnknownRecord } from "@/lib/faceProcessing";
 import MatchInspectorModal, { type DetailTarget } from "./MatchInspectorModal";
+import { FaceThumbnail } from "./FaceThumbnail";
 
 interface LiveMatchesPanelProps {
   detectionsRef: React.MutableRefObject<LiveDetection[]>;
@@ -502,16 +503,13 @@ function AggregatedMatchRowComponent({
       <div className="flex items-start gap-3">
         {/* Two thumbnails side by side */}
         <div className="flex gap-1.5 flex-shrink-0">
-          <div
-            className="rounded-md flex items-center justify-center overflow-hidden border border-border/20"
-            style={{ width: thumbSize, height: thumbSize, backgroundColor: `${color}15` }}
-          >
-            {row.enrolledThumbnail ? (
-              <img src={row.enrolledThumbnail} alt={row.personName} className="w-full h-full object-cover" />
-            ) : (
-              <User className="w-5 h-5" strokeWidth={1.5} style={{ color }} />
-            )}
-          </div>
+          <FaceThumbnail
+            personId={row.personId}
+            fallbackUrl={row.enrolledThumbnail}
+            alt={row.personName}
+            size={thumbSize}
+            tint={color}
+          />
           <div
             className="rounded-md flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10"
             style={{ width: thumbSize, height: thumbSize }}
