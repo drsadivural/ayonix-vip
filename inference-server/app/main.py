@@ -950,25 +950,58 @@ async def _fetch_profiles_from_media(media_url: str, username: str, password: st
         token = m.group(1)
         block = m.group(2)
         name_match = re.search(r"<[^>]*Name[^>]*>([^<]*)</[^>]*Name>", block)
-        width_match = re.search(r"<[^>]*Width[^>]*>(\d+)", block)
-        height_match = re.search(r"<[^>]*Height[^>]*>(\d+)", block)
-        fps_match = re.search(r"<[^>]*FrameRateLimit[^>]*>(\d+)", block)
-        encoding_match = re.search(r"<[^>]*Encoding[^>]*>([^<]+)", block)
+        # Restrict resolution lookup to the VideoEncoderConfiguration block when present —
+        # otherwise we may pick up the VideoSourceConfiguration's sensor resolution which
+        # bears no relation to the encoded stream the camera will actually deliver.
+        enc_block = block
+        enc_scope = re.search(
+            r"<[^>]*VideoEncoder(?:2)?Configuration[^>]*>(.*?)</[^>]*VideoEncoder(?:2)?Configuration>",
+            block,
+            re.DOTALL,
+        )
+        if enc_scope:
+            enc_block = enc_scope.group(1)
 
-        video = {}
+        width_match = re.search(r"<[^>]*Width[^>]*>(\d+)", enc_block)
+        height_match = re.search(r"<[^>]*Height[^>]*>(\d+)", enc_block)
+        # FrameRateLimit (Media1) or FrameRate (Media2). Media2 may also expose float values.
+        fps_match = re.search(r"<[^>]*FrameRate(?:Limit)?[^>]*>([\d.]+)", enc_block)
+        bitrate_match = re.search(r"<[^>]*BitrateLimit[^>]*>(\d+)", enc_block)
+        if not bitrate_match:
+            bitrate_match = re.search(r"<[^>]*Bitrate[^>]*>(\d+)", enc_block)
+        encoding_match = re.search(r"<[^>]*Encoding[^>]*>([^<]+)", enc_block)
+
+        video: dict = {}
         if width_match:
             video["width"] = int(width_match.group(1))
         if height_match:
             video["height"] = int(height_match.group(1))
         if fps_match:
-            video["fps"] = int(fps_match.group(1))
+            try:
+                video["fps"] = int(float(fps_match.group(1)))
+            except ValueError:
+                pass
+        if bitrate_match:
+            video["bitrate_kbps"] = int(bitrate_match.group(1))
+
+        codec_raw = encoding_match.group(1).strip() if encoding_match else ""
+        # Normalise vendor-specific encoding names: "H264", "H.264", "JPEG", "MJPEG", "H265", "HEVC".
+        codec_norm = codec_raw.upper().replace(".", "").replace("-", "")
+        if codec_norm in {"HEVC", "H265"}:
+            codec = "H265"
+        elif codec_norm == "H264":
+            codec = "H264"
+        elif codec_norm in {"JPEG", "MJPEG"}:
+            codec = "MJPEG"
+        else:
+            codec = codec_raw or None
 
         profile_name = name_match.group(1).strip() if name_match else token
         profiles.append({
             "token": token,
             "name": profile_name,
             "video": video,
-            "encoding": encoding_match.group(1).strip() if encoding_match else None,
+            "encoding": codec,
             "source": media_ns,
         })
 
