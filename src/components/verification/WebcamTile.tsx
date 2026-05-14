@@ -63,7 +63,13 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
     onRecognitionUpdate?.(recognitionState);
   }, [recognitionState, onRecognitionUpdate]);
 
-  // No auto-start – require user gesture for getUserMedia
+  const handleRefreshDevices = useCallback(() => {
+    refreshDevices({ requestPermission: true });
+  }, [refreshDevices]);
+
+  const handleDebugFace = useCallback(() => {
+    runFaceDetectionOnce();
+  }, [runFaceDetectionOnce]);
 
   // Flash toggle for blacklist alerts
   useEffect(() => {
@@ -234,14 +240,14 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
             className={`w-2 h-2 ${active ? "text-[hsl(var(--success))] fill-[hsl(var(--success))]" : "text-muted-foreground fill-muted-foreground"}`}
           />
           <span className="text-[11px] text-white/90 font-medium tracking-wide">
-            {label || "Webcam"}
+            {activeDeviceLabel}
           </span>
           {mpReady && active && (
             <span className="text-[9px] text-white/40 tracking-wider uppercase">MP</span>
           )}
         </div>
         <div className="flex items-center gap-1.5">
-          {active && devices.length > 1 && (
+          {active && devices.length > 0 && (
             <div className="relative">
               <button
                 onClick={() => setPickerOpen((o) => !o)}
@@ -258,8 +264,11 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
                     onClick={() => setPickerOpen(false)}
                   />
                   <div className="absolute right-0 top-full mt-1 z-50 min-w-[200px] max-w-[280px] bg-[hsl(0,0%,8%)] border border-border/40 rounded shadow-xl py-1">
-                    <div className="px-3 py-1.5 text-[9px] text-muted-foreground/60 tracking-widest uppercase border-b border-border/20">
-                      Select Camera
+                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-border/20">
+                      <span className="text-[9px] text-muted-foreground/60 tracking-widest uppercase">Select Camera</span>
+                      <button onClick={handleRefreshDevices} className="text-muted-foreground hover:text-foreground" title="Refresh devices">
+                        <RefreshCw className="w-3 h-3" strokeWidth={1.5} />
+                      </button>
                     </div>
                     {devices.map((d, i) => {
                       const isActive = d.deviceId === activeDeviceId;
