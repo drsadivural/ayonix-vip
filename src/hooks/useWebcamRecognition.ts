@@ -61,6 +61,36 @@ export interface RecognitionMatch {
   tags: string[];
 }
 
+export interface WebcamVerificationDiagnostics {
+  sourceType: "WEB_CAMERA" | "IP_CAMERA";
+  tenantId: string;
+  branchId?: string | null;
+  cameraId?: string | null;
+  enrollmentCount: number;
+  detectionCount: number;
+  selectedFaceBox?: unknown;
+  landmarksCount: number;
+  isMirrored: boolean;
+  originalFrameSize: { width: number; height: number };
+  canvasFrameSize: { width: number; height: number };
+  displaySize?: { width: number; height: number } | null;
+  cropSize?: string | null;
+  alignedFaceSize?: string | null;
+  embeddingLength: number;
+  embeddingNorm: number;
+  embeddingNaNCount: number;
+  matcherCandidateCount: number;
+  bestMatchName?: string | null;
+  bestMatchScore?: number | null;
+  threshold: number;
+  detectionThreshold?: number;
+  recognitionThreshold?: number;
+  verificationThreshold?: number;
+  modelName?: string;
+  finalDecision: string;
+  lastVerificationError?: string | null;
+}
+
 export interface RecognitionState {
   status: "idle" | "loading_models" | "no_enrolled" | "no_face" | "recognizing" | "matched" | "unknown" | "error" | "disabled";
   currentMatch: RecognitionMatch | null;
@@ -74,6 +104,12 @@ export interface RecognitionState {
   /** How many faces were processed in the last tick */
   facesProcessed: number;
   lastRecognitionResult?: string;
+  diagnostics?: WebcamVerificationDiagnostics;
+  debugImages?: {
+    capturedFrame?: string;
+    selectedFaceCrop?: string;
+    alignedFaceCrop?: string;
+  };
 }
 
 function tagToCategory(tags: string[] | null): PersonCategory {
