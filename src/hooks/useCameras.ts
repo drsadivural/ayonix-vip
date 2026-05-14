@@ -24,6 +24,17 @@ export interface CameraRow {
   updated_at: string;
   discovered_ip?: string | null;
   discovered_ip_at?: string | null;
+  // ONVIF stream-quality metadata (offline DB + future cloud column).
+  onvif_profile_token?: string | null;
+  stream_uri?: string | null;
+  stream_width?: number | null;
+  stream_height?: number | null;
+  stream_fps?: number | null;
+  stream_bitrate?: number | null;
+  stream_codec?: string | null;
+  stream_quality_mode?: "auto" | "main" | "sub" | "custom" | string | null;
+  stream_degraded?: boolean | number | null;
+  stream_degraded_reason?: string | null;
 }
 
 export function useCameras() {
@@ -69,6 +80,16 @@ export function useCameras() {
           xaddr: c.xaddr || null,
           created_at: c.created_at || "",
           updated_at: c.updated_at || "",
+          onvif_profile_token: c.onvif_profile_token || null,
+          stream_uri: c.stream_uri || null,
+          stream_width: c.stream_width || null,
+          stream_height: c.stream_height || null,
+          stream_fps: c.stream_fps || null,
+          stream_bitrate: c.stream_bitrate || null,
+          stream_codec: c.stream_codec || null,
+          stream_quality_mode: c.stream_quality_mode || "auto",
+          stream_degraded: !!c.stream_degraded,
+          stream_degraded_reason: c.stream_degraded_reason || null,
         })) as CameraRow[];
       }
       const { data, error } = await supabase
