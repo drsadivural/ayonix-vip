@@ -8,6 +8,8 @@ import type { FaceDetector } from "@mediapipe/tasks-vision";
 import type { DetectedFace, NormalizedBBox, FaceLandmarks } from "@/types/verification";
 import { FaceTracker } from "@/lib/faceProcessing";
 import { getOrCreateDetector, resetDetectorPromise } from "@/lib/preloader";
+import { validateFace, applyNMS } from "@/lib/faceValidation";
+import { getSettings } from "@/stores/settingsStore";
 
 interface UseMediaPipeFaceDetectionOptions {
   enabled?: boolean;
@@ -93,7 +95,7 @@ export function useMediaPipeFaceDetection(
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const facesRef = useRef<DetectedFace[]>([]);        // smoothed
-  const rawFacesRef = useRef<DetectedFace[]>([]);      // un-smoothed (for debug)
+  const rawFacesRef = useRef<DetectedFace[]>([]);      // ALL raw detections + validation info (for debug overlay)
   const prevFacesRef = useRef<DetectedFace[]>([]);     // previous smoothed frame
   const detectorRef = useRef<FaceDetector | null>(null);
   const trackerRef = useRef(new FaceTracker());
@@ -101,6 +103,8 @@ export function useMediaPipeFaceDetection(
   const lastDetectRef = useRef<number>(0);
   const inferenceTimeRef = useRef<number>(0);
   const fpsCounterRef = useRef({ frames: 0, lastTime: performance.now(), fps: 0 });
+  // Temporal stability: per-trackId consecutive valid / invalid counters
+  const stabilityRef = useRef<Map<string, { validStreak: number; invalidStreak: number; emitted: boolean }>>(new Map());
 
   useEffect(() => {
     if (!enabled) return;
@@ -153,14 +157,74 @@ export function useMediaPipeFaceDetection(
         raw[i].trackId = trackIds[i];
       }
 
-      rawFacesRef.current = raw;
+      // ─── Strict validation pipeline ───
+      const settings = getSettings();
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const annotated: DetectedFace[] = raw.map((f) => ({
+        ...f,
+        validation: validateFace(f, video, vw, vh, settings),
+      }));
+      rawFacesRef.current = annotated; // includes rejected items for debug overlay
 
-      // ─── Temporal smoothing ───
+      // ─── Temporal stability ───
+      const stab = stabilityRef.current;
+      const seen = new Set<string>();
+      const stableValid: DetectedFace[] = [];
+      for (const f of annotated) {
+        seen.add(f.trackId);
+        const entry = stab.get(f.trackId) ?? { validStreak: 0, invalidStreak: 0, emitted: false };
+        if (f.validation?.valid) {
+          entry.validStreak += 1;
+          entry.invalidStreak = 0;
+          if (entry.validStreak >= settings.consecutiveFramesRequired) entry.emitted = true;
+        } else {
+          entry.invalidStreak += 1;
+          entry.validStreak = 0;
+          if (entry.invalidStreak >= settings.invalidFramesToDrop) entry.emitted = false;
+        }
+        stab.set(f.trackId, entry);
+        if (entry.emitted && f.validation?.valid) stableValid.push(f);
+      }
+      // Prune missing tracks
+      for (const id of Array.from(stab.keys())) {
+        if (!seen.has(id)) stab.delete(id);
+      }
+
+      // ─── NMS over validated faces ───
+      let kept = applyNMS(stableValid, settings.nmsIou);
+
+      // Mark NMS losers in raw debug list
+      const keptIds = new Set(kept.map((f) => f.trackId));
+      for (const f of annotated) {
+        if (f.validation?.valid && !keptIds.has(f.trackId)) {
+          f.validation = { ...f.validation, valid: false, reason: "DUPLICATE_FACE" };
+        }
+      }
+
+      // Mark temporal failures in raw debug list (validated but not yet emitted)
+      for (const f of annotated) {
+        if (f.validation?.valid && !keptIds.has(f.trackId)) continue;
+        if (f.validation?.valid) continue;
+        // already has reason
+      }
+      for (const f of annotated) {
+        const entry = stab.get(f.trackId);
+        if (entry && !entry.emitted && f.validation?.valid) {
+          f.validation = { ...f.validation, valid: false, reason: "TEMPORAL_VALIDATION_FAILED" };
+        }
+      }
+
+      // Verification mode: largest valid face only
+      if (settings.verificationLargestOnly && kept.length > 1) {
+        kept = [kept.reduce((a, b) => (a.bbox.w * a.bbox.h >= b.bbox.w * b.bbox.h ? a : b))];
+      }
+
+      // ─── Temporal smoothing on kept faces ───
       const prev = prevFacesRef.current;
-      const t = 1 - smoothingFactor; // higher = snappier
-
-      const smoothed: DetectedFace[] = raw.map((face, i) => {
-        const match = prev[i]; // simple index-based matching (works for small N)
+      const t = 1 - smoothingFactor;
+      const smoothed: DetectedFace[] = kept.map((face) => {
+        const match = prev.find((p) => p.trackId === face.trackId);
         if (!match) return face;
         return {
           ...face,
