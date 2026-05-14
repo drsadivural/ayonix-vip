@@ -19,8 +19,8 @@ import { useRef, useState, useCallback, useEffect } from "react";
 
 const TAG = "[Webcam]";
 const RES_LADDER: Array<{ width: number; height: number; label: string }> = [
-  { width: 1920, height: 1080, label: "1080p" },
   { width: 1280, height: 720, label: "720p" },
+  { width: 1920, height: 1080, label: "1080p" },
   { width: 640, height: 480, label: "480p" },
 ];
 
@@ -47,6 +47,8 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [activeDeviceId, setActiveDeviceId] = useState<string | undefined>(deviceId);
   const [health, setHealth] = useState<WebcamHealth>("idle");
+  const [permissionStatus, setPermissionStatus] = useState<"unknown" | "prompt" | "granted" | "denied">("unknown");
+  const [videoReady, setVideoReady] = useState(false);
   const [resolution, setResolution] = useState<{ w: number; h: number; label: string } | null>(null);
   const [fps, setFps] = useState(0);
 
@@ -65,9 +67,20 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
     } catch { /* unsupported */ }
   }, [active]);
 
-  const refreshDevices = useCallback(async () => {
+  const refreshDevices = useCallback(async (opts: { requestPermission?: boolean } = {}) => {
     try {
       if (!navigator.mediaDevices?.enumerateDevices) return;
+      if (opts.requestPermission && navigator.mediaDevices.getUserMedia) {
+        try {
+          setPermissionStatus("prompt");
+          const tmp = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          tmp.getTracks().forEach((t) => { try { t.stop(); } catch {/*noop*/} });
+          setPermissionStatus("granted");
+        } catch (e: any) {
+          setPermissionStatus(e?.name === "NotAllowedError" ? "denied" : "unknown");
+          console.warn(TAG, "temporary permission request failed", e?.name || e);
+        }
+      }
       const all = await navigator.mediaDevices.enumerateDevices();
       setDevices(all.filter((d) => d.kind === "videoinput"));
     } catch { /* ignore */ }
@@ -84,6 +97,7 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
       try { videoRef.current.pause(); } catch {/*noop*/}
       videoRef.current.srcObject = null;
     }
+    setVideoReady(false);
   }, []);
 
   const attachAndPlay = useCallback(async (stream: MediaStream) => {
@@ -103,6 +117,7 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
     }
     try {
       await video.play();
+      setVideoReady(true);
     } catch (e) {
       console.warn(TAG, "video.play() rejected", e);
     }
@@ -122,6 +137,7 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
         ...base,
         width: { ideal: r.width },
         height: { ideal: r.height },
+        frameRate: { ideal: 30, max: 30 },
       };
       try {
         console.info(TAG, "getUserMedia attempt", r.label, constraints);
