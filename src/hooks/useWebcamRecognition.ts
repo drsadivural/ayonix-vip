@@ -481,7 +481,7 @@ export function useWebcamRecognition(
 
       // Determine overall state from results
       let bestMatch: RecognitionMatch | null = null;
-      let allMatches: RecognitionMatch[] = [];
+      const allMatches: RecognitionMatch[] = [];
       let processedCount = 0;
       let attemptedCount = 0;
       let errorCount = 0;
