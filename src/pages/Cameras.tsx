@@ -293,6 +293,55 @@ const StatusIndicator = ({ status, t }: { status: string; t: (k: string) => stri
   return <span className="flex items-center gap-1.5 text-xs text-muted-foreground">Unknown</span>;
 };
 
+/**
+ * Live thumbnail for the camera tile. Polls the inference server for the
+ * latest decoded JPEG every 5s, keeps the previous frame visible during
+ * transient errors, and falls back to a camera glyph when no frame is
+ * available (e.g. cloud mode, brand-new camera, or offline stream).
+ */
+const CameraThumbnail = ({ cam }: { cam: CameraRow }) => {
+  const [tick, setTick] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [errored, setErrored] = useState(false);
+
+  const url = useMemo(
+    () => (cam.type === "WEBCAM" ? null : getCameraThumbnailUrl(cam.id, { width: 480, quality: 70, cacheBust: tick })),
+    [cam.id, cam.type, tick],
+  );
+
+  useEffect(() => {
+    if (!url) return;
+    const id = window.setInterval(() => setTick((n) => n + 1), 5000);
+    return () => window.clearInterval(id);
+  }, [url]);
+
+  if (!url) {
+    return <Camera className="w-8 h-8 text-muted-foreground/20" strokeWidth={1} />;
+  }
+
+  return (
+    <>
+      {!loaded && !errored && (
+        <div className="absolute inset-0 animate-pulse bg-gradient-to-br from-muted/10 via-muted/5 to-transparent" />
+      )}
+      <img
+        src={url}
+        alt={`${cam.name} preview`}
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        onLoad={() => { setLoaded(true); setErrored(false); }}
+        onError={() => setErrored(true)}
+        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-500 ${loaded ? "opacity-100" : "opacity-0"} ${cam.status !== "ONLINE" ? "blur-[2px] saturate-50" : ""}`}
+        style={{ willChange: "opacity" }}
+      />
+      {(!loaded || errored) && (
+        <Camera className="w-8 h-8 text-muted-foreground/20 relative" strokeWidth={1} />
+      )}
+    </>
+  );
+};
+
 const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: string) => string; onClick: () => void; delayMs?: number }) => (
   <div
     className={`glass-card rounded overflow-hidden group cursor-pointer transition-all duration-500 hover:border-primary/20 opacity-0 animate-fade-in ${cam.status !== "ONLINE" ? "opacity-60" : ""}`}
