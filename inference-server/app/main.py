@@ -1154,13 +1154,17 @@ async def onvif_get_profiles(req: OnvifGetProfilesRequest):
         media_service_url, profiles = await _fetch_onvif_profiles(req.deviceServiceUrl, req.username, req.password, time_offset_ms=time_offset)
 
         def _profile_rank(p: dict) -> tuple:
+            """Sort profiles so the MAIN (highest-resolution) stream comes
+            first. Most cameras expose a 640x480 sub-stream alongside a
+            full-HD main stream — operators expect the native/main feed."""
             name = (p.get("name") or "").lower()
             video = p.get("video") or {}
-            width = int(video.get("width") or 99999)
-            height = int(video.get("height") or 99999)
+            width = int(video.get("width") or 0)
+            height = int(video.get("height") or 0)
             area = width * height
-            sub_hint = 0 if any(k in name for k in ["sub", "secondary", "extra", "low"]) else 1
-            return (sub_hint, area)
+            # 0 = main (preferred), 1 = sub. Negative area so larger sorts first.
+            main_hint = 1 if any(k in name for k in ["sub", "secondary", "extra", "low", "third"]) else 0
+            return (main_hint, -area)
 
         profiles = sorted(profiles, key=_profile_rank)
         default_profile_token = profiles[0].get("token") if profiles else None

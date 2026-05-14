@@ -17,6 +17,12 @@ class Settings(BaseSettings):
     models_dir: str = "/models/arcface"  # Local model directory when offline
     db_path: str = "/data/ayonix.db"  # SQLite path for offline gallery
 
+    # ── Streaming ──
+    # Maximum width to downscale RTSP frames to. 0 = keep native source
+    # resolution (no scaling). Default is 0 so cameras stream at their
+    # native resolution; lower this (e.g. 960) to save bandwidth/CPU.
+    max_stream_width: int = 0
+
     class Config:
         env_file = ".env"
 
