@@ -178,6 +178,23 @@ function cropAndProcessFace(
   return { raw: rawDataUrl, processed: processedDataUrl };
 }
 
+function captureUnmirroredFrame(video: HTMLVideoElement): string | null {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh || video.readyState < 2) return null;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = vw;
+  canvas.height = vh;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  // The preview is mirrored in CSS only. drawImage(video) captures the real,
+  // unmirrored camera frame, which is the correct orientation for ArcFace.
+  ctx.drawImage(video, 0, 0, vw, vh);
+  return canvas.toDataURL("image/jpeg", 0.9);
+}
+
 /** Upload detected face crop to storage, return public URL */
 async function uploadDetectedFace(tenantId: string, faceDataUrl: string): Promise<string | null> {
   try {
