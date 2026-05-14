@@ -6,6 +6,21 @@ import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { resolveEnrollmentImageUrl } from "@/lib/enrollmentImages";
+import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
+
+async function fetchOfflineThumb(personId: string): Promise<string | null> {
+  try {
+    const params = new URLSearchParams({ tenant_id: "default", person_id: personId });
+    const res = await fetch(`${API_BASE}/api/enrollment-images?${params}`);
+    if (!res.ok) return null;
+    const rows = await res.json().catch(() => []);
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const first = rows[0];
+    return first.image_url || `${API_BASE}/api/enrollment-images/${first.id}/file`;
+  } catch {
+    return null;
+  }
+}
 
 export function usePersonThumbnail(personId: string | null) {
   const { currentTenant } = useTenant();
@@ -14,6 +29,9 @@ export function usePersonThumbnail(personId: string | null) {
   return useQuery({
     queryKey: ["person-thumbnail", tenantId, personId],
     queryFn: async () => {
+      if (isOfflineMode) {
+        return fetchOfflineThumb(personId!);
+      }
       const { data, error } = await supabase
         .from("enrollment_images")
         .select("image_url")
@@ -26,7 +44,7 @@ export function usePersonThumbnail(personId: string | null) {
       if (!rawUrl) return null;
       return resolveEnrollmentImageUrl(rawUrl);
     },
-    enabled: !!tenantId && !!personId,
+    enabled: (isOfflineMode || !!tenantId) && !!personId,
     staleTime: 5 * 60 * 1000,
   });
 }
@@ -43,6 +61,12 @@ export async function fetchPersonThumbnailUrl(
 ): Promise<string | null> {
   const cached = thumbnailCache.get(personId);
   if (cached && Date.now() - cached.ts < 5 * 60 * 1000) return cached.url;
+
+  if (isOfflineMode) {
+    const url = await fetchOfflineThumb(personId);
+    thumbnailCache.set(personId, { url, ts: Date.now() });
+    return url;
+  }
 
   try {
     const { data } = await supabase
