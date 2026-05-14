@@ -73,6 +73,7 @@ export interface RecognitionState {
   providerMessage?: string;
   /** How many faces were processed in the last tick */
   facesProcessed: number;
+  lastRecognitionResult?: string;
 }
 
 function tagToCategory(tags: string[] | null): PersonCategory {
@@ -457,7 +458,7 @@ export function useWebcamRecognition(
 
     // No enrollments → skip embedding/matching, just show detected faces with landmarks
     if (state.enrolledCount === 0) {
-      setState((s) => ({ ...s, status: "no_enrolled", currentMatch: null, topMatches: [], facesProcessed: faces.length }));
+      setState((s) => ({ ...s, status: "no_enrolled", currentMatch: null, topMatches: [], facesProcessed: faces.length, lastRecognitionResult: "Detection only — no enrollments in database" }));
       return;
     }
 
@@ -480,7 +481,7 @@ export function useWebcamRecognition(
 
       // Determine overall state from results
       let bestMatch: RecognitionMatch | null = null;
-      let allMatches: RecognitionMatch[] = [];
+      const allMatches: RecognitionMatch[] = [];
       let processedCount = 0;
       let attemptedCount = 0;
       let errorCount = 0;
@@ -520,6 +521,11 @@ export function useWebcamRecognition(
         provider: s.provider,
         providerMessage: s.providerMessage,
         facesProcessed: sortedFaces.length,
+        lastRecognitionResult: bestMatch
+          ? `${bestMatch.name} ${(bestMatch.confidence * 100).toFixed(1)}%`
+          : nextStatus === "unknown"
+            ? "Unknown"
+            : nextStatus,
         error: nextStatus === "error" ? "Embedding extraction failed for all faces" : undefined,
       }));
     } catch (e) {

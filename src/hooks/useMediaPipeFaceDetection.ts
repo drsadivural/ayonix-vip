@@ -13,9 +13,20 @@ import { getSettings } from "@/stores/settingsStore";
 
 interface UseMediaPipeFaceDetectionOptions {
   enabled?: boolean;
+  sourceType?: "WEB_CAMERA" | "IP_CAMERA";
+  selectedDeviceId?: string;
   maxFaces?: number;
   minConfidence?: number;
   smoothingFactor?: number; // 0 = no smoothing, 1 = full lock
+}
+
+export interface FaceDetectionDiagnostics {
+  detectionLoopRunning: boolean;
+  lastDetectionTime: number;
+  detectionCount: number;
+  lastError: string | null;
+  sourceType: "WEB_CAMERA" | "IP_CAMERA";
+  selectedDeviceId?: string;
 }
 
 // ─── Smoothing helpers ───
@@ -91,9 +102,17 @@ export function useMediaPipeFaceDetection(
   videoRef: React.RefObject<HTMLVideoElement | null>,
   options: UseMediaPipeFaceDetectionOptions = {}
 ) {
-  const { enabled = true, maxFaces = 10, minConfidence = 0.3, smoothingFactor = 0.45 } = options;
+  const { enabled = true, sourceType = "WEB_CAMERA", selectedDeviceId, maxFaces = 10, minConfidence = 0.3, smoothingFactor = 0.45 } = options;
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [diagnostics, setDiagnostics] = useState<FaceDetectionDiagnostics>({
+    detectionLoopRunning: false,
+    lastDetectionTime: 0,
+    detectionCount: 0,
+    lastError: null,
+    sourceType,
+    selectedDeviceId,
+  });
   const facesRef = useRef<DetectedFace[]>([]);        // smoothed
   const rawFacesRef = useRef<DetectedFace[]>([]);      // ALL raw detections + validation info (for debug overlay)
   const prevFacesRef = useRef<DetectedFace[]>([]);     // previous smoothed frame
@@ -104,6 +123,8 @@ export function useMediaPipeFaceDetection(
   const inferenceTimeRef = useRef<number>(0);
   const fpsCounterRef = useRef({ frames: 0, lastTime: performance.now(), fps: 0 });
   const diagRef = useRef({ lastLog: 0, frames: 0, rawTotal: 0, keptTotal: 0, rejReasons: new Map<string, number>() });
+  const runningRef = useRef(false);
+  const statsRef = useRef({ lastDetectionTime: 0, detectionCount: 0, lastError: null as string | null });
   // Temporal stability: per-trackId consecutive valid / invalid counters
   const stabilityRef = useRef<Map<string, { validStreak: number; invalidStreak: number; emitted: boolean }>>(new Map());
 
@@ -138,19 +159,23 @@ export function useMediaPipeFaceDetection(
     return () => { cancelled = true; clearTimeout(retryTimer); };
   }, [enabled, minConfidence]);
 
-  const processFrame = useCallback(() => {
+  const runFaceDetectionOnce = useCallback(() => {
+    if (runningRef.current) return;
     const video = videoRef.current;
     const detector = detectorRef.current;
     if (!video || !detector || video.readyState < 2) return;
 
     try {
+      runningRef.current = true;
       const t0 = performance.now();
       const results = detector.detectForVideo(video, t0);
+      lastDetectRef.current = t0;
       inferenceTimeRef.current = performance.now() - t0;
+      const settings = getSettings();
 
       const raw = (results.detections || [])
-        .slice(0, maxFaces)
-        .map((d, i) => toDetectedFace(d as any, i, video.videoWidth, video.videoHeight));
+        .slice(0, Math.min(maxFaces, settings.maxFaces))
+        .map((d, i) => toDetectedFace(d, i, video.videoWidth, video.videoHeight));
 
       // Assign stable trackIds via IoU tracker
       const trackIds = trackerRef.current.update(raw);
@@ -159,7 +184,6 @@ export function useMediaPipeFaceDetection(
       }
 
       // ─── Strict validation pipeline ───
-      const settings = getSettings();
       const vw = video.videoWidth;
       const vh = video.videoHeight;
       const annotated: DetectedFace[] = raw.map((f) => ({
@@ -236,6 +260,10 @@ export function useMediaPipeFaceDetection(
 
       facesRef.current = smoothed;
       prevFacesRef.current = smoothed;
+      statsRef.current.lastDetectionTime = Date.now();
+      statsRef.current.detectionCount += smoothed.length;
+      statsRef.current.lastError = null;
+      setError(null);
 
       // FPS counter
       const counter = fpsCounterRef.current;
@@ -274,8 +302,12 @@ export function useMediaPipeFaceDetection(
         d.lastLog = t0;
         d.frames = 0; d.rawTotal = 0; d.keptTotal = 0; d.rejReasons.clear();
       }
-    } catch {
-      // silently skip frame errors
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Face detection failed";
+      statsRef.current.lastError = msg;
+      setError(msg);
+    } finally {
+      runningRef.current = false;
     }
   }, [videoRef, maxFaces, smoothingFactor]);
 
@@ -283,19 +315,44 @@ export function useMediaPipeFaceDetection(
     if (!ready || !enabled) return;
 
     let lastTime = 0;
-    const targetInterval = 1000 / 15;
+    const targetInterval = 250;
 
     const loop = (time: number) => {
       if (time - lastTime >= targetInterval) {
         lastTime = time;
-        processFrame();
+        runFaceDetectionOnce();
       }
       animFrameRef.current = requestAnimationFrame(loop);
     };
 
+    setDiagnostics((d) => ({ ...d, detectionLoopRunning: true, sourceType, selectedDeviceId }));
     animFrameRef.current = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(animFrameRef.current);
-  }, [ready, enabled, processFrame]);
+    const stability = stabilityRef.current;
+    return () => {
+      cancelAnimationFrame(animFrameRef.current);
+      facesRef.current = [];
+      rawFacesRef.current = [];
+      prevFacesRef.current = [];
+      stability.clear();
+      setDiagnostics((d) => ({ ...d, detectionLoopRunning: false }));
+    };
+  }, [ready, enabled, runFaceDetectionOnce, sourceType, selectedDeviceId]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const iv = setInterval(() => {
+      const stats = statsRef.current;
+      setDiagnostics({
+        detectionLoopRunning: ready && enabled,
+        lastDetectionTime: stats.lastDetectionTime,
+        detectionCount: stats.detectionCount,
+        lastError: stats.lastError,
+        sourceType,
+        selectedDeviceId,
+      });
+    }, 500);
+    return () => clearInterval(iv);
+  }, [ready, enabled, sourceType, selectedDeviceId]);
 
   return {
     facesRef,
@@ -304,5 +361,7 @@ export function useMediaPipeFaceDetection(
     error,
     inferenceTimeRef,
     fpsRef: fpsCounterRef,
+    diagnostics,
+    runFaceDetectionOnce,
   };
 }
