@@ -1554,6 +1554,93 @@ async def camera_onvif_profiles(camera_id: str):
         raise e
 
 
+@app.post("/api/cameras/{camera_id}/stream-quality")
+async def camera_set_stream_quality(camera_id: str, req: CameraStreamQualityRequest):
+    """Re-discover ONVIF profiles for a camera, re-select the requested
+    quality profile, persist the chosen stream URI + metadata, and restart
+    the ingest worker so the new resolution is delivered immediately."""
+    db = _get_offline_db()
+    cam = db.get_camera(camera_id)
+    if not cam:
+        raise HTTPException(404, detail={"error": "NOT_FOUND", "details": f"Camera {camera_id} not found"})
+    if cam.get("type") != "ONVIF":
+        raise HTTPException(400, detail={"error": "NOT_ONVIF", "details": "Stream quality selection requires ONVIF"})
+    xaddr = cam.get("xaddr") or ""
+    if not xaddr:
+        raise HTTPException(400, detail={"error": "NO_XADDR", "details": "Camera has no ONVIF xaddr configured"})
+
+    mode = (req.mode or "auto").lower()
+    if mode not in {"auto", "main", "sub", "custom"}:
+        raise HTTPException(400, detail={"error": "INVALID_MODE", "details": f"Unknown mode: {req.mode}"})
+    if mode == "custom" and not req.profileToken:
+        raise HTTPException(400, detail={"error": "MISSING_PROFILE", "details": "profileToken is required for custom mode"})
+
+    username = cam.get("onvif_username") or ""
+    password = cam.get("onvif_password") or ""
+
+    try:
+        profiles_result = await onvif_get_profiles(
+            OnvifGetProfilesRequest(deviceServiceUrl=xaddr, username=username, password=password)
+        )
+        all_profiles = profiles_result.get("profiles") or []
+        chosen = pick_best_profile(all_profiles, mode=mode, token=req.profileToken or None)
+        if not chosen:
+            raise HTTPException(404, detail={"error": "NO_PROFILE", "details": "No matching ONVIF profile available"})
+
+        stream_result = await onvif_get_stream_uri(
+            OnvifGetStreamUriRequest(
+                mediaServiceUrl=profiles_result.get("mediaServiceUrl", ""),
+                deviceServiceUrl=xaddr,
+                username=username,
+                password=password,
+                profileToken=chosen["token"],
+            )
+        )
+        rtsp_url = _inject_rtsp_credentials(stream_result["rtspUrl"], username, password)
+
+        probe = await _probe_rtsp_with_ffprobe(rtsp_url, timeout_sec=8)
+        if not probe.get("ok"):
+            raise HTTPException(400, detail={"error": "RTSP_PROBE_FAILED", "details": probe.get("error", "ffprobe failed")})
+
+        chosen_video = chosen.get("video") or {}
+        stream_w = int(probe.get("width") or chosen_video.get("width") or 0)
+        stream_h = int(probe.get("height") or chosen_video.get("height") or 0)
+        stream_codec = (probe.get("codec") or chosen.get("encoding") or "").upper() or ""
+
+        updated = db.update_camera_stream(camera_id, {
+            "rtsp_url": rtsp_url,
+            "stream_uri": stream_result["rtspUrl"],
+            "onvif_profile_token": chosen["token"],
+            "stream_width": stream_w,
+            "stream_height": stream_h,
+            "stream_fps": int(chosen_video.get("fps") or 0),
+            "stream_bitrate": int(chosen_video.get("bitrate_kbps") or 0),
+            "stream_codec": stream_codec,
+            "stream_quality_mode": mode,
+            "resolution": f"{stream_w}x{stream_h}" if stream_w and stream_h else (probe.get("resolution") or "native"),
+            "stream_degraded": 0,
+            "stream_degraded_reason": "",
+        })
+
+        # Restart the live worker so the new resolution is delivered immediately.
+        try:
+            from .rtsp_stream import stream_manager
+            stream_manager.stop_stream(camera_id)
+            stream_manager.start_stream(camera_id, rtsp_url, int(cam.get("fps") or 10))
+        except Exception as exc:  # pragma: no cover — best-effort
+            logger.warning(f"[ONVIF] Could not restart stream for {camera_id}: {exc}")
+
+        logger.info(
+            "[ONVIF] Stream quality changed for %s: mode=%s token=%s %sx%s codec=%s",
+            camera_id, mode, chosen["token"], stream_w, stream_h, stream_codec,
+        )
+        return {"ok": True, "camera": updated, "selectedProfile": chosen}
+    except HTTPException:
+        raise
+    except OnvifServiceError as e:
+        raise HTTPException(status_code=e.status_code, detail=_onvif_error_payload(e))
+
+
 
 # ── WebSocket for realtime results (stays open during reconnects) ──
 @app.websocket("/ws/recognition/{camera_id}")
