@@ -103,6 +103,7 @@ export function useMediaPipeFaceDetection(
   const lastDetectRef = useRef<number>(0);
   const inferenceTimeRef = useRef<number>(0);
   const fpsCounterRef = useRef({ frames: 0, lastTime: performance.now(), fps: 0 });
+  const diagRef = useRef({ lastLog: 0, frames: 0, rawTotal: 0, keptTotal: 0, rejReasons: new Map<string, number>() });
   // Temporal stability: per-trackId consecutive valid / invalid counters
   const stabilityRef = useRef<Map<string, { validStreak: number; invalidStreak: number; emitted: boolean }>>(new Map());
 
@@ -244,6 +245,34 @@ export function useMediaPipeFaceDetection(
         counter.fps = (counter.frames / elapsed) * 1000;
         counter.frames = 0;
         counter.lastTime = t0;
+      }
+
+      // ─── Diagnostic logging (every ~3s) ───
+      const d = diagRef.current;
+      d.frames += 1;
+      d.rawTotal += raw.length;
+      d.keptTotal += smoothed.length;
+      for (const f of annotated) {
+        if (!f.validation?.valid && f.validation?.reason) {
+          d.rejReasons.set(f.validation.reason, (d.rejReasons.get(f.validation.reason) ?? 0) + 1);
+        }
+      }
+      if (t0 - d.lastLog >= 3000) {
+        const top = Array.from(d.rejReasons.entries()).sort((a, b) => b[1] - a[1]).slice(0, 3);
+        console.info(
+          "[FaceDetect]",
+          {
+            video: `${video.videoWidth}x${video.videoHeight}`,
+            detectFps: Math.round(counter.fps),
+            framesSampled: d.frames,
+            rawDetections: d.rawTotal,
+            emittedFaces: d.keptTotal,
+            topRejections: Object.fromEntries(top),
+            inferenceMs: Math.round(inferenceTimeRef.current),
+          },
+        );
+        d.lastLog = t0;
+        d.frames = 0; d.rawTotal = 0; d.keptTotal = 0; d.rejReasons.clear();
       }
     } catch {
       // silently skip frame errors
