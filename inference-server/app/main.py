@@ -2181,6 +2181,7 @@ class FrameIdentifyRequest(BaseModel):
     mirrorPreviewOnly: bool = True
     displaySize: Optional[dict[str, Any]] = None
     originalFrameSize: Optional[dict[str, Any]] = None
+    detectedFaceBox: Optional[dict[str, Any]] = None
 
 
 @app.post("/api/identify-frame")
@@ -2199,16 +2200,53 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
     threshold = req.threshold if req.threshold is not None else settings.recognition_threshold
     source_key = f"frame:{req.sourceType.lower()}"
 
-    try:
-      faces = detect_faces_offline(
-          frame,
+    def _detect_uploaded_frame(img, source_suffix: str = ""):
+      return detect_faces_offline(
+          img,
           models_dir=settings.models_dir,
           gpu=settings.gpu_enabled,
           max_faces=settings.max_faces,
           threshold=settings.detection_threshold,
-          source=source_key,
+          source=f"{source_key}{source_suffix}",
           include_debug_images=req.sourceType == "WEB_CAMERA",
       )
+
+    crop_meta = None
+    try:
+      faces = _detect_uploaded_frame(frame)
+
+      # If full-frame det_10g misses a face that the browser detector already
+      # confirmed, retry the exact production FD→LM→FR pipeline on a generous
+      # server-side crop around that browser bbox. This is not a debug path and
+      # does not create frontend embeddings; it only gives the same backend
+      # detector a larger face region for Mac/USB/Continuity webcam frames.
+      box = req.detectedFaceBox or {}
+      if not faces and all(k in box for k in ("x", "y", "w", "h")):
+          try:
+              bx = float(box.get("x") or 0.0)
+              by = float(box.get("y") or 0.0)
+              bw = float(box.get("w") or 0.0)
+              bh = float(box.get("h") or 0.0)
+              pad = 1.5
+              x1 = max(0, int(round((bx - bw * pad) * frame_w)))
+              y1 = max(0, int(round((by - bh * pad) * frame_h)))
+              x2 = min(frame_w, int(round((bx + bw * (1 + pad)) * frame_w)))
+              y2 = min(frame_h, int(round((by + bh * (1 + pad)) * frame_h)))
+              if x2 - x1 >= 80 and y2 - y1 >= 80:
+                  crop = frame[y1:y2, x1:x2]
+                  crop_faces = _detect_uploaded_frame(crop, ":crop")
+                  for f in crop_faces:
+                      if len(f.get("bbox") or []) >= 4:
+                          f["bbox"] = [
+                              float(f["bbox"][0] + x1), float(f["bbox"][1] + y1),
+                              float(f["bbox"][2] + x1), float(f["bbox"][3] + y1),
+                          ]
+                      if f.get("landmarks"):
+                          f["landmarks"] = [[float(p[0] + x1), float(p[1] + y1)] for p in f["landmarks"]]
+                  faces = crop_faces
+                  crop_meta = {"x": x1, "y": y1, "w": x2 - x1, "h": y2 - y1}
+          except Exception:
+              logger.exception("[identify-frame] crop retry failed")
     except Exception as exc:
       logger.exception("[identify-frame] production pipeline failed")
       raise HTTPException(500, {"error": "Recognition service error", "detail": str(exc)})
@@ -2252,6 +2290,8 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
         "enrollmentCount": enrollment_count,
         "detectionCount": len(faces),
         "selectedFaceBox": _normalize_bbox_for_debug(selected_face, frame_w, frame_h) if selected_face else None,
+        "detectedFaceBox": req.detectedFaceBox,
+        "serverCropRetry": crop_meta,
         "landmarksCount": len(selected_face.get("landmarks") or []) if selected_face else 0,
         "isMirrored": req.isMirrored,
         "mirrorPreviewOnly": req.mirrorPreviewOnly,
