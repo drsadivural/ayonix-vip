@@ -528,11 +528,27 @@ export function useWebcamRecognition(
       // - matched: at least one match found
       // - unknown: faces processed but no match (or embedding failed → treat as unknown)
       // - error: every attempt threw
+      // If we attempted identify but got nothing back AND our cached
+      // enrolledCount is 0, surface "no_enrolled" (and trigger a refresh).
+      // This avoids the stuck "Detection only" state when the cache was
+      // stale, while still showing the correct empty-DB message when it's
+      // truly empty.
+      const cachedCount = getCachedEnrolledCount(tenantId).count;
       const nextStatus: RecognitionState["status"] =
         bestMatch ? "matched"
         : attemptedCount > 0 && errorCount === attemptedCount ? "error"
+        : attemptedCount > 0 && cachedCount === 0 ? "no_enrolled"
         : attemptedCount > 0 ? "unknown"
         : "no_face";
+
+      if (!bestMatch && attemptedCount > 0) {
+        // Refresh enrolled count opportunistically so we recover from a
+        // stale 0 the moment a person is enrolled.
+        preloadEnrolledCount(tenantId).then(() => {
+          const d = getCachedEnrolledCount(tenantId);
+          setState((s) => (s.enrolledCount === d.count ? s : { ...s, enrolledCount: d.count }));
+        });
+      }
 
       setState((s) => ({
         status: nextStatus,
