@@ -20,9 +20,13 @@ import {
   type UnknownRecord,
 } from "@/lib/faceProcessing";
 import { warmupInferenceBackend } from "@/lib/preloader";
+import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
 
-// FUNC_URL and ANON_KEY used for per-face embedding/identify calls
-const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
+// FUNC_URL and ANON_KEY used for per-face embedding/identify calls.
+// In offline mode, route to the local inference server instead of the cloud edge function.
+const FUNC_URL = isOfflineMode
+  ? `${API_BASE}/api`
+  : `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
 /** Cached auth headers — refreshed every 30s instead of every tick */
