@@ -15,7 +15,7 @@ import httpx
 import numpy as np
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException, WebSocket, WebSocketDisconnect, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -1604,7 +1604,32 @@ class PersonRequest(BaseModel):
     email: Optional[str] = None
     phone: Optional[str] = None
     notes: Optional[str] = None
+    external_id: Optional[str] = None
+    status: str = "active"
     tags: list = []
+
+
+class PersonUpdateRequest(BaseModel):
+    tenant_id: str = "default"
+    display_name: Optional[str] = None
+    surname: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    notes: Optional[str] = None
+    external_id: Optional[str] = None
+    status: Optional[str] = None
+    tags: Optional[list] = None
+
+
+class EmbeddingRequest(BaseModel):
+    image: str
+
+
+class RegisterEmbeddingRequest(BaseModel):
+    tenant_id: str = "default"
+    person_id: str
+    embedding: list
+    model_version: str = "arcface-v1.0"
 
 
 @app.get("/api/persons")
@@ -1621,6 +1646,18 @@ async def create_person(req: PersonRequest):
         raise HTTPException(404, "Offline-only endpoint")
     db = _get_offline_db()
     return db.create_person(req.model_dump())
+
+
+@app.patch("/api/persons/{person_id}")
+async def update_person(person_id: str, req: PersonUpdateRequest):
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+    db = _get_offline_db()
+    data = {k: v for k, v in req.model_dump().items() if k != "tenant_id" and v is not None}
+    updated = db.update_person(person_id, data)
+    if not updated:
+        raise HTTPException(404, "Person not found")
+    return updated
 
 
 @app.delete("/api/persons/{person_id}")
