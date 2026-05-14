@@ -68,6 +68,8 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
   const [showEdit, setShowEdit] = useState(false);
   const [streamAttempt, setStreamAttempt] = useState(0);
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [webcamDevices, setWebcamDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedWebcamId, setSelectedWebcamId] = useState<string>("");
   const mjpegBase = useMemo(() => getStreamMjpegUrl(cam.id, "main"), [cam.id, streamAttempt]);
   const mjpegSrc = useMemo(
     () => assertSecureMediaUrl(mjpegBase ? `${mjpegBase}&_=${streamAttempt}_${Date.now()}` : null),
@@ -85,25 +87,79 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
     return () => { stopStream(); };
   }, [stopStream]);
 
-  const handleOpenWebcam = async () => {
-    setWebcamError(null);
+  const refreshWebcams = useCallback(async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      if (!navigator.mediaDevices?.enumerateDevices) return [] as MediaDeviceInfo[];
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const cams = all.filter((d) => d.kind === "videoinput");
+      setWebcamDevices(cams);
+      return cams;
+    } catch {
+      return [] as MediaDeviceInfo[];
+    }
+  }, []);
+
+  const startWebcam = useCallback(async (deviceId?: string) => {
+    setWebcamError(null);
+    // Guard: getUserMedia requires a secure context (HTTPS or localhost).
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+      setWebcamError(
+        "Camera API unavailable. Open the app over HTTPS or http://localhost — browsers block getUserMedia on insecure origins.",
+      );
+      return;
+    }
+    try {
+      // Stop any prior stream before switching device.
+      streamRef.current?.getTracks().forEach((tr) => tr.stop());
+      streamRef.current = null;
+      const videoConstraints: MediaTrackConstraints = deviceId
+        ? { deviceId: { exact: deviceId } }
+        : { facingMode: "user" };
+      const stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
+        try { await videoRef.current.play(); } catch { /* ignore autoplay race */ }
       }
       setWebcamActive(true);
+      const track = stream.getVideoTracks()[0];
+      const settings = track?.getSettings?.();
+      if (settings?.deviceId) setSelectedWebcamId(settings.deviceId);
+      // Labels are only populated after permission is granted.
+      refreshWebcams();
     } catch (error: any) {
-      if (error.name === "NotAllowedError") {
+      if (error?.name === "NotAllowedError") {
         setWebcamError("Webcam access denied. Please allow camera permission in your browser.");
-      } else if (error.name === "NotFoundError") {
-        setWebcamError("No webcam found. Please connect a USB camera.");
+      } else if (error?.name === "NotFoundError" || error?.name === "OverconstrainedError") {
+        setWebcamError("No webcam found or selected device is unavailable.");
+      } else if (error?.name === "NotReadableError") {
+        setWebcamError("Webcam is in use by another application.");
       } else {
-        setWebcamError(`Webcam error: ${error.message}`);
+        setWebcamError(`Webcam error: ${error?.message || error}`);
       }
+      setWebcamActive(false);
     }
-  };
+  }, [refreshWebcams]);
+
+  const handleOpenWebcam = useCallback(async () => {
+    const cams = await refreshWebcams();
+    await startWebcam(selectedWebcamId || cams[0]?.deviceId);
+  }, [refreshWebcams, startWebcam, selectedWebcamId]);
+
+  const handleSelectWebcam = useCallback(async (id: string) => {
+    setSelectedWebcamId(id);
+    if (streamRef.current) await startWebcam(id);
+  }, [startWebcam]);
+
+  // Best-effort enumeration on mount (labels may be empty before permission).
+  useEffect(() => {
+    if (cam.type === "WEBCAM") {
+      refreshWebcams();
+      const handler = () => refreshWebcams();
+      navigator.mediaDevices?.addEventListener?.("devicechange", handler);
+      return () => navigator.mediaDevices?.removeEventListener?.("devicechange", handler);
+    }
+  }, [cam.type, refreshWebcams]);
 
   const handleClose = () => {
     stopStream();
@@ -135,17 +191,48 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
               <div className="text-center space-y-3">
                 <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto" strokeWidth={1} />
                 {webcamError && <p className="text-xs text-destructive max-w-xs">{webcamError}</p>}
+                {webcamDevices.length > 1 && (
+                  <select
+                    value={selectedWebcamId}
+                    onChange={(e) => setSelectedWebcamId(e.target.value)}
+                    className="text-xs bg-background border border-border rounded px-2 py-1 text-foreground max-w-xs"
+                  >
+                    <option value="">Default camera</option>
+                    {webcamDevices.map((d, i) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label || `Camera ${i + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button onClick={handleOpenWebcam} className="px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity">
                   Open Webcam
                 </button>
               </div>
             )}
             {webcamActive && (
-              <div className="absolute top-2 left-2">
-                <span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">
-                  <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" /> Live
-                </span>
-              </div>
+              <>
+                <div className="absolute top-2 left-2">
+                  <span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">
+                    <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" /> Live
+                  </span>
+                </div>
+                {webcamDevices.length > 1 && (
+                  <div className="absolute top-2 right-2">
+                    <select
+                      value={selectedWebcamId}
+                      onChange={(e) => handleSelectWebcam(e.target.value)}
+                      className="text-[10px] bg-background/80 border border-border rounded px-1.5 py-0.5 text-foreground max-w-[160px]"
+                    >
+                      {webcamDevices.map((d, i) => (
+                        <option key={d.deviceId} value={d.deviceId}>
+                          {d.label || `Camera ${i + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </>
             )}
           </>
         ) : cam.status === "ONLINE" && isOfflineMode && mjpegSrc ? (
