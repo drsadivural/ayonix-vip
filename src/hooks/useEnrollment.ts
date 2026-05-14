@@ -4,6 +4,7 @@ import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
 import { resolveEnrollmentImageUrl } from "@/lib/enrollmentImages";
 import { getAuthHeaders } from "@/lib/apiAuth";
+import { safeUUID } from "@/lib/uuid";
 
 const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -133,7 +134,7 @@ export function useUploadEnrollmentImage() {
   return useMutation({
     mutationFn: async (params: { personId: string; file: File }) => {
       const ext = params.file.name.split(".").pop() || "jpg";
-      const path = `${tenantId}/${params.personId}/${crypto.randomUUID()}.${ext}`;
+      const path = `${tenantId}/${params.personId}/${safeUUID()}.${ext}`;
 
       const { error: uploadError } = await supabase.storage
         .from("enrollment-images")
