@@ -385,7 +385,7 @@ export function useWebcamRecognition(
       detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
 
       // Persist match event (fire-and-forget) with cooldown
-      if (canEmitEvent(currentMatch.personId)) {
+      if (canEmitEvent(currentMatch.personId) && !isOfflineMode) {
         uploadDetectedFace(tenantId, rawImage).then((thumbUrl) => {
           supabase
             .from("verification_logs")
