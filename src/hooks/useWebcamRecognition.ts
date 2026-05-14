@@ -367,6 +367,92 @@ export function useWebcamRecognition(
     face: DetectedFace,
     video: HTMLVideoElement,
   ): Promise<{ detection: LiveDetection | null; match: RecognitionMatch | null }> => {
+    if (isOfflineMode) {
+      const frameImage = captureUnmirroredFrame(video);
+      if (!frameImage) return { detection: null, match: null };
+
+      const headers = await getAuthHeaders();
+      const res = await fetch(`${FUNC_URL}/identify-frame`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          sourceType: "WEB_CAMERA",
+          tenant_id: tenantId,
+          camera_id: null,
+          frameImage,
+          isMirrored: true,
+          mirrorPreviewOnly: true,
+          originalFrameSize: { width: video.videoWidth, height: video.videoHeight },
+          displaySize: { width: video.clientWidth || video.videoWidth, height: video.clientHeight || video.videoHeight },
+        }),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || "Recognition service error");
+      }
+
+      const data = await res.json();
+      const diagnostics = data.diagnostics as WebcamVerificationDiagnostics | undefined;
+      const top = data.top_match;
+      const currentMatch: RecognitionMatch | null = top
+        ? {
+            personId: top.person_id,
+            name: top.display_name,
+            category: tagToCategory(top.tags),
+            confidence: top.confidence,
+            tags: top.tags || [],
+          }
+        : null;
+
+      if (diagnostics) {
+        setState((s) => ({
+          ...s,
+          enrolledCount: diagnostics.enrollmentCount,
+          threshold: diagnostics.threshold,
+          diagnostics,
+          debugImages: data.debugImages,
+        }));
+      }
+
+      if (currentMatch) {
+        const photoUrl = await fetchPersonThumbnailUrl(tenantId, currentMatch.personId);
+        face.recognition = {
+          personId: currentMatch.personId,
+          name: currentMatch.name,
+          category: currentMatch.category,
+          confidence: currentMatch.confidence,
+          photoUrl: photoUrl ?? undefined,
+        };
+        const det: LiveDetection = {
+          id: `webcam_${Date.now()}_${face.trackId}`,
+          trackId: face.trackId,
+          cameraId: "webcam",
+          cameraName: "Local Webcam",
+          face: { ...face },
+          timestamp: Date.now(),
+          detectedFaceThumbnail: data.debugImages?.selectedFaceCrop || frameImage,
+        };
+        detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
+        return { detection: det, match: currentMatch };
+      }
+
+      face.recognition = null;
+      if (diagnostics?.embeddingLength && diagnostics.embeddingLength > 0) {
+        const det: LiveDetection = {
+          id: `unknown_${Date.now()}_${face.trackId}`,
+          trackId: face.trackId,
+          cameraId: "webcam",
+          cameraName: "Local Webcam",
+          face: { ...face },
+          timestamp: Date.now(),
+          detectedFaceThumbnail: data.debugImages?.selectedFaceCrop || frameImage,
+        };
+        detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
+      }
+      return { detection: null, match: null };
+    }
+
     const { raw: rawImage, processed: processedImage } = cropAndProcessFace(video, face);
     if (!rawImage || !processedImage) return { detection: null, match: null };
 
