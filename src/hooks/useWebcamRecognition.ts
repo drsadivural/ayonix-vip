@@ -265,6 +265,28 @@ export function useWebcamRecognition(
         }));
       });
     }
+
+    // Periodically refresh the enrolled count so freshly-added persons
+    // unblock recognition without requiring a page reload. The IP-camera
+    // path (server-side WebSocket) always sees the latest gallery; the
+    // webcam path must poll because it gates on a client-side cache.
+    const refresh = () => {
+      preloadEnrolledCount(tenantId).then(() => {
+        const d = getCachedEnrolledCount(tenantId);
+        setState((s) => {
+          if (s.enrolledCount === d.count) return s;
+          const nextStatus =
+            s.provider === "disabled" ? "disabled"
+            : d.count === 0 ? "no_enrolled"
+            : s.status === "no_enrolled" ? "idle"
+            : s.status;
+          console.log(`[Recognition] enrolledCount refresh tenant=${tenantId} count=${d.count}`);
+          return { ...s, enrolledCount: d.count, status: nextStatus };
+        });
+      });
+    };
+    const iv = setInterval(refresh, 15_000);
+    return () => clearInterval(iv);
   }, [tenantId, enabled]);
 
   /**
@@ -456,11 +478,12 @@ export function useWebcamRecognition(
       return;
     }
 
-    // No enrollments → skip embedding/matching, just show detected faces with landmarks
-    if (state.enrolledCount === 0) {
-      setState((s) => ({ ...s, status: "no_enrolled", currentMatch: null, topMatches: [], facesProcessed: faces.length, lastRecognitionResult: "Detection only — no enrollments in database" }));
-      return;
-    }
+    // NOTE: do NOT gate on a cached enrolledCount==0 here. The cache may be
+    // stale (e.g. enrollments were added after the page loaded) which would
+    // permanently suppress recognition even though the IP-camera path keeps
+    // matching against the same gallery. Always attempt identify; if the
+    // backend returns no matches AND we explicitly confirm count==0, we
+    // surface "Detection only — no enrollments in database" below.
 
     busyRef.current = true;
     lastCallRef.current = now;
@@ -534,7 +557,7 @@ export function useWebcamRecognition(
     } finally {
       busyRef.current = false;
     }
-  }, [enabled, tenantId, facesRef, videoRef, threshold, intervalMs, processSingleFace, state.enrolledCount]);
+  }, [enabled, tenantId, facesRef, videoRef, threshold, intervalMs, processSingleFace]);
 
   // Recognition loop
   useEffect(() => {
