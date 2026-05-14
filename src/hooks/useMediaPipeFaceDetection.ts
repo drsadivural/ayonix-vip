@@ -192,32 +192,46 @@ export function useMediaPipeFaceDetection(
       }));
       rawFacesRef.current = annotated; // includes rejected items for debug overlay
 
-      // ─── Temporal stability ───
-      const stab = stabilityRef.current;
-      const seen = new Set<string>();
-      const stableValid: DetectedFace[] = [];
-      for (const f of annotated) {
-        seen.add(f.trackId);
-        const entry = stab.get(f.trackId) ?? { validStreak: 0, invalidStreak: 0, emitted: false };
-        if (f.validation?.valid) {
-          entry.validStreak += 1;
-          entry.invalidStreak = 0;
-          if (entry.validStreak >= settings.consecutiveFramesRequired) entry.emitted = true;
-        } else {
-          entry.invalidStreak += 1;
-          entry.validStreak = 0;
-          if (entry.invalidStreak >= settings.invalidFramesToDrop) entry.emitted = false;
+      // ─── Production gating ───
+      // By default (strictValidation=false), emit faces using the same
+      // permissive policy as IP camera frames: detector confidence + minimum
+      // face size already applied by toDetectedFace + validateFace size check.
+      // The full pose/quality/temporal pipeline runs to populate `validation`
+      // metadata for the debug overlay, but does NOT gate emission.
+      let candidates: DetectedFace[];
+      if (settings.strictValidation) {
+        const stab = stabilityRef.current;
+        const seen = new Set<string>();
+        const stableValid: DetectedFace[] = [];
+        for (const f of annotated) {
+          seen.add(f.trackId);
+          const entry = stab.get(f.trackId) ?? { validStreak: 0, invalidStreak: 0, emitted: false };
+          if (f.validation?.valid) {
+            entry.validStreak += 1;
+            entry.invalidStreak = 0;
+            if (entry.validStreak >= settings.consecutiveFramesRequired) entry.emitted = true;
+          } else {
+            entry.invalidStreak += 1;
+            entry.validStreak = 0;
+            if (entry.invalidStreak >= settings.invalidFramesToDrop) entry.emitted = false;
+          }
+          stab.set(f.trackId, entry);
+          if (entry.emitted && f.validation?.valid) stableValid.push(f);
         }
-        stab.set(f.trackId, entry);
-        if (entry.emitted && f.validation?.valid) stableValid.push(f);
-      }
-      // Prune missing tracks
-      for (const id of Array.from(stab.keys())) {
-        if (!seen.has(id)) stab.delete(id);
+        for (const id of Array.from(stab.keys())) {
+          if (!seen.has(id)) stab.delete(id);
+        }
+        candidates = stableValid;
+      } else {
+        // Permissive mode: drop only the cheapest hard failures (size).
+        // Other rejection reasons remain visible in raw debug overlay.
+        candidates = annotated.filter(
+          (f) => !f.validation || f.validation.valid || f.validation.reason !== "FACE_TOO_SMALL"
+        );
       }
 
-      // ─── NMS over validated faces ───
-      let kept = applyNMS(stableValid, settings.nmsIou);
+      // ─── NMS over candidate faces ───
+      let kept = applyNMS(candidates, settings.nmsIou);
 
       // Mark NMS losers in raw debug list
       const keptIds = new Set(kept.map((f) => f.trackId));
@@ -227,16 +241,13 @@ export function useMediaPipeFaceDetection(
         }
       }
 
-      // Mark temporal failures in raw debug list (validated but not yet emitted)
-      for (const f of annotated) {
-        if (f.validation?.valid && !keptIds.has(f.trackId)) continue;
-        if (f.validation?.valid) continue;
-        // already has reason
-      }
-      for (const f of annotated) {
-        const entry = stab.get(f.trackId);
-        if (entry && !entry.emitted && f.validation?.valid) {
-          f.validation = { ...f.validation, valid: false, reason: "TEMPORAL_VALIDATION_FAILED" };
+      if (settings.strictValidation) {
+        const stab = stabilityRef.current;
+        for (const f of annotated) {
+          const entry = stab.get(f.trackId);
+          if (entry && !entry.emitted && f.validation?.valid) {
+            f.validation = { ...f.validation, valid: false, reason: "TEMPORAL_VALIDATION_FAILED" };
+          }
         }
       }
 
