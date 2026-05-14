@@ -22,7 +22,7 @@ def _ffmpeg() -> str:
 
 
 class FFmpegWorker:
-    def __init__(self, rtsp_url: str, *, fps: int = 10, scale: str = "640:-2",
+    def __init__(self, rtsp_url: str, *, fps: int = 10, scale: Optional[str] = None,
                  quality: int = 6, hwaccel: bool = True):
         self.rtsp_url = rtsp_url
         self.fps = max(1, min(30, fps))
@@ -46,9 +46,12 @@ class FFmpegWorker:
                 "-fflags", "nobuffer", "-flags", "low_delay"]
         if self.hwaccel:
             args += ["-hwaccel", "auto"]
+        vf = f"fps={self.fps}"
+        if self.scale:
+            vf = f"{vf},scale={self.scale}"
         args += ["-i", self.rtsp_url,
                  "-an",
-                 "-vf", f"fps={self.fps},scale={self.scale}",
+                 "-vf", vf,
                  "-q:v", str(self.quality),
                  "-f", "image2pipe",
                  "-vcodec", "mjpeg",
