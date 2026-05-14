@@ -2275,10 +2275,20 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
         "pipelineStage": debug.get("lastModelStage"),
     }
 
+    safe_faces = [
+        {
+            "bbox": f.get("bbox", []),
+            "confidence": f.get("confidence", 0),
+            "landmarks": f.get("landmarks", []),
+            "embeddingLength": len(f.get("embedding") or []),
+        }
+        for f in faces
+    ]
+
     return {
         "matches": match_result.get("matches", []),
         "top_match": top_match,
-        "faces": faces,
+        "faces": safe_faces,
         "face": {
             "bbox": selected_face.get("bbox") if selected_face else None,
             "confidence": selected_face.get("confidence", 0) if selected_face else 0,
