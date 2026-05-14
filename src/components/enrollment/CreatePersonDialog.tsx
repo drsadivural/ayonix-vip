@@ -17,14 +17,17 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTenant } from "@/contexts/TenantContext";
 import { supabase } from "@/integrations/supabase/client";
 import { getAuthHeaders, AuthSessionError } from "@/lib/apiAuth";
+import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
 import ImageMethodPanel from "./ImageMethodPanel";
 import CameraMethodPanel from "./CameraMethodPanel";
 import YouTubeMethodPanel from "./YouTubeMethodPanel";
 import { cosineSimilarity } from "@/lib/faceProcessing";
 
-const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
+const FUNC_URL = isOfflineMode ? `${API_BASE}/api` : `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 const SAME_PERSON_THRESHOLD = 0.65;
+
+const apiHeaders = async () => isOfflineMode ? { "Content-Type": "application/json" } : getAuthHeaders();
 
 export interface EnrollmentFace {
   id: string;
@@ -129,6 +132,20 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
     if (!open) return;
     (async () => {
       try {
+        if (isOfflineMode) {
+          const res = await fetch(`${API_BASE}/health`);
+          if (!res.ok) throw new Error(`Status check failed: ${res.status}`);
+          const data = await res.json();
+          setEngineStatus({
+            status: data.status === "ok" ? "available" : "error",
+            provider: data.gpu ? "offline-gpu" : "offline-cpu",
+            hasDetect: true,
+            hasEmbed: true,
+            message: data.status === "ok" ? "Local offline inference server" : (data.detail || "Offline server unavailable"),
+            embeddingDim: 512,
+          });
+          return;
+        }
         const res = await fetch(`${FUNC_URL}/provider-status`, {
           headers: { apikey: ANON_KEY },
         });
@@ -241,7 +258,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
 
       const res = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
-        headers: await getAuthHeaders(),
+        headers: await apiHeaders(),
         body: JSON.stringify({ image: base64 }),
       });
 
@@ -260,7 +277,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
         const origBase64 = await blobToBase64(blob);
         const retryRes = await fetch(`${FUNC_URL}/extract-embedding`, {
           method: "POST",
-          headers: await getAuthHeaders(),
+          headers: await apiHeaders(),
           body: JSON.stringify({ image: origBase64 }),
         });
         const retryElapsed = performance.now() - t0;
