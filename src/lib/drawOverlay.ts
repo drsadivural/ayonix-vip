@@ -58,13 +58,14 @@ export function drawFaceOverlays(
   // ─── Debug overlay (raw dots + info) ───
   if (debug) {
     drawDebugInfo(ctx, debug, mapping);
-    if (rawFaces) {
-      for (const face of rawFaces) {
-        drawRawLandmarks(ctx, face, videoWidth, videoHeight, mapping);
-        if (face.validation && !face.validation.valid) {
-          drawRejectedFace(ctx, face, videoWidth, videoHeight, mapping);
-        }
+  }
+  if (rawFaces) {
+    for (const face of rawFaces) {
+      if (!face.validation || face.validation.valid) {
+        if (debug) drawRawLandmarks(ctx, face, videoWidth, videoHeight, mapping);
+        continue;
       }
+      drawRejectedFace(ctx, face, videoWidth, videoHeight, mapping);
     }
   }
 
