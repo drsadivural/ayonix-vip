@@ -120,7 +120,11 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
 
     const s = getSettings();
     const overlayOpts = { showLandmarks: s.showLandmarks, showBbox: s.showBbox, showMesh: s.showMesh, showLandmarkPoints: s.showLandmarkPoints };
-    const showRaw = debugMode || s.showRejectedDetections;
+    // Only show raw/rejected detections when the user explicitly toggles the
+    // debug bug button on this tile. The global `showRejectedDetections`
+    // setting is intentionally ignored here so the live webcam matches the
+    // IP camera production overlay (green bbox + landmarks/mesh) by default.
+    const showRaw = debugMode;
 
     if (faces.length > 0) {
       drawFaceOverlays(
