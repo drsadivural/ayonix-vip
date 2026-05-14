@@ -119,7 +119,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
     }
 
     const s = getSettings();
-    const overlayOpts = { showLandmarks: s.showLandmarks, showBbox: s.showBbox, showMesh: s.showMesh, showLandmarkPoints: s.showLandmarkPoints };
+    const overlayOpts = { showLandmarks: true, showBbox: s.showBbox, showMesh: true, showLandmarkPoints: true };
     // Only show raw/rejected detections when the user explicitly toggles the
     // debug bug button on this tile. The global `showRejectedDetections`
     // setting is intentionally ignored here so the live webcam matches the
@@ -301,15 +301,6 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
             </div>
           )}
           {active && (
-            <button
-              onClick={() => setDebugMode((d) => !d)}
-              className={`p-1 rounded transition-colors ${debugMode ? "bg-green-500/30 text-green-400" : "text-white/40 hover:text-white/70"}`}
-              title="Toggle debug overlay"
-            >
-              <Bug className="w-3 h-3" strokeWidth={1.5} />
-            </button>
-          )}
-          {active && (
             <div className="flex items-center gap-1.5 bg-[hsl(0,60%,45%)]/80 px-2 py-0.5 rounded text-[9px] text-white font-semibold tracking-wider uppercase">
               <div className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
               LIVE
@@ -352,11 +343,6 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
           {active && (
             <button onClick={stop} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Stop webcam">
               <Square className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-          )}
-          {active && (
-            <button onClick={handleDebugFace} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Debug Face uses the live detection function">
-              <Bug className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
           )}
           <button onClick={handleSnapshot} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Snapshot">
