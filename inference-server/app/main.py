@@ -1262,6 +1262,12 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
                         "details": probe.get("error", "RTSP probe failed"),
                     },
                 )
+            logger.info(
+                "[ONVIF] Selected RTSP profile %s for %s resolves to %s",
+                req.profileToken or "default",
+                req.ip or resolved_device_url,
+                probe.get("resolution") or "unknown",
+            )
 
         from urllib.parse import urlparse
 
@@ -1277,7 +1283,7 @@ async def add_camera_from_onvif(req: AddFromOnvifRequest):
             "rtsp_url": _inject_rtsp_credentials(rtsp_url, req.username, req.password) if rtsp_url else "",
             "xaddr": resolved_device_url,
             "fps": 10,
-            "resolution": "1080p",
+            "resolution": probe.get("resolution") or "native",
             "status": "UNKNOWN",
             "tenant_id": "default",
         }
