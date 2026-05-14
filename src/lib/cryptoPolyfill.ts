@@ -4,8 +4,12 @@ const currentCrypto: Crypto | undefined =
   typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
 
 if (currentCrypto && typeof currentCrypto.randomUUID !== "function") {
-  Object.defineProperty(currentCrypto, "randomUUID", {
-    value: () => fallbackUUID(currentCrypto),
-    configurable: true,
-  });
+  try {
+    Object.defineProperty(currentCrypto, "randomUUID", {
+      value: () => fallbackUUID(currentCrypto),
+      configurable: true,
+    });
+  } catch {
+    // Some embedded browsers lock Crypto; direct callers still use safeUUID().
+  }
 }
