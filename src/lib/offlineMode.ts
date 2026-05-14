@@ -118,6 +118,24 @@ export function getStreamMjpegUrl(cameraId: string, quality: "sub" | "main" = "m
 }
 
 /**
+ * Build the URL for a single-frame thumbnail (JPEG) from the latest decoded
+ * RTSP frame. Returns `null` in cloud mode — there is no relay equivalent
+ * yet and we must never load a LAN HTTP URL on an HTTPS page.
+ */
+export function getCameraThumbnailUrl(
+  cameraId: string,
+  opts: { width?: number; quality?: number; cacheBust?: number | string } = {},
+): string | null {
+  if (!isOfflineMode) return null;
+  const params = new URLSearchParams();
+  if (opts.width) params.set("w", String(opts.width));
+  if (opts.quality) params.set("q", String(opts.quality));
+  if (opts.cacheBust !== undefined) params.set("t", String(opts.cacheBust));
+  const qs = params.toString();
+  return `${API_BASE}/api/cameras/${cameraId}/thumbnail${qs ? `?${qs}` : ""}`;
+}
+
+/**
  * Hard guard for any URL we are about to hand to the browser as a media
  * source. Refuses `http://` URLs whenever the page itself is loaded over
  * HTTPS — those would either be blocked by Mixed Content or silently leak

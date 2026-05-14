@@ -7,7 +7,7 @@ import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hoo
 import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
 import { toast } from "sonner";
 import StableInputField from "@/components/StableInputField";
-import { isOfflineMode, API_BASE, getStreamMjpegUrl, assertSecureMediaUrl } from "@/lib/offlineMode";
+import { isOfflineMode, API_BASE, getStreamMjpegUrl, assertSecureMediaUrl, getCameraThumbnailUrl } from "@/lib/offlineMode";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerDescription, DrawerTrigger } from "@/components/ui/drawer";
 import IpChangeBanner from "@/components/cameras/IpChangeBanner";
@@ -293,13 +293,62 @@ const StatusIndicator = ({ status, t }: { status: string; t: (k: string) => stri
   return <span className="flex items-center gap-1.5 text-xs text-muted-foreground">Unknown</span>;
 };
 
+/**
+ * Live thumbnail for the camera tile. Polls the inference server for the
+ * latest decoded JPEG every 5s, keeps the previous frame visible during
+ * transient errors, and falls back to a camera glyph when no frame is
+ * available (e.g. cloud mode, brand-new camera, or offline stream).
+ */
+const CameraThumbnail = ({ cam }: { cam: CameraRow }) => {
+  const [tick, setTick] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [errored, setErrored] = useState(false);
+
+  const url = useMemo(
+    () => (cam.type === "WEBCAM" ? null : getCameraThumbnailUrl(cam.id, { width: 480, quality: 70, cacheBust: tick })),
+    [cam.id, cam.type, tick],
+  );
+
+  useEffect(() => {
+    if (!url) return;
+    const id = window.setInterval(() => setTick((n) => n + 1), 5000);
+    return () => window.clearInterval(id);
+  }, [url]);
+
+  if (!url) {
+    return <Camera className="w-8 h-8 text-muted-foreground/20" strokeWidth={1} />;
+  }
+
+  return (
+    <>
+      {!loaded && !errored && (
+        <div className="absolute inset-0 animate-pulse bg-gradient-to-br from-muted/10 via-muted/5 to-transparent" />
+      )}
+      <img
+        src={url}
+        alt={`${cam.name} preview`}
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        onLoad={() => { setLoaded(true); setErrored(false); }}
+        onError={() => setErrored(true)}
+        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-500 ${loaded ? "opacity-100" : "opacity-0"} ${cam.status !== "ONLINE" ? "blur-[2px] saturate-50" : ""}`}
+        style={{ willChange: "opacity" }}
+      />
+      {(!loaded || errored) && (
+        <Camera className="w-8 h-8 text-muted-foreground/20 relative" strokeWidth={1} />
+      )}
+    </>
+  );
+};
+
 const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: string) => string; onClick: () => void; delayMs?: number }) => (
   <div
     className={`glass-card rounded overflow-hidden group cursor-pointer transition-all duration-500 hover:border-primary/20 opacity-0 animate-fade-in ${cam.status !== "ONLINE" ? "opacity-60" : ""}`}
     style={{ animationDelay: `${delayMs}ms` }}
     onClick={onClick}>
     <div className="aspect-video bg-background relative flex items-center justify-center">
-      <Camera className="w-8 h-8 text-muted-foreground/20" strokeWidth={1} />
+      <CameraThumbnail cam={cam} />
       {cam.status === "ONLINE" && (
         <>
           <div className="absolute top-2 left-2"><span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">{cam.resolution} · {cam.fps}fps</span></div>
