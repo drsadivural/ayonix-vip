@@ -108,7 +108,7 @@ export function setGatewayLanBase(url: string) {
  *   still ask for an MJPEG URL get a clean `null` and fall through to the
  *   relay code path.
  */
-export function getStreamMjpegUrl(cameraId: string, quality: "sub" | "main" = "sub"): string | null {
+export function getStreamMjpegUrl(cameraId: string, quality: "sub" | "main" = "main"): string | null {
   if (isOfflineMode) {
     return `${API_BASE}/api/cameras/${cameraId}/mjpeg?quality=${quality}`;
   }
