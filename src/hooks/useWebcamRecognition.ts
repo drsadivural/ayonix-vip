@@ -427,7 +427,9 @@ export function useWebcamRecognition(
           sourceType: "WEB_CAMERA",
           tenant_id: tenantId,
           camera_id: null,
-          threshold,
+          // Offline IP-camera matching uses the backend recognition threshold.
+          // Do the same for webcam frames so stale browser settings cannot make
+          // webcam verification stricter than the working RTSP/IP pipeline.
           frameImage,
           isMirrored: true,
           mirrorPreviewOnly: true,
