@@ -272,7 +272,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
             /* Grid layout when extra wide */
             <div
               className="grid gap-2 p-2"
-              style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${Math.max(240, thumbSize * 4)}px, 1fr))` }}
+              style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${Math.max(320, thumbSize * 2 + 200)}px, 1fr))` }}
             >
               {aggregatedMatches.map((row) => (
                 <AggregatedMatchRowComponent
