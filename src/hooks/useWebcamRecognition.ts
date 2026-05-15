@@ -705,10 +705,16 @@ export function useWebcamRecognition(
 
       console.log(`[Recognition] Processing ${sortedFaces.length} face(s) this tick`);
 
-      // Process all faces concurrently
-      const results = await Promise.allSettled(
-        sortedFaces.map((face) => processSingleFace(face, video))
-      );
+      // Process every face, but do it sequentially so CPU-only offline installs
+      // don't run several ONNX detection/recognition passes at the same time.
+      const results: Array<PromiseSettledResult<Awaited<ReturnType<typeof processSingleFace>>>> = [];
+      for (const face of sortedFaces) {
+        try {
+          results.push({ status: "fulfilled", value: await processSingleFace(face, video) });
+        } catch (reason) {
+          results.push({ status: "rejected", reason });
+        }
+      }
 
       // Determine overall state from results
       let bestMatch: RecognitionMatch | null = null;
