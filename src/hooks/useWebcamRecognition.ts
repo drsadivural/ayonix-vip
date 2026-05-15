@@ -766,6 +766,13 @@ export function useWebcamRecognition(
         });
       }
 
+      if (isOfflineMode && bestMatch) {
+        const matchedPersonId = bestMatch.personId;
+        detectionsRef.current = detectionsRef.current.filter(
+          (det) => det.face.recognition || det.face.recognition?.personId === matchedPersonId
+        );
+      }
+
       setState((s) => ({
         status: nextStatus,
         currentMatch: bestMatch,
