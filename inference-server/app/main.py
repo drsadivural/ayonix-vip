@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 # ── Offline components (lazy-loaded) ──
 _offline_db = None
 _pipeline_task = None
+_alert_dispatcher_task = None
 
 
 def _get_offline_db():
@@ -152,10 +153,14 @@ async def lifespan(app: FastAPI):
         db = _get_offline_db()
         from .rtsp_stream import stream_manager
         from .offline_pipeline import run_pipeline
+        from . import alerting
 
-        # Auto-start streams for all persisted cameras
+        # Auto-start streams for all ENABLED persisted cameras
         cameras = db.list_cameras("default")
         for cam in cameras:
+            if cam.get("enabled") is not None and not cam.get("enabled"):
+                logger.info(f"[Startup] Skipping disabled camera {cam['id']}")
+                continue
             rtsp_url = cam.get("rtsp_url", "")
             if rtsp_url:
                 from html import unescape
@@ -166,13 +171,18 @@ async def lifespan(app: FastAPI):
                 logger.info(f"[Startup] Auto-started stream for camera {cam['id']}")
 
         # Start pipeline
+        global _alert_dispatcher_task
         _pipeline_task = asyncio.create_task(run_pipeline(db))
+        _alert_dispatcher_task = asyncio.create_task(alerting.dispatcher_loop(db))
         logger.info("[Offline] Recognition pipeline started")
+        logger.info("[Offline] Alert dispatcher started")
 
     yield
 
     if _pipeline_task:
         _pipeline_task.cancel()
+    if _alert_dispatcher_task:
+        _alert_dispatcher_task.cancel()
     if settings.offline_mode:
         from .rtsp_stream import stream_manager
         stream_manager.stop_all()
