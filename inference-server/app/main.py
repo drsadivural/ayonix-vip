@@ -2272,13 +2272,12 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
     try:
       faces = _detect_uploaded_frame(frame)
 
-      # If full-frame det_10g misses a face that the browser detector already
-      # confirmed, retry the exact production FD→LM→FR pipeline on a generous
-      # server-side crop around that browser bbox. This is not a debug path and
-      # does not create frontend embeddings; it only gives the same backend
-      # detector a larger face region for Mac/USB/Continuity webcam frames.
+      # Always retry the exact production FD→LM→FR pipeline on a generous
+      # server-side crop around the browser-selected bbox. Full-frame det_10g
+      # may detect a different/larger face first in multi-face webcam frames;
+      # the crop pass makes this request identify the specific frontend face.
       box = req.detectedFaceBox or {}
-      if not faces and all(k in box for k in ("x", "y", "w", "h")):
+      if all(k in box for k in ("x", "y", "w", "h")):
           try:
               bx = float(box.get("x") or 0.0)
               by = float(box.get("y") or 0.0)
@@ -2300,9 +2299,10 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
                           ]
                       if f.get("landmarks"):
                           f["landmarks"] = [[float(p[0] + x1), float(p[1] + y1)] for p in f["landmarks"]]
-                  faces = crop_faces
-                  crop_meta = {"x": x1, "y": y1, "w": x2 - x1, "h": y2 - y1}
-                  debug_source_key = f"{source_key}:crop"
+                  if crop_faces:
+                      faces = crop_faces
+                      crop_meta = {"x": x1, "y": y1, "w": x2 - x1, "h": y2 - y1}
+                      debug_source_key = f"{source_key}:crop"
           except Exception:
               logger.exception("[identify-frame] crop retry failed")
     except Exception as exc:
