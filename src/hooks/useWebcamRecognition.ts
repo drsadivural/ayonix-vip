@@ -9,6 +9,7 @@ import type { DetectedFace, PersonCategory, LiveDetection } from "@/types/verifi
 import { useTenant } from "@/contexts/TenantContext";
 import { useSettings } from "@/stores/settingsStore";
 import { fetchPersonThumbnailUrl } from "@/hooks/usePersonThumbnail";
+import { generateIdentityThumbnail } from "@/lib/identityThumbnail";
 import { supabase } from "@/integrations/supabase/client";
 import { getAuthHeadersOrPublic } from "@/lib/apiAuth";
 import {
@@ -449,6 +450,14 @@ export function useWebcamRecognition(
       const diagnostics = data.diagnostics as WebcamVerificationDiagnostics | undefined;
       const top = data.top_match;
       const backendFace = faceFromIdentifyFramePayload(data.face, face, video.videoWidth, video.videoHeight, face.trackId);
+      // Build a clean identity-style thumbnail (head + shoulders) from the
+      // live video frame using the detector bbox.  Falls back to the raw
+      // tight crop the backend returned only if expansion fails.
+      const identityThumb =
+        generateIdentityThumbnail(video, backendFace.bbox)?.dataUrl ||
+        generateIdentityThumbnail(video, face.bbox)?.dataUrl ||
+        data.debugImages?.selectedFaceCrop ||
+        frameImage;
       const currentMatch: RecognitionMatch | null = top
         ? {
             personId: top.person_id,
@@ -487,7 +496,7 @@ export function useWebcamRecognition(
           cameraName: "Local Webcam",
           face: backendFace,
           timestamp: Date.now(),
-          detectedFaceThumbnail: data.debugImages?.selectedFaceCrop || frameImage,
+          detectedFaceThumbnail: identityThumb,
         };
         detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
         return { detection: det, match: currentMatch, diagnostics, debugImages: data.debugImages };
@@ -502,7 +511,7 @@ export function useWebcamRecognition(
           cameraName: "Local Webcam",
           face: { ...face },
           timestamp: Date.now(),
-          detectedFaceThumbnail: data.debugImages?.selectedFaceCrop || frameImage,
+          detectedFaceThumbnail: identityThumb,
         };
         detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
       }
@@ -511,6 +520,11 @@ export function useWebcamRecognition(
 
     const { raw: rawImage, processed: processedImage } = cropAndProcessFace(video, face);
     if (!rawImage || !processedImage) return { detection: null, match: null };
+    // Build a clean identity thumbnail (head + shoulders) for UI display.
+    // The raw embedding crop above is intentionally tight for ArcFace; the
+    // UI thumbnail must look like a proper profile photo, not a face crop.
+    const identityThumb =
+      generateIdentityThumbnail(video, face.bbox)?.dataUrl || rawImage;
 
     const trackId = face.trackId;
 
@@ -614,14 +628,14 @@ export function useWebcamRecognition(
         cameraName: "Local Webcam",
         face: { ...face },
         timestamp: Date.now(),
-        detectedFaceThumbnail: rawImage,
+        detectedFaceThumbnail: identityThumb,
       };
 
       detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
 
       // Persist match event (fire-and-forget) with cooldown
       if (canEmitEvent(currentMatch.personId) && !isOfflineMode) {
-        uploadDetectedFace(tenantId, rawImage).then((thumbUrl) => {
+        uploadDetectedFace(tenantId, identityThumb).then((thumbUrl) => {
           supabase
             .from("verification_logs")
             .insert({
@@ -645,7 +659,7 @@ export function useWebcamRecognition(
     } else {
       // NO_MATCH — deduplicate via cache
       face.recognition = null;
-      const unkRecord = unknownCache.addOrMerge(trackId, embedding, rawImage, "webcam", "Local Webcam");
+      const unkRecord = unknownCache.addOrMerge(trackId, embedding, identityThumb, "webcam", "Local Webcam");
 
       if (unkRecord.count === 1) {
         const det: LiveDetection = {
@@ -655,7 +669,7 @@ export function useWebcamRecognition(
           cameraName: "Local Webcam",
           face: { ...face },
           timestamp: Date.now(),
-          detectedFaceThumbnail: rawImage,
+          detectedFaceThumbnail: identityThumb,
         };
         detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
       } else {
@@ -663,7 +677,7 @@ export function useWebcamRecognition(
         if (existingIdx >= 0) {
           const updated = { ...detectionsRef.current[existingIdx] };
           updated.timestamp = Date.now();
-          updated.detectedFaceThumbnail = rawImage;
+          updated.detectedFaceThumbnail = identityThumb;
           detectionsRef.current.splice(existingIdx, 1);
           detectionsRef.current.unshift(updated);
         }
