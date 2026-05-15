@@ -501,8 +501,8 @@ function AggregatedMatchRowComponent({
       title="Double-click for details"
     >
       <div className="flex items-start gap-3">
-        {/* Enrolled thumbnail only */}
-        <div className="flex-shrink-0">
+        {/* Enrolled thumbnail + captured face crop, side-by-side */}
+        <div className="flex-shrink-0 flex items-center gap-1.5">
           <FaceThumbnail
             personId={row.personId}
             fallbackUrl={row.enrolledThumbnail}
@@ -510,6 +510,20 @@ function AggregatedMatchRowComponent({
             size={thumbSize}
             tint={color}
           />
+          <div
+            className="rounded-md flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10"
+            style={{ width: thumbSize, height: thumbSize, backgroundColor: `${color}15` }}
+          >
+            {row.lastDetectedFaceThumbnail ? (
+              <img
+                src={row.lastDetectedFaceThumbnail}
+                alt="Captured face"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <User className="w-5 h-5" strokeWidth={1.5} style={{ color }} />
+            )}
+          </div>
         </div>
 
         {/* Text */}
