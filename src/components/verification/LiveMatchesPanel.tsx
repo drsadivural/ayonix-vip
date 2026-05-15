@@ -192,7 +192,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
   }, []);
 
   // Derive proportional sizes from container width
-  const thumbSize = Math.max(48, Math.min(120, Math.round(containerWidth * 0.18)));
+  const thumbSize = Math.max(64, Math.min(140, Math.round(containerWidth * 0.22)));
   const isWide = containerWidth >= 400;
   const isExtraWide = containerWidth >= 700;
 
