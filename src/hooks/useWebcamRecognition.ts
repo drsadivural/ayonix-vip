@@ -295,10 +295,11 @@ export function useWebcamRecognition(
   const threshold = settings.matchThreshold;
   const intervalMs = Math.max(100, Math.round(1000 / settings.recognitionFps));
   const { currentTenant } = useTenant();
-  // In offline mode there's no Supabase auth/tenant; the local backend stores
-  // everything under the "default" tenant. Fall back to that so webcam
-  // recognition can find enrolled persons just like ONVIF cameras do.
-  const tenantId = currentTenant?.id ?? (isOfflineMode ? "default" : "");
+  // In offline mode the local SQLite gallery and RTSP/IP-camera pipeline use
+  // the fixed "default" tenant. Always use it for webcam too; otherwise a
+  // restored/cloud tenant id can make the webcam see enrollments=0 while IP
+  // cameras continue matching correctly.
+  const tenantId = isOfflineMode ? "default" : (currentTenant?.id ?? "");
 
   const [state, setState] = useState<RecognitionState>(() => {
     // Use preloaded provider + enrolled data for instant start

@@ -2320,9 +2320,20 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
     embedding_stats = _embedding_stats(None)
 
     db = _get_offline_db()
+    match_tenant_id = req.tenant_id or "default"
     try:
-        enrollment_count = db.enrolled_count(req.tenant_id)
-        gallery = db._get_cached_embeddings(req.tenant_id) if hasattr(db, "_get_cached_embeddings") else []
+        enrollment_count = db.enrolled_count(match_tenant_id)
+        if enrollment_count == 0 and req.sourceType == "WEB_CAMERA" and match_tenant_id != "default":
+            default_count = db.enrolled_count("default")
+            if default_count > 0:
+                logger.warning(
+                    "[identify-frame] WEB_CAMERA tenant %s has no embeddings; falling back to default gallery (%s)",
+                    match_tenant_id,
+                    default_count,
+                )
+                match_tenant_id = "default"
+                enrollment_count = default_count
+        gallery = db._get_cached_embeddings(match_tenant_id) if hasattr(db, "_get_cached_embeddings") else []
         candidate_count = len(gallery)
     except Exception:
         logger.exception("[identify-frame] enrollment diagnostics failed")
@@ -2335,7 +2346,7 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
         embedding = selected_face.get("embedding") or []
         embedding_stats = _embedding_stats(embedding)
         if embedding_stats["valid"]:
-            match_result = db.identify(req.tenant_id, embedding, threshold, 5)
+            match_result = db.identify(match_tenant_id, embedding, threshold, 5)
 
     top_match = match_result.get("top_match")
     final_decision = (
@@ -2349,6 +2360,7 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
     diagnostics = {
         "sourceType": req.sourceType,
         "tenantId": req.tenant_id,
+        "matchTenantId": match_tenant_id,
         "branchId": req.branch_id,
         "cameraId": req.camera_id,
         "enrollmentCount": enrollment_count,
