@@ -47,7 +47,6 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
 
 /** Prime the auth cache at import time so first recognition tick is instant */
 getAuthHeaders().catch(() => {});
-const MAX_FACES_PER_TICK = 5;
 
 import { getCachedProvider, getCachedEnrolledCount, preloadEnrolledCount, type InferenceProvider } from "@/lib/preloader";
 
@@ -700,10 +699,9 @@ export function useWebcamRecognition(
     setState((s) => ({ ...s, status: "recognizing" }));
 
     try {
-      // Process up to MAX_FACES_PER_TICK faces, sorted by area (largest first)
+      // Process every emitted face, sorted by area (largest first) only for stable UI ordering.
       const sortedFaces = [...faces]
-        .sort((a, b) => (b.bbox.w * b.bbox.h) - (a.bbox.w * a.bbox.h))
-        .slice(0, MAX_FACES_PER_TICK);
+        .sort((a, b) => (b.bbox.w * b.bbox.h) - (a.bbox.w * a.bbox.h));
 
       console.log(`[Recognition] Processing ${sortedFaces.length} face(s) this tick`);
 
