@@ -26,6 +26,7 @@ from .config import settings
 from .face_engine import detect_faces_offline, detect_faces, get_last_inference_debug
 from .face_tracker import FaceTracker, TrackerConfig
 from .rtsp_stream import stream_manager
+from . import alerting
 
 logger = logging.getLogger(__name__)
 
@@ -438,6 +439,24 @@ async def run_pipeline(db, recognition_fps: int = 5):
                             f"EVENT_CREATED event={event_id[:8]} track={track.track_id[:8]} "
                             f"cam={camera_id[:8]} identity={track.identity_name or 'unknown'}"
                         )
+
+                        # ── Enqueue alerts (non-blocking) ──
+                        try:
+                            alerting.enqueue_event_alerts(db, {
+                                "event_id": event_id,
+                                "tenant_id": "default",
+                                "camera_id": camera_id,
+                                "camera_name": camera_id,
+                                "person_id": track.identity_id,
+                                "identity_name": track.identity_name,
+                                "tags": getattr(track, "identity_tags", []) or [],
+                                "confidence": track.best_confidence if matched else 0,
+                                "thumbnail_url": thumb_url,
+                                "track_id": track.track_id,
+                                "timestamp": now_iso,
+                            })
+                        except Exception:
+                            logger.exception("[Pipeline] alert enqueue failed")
 
                     elif track.event_created and track.event_id:
                         # UPDATE existing event (throttled)

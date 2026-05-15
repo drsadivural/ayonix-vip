@@ -119,6 +119,7 @@ class OfflineDB:
         # Migrate existing tables: add tracking columns if missing
         self._migrate_verification_logs(conn)
         self._migrate_cameras(conn)
+        self._init_alert_schema(conn)
         # Create tracking index AFTER migration ensures columns exist
         try:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_vlogs_track ON verification_logs(track_id)")
@@ -163,6 +164,7 @@ class OfflineDB:
             "stream_quality_mode": "ALTER TABLE cameras ADD COLUMN stream_quality_mode TEXT DEFAULT 'auto'",
             "stream_degraded": "ALTER TABLE cameras ADD COLUMN stream_degraded INTEGER DEFAULT 0",
             "stream_degraded_reason": "ALTER TABLE cameras ADD COLUMN stream_degraded_reason TEXT DEFAULT ''",
+            "enabled": "ALTER TABLE cameras ADD COLUMN enabled INTEGER DEFAULT 1",
         }
         for col, sql in migrations.items():
             if col not in existing_cols:
@@ -171,6 +173,232 @@ class OfflineDB:
                     logger.info(f"[DB Migration] Added column {col} to cameras")
                 except Exception as e:
                     logger.warning(f"[DB Migration] Failed to add {col} to cameras: {e}")
+
+    def _init_alert_schema(self, conn):
+        """Create alert_rules / alert_jobs / alert_delivery_logs tables."""
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS alert_rules (
+                tenant_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                camera_ids TEXT NOT NULL DEFAULT '[]',
+                categories TEXT NOT NULL DEFAULT '["employee","customer","vip","shoplifter","unknown","watchlist"]',
+                min_confidence REAL NOT NULL DEFAULT 0.6,
+                cooldown_seconds INTEGER NOT NULL DEFAULT 300,
+                quiet_hours_start TEXT DEFAULT '',
+                quiet_hours_end TEXT DEFAULT '',
+                channels TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS alert_jobs (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT DEFAULT '',
+                scheduled_at TEXT NOT NULL,
+                sent_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_alert_jobs_status ON alert_jobs(status, scheduled_at);
+            CREATE INDEX IF NOT EXISTS idx_alert_jobs_event ON alert_jobs(event_id);
+
+            CREATE TABLE IF NOT EXISTS alert_delivery_logs (
+                id TEXT PRIMARY KEY,
+                alert_job_id TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                provider TEXT NOT NULL DEFAULT '',
+                recipient TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                response TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_alert_logs_event ON alert_delivery_logs(event_id);
+            CREATE INDEX IF NOT EXISTS idx_alert_logs_created ON alert_delivery_logs(created_at);
+        """)
+
+    # ── Alert Rules ────────────────────────────────────────
+
+    def get_alert_rules(self, tenant_id: str = "default") -> Dict:
+        conn = self._connect()
+        row = conn.execute("SELECT * FROM alert_rules WHERE tenant_id = ?", (tenant_id,)).fetchone()
+        conn.close()
+        if not row:
+            return {
+                "tenant_id": tenant_id,
+                "enabled": True,
+                "camera_ids": [],
+                "categories": ["employee", "customer", "vip", "shoplifter", "unknown", "watchlist"],
+                "min_confidence": 0.6,
+                "cooldown_seconds": 300,
+                "quiet_hours_start": "",
+                "quiet_hours_end": "",
+                "channels": {},
+                "updated_at": "",
+            }
+        d = dict(row)
+        d["enabled"] = bool(d.get("enabled"))
+        d["camera_ids"] = json.loads(d.get("camera_ids") or "[]")
+        d["categories"] = json.loads(d.get("categories") or "[]")
+        d["channels"] = json.loads(d.get("channels") or "{}")
+        return d
+
+    def upsert_alert_rules(self, tenant_id: str, data: Dict) -> Dict:
+        now = datetime.utcnow().isoformat()
+        conn = self._connect()
+        conn.execute(
+            """INSERT INTO alert_rules
+                (tenant_id, enabled, camera_ids, categories, min_confidence,
+                 cooldown_seconds, quiet_hours_start, quiet_hours_end, channels, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(tenant_id) DO UPDATE SET
+                 enabled = excluded.enabled,
+                 camera_ids = excluded.camera_ids,
+                 categories = excluded.categories,
+                 min_confidence = excluded.min_confidence,
+                 cooldown_seconds = excluded.cooldown_seconds,
+                 quiet_hours_start = excluded.quiet_hours_start,
+                 quiet_hours_end = excluded.quiet_hours_end,
+                 channels = excluded.channels,
+                 updated_at = excluded.updated_at""",
+            (
+                tenant_id,
+                1 if data.get("enabled", True) else 0,
+                json.dumps(data.get("camera_ids") or []),
+                json.dumps(data.get("categories") or []),
+                float(data.get("min_confidence", 0.6)),
+                int(data.get("cooldown_seconds", 300)),
+                data.get("quiet_hours_start") or "",
+                data.get("quiet_hours_end") or "",
+                json.dumps(data.get("channels") or {}),
+                now,
+            ),
+        )
+        conn.commit()
+        conn.close()
+        return self.get_alert_rules(tenant_id)
+
+    # ── Alert Jobs ─────────────────────────────────────────
+
+    def enqueue_alert_job(self, tenant_id: str, event_id: str, channel: str, payload: Dict) -> Dict:
+        now = datetime.utcnow().isoformat()
+        jid = str(uuid.uuid4())
+        conn = self._connect()
+        conn.execute(
+            """INSERT INTO alert_jobs
+                (id, tenant_id, event_id, channel, payload, status, attempts, scheduled_at, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)""",
+            (jid, tenant_id, event_id, channel, json.dumps(payload or {}), now, now, now),
+        )
+        conn.commit()
+        conn.close()
+        return {"id": jid, "status": "pending"}
+
+    def claim_pending_alert_jobs(self, limit: int = 25) -> List[Dict]:
+        now = datetime.utcnow().isoformat()
+        conn = self._connect()
+        rows = conn.execute(
+            """SELECT * FROM alert_jobs
+               WHERE status = 'pending' AND scheduled_at <= ?
+               ORDER BY scheduled_at ASC LIMIT ?""",
+            (now, limit),
+        ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def update_alert_job(self, job_id: str, **fields) -> None:
+        if not fields:
+            return
+        fields["updated_at"] = datetime.utcnow().isoformat()
+        cols = ", ".join(f"{k} = ?" for k in fields.keys())
+        conn = self._connect()
+        conn.execute(f"UPDATE alert_jobs SET {cols} WHERE id = ?", (*fields.values(), job_id))
+        conn.commit()
+        conn.close()
+
+    def list_alert_jobs(self, tenant_id: str, limit: int = 100) -> List[Dict]:
+        conn = self._connect()
+        rows = conn.execute(
+            "SELECT * FROM alert_jobs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?",
+            (tenant_id, limit),
+        ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def insert_alert_delivery_log(self, data: Dict) -> Dict:
+        lid = str(uuid.uuid4())
+        now = datetime.utcnow().isoformat()
+        conn = self._connect()
+        conn.execute(
+            """INSERT INTO alert_delivery_logs
+                (id, alert_job_id, event_id, channel, provider, recipient, status, response, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                lid,
+                data.get("alert_job_id", ""),
+                data.get("event_id", ""),
+                data.get("channel", ""),
+                data.get("provider", ""),
+                data.get("recipient", ""),
+                data.get("status", ""),
+                data.get("response", "")[:2000] if data.get("response") else "",
+                now,
+            ),
+        )
+        conn.commit()
+        conn.close()
+        return {"id": lid}
+
+    def list_alert_delivery_logs(self, tenant_id: str = "default", limit: int = 100) -> List[Dict]:
+        # logs are joined to alert_jobs on tenant
+        conn = self._connect()
+        rows = conn.execute(
+            """SELECT l.* FROM alert_delivery_logs l
+               LEFT JOIN alert_jobs j ON l.alert_job_id = j.id
+               WHERE COALESCE(j.tenant_id, ?) = ?
+               ORDER BY l.created_at DESC LIMIT ?""",
+            (tenant_id, tenant_id, limit),
+        ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def get_recent_alert_for(self, tenant_id: str, person_key: str, camera_id: str, channel: str, since_iso: str) -> Optional[Dict]:
+        """Return the latest sent alert_job for cooldown checks. person_key matches event payload."""
+        conn = self._connect()
+        row = conn.execute(
+            """SELECT * FROM alert_jobs
+               WHERE tenant_id = ? AND channel = ? AND status = 'sent'
+                 AND payload LIKE ? AND payload LIKE ?
+                 AND COALESCE(sent_at, scheduled_at) >= ?
+               ORDER BY COALESCE(sent_at, scheduled_at) DESC LIMIT 1""",
+            (
+                tenant_id, channel,
+                f"%\"person_key\": \"{person_key}\"%",
+                f"%\"camera_id\": \"{camera_id}\"%",
+                since_iso,
+            ),
+        ).fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+    # ── Camera enabled flag ───────────────────────────────
+
+    def set_camera_enabled(self, camera_id: str, enabled: bool) -> Optional[Dict]:
+        now = datetime.utcnow().isoformat()
+        conn = self._connect()
+        conn.execute(
+            "UPDATE cameras SET enabled = ?, updated_at = ? WHERE id = ?",
+            (1 if enabled else 0, now, camera_id),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM cameras WHERE id = ?", (camera_id,)).fetchone()
+        conn.close()
+        return dict(row) if row else None
 
     # ── Cameras ──
 

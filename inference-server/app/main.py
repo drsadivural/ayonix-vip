@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 # ── Offline components (lazy-loaded) ──
 _offline_db = None
 _pipeline_task = None
+_alert_dispatcher_task = None
 
 
 def _get_offline_db():
@@ -152,10 +153,14 @@ async def lifespan(app: FastAPI):
         db = _get_offline_db()
         from .rtsp_stream import stream_manager
         from .offline_pipeline import run_pipeline
+        from . import alerting
 
-        # Auto-start streams for all persisted cameras
+        # Auto-start streams for all ENABLED persisted cameras
         cameras = db.list_cameras("default")
         for cam in cameras:
+            if cam.get("enabled") is not None and not cam.get("enabled"):
+                logger.info(f"[Startup] Skipping disabled camera {cam['id']}")
+                continue
             rtsp_url = cam.get("rtsp_url", "")
             if rtsp_url:
                 from html import unescape
@@ -166,13 +171,18 @@ async def lifespan(app: FastAPI):
                 logger.info(f"[Startup] Auto-started stream for camera {cam['id']}")
 
         # Start pipeline
+        global _alert_dispatcher_task
         _pipeline_task = asyncio.create_task(run_pipeline(db))
+        _alert_dispatcher_task = asyncio.create_task(alerting.dispatcher_loop(db))
         logger.info("[Offline] Recognition pipeline started")
+        logger.info("[Offline] Alert dispatcher started")
 
     yield
 
     if _pipeline_task:
         _pipeline_task.cancel()
+    if _alert_dispatcher_task:
+        _alert_dispatcher_task.cancel()
     if settings.offline_mode:
         from .rtsp_stream import stream_manager
         stream_manager.stop_all()
@@ -2599,6 +2609,266 @@ async def onvif_scan(req: OnvifScanRequest = OnvifScanRequest()):
     except asyncio.TimeoutError:
         logger.warning("[ONVIF] Scan endpoint timed out after 25s")
         return {"found": [], "interfaces": [], "elapsed_sec": 25, "mode": req.mode, "error": "scan_timeout"}
+
+
+# ═══════════════════════════════════════════════════════════
+# CAMERA WORKER LIFECYCLE + ALERTS (offline only)
+# ═══════════════════════════════════════════════════════════
+
+def _require_offline():
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+
+
+def _camera_worker_status(cam: dict, stream_status: dict) -> dict:
+    cid = cam["id"]
+    s = stream_status.get(cid, {}) if stream_status else {}
+    enabled = bool(cam.get("enabled", 1))
+    alive = bool(s.get("alive"))
+    if not enabled:
+        worker_state = "DISABLED"
+    elif alive:
+        worker_state = "RUNNING"
+    elif s.get("error"):
+        worker_state = "ERROR"
+    else:
+        worker_state = "STOPPED"
+    return {
+        "camera_id": cid,
+        "name": cam.get("name"),
+        "enabled": enabled,
+        "worker_state": worker_state,
+        "stream_alive": alive,
+        "last_frame_at": s.get("last_frame_at"),
+        "fps": s.get("fps"),
+        "last_error": s.get("error"),
+        "restart_count": s.get("restart_count"),
+    }
+
+
+@app.get("/api/camera-workers/status")
+async def camera_workers_status(tenant_id: str = "default"):
+    _require_offline()
+    db = _get_offline_db()
+    from .rtsp_stream import stream_manager
+    cams = db.list_cameras(tenant_id)
+    stream_status = stream_manager.get_status()
+    workers = [_camera_worker_status(c, stream_status) for c in cams]
+    return {
+        "workers": workers,
+        "summary": {
+            "total": len(workers),
+            "enabled": sum(1 for w in workers if w["enabled"]),
+            "running": sum(1 for w in workers if w["worker_state"] == "RUNNING"),
+            "error": sum(1 for w in workers if w["worker_state"] == "ERROR"),
+        },
+    }
+
+
+@app.post("/api/cameras/{camera_id}/enable")
+async def enable_camera_worker(camera_id: str):
+    _require_offline()
+    db = _get_offline_db()
+    cam = db.set_camera_enabled(camera_id, True)
+    if not cam:
+        raise HTTPException(404, "Camera not found")
+    rtsp_url = cam.get("rtsp_url") or ""
+    if rtsp_url:
+        from html import unescape
+        from .rtsp_stream import stream_manager
+        stream_manager.start_stream(camera_id, unescape(rtsp_url), int(cam.get("fps") or 10))
+        db.update_camera_status(camera_id, "ONLINE")
+    logger.info(f"[Worker] Enabled camera {camera_id}")
+    return {"ok": True, "camera": cam}
+
+
+@app.post("/api/cameras/{camera_id}/disable")
+async def disable_camera_worker(camera_id: str):
+    _require_offline()
+    db = _get_offline_db()
+    cam = db.set_camera_enabled(camera_id, False)
+    if not cam:
+        raise HTTPException(404, "Camera not found")
+    from .rtsp_stream import stream_manager
+    stream_manager.stop_stream(camera_id)
+    db.update_camera_status(camera_id, "OFFLINE")
+    logger.info(f"[Worker] Disabled camera {camera_id}")
+    return {"ok": True, "camera": cam}
+
+
+@app.post("/api/cameras/{camera_id}/restart-worker")
+async def restart_camera_worker(camera_id: str):
+    _require_offline()
+    db = _get_offline_db()
+    cam = db.get_camera(camera_id)
+    if not cam:
+        raise HTTPException(404, "Camera not found")
+    rtsp_url = cam.get("rtsp_url") or ""
+    if not rtsp_url:
+        raise HTTPException(400, "Camera has no rtsp_url")
+    from html import unescape
+    from .rtsp_stream import stream_manager
+    stream_manager.stop_stream(camera_id)
+    await asyncio.sleep(0.5)
+    stream_manager.start_stream(camera_id, unescape(rtsp_url), int(cam.get("fps") or 10))
+    db.update_camera_status(camera_id, "ONLINE")
+    logger.info(f"[Worker] Restarted camera {camera_id}")
+    return {"ok": True}
+
+
+# ── Recognition events (alias view over verification_logs) ──
+@app.get("/api/recognition-events")
+async def list_recognition_events(tenant_id: str = "default", limit: int = 100):
+    _require_offline()
+    db = _get_offline_db()
+    rows = db.get_verification_logs(tenant_id, limit=limit)
+    out = []
+    for r in rows:
+        meta = {}
+        try:
+            meta = json.loads(r.get("metadata") or "{}")
+        except Exception:
+            pass
+        out.append({
+            "id": r["id"],
+            "tenant_id": r["tenant_id"],
+            "camera_id": r.get("camera_id"),
+            "person_id": r.get("person_id"),
+            "confidence": r.get("confidence"),
+            "matched": bool(r.get("matched")),
+            "track_id": r.get("track_id"),
+            "thumbnail_url": r.get("thumbnail_path"),
+            "first_seen": r.get("first_seen"),
+            "last_seen": r.get("last_seen"),
+            "duration_seconds": r.get("duration_seconds"),
+            "frame_count": r.get("frame_count"),
+            "is_static": bool(r.get("is_static")),
+            "created_at": r.get("created_at"),
+            "metadata": meta,
+        })
+    return {"events": out, "count": len(out)}
+
+
+@app.get("/api/recognition-events/{event_id}")
+async def get_recognition_event(event_id: str):
+    _require_offline()
+    db = _get_offline_db()
+    conn = db._connect()
+    try:
+        row = conn.execute("SELECT * FROM verification_logs WHERE id = ?", (event_id,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        raise HTTPException(404, "Event not found")
+    return dict(row)
+
+
+# ── Alert rules ─────────────────────────────────────────
+
+class AlertRulesRequest(BaseModel):
+    enabled: bool = True
+    camera_ids: list[str] = []
+    categories: list[str] = ["employee", "customer", "vip", "shoplifter", "unknown", "watchlist"]
+    min_confidence: float = 0.6
+    cooldown_seconds: int = 300
+    quiet_hours_start: str = ""
+    quiet_hours_end: str = ""
+    channels: dict = {}
+
+
+@app.get("/api/alert-rules")
+async def get_alert_rules(tenant_id: str = "default"):
+    _require_offline()
+    db = _get_offline_db()
+    rules = db.get_alert_rules(tenant_id)
+    # Mask secret-looking fields when returning
+    channels = rules.get("channels") or {}
+    masked = {}
+    for k, v in channels.items():
+        if isinstance(v, dict):
+            masked[k] = {kk: ("***" if kk in {"smtp_password", "meta_token"} and vv else vv)
+                         for kk, vv in v.items()}
+        else:
+            masked[k] = v
+    rules["channels"] = masked
+    return rules
+
+
+@app.put("/api/alert-rules")
+async def put_alert_rules(req: AlertRulesRequest, tenant_id: str = "default"):
+    _require_offline()
+    db = _get_offline_db()
+    # Preserve existing secret values when caller sent the masked placeholder
+    existing = db.get_alert_rules(tenant_id)
+    existing_ch = existing.get("channels") or {}
+    incoming_ch = req.channels or {}
+    for ch_name, cfg in incoming_ch.items():
+        if not isinstance(cfg, dict):
+            continue
+        ex = existing_ch.get(ch_name) or {}
+        for secret_key in ("smtp_password", "meta_token"):
+            if cfg.get(secret_key) in (None, "", "***") and ex.get(secret_key):
+                cfg[secret_key] = ex[secret_key]
+    saved = db.upsert_alert_rules(tenant_id, {
+        "enabled": req.enabled,
+        "camera_ids": req.camera_ids,
+        "categories": req.categories,
+        "min_confidence": req.min_confidence,
+        "cooldown_seconds": req.cooldown_seconds,
+        "quiet_hours_start": req.quiet_hours_start,
+        "quiet_hours_end": req.quiet_hours_end,
+        "channels": incoming_ch,
+    })
+    # Re-mask before returning
+    ch = saved.get("channels") or {}
+    saved["channels"] = {
+        k: ({kk: ("***" if kk in {"smtp_password", "meta_token"} and vv else vv) for kk, vv in v.items()} if isinstance(v, dict) else v)
+        for k, v in ch.items()
+    }
+    return saved
+
+
+class AlertTestRequest(BaseModel):
+    channel: str
+    tenant_id: str = "default"
+
+
+@app.post("/api/alerts/test")
+async def test_alert(req: AlertTestRequest):
+    _require_offline()
+    if req.channel not in {"email", "discord", "whatsapp"}:
+        raise HTTPException(400, "channel must be one of email|discord|whatsapp")
+    db = _get_offline_db()
+    from . import alerting as _alerting
+    try:
+        return await _alerting.send_test_alert(db, req.channel, req.tenant_id)
+    except Exception as e:
+        logger.exception("[Alerts] test send failed")
+        raise HTTPException(400, f"Test failed: {e}")
+
+
+@app.get("/api/alerts/logs")
+async def alerts_logs(tenant_id: str = "default", limit: int = 100):
+    _require_offline()
+    db = _get_offline_db()
+    return {
+        "jobs": db.list_alert_jobs(tenant_id, limit=limit),
+        "deliveries": db.list_alert_delivery_logs(tenant_id, limit=limit),
+    }
+
+
+@app.get("/api/health/full")
+async def health_full():
+    """Aggregate health: pipeline, alert dispatcher, workers."""
+    info = await health()
+    info["pipeline_running"] = bool(_pipeline_task and not _pipeline_task.done())
+    info["alert_dispatcher_running"] = bool(_alert_dispatcher_task and not _alert_dispatcher_task.done())
+    if settings.offline_mode:
+        try:
+            info["workers"] = (await camera_workers_status())["summary"]
+        except Exception:
+            info["workers"] = {}
+    return info
 
 
 @app.get("/api/onvif/scan")
