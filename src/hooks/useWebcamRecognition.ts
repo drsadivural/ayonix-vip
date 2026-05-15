@@ -112,6 +112,55 @@ export interface RecognitionState {
   };
 }
 
+interface IdentifyFrameFacePayload {
+  bbox?: number[] | null;
+  confidence?: number | null;
+  landmarks?: number[][] | null;
+}
+
+function faceFromIdentifyFramePayload(
+  payload: IdentifyFrameFacePayload | undefined,
+  fallback: DetectedFace | null,
+  frameW: number,
+  frameH: number,
+  trackId: string,
+): DetectedFace {
+  const bbox = payload?.bbox;
+  const safeW = frameW || 1;
+  const safeH = frameH || 1;
+  const norm = Array.isArray(bbox) && bbox.length >= 4
+    ? {
+        x: Math.max(0, Math.min(1, Number(bbox[0]) / safeW)),
+        y: Math.max(0, Math.min(1, Number(bbox[1]) / safeH)),
+        w: Math.max(0, Math.min(1, (Number(bbox[2]) - Number(bbox[0])) / safeW)),
+        h: Math.max(0, Math.min(1, (Number(bbox[3]) - Number(bbox[1])) / safeH)),
+      }
+    : fallback?.bbox ?? { x: 0, y: 0, w: 0, h: 0 };
+
+  const lm = payload?.landmarks;
+  const point = (idx: number, fx: number, fy: number) => {
+    const p = Array.isArray(lm?.[idx]) ? lm![idx] : null;
+    return p && p.length >= 2
+      ? { x: Math.max(0, Math.min(1, Number(p[0]) / safeW)), y: Math.max(0, Math.min(1, Number(p[1]) / safeH)) }
+      : { x: norm.x + norm.w * fx, y: norm.y + norm.h * fy };
+  };
+
+  return {
+    trackId,
+    bbox: norm,
+    landmarks: fallback?.landmarks ?? {
+      leftEye: point(0, 0.3, 0.35),
+      rightEye: point(1, 0.7, 0.35),
+      noseTip: point(2, 0.5, 0.55),
+      mouthLeft: point(3, 0.35, 0.75),
+      mouthRight: point(4, 0.65, 0.75),
+    },
+    quality: Number(payload?.confidence ?? fallback?.quality ?? 0),
+    recognition: fallback?.recognition ?? null,
+    validation: fallback?.validation,
+  };
+}
+
 function tagToCategory(tags: string[] | null): PersonCategory {
   if (!tags || tags.length === 0) return "Guest";
   if (tags.includes("VIP")) return "VIP";
