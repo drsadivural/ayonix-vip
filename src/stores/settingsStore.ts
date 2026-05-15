@@ -77,7 +77,7 @@ export interface AppSettings {
 }
 
 const STORAGE_KEY = "ayonix_app_settings";
-const VALIDATION_RESET_VERSION_KEY = "ayonix_validation_reset_v3";
+const VALIDATION_RESET_VERSION_KEY = "ayonix_validation_reset_v4";
 
 // Keys whose persisted values should be force-reset to the new permissive
 // defaults once (so users with stale strict thresholds get working webcam
@@ -87,7 +87,7 @@ const VALIDATION_KEYS_TO_RESET: Array<keyof AppSettings> = [
   "maxYaw", "maxPitch", "maxRoll",
   "minBlurScore", "minBrightness", "maxBrightness", "minContrast",
   "consecutiveFramesRequired", "invalidFramesToDrop",
-  "verificationLargestOnly", "maxFaces",
+  "verificationLargestOnly", "maxFaces", "matchThreshold",
 ];
 
 export const DEFAULT_SETTINGS: AppSettings = {
