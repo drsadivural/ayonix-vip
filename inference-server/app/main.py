@@ -85,6 +85,41 @@ def _normalize_bbox_for_debug(face: dict, frame_w: int, frame_h: int) -> dict:
     }
 
 
+def _face_area(face: dict) -> float:
+    bbox = face.get("bbox") or []
+    if len(bbox) < 4:
+        return 0.0
+    x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
+    return max(0.0, x2 - x1) * max(0.0, y2 - y1)
+
+
+def _face_box_match_score(face: dict, box: Optional[dict[str, Any]], frame_w: int, frame_h: int) -> float:
+    """Score backend detections against the browser-selected normalized bbox."""
+    bbox = face.get("bbox") or []
+    if len(bbox) < 4 or not box or frame_w <= 0 or frame_h <= 0:
+        return _face_area(face)
+    try:
+        rx1 = float(box.get("x") or 0.0) * frame_w
+        ry1 = float(box.get("y") or 0.0) * frame_h
+        rx2 = rx1 + float(box.get("w") or 0.0) * frame_w
+        ry2 = ry1 + float(box.get("h") or 0.0) * frame_h
+        fx1, fy1, fx2, fy2 = [float(v) for v in bbox[:4]]
+        inter_w = max(0.0, min(fx2, rx2) - max(fx1, rx1))
+        inter_h = max(0.0, min(fy2, ry2) - max(fy1, ry1))
+        inter = inter_w * inter_h
+        f_area = max(0.0, fx2 - fx1) * max(0.0, fy2 - fy1)
+        r_area = max(0.0, rx2 - rx1) * max(0.0, ry2 - ry1)
+        union = f_area + r_area - inter
+        iou = inter / union if union > 0 else 0.0
+        fc_x, fc_y = (fx1 + fx2) / 2.0, (fy1 + fy2) / 2.0
+        rc_x, rc_y = (rx1 + rx2) / 2.0, (ry1 + ry2) / 2.0
+        diag = max(1.0, (frame_w * frame_w + frame_h * frame_h) ** 0.5)
+        center_score = max(0.0, 1.0 - (((fc_x - rc_x) ** 2 + (fc_y - rc_y) ** 2) ** 0.5 / diag))
+        return iou * 1000.0 + center_score
+    except Exception:
+        return _face_area(face)
+
+
 # ── App lifecycle ──
 
 @asynccontextmanager
