@@ -192,7 +192,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
   }, []);
 
   // Derive proportional sizes from container width
-  const thumbSize = Math.max(48, Math.min(120, Math.round(containerWidth * 0.18)));
+  const thumbSize = Math.max(64, Math.min(140, Math.round(containerWidth * 0.22)));
   const isWide = containerWidth >= 400;
   const isExtraWide = containerWidth >= 700;
 
@@ -272,7 +272,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
             /* Grid layout when extra wide */
             <div
               className="grid gap-2 p-2"
-              style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${Math.max(240, thumbSize * 4)}px, 1fr))` }}
+              style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${Math.max(320, thumbSize * 2 + 200)}px, 1fr))` }}
             >
               {aggregatedMatches.map((row) => (
                 <AggregatedMatchRowComponent
@@ -501,8 +501,8 @@ function AggregatedMatchRowComponent({
       title="Double-click for details"
     >
       <div className="flex items-start gap-3">
-        {/* Enrolled thumbnail only */}
-        <div className="flex-shrink-0">
+        {/* Enrolled thumbnail + captured face crop, side-by-side */}
+        <div className="flex-shrink-0 flex items-center gap-1.5">
           <FaceThumbnail
             personId={row.personId}
             fallbackUrl={row.enrolledThumbnail}
@@ -510,6 +510,20 @@ function AggregatedMatchRowComponent({
             size={thumbSize}
             tint={color}
           />
+          <div
+            className="rounded-md flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10"
+            style={{ width: thumbSize, height: thumbSize, backgroundColor: `${color}15` }}
+          >
+            {row.lastDetectedFaceThumbnail ? (
+              <img
+                src={row.lastDetectedFaceThumbnail}
+                alt="Captured face"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <User className="w-5 h-5" strokeWidth={1.5} style={{ color }} />
+            )}
+          </div>
         </div>
 
         {/* Text */}
