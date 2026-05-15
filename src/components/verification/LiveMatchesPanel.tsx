@@ -501,8 +501,8 @@ function AggregatedMatchRowComponent({
       title="Double-click for details"
     >
       <div className="flex items-start gap-3">
-        {/* Two thumbnails side by side */}
-        <div className="flex gap-1.5 flex-shrink-0">
+        {/* Enrolled thumbnail only */}
+        <div className="flex-shrink-0">
           <FaceThumbnail
             personId={row.personId}
             fallbackUrl={row.enrolledThumbnail}
@@ -510,16 +510,6 @@ function AggregatedMatchRowComponent({
             size={thumbSize}
             tint={color}
           />
-          <div
-            className="rounded-md flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10"
-            style={{ width: thumbSize, height: thumbSize }}
-          >
-            {row.lastDetectedFaceThumbnail ? (
-              <img src={row.lastDetectedFaceThumbnail} alt="Detected" className="w-full h-full object-cover" />
-            ) : (
-              <User className="w-5 h-5 text-muted-foreground/20" strokeWidth={1.5} />
-            )}
-          </div>
         </div>
 
         {/* Text */}
@@ -599,36 +589,31 @@ function DetectionRow({
       title="Double-click for details"
     >
       <div className="flex items-start gap-2">
-        <div className="flex gap-1 flex-shrink-0">
-          <div
-            className="rounded flex items-center justify-center overflow-hidden border border-border/20"
-            style={{
-              width: thumbSize, height: thumbSize,
-              backgroundColor: isMatch ? `${CATEGORY_COLORS[rec!.category]}15` : "hsl(var(--muted)/0.1)",
-            }}
-          >
-            {isMatch && rec!.photoUrl ? (
-              <img src={rec!.photoUrl} alt={rec!.name} className="w-full h-full object-cover" />
-            ) : isMatch ? (
-              <User className="w-4 h-4" strokeWidth={1.5} style={{ color: CATEGORY_COLORS[rec!.category] }} />
-            ) : (
-              <UserX className="w-4 h-4 text-muted-foreground/30" strokeWidth={1.5} />
-            )}
-          </div>
-          <div
-            className="rounded flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10"
-            style={{ width: thumbSize, height: thumbSize }}
-          >
-            {(isUnknown ? unknownRecord!.lastDetectedFaceThumbnail : detection.detectedFaceThumbnail) ? (
-              <img
-                src={isUnknown ? unknownRecord!.lastDetectedFaceThumbnail : detection.detectedFaceThumbnail}
-                alt="Detected face"
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <User className="w-4 h-4 text-muted-foreground/20" strokeWidth={1.5} />
-            )}
-          </div>
+        <div className="flex-shrink-0">
+          {isMatch ? (
+            <FaceThumbnail
+              personId={rec!.personId}
+              fallbackUrl={rec!.photoUrl}
+              alt={rec!.name}
+              size={thumbSize}
+              tint={CATEGORY_COLORS[rec!.category]}
+            />
+          ) : (
+            <div
+              className="rounded flex items-center justify-center overflow-hidden border border-border/20 bg-muted/10"
+              style={{ width: thumbSize, height: thumbSize }}
+            >
+              {(isUnknown ? unknownRecord!.lastDetectedFaceThumbnail : detection.detectedFaceThumbnail) ? (
+                <img
+                  src={isUnknown ? unknownRecord!.lastDetectedFaceThumbnail : detection.detectedFaceThumbnail}
+                  alt="Detected face"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <UserX className="w-4 h-4 text-muted-foreground/30" strokeWidth={1.5} />
+              )}
+            </div>
+          )}
         </div>
 
         <div className="min-w-0 flex-1">
