@@ -446,6 +446,7 @@ export function useWebcamRecognition(
       const data = await res.json();
       const diagnostics = data.diagnostics as WebcamVerificationDiagnostics | undefined;
       const top = data.top_match;
+      const backendFace = faceFromIdentifyFramePayload(data.face, face, video.videoWidth, video.videoHeight, face.trackId);
       const currentMatch: RecognitionMatch | null = top
         ? {
             personId: top.person_id,
@@ -468,19 +469,21 @@ export function useWebcamRecognition(
 
       if (currentMatch) {
         const photoUrl = await fetchPersonThumbnailUrl(tenantId, currentMatch.personId);
-        face.recognition = {
+        const recognition = {
           personId: currentMatch.personId,
           name: currentMatch.name,
           category: currentMatch.category,
           confidence: currentMatch.confidence,
           photoUrl: photoUrl ?? undefined,
         };
+        face.recognition = recognition;
+        backendFace.recognition = recognition;
         const det: LiveDetection = {
           id: `webcam_${Date.now()}_${face.trackId}`,
           trackId: face.trackId,
           cameraId: "webcam",
           cameraName: "Local Webcam",
-          face: { ...face },
+          face: backendFace,
           timestamp: Date.now(),
           detectedFaceThumbnail: data.debugImages?.selectedFaceCrop || frameImage,
         };
