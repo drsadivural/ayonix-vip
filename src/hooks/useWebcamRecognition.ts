@@ -9,6 +9,7 @@ import type { DetectedFace, PersonCategory, LiveDetection } from "@/types/verifi
 import { useTenant } from "@/contexts/TenantContext";
 import { useSettings } from "@/stores/settingsStore";
 import { fetchPersonThumbnailUrl } from "@/hooks/usePersonThumbnail";
+import { generateIdentityThumbnail } from "@/lib/identityThumbnail";
 import { supabase } from "@/integrations/supabase/client";
 import { getAuthHeadersOrPublic } from "@/lib/apiAuth";
 import {
