@@ -2304,7 +2304,10 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
         logger.exception("[identify-frame] enrollment diagnostics failed")
 
     if faces:
-        selected_face = max(faces, key=lambda f: max(0.0, (float(f["bbox"][2]) - float(f["bbox"][0]))) * max(0.0, (float(f["bbox"][3]) - float(f["bbox"][1]))))
+        selected_face = max(
+            faces,
+            key=lambda f: _face_box_match_score(f, req.detectedFaceBox, frame_w, frame_h),
+        )
         embedding = selected_face.get("embedding") or []
         embedding_stats = _embedding_stats(embedding)
         if embedding_stats["valid"]:
