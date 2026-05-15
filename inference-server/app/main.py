@@ -2365,6 +2365,7 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
             "confidence": f.get("confidence", 0),
             "landmarks": f.get("landmarks", []),
             "embeddingLength": len(f.get("embedding") or []),
+            "boxMatchScore": round(_face_box_match_score(f, req.detectedFaceBox, frame_w, frame_h), 6),
         }
         for f in faces
     ]
