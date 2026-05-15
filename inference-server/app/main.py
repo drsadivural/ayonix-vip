@@ -2270,12 +2270,12 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
     crop_meta = None
     debug_source_key = source_key
     try:
-      faces = _detect_uploaded_frame(frame)
+      faces = []
 
-      # Always retry the exact production FD→LM→FR pipeline on a generous
-      # server-side crop around the browser-selected bbox. Full-frame det_10g
-      # may detect a different/larger face first in multi-face webcam frames;
-      # the crop pass makes this request identify the specific frontend face.
+      # Prefer the exact production FD→LM→FR pipeline on a generous server-side
+      # crop around the browser-selected bbox. Full-frame det_10g may detect a
+      # different/larger face first in multi-face webcam frames; crop-first also
+      # avoids re-running full-frame inference once for every frontend face.
       box = req.detectedFaceBox or {}
       if all(k in box for k in ("x", "y", "w", "h")):
           try:
@@ -2305,6 +2305,9 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
                       debug_source_key = f"{source_key}:crop"
           except Exception:
               logger.exception("[identify-frame] crop retry failed")
+
+      if not faces:
+          faces = _detect_uploaded_frame(frame)
     except Exception as exc:
       logger.exception("[identify-frame] production pipeline failed")
       raise HTTPException(500, {"error": "Recognition service error", "detail": str(exc)})
