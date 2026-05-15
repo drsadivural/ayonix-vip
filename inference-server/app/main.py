@@ -120,6 +120,27 @@ def _face_box_match_score(face: dict, box: Optional[dict[str, Any]], frame_w: in
         return _face_area(face)
 
 
+def _face_box_iou(face: dict, box: Optional[dict[str, Any]], frame_w: int, frame_h: int) -> float:
+    bbox = face.get("bbox") or []
+    if len(bbox) < 4 or not box or frame_w <= 0 or frame_h <= 0:
+        return 0.0
+    try:
+        rx1 = float(box.get("x") or 0.0) * frame_w
+        ry1 = float(box.get("y") or 0.0) * frame_h
+        rx2 = rx1 + float(box.get("w") or 0.0) * frame_w
+        ry2 = ry1 + float(box.get("h") or 0.0) * frame_h
+        fx1, fy1, fx2, fy2 = [float(v) for v in bbox[:4]]
+        inter_w = max(0.0, min(fx2, rx2) - max(fx1, rx1))
+        inter_h = max(0.0, min(fy2, ry2) - max(fy1, ry1))
+        inter = inter_w * inter_h
+        f_area = max(0.0, fx2 - fx1) * max(0.0, fy2 - fy1)
+        r_area = max(0.0, rx2 - rx1) * max(0.0, ry2 - ry1)
+        union = f_area + r_area - inter
+        return inter / union if union > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
 # ── App lifecycle ──
 
 @asynccontextmanager
