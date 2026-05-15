@@ -87,6 +87,7 @@ const VALIDATION_KEYS_TO_RESET: Array<keyof AppSettings> = [
   "maxYaw", "maxPitch", "maxRoll",
   "minBlurScore", "minBrightness", "maxBrightness", "minContrast",
   "consecutiveFramesRequired", "invalidFramesToDrop",
+  "verificationLargestOnly", "maxFaces",
 ];
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -100,7 +101,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   recognitionEnabled: true,
   recognitionFps: 5,
   matchThreshold: 0.48,
-  maxFaces: 3,
+  maxFaces: 10,
   detectionConfidence: 0.5,
   bboxPadding: 0.50,
   minFaceSize: 64,
@@ -120,7 +121,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   nmsIou: 0.35,
   consecutiveFramesRequired: 1,
   invalidFramesToDrop: 8,
-  verificationLargestOnly: true,
+  verificationLargestOnly: false,
   showRejectedDetections: false,
   strictValidation: false,
 
