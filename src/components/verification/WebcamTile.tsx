@@ -334,6 +334,20 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
           )}
         </div>
         <div className="flex items-center gap-1">
+          {active && (
+            <button
+              onClick={() => setDebugMode((d) => !d)}
+              className={`p-1.5 rounded transition-colors ${debugMode ? "bg-primary/30 text-primary" : "hover:bg-white/10 text-white/60 hover:text-white"}`}
+              title={debugMode ? "Hide debug overlay" : "Show debug overlay"}
+            >
+              <Bug className="w-3.5 h-3.5" strokeWidth={1.5} />
+            </button>
+          )}
+          {debugMode && active && (
+            <button onClick={handleDebugFace} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Run one-shot detection">
+              <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} />
+            </button>
+          )}
           <button onClick={handleRefreshDevices} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Refresh webcam devices">
             <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} />
           </button>
@@ -354,10 +368,38 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
         </div>
       </div>
 
+      {/* Always-visible real-time debug HUD */}
+      {active && (
+        <div className="absolute top-2 right-2 z-30 flex flex-col items-end gap-1 pointer-events-none">
+          <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-black/60 backdrop-blur text-[10px] font-mono text-white/90 border border-white/10">
+            <span className="text-white/50 uppercase tracking-wider text-[8px]">Faces</span>
+            <span className="font-semibold tabular-nums">{faceCount}</span>
+            <span className="text-white/20">·</span>
+            <span className="text-white/50 uppercase tracking-wider text-[8px]">Thr</span>
+            <span className="font-semibold tabular-nums">{(recognitionState.threshold ?? 0).toFixed(2)}</span>
+            <span className="text-white/20">·</span>
+            <span className="text-white/50 uppercase tracking-wider text-[8px]">Conf</span>
+            <span
+              className="font-semibold tabular-nums"
+              style={{ color: match ? matchColor : "rgba(255,255,255,0.4)" }}
+            >
+              {match ? `${(match.confidence * 100).toFixed(1)}%` : "—"}
+            </span>
+          </div>
+        </div>
+      )}
+
       {debugMode && active && (
         <div className="absolute left-2 top-16 z-30 w-[280px] max-w-[calc(100%-1rem)] rounded border border-border/40 bg-background/90 p-3 text-[10px] text-muted-foreground shadow-xl backdrop-blur">
           <div className="mb-2 text-[9px] uppercase tracking-widest text-foreground/70">Webcam Debug</div>
           <div className="grid grid-cols-[110px_1fr] gap-x-2 gap-y-1">
+            <span>faceCount</span><span className="tabular-nums">{faceCount}</span>
+            <span>threshold</span><span className="tabular-nums">{(recognitionState.threshold ?? 0).toFixed(3)}</span>
+            <span>matchConfidence</span><span className="tabular-nums" style={{ color: match ? matchColor : undefined }}>{match ? `${(match.confidence * 100).toFixed(2)}%` : "—"}</span>
+            <span>matchName</span><span className="truncate">{match?.name || "—"}</span>
+            <span>matchCategory</span><span>{match?.category || "—"}</span>
+            <span>fps</span><span className="tabular-nums">{fpsRef.current.fps?.toFixed?.(1) ?? "—"}</span>
+            <span>inferenceMs</span><span className="tabular-nums">{inferenceTimeRef.current?.toFixed?.(1) ?? "—"}</span>
             <span>devices</span><span className="truncate">{devices.length}</span>
             <span>selectedDeviceId</span><span className="truncate">{activeDeviceId || "default"}</span>
             <span>videoReady</span><span>{String(videoReady)}</span>
