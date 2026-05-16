@@ -136,6 +136,7 @@ const en: Record<string, string> = {
   "nav.eventHistory": "Event History",
   "nav.billing": "Billing",
   "nav.integrations": "Integrations",
+  "nav.alerts": "Alerts",
   "nav.settings": "Settings",
   "nav.gateways": "Gateways",
   "nav.gateway": "Gateway",
