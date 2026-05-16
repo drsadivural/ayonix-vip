@@ -22,6 +22,7 @@ import EventHistory from "./pages/EventHistory";
 import Integrations from "./pages/Integrations";
 import SettingsPage from "./pages/SettingsPage";
 import GatewaysSettings from "./pages/GatewaysSettings";
+import AlertsSettings from "./pages/AlertsSettings";
 import Onboarding from "./pages/Onboarding";
 import PipelineSettings from "./pages/PipelineSettings";
 import ModelManagement from "./pages/ModelManagement";
@@ -113,6 +114,7 @@ const App = () => (
               <Route path="/events" element={<ProtectedRoute><EventHistory /></ProtectedRoute>} />
               <Route path="/integrations" element={<ProtectedRoute><Integrations /></ProtectedRoute>} />
               <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+              <Route path="/settings/alerts" element={<ProtectedRoute><AlertsSettings /></ProtectedRoute>} />
               <Route path="/gateway" element={<ProtectedRoute><GatewaysSettings /></ProtectedRoute>} />
               <Route path="/settings/gateways" element={<Navigate to="/gateway" replace />} />
               <Route path="/pipeline" element={<ProtectedRoute><PipelineSettings /></ProtectedRoute>} />
