@@ -3,7 +3,7 @@
  * and enrolled person count at app startup so the Verification camera
  * starts matching instantly without cold-start delays.
  */
-import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
+import { FaceDetector, FaceLandmarker, FilesetResolver } from "@mediapipe/tasks-vision";
 import { supabase } from "@/integrations/supabase/client";
 import { isOfflineMode, API_BASE, getApiHeaders } from "@/lib/offlineMode";
 
@@ -16,9 +16,11 @@ const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 
 const MP_WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.32/wasm";
 const MP_MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
+const MP_FACE_LANDMARKER_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task";
 
 // VIDEO mode detector (for live webcam verification)
 let detectorPromise: Promise<FaceDetector> | null = null;
+let landmarkerPromise: Promise<FaceLandmarker> | null = null;
 
 export function resetDetectorPromise(): void {
   detectorPromise = null;
@@ -41,6 +43,34 @@ export function getOrCreateDetector(minConfidence = 0.3): Promise<FaceDetector> 
     })();
   }
   return detectorPromise;
+}
+
+export function resetLandmarkerPromise(): void {
+  landmarkerPromise = null;
+}
+
+export function getOrCreateFaceLandmarker(minConfidence = 0.45): Promise<FaceLandmarker> {
+  if (!landmarkerPromise) {
+    landmarkerPromise = (async () => {
+      const vision = await FilesetResolver.forVisionTasks(MP_WASM_URL);
+      const landmarker = await FaceLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: MP_FACE_LANDMARKER_URL,
+          delegate: "GPU",
+        },
+        runningMode: "VIDEO",
+        numFaces: 4,
+        minFaceDetectionConfidence: minConfidence,
+        minFacePresenceConfidence: minConfidence,
+        minTrackingConfidence: 0.5,
+        outputFaceBlendshapes: false,
+        outputFacialTransformationMatrixes: true,
+      });
+      console.log("[Preloader] MediaPipe FaceLandmarker VIDEO model ready");
+      return landmarker;
+    })();
+  }
+  return landmarkerPromise;
 }
 
 // IMAGE mode detector (for enrollment: upload, webcam capture, camera capture, youtube)
@@ -240,6 +270,9 @@ export function startPreload(): void {
   // Fire and forget — all run in parallel
   getOrCreateDetector(0.3).catch((e) =>
     console.warn("[Preloader] MediaPipe preload failed:", e)
+  );
+  getOrCreateFaceLandmarker(0.45).catch((e) =>
+    console.warn("[Preloader] FaceLandmarker preload failed:", e)
   );
   preloadProviderStatus();
   startWarmupKeepAlive();

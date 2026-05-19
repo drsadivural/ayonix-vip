@@ -3,6 +3,8 @@
 export interface NormalizedPoint {
   x: number; // 0..1
   y: number; // 0..1
+  z?: number; // optional normalized depth for 3D face meshes
+  confidence?: number;
 }
 
 export interface NormalizedBBox {
@@ -18,6 +20,8 @@ export interface FaceLandmarks {
   noseTip: NormalizedPoint;
   mouthLeft: NormalizedPoint;
   mouthRight: NormalizedPoint;
+  /** Optional dense topology-aligned landmarks, e.g. MediaPipe FaceMesh/FaceLandmarker 468+ points. */
+  dense?: NormalizedPoint[];
 }
 
 export type PersonCategory = "VIP" | "Employee" | "Guest" | "Blacklist";
