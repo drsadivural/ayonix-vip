@@ -10,6 +10,7 @@ import { FaceTracker } from "@/lib/faceProcessing";
 import { getOrCreateDetector, getOrCreateFaceLandmarker, resetDetectorPromise, resetLandmarkerPromise } from "@/lib/preloader";
 import { validateFace, applyNMS } from "@/lib/faceValidation";
 import { getSettings } from "@/stores/settingsStore";
+import { RoiFlowTracker, shiftBBox, shiftLandmarks } from "@/lib/roiOpticalFlow";
 
 type MPNormalizedLandmark = { x: number; y: number; z?: number };
 
@@ -173,6 +174,7 @@ export function useMediaPipeFaceDetection(
   const detectorRef = useRef<FaceDetector | null>(null);
   const landmarkerRef = useRef<FaceLandmarker | null>(null);
   const trackerRef = useRef(new FaceTracker());
+  const flowRef = useRef(new RoiFlowTracker());
   const animFrameRef = useRef<number>(0);
   const lastDetectRef = useRef<number>(0);
   const inferenceTimeRef = useRef<number>(0);
@@ -339,6 +341,10 @@ export function useMediaPipeFaceDetection(
 
       facesRef.current = smoothed;
       prevFacesRef.current = smoothed;
+      // Re-seed optical-flow templates from the freshly-detected faces so
+      // intermediate frames can refine bbox/landmarks via translation tracking
+      // instead of waiting for the next detector pass.
+      flowRef.current.seed(video, smoothed);
       statsRef.current.lastDetectionTime = Date.now();
       statsRef.current.detectionCount += smoothed.length;
       statsRef.current.lastError = null;
@@ -400,6 +406,26 @@ export function useMediaPipeFaceDetection(
       if (time - lastTime >= targetInterval) {
         lastTime = time;
         runFaceDetectionOnce();
+      } else {
+        // Between heavy detection passes, refine current faces via NCC
+        // optical-flow translation so overlays follow head motion smoothly.
+        const video = videoRef.current;
+        if (video && video.readyState >= 2 && facesRef.current.length > 0) {
+          const deltas = flowRef.current.track(video);
+          if (deltas.size > 0) {
+            const updated = facesRef.current.map((f) => {
+              const d = deltas.get(f.trackId);
+              if (!d || (d.dx === 0 && d.dy === 0)) return f;
+              return {
+                ...f,
+                bbox: shiftBBox(f.bbox, d.dx, d.dy),
+                landmarks: shiftLandmarks(f.landmarks, d.dx, d.dy),
+              };
+            });
+            facesRef.current = updated;
+            prevFacesRef.current = updated;
+          }
+        }
       }
       animFrameRef.current = requestAnimationFrame(loop);
     };
@@ -413,6 +439,7 @@ export function useMediaPipeFaceDetection(
       rawFacesRef.current = [];
       prevFacesRef.current = [];
       stability.clear();
+      flowRef.current.clear();
       setDiagnostics((d) => ({ ...d, detectionLoopRunning: false }));
     };
   }, [ready, enabled, runFaceDetectionOnce, sourceType, selectedDeviceId]);
