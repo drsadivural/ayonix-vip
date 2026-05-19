@@ -289,22 +289,6 @@ export function deepWarmupPipeline(): Promise<void> {
         if (data && Array.isArray(data.embedding)) embedding = data.embedding;
       }
 
-      // JIT the identify_face RPC. Use a zero embedding if synthetic face
-      // wasn't detected — the RPC still runs the index scan and warms PG.
-      if (!embedding) embedding = new Array(512).fill(0);
-      // Only fire identify when we have an auth header — otherwise it 401s.
-      if (embedHeaders["Authorization"]) {
-        await fetch(`${FUNC_URL}/identify`, {
-          method: "POST",
-          headers: embedHeaders,
-          body: JSON.stringify({
-            tenant_id: "__warmup__",
-            embedding,
-            threshold: 0.99,
-            limit: 1,
-          }),
-        }).catch(() => {});
-      }
       const ms = Math.round(performance.now() - t0);
       console.log(`[Preloader] Deep pipeline warmup done in ${ms}ms (embedding=${embedding ? "ok" : "none"})`);
       deepWarmupDone = true;
