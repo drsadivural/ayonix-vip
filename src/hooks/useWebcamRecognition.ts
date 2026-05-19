@@ -49,7 +49,7 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
 /** Prime the auth cache at import time so first recognition tick is instant */
 getAuthHeaders().catch(() => {});
 
-import { getCachedProvider, getCachedEnrolledCount, preloadEnrolledCount, deepWarmupPipeline, type InferenceProvider } from "@/lib/preloader";
+import { getCachedProvider, getCachedEnrolledCount, preloadEnrolledCount, deepWarmupPipeline, warmupIdentifyRpc, type InferenceProvider } from "@/lib/preloader";
 
 export type { InferenceProvider };
 
@@ -330,8 +330,9 @@ export function useWebcamRecognition(
       // Full pipeline warmup so the first frame's identify is hot
       // (HF embed weights + Postgres identify_face RPC).
       deepWarmupPipeline();
+      if (tenantId) warmupIdentifyRpc(tenantId);
     }
-  }, [enabled]);
+  }, [enabled, tenantId]);
 
   const busyRef = useRef(false);
   const lastCallRef = useRef(0);
