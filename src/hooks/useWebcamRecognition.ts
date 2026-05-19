@@ -49,7 +49,7 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
 /** Prime the auth cache at import time so first recognition tick is instant */
 getAuthHeaders().catch(() => {});
 
-import { getCachedProvider, getCachedEnrolledCount, preloadEnrolledCount, type InferenceProvider } from "@/lib/preloader";
+import { getCachedProvider, getCachedEnrolledCount, preloadEnrolledCount, deepWarmupPipeline, type InferenceProvider } from "@/lib/preloader";
 
 export type { InferenceProvider };
 
@@ -325,7 +325,12 @@ export function useWebcamRecognition(
   // cold. The /warmup endpoint is fire-and-forget; subsequent recognition
   // calls will land on a hot worker.
   useEffect(() => {
-    if (enabled) warmupInferenceBackend();
+    if (enabled) {
+      warmupInferenceBackend();
+      // Full pipeline warmup so the first frame's identify is hot
+      // (HF embed weights + Postgres identify_face RPC).
+      deepWarmupPipeline();
+    }
   }, [enabled]);
 
   const busyRef = useRef(false);

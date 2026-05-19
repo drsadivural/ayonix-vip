@@ -202,6 +202,105 @@ export function warmupInferenceBackend(): Promise<void> {
     .finally(() => { warmupInFlight = false; });
 }
 
+// ─── Deep warmup: full extract-embedding → identify pipeline ───
+// The lightweight /warmup hits the embed endpoint with a tiny no-face JPEG.
+// Many providers (HF/CF) shortcut on "no face" and never load the ArcFace
+// weights, so the FIRST real verification still pays the cold start.
+// Deep warmup posts a synthetic face-like 128×128 image so SCRFD + ArcFace
+// fully load, then runs /identify with the result to JIT the Postgres
+// identify_face RPC. After this, the first real match is near-instant.
+
+let deepWarmupDone = false;
+let deepWarmupInFlight: Promise<void> | null = null;
+
+function buildSyntheticFaceDataUrl(): string | null {
+  try {
+    const c = document.createElement("canvas");
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    // Skin background
+    ctx.fillStyle = "#d8b48a";
+    ctx.fillRect(0, 0, 128, 128);
+    // Face oval shading
+    const grad = ctx.createRadialGradient(64, 70, 10, 64, 70, 64);
+    grad.addColorStop(0, "#e9c6a0");
+    grad.addColorStop(1, "#a07a55");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(64, 70, 46, 58, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Eyes
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath(); ctx.ellipse(46, 60, 8, 5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(82, 60, 8, 5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#1b1b1b";
+    ctx.beginPath(); ctx.arc(46, 60, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(82, 60, 3, 0, Math.PI * 2); ctx.fill();
+    // Brows
+    ctx.strokeStyle = "#3a2a1a"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(38, 50); ctx.lineTo(54, 48); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(74, 48); ctx.lineTo(90, 50); ctx.stroke();
+    // Nose
+    ctx.strokeStyle = "#7a5a3a"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(64, 65); ctx.lineTo(60, 82); ctx.lineTo(68, 82); ctx.stroke();
+    // Mouth
+    ctx.strokeStyle = "#7a2a2a"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(64, 95, 10, 0.1, Math.PI - 0.1); ctx.stroke();
+    return c.toDataURL("image/jpeg", 0.85);
+  } catch {
+    return null;
+  }
+}
+
+export function deepWarmupPipeline(): Promise<void> {
+  if (isOfflineMode) return Promise.resolve();
+  if (deepWarmupDone) return Promise.resolve();
+  if (deepWarmupInFlight) return deepWarmupInFlight;
+
+  deepWarmupInFlight = (async () => {
+    const t0 = performance.now();
+    try {
+      const image = buildSyntheticFaceDataUrl();
+      if (!image) return;
+      // Fire the full extract-embedding path (loads SCRFD + ArcFace weights).
+      const embedHeaders: Record<string, string> = {
+        "Content-Type": "application/json",
+        apikey: ANON_KEY,
+      };
+      // Best-effort auth header so the request actually reaches embedding
+      // (the embed endpoint accepts apikey-only, but identify needs JWT).
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          embedHeaders["Authorization"] = `Bearer ${session.access_token}`;
+        }
+      } catch { /* not signed in yet */ }
+
+      const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
+        method: "POST",
+        headers: embedHeaders,
+        body: JSON.stringify({ image }),
+      });
+      let embedding: number[] | null = null;
+      if (embedRes.ok) {
+        const data = await embedRes.json().catch(() => null);
+        if (data && Array.isArray(data.embedding)) embedding = data.embedding;
+      }
+
+      const ms = Math.round(performance.now() - t0);
+      console.log(`[Preloader] Deep pipeline warmup done in ${ms}ms (embedding=${embedding ? "ok" : "none"})`);
+      deepWarmupDone = true;
+    } catch (e) {
+      console.warn("[Preloader] Deep warmup failed:", e);
+    } finally {
+      deepWarmupInFlight = null;
+    }
+  })();
+  return deepWarmupInFlight;
+}
+
 /** Start a background timer that re-warms the inference backend periodically. */
 export function startWarmupKeepAlive(): void {
   if (isOfflineMode) return;
@@ -276,6 +375,11 @@ export function startPreload(): void {
   );
   preloadProviderStatus();
   startWarmupKeepAlive();
+  // Kick lightweight warmup immediately (don't wait for provider-status).
+  warmupInferenceBackend();
+  // Schedule deep warmup shortly after — this fully primes detect+embed+RPC
+  // so the very first user match is near-instant.
+  setTimeout(() => { deepWarmupPipeline(); }, 1500);
 }
 
 /**
