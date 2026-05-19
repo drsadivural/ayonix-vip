@@ -86,6 +86,17 @@ def preprocess_frame(image: np.ndarray, source: str = "unknown") -> np.ndarray:
     if os.getenv("FRAME_MIRROR", "0").strip().lower() in {"1", "true", "yes", "on"}:
         frame = cv2.flip(frame, 1)
 
+    if os.getenv("FRAME_ENHANCE_LOW_LIGHT", "1").strip().lower() in {"1", "true", "yes", "on"}:
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        mean_luma = float(np.mean(gray)) if gray.size else 128.0
+        contrast = float(np.std(gray)) if gray.size else 64.0
+        if mean_luma < 85.0 or contrast < 34.0:
+            gamma = float(np.clip(np.log(0.58) / np.log(max(mean_luma / 255.0, 0.08)), 0.65, 1.55))
+            lut = np.array([np.clip(((i / 255.0) ** gamma) * 255.0, 0, 255) for i in range(256)], dtype=np.uint8)
+            frame = cv2.LUT(frame, lut)
+            frame = cv2.fastNlMeansDenoisingColored(frame, None, 3, 3, 7, 21)
+            frame = _enhance_rtsp_frame(frame)
+
     frame = np.ascontiguousarray(frame)
     _maybe_dump_frame(frame, source)
     return frame
