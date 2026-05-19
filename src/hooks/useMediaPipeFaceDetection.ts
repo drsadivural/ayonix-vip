@@ -171,6 +171,7 @@ export function useMediaPipeFaceDetection(
   const rawFacesRef = useRef<DetectedFace[]>([]);      // ALL raw detections + validation info (for debug overlay)
   const prevFacesRef = useRef<DetectedFace[]>([]);     // previous smoothed frame
   const detectorRef = useRef<FaceDetector | null>(null);
+  const landmarkerRef = useRef<FaceLandmarker | null>(null);
   const trackerRef = useRef(new FaceTracker());
   const animFrameRef = useRef<number>(0);
   const lastDetectRef = useRef<number>(0);
@@ -192,6 +193,14 @@ export function useMediaPipeFaceDetection(
         .then((detector) => {
           if (cancelled) return;
           detectorRef.current = detector;
+          getOrCreateFaceLandmarker(Math.max(0.45, minConfidence))
+            .then((landmarker) => {
+              if (!cancelled) landmarkerRef.current = landmarker;
+            })
+            .catch((e) => {
+              resetLandmarkerPromise();
+              console.warn("[MediaPipe] FaceLandmarker unavailable; using detector fallback:", e);
+            });
           setReady(true);
           setError(null);
         })
@@ -222,14 +231,19 @@ export function useMediaPipeFaceDetection(
     try {
       runningRef.current = true;
       const t0 = performance.now();
-      const results = detector.detectForVideo(video, t0);
+      const denseResults = landmarkerRef.current?.detectForVideo(video, t0);
+      const results = denseResults?.faceLandmarks?.length ? null : detector.detectForVideo(video, t0);
       lastDetectRef.current = t0;
       inferenceTimeRef.current = performance.now() - t0;
       const settings = getSettings();
 
-      const raw = (results.detections || [])
-        .slice(0, Math.min(maxFaces, settings.maxFaces))
-        .map((d, i) => toDetectedFace(d, i, video.videoWidth, video.videoHeight));
+      const raw = denseResults?.faceLandmarks?.length
+        ? denseResults.faceLandmarks
+            .slice(0, Math.min(maxFaces, settings.maxFaces))
+            .map((lm, i) => denseToDetectedFace(lm, i))
+        : (results?.detections || [])
+            .slice(0, Math.min(maxFaces, settings.maxFaces))
+            .map((d, i) => toDetectedFace(d, i, video.videoWidth, video.videoHeight));
 
       // Assign stable trackIds via IoU tracker
       const trackIds = trackerRef.current.update(raw);
