@@ -11,6 +11,7 @@ import { getOrCreateDetector, getOrCreateFaceLandmarker, resetDetectorPromise, r
 import { validateFace, applyNMS } from "@/lib/faceValidation";
 import { getSettings } from "@/stores/settingsStore";
 import { RoiFlowTracker, shiftBBox, shiftLandmarks } from "@/lib/roiOpticalFlow";
+import { FaceLandmarkPipeline } from "@/lib/faceLandmarkPipeline";
 
 type MPNormalizedLandmark = { x: number; y: number; z?: number };
 
@@ -175,6 +176,7 @@ export function useMediaPipeFaceDetection(
   const landmarkerRef = useRef<FaceLandmarker | null>(null);
   const trackerRef = useRef(new FaceTracker());
   const flowRef = useRef(new RoiFlowTracker());
+  const pipelineRef = useRef(new FaceLandmarkPipeline());
   const animFrameRef = useRef<number>(0);
   const lastDetectRef = useRef<number>(0);
   const inferenceTimeRef = useRef<number>(0);
@@ -326,6 +328,23 @@ export function useMediaPipeFaceDetection(
         kept = [kept.reduce((a, b) => (a.bbox.w * a.bbox.h >= b.bbox.w * b.bbox.h ? a : b))];
       }
 
+      // ─── Hierarchical landmark pipeline ───
+      // Stage 1+2: validate 5 primary anchors (geometry, symmetry, proportions)
+      // Stage 3:   weak-perspective pose estimation from validated anchors
+      // Stage 4+5: dense mesh adopted ONLY after N consecutive valid frames,
+      //            then hard-clamped to the convex hull of the canonical face oval
+      // Stage 6:   per-landmark One-Euro temporal smoothing (sub-pixel, jitter-free)
+      const pipelineNow = performance.now();
+      const piped: DetectedFace[] = [];
+      const aliveIds = new Set<string>();
+      for (const f of kept) {
+        aliveIds.add(f.trackId);
+        const out = pipelineRef.current.process(f, pipelineNow);
+        if (out) piped.push(out);
+      }
+      pipelineRef.current.prune(aliveIds);
+      kept = piped;
+
       // ─── Temporal smoothing on kept faces ───
       const prev = prevFacesRef.current;
       const t = 1 - smoothingFactor;
@@ -440,6 +459,7 @@ export function useMediaPipeFaceDetection(
       prevFacesRef.current = [];
       stability.clear();
       flowRef.current.clear();
+      pipelineRef.current.clear();
       setDiagnostics((d) => ({ ...d, detectionLoopRunning: false }));
     };
   }, [ready, enabled, runFaceDetectionOnce, sourceType, selectedDeviceId]);
