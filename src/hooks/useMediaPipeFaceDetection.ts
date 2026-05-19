@@ -4,10 +4,10 @@
  * Includes temporal smoothing for stable overlays.
  */
 import { useRef, useCallback, useEffect, useState } from "react";
-import type { FaceDetector } from "@mediapipe/tasks-vision";
+import type { FaceDetector, FaceLandmarker, NormalizedLandmark } from "@mediapipe/tasks-vision";
 import type { DetectedFace, NormalizedBBox, FaceLandmarks } from "@/types/verification";
 import { FaceTracker } from "@/lib/faceProcessing";
-import { getOrCreateDetector, resetDetectorPromise } from "@/lib/preloader";
+import { getOrCreateDetector, getOrCreateFaceLandmarker, resetDetectorPromise, resetLandmarkerPromise } from "@/lib/preloader";
 import { validateFace, applyNMS } from "@/lib/faceValidation";
 import { getSettings } from "@/stores/settingsStore";
 
@@ -45,12 +45,64 @@ function smoothBBox(prev: NormalizedBBox, curr: NormalizedBBox, t: number): Norm
 }
 
 function smoothLandmarks(prev: FaceLandmarks, curr: FaceLandmarks, t: number): FaceLandmarks {
+  const dense = prev.dense && curr.dense && prev.dense.length === curr.dense.length
+    ? curr.dense.map((p, i) => ({
+        x: lerp(prev.dense![i].x, p.x, t),
+        y: lerp(prev.dense![i].y, p.y, t),
+        z: p.z == null || prev.dense![i].z == null ? p.z : lerp(prev.dense![i].z!, p.z, t),
+        confidence: p.confidence,
+      }))
+    : curr.dense;
   return {
     leftEye:   { x: lerp(prev.leftEye.x, curr.leftEye.x, t),     y: lerp(prev.leftEye.y, curr.leftEye.y, t) },
     rightEye:  { x: lerp(prev.rightEye.x, curr.rightEye.x, t),    y: lerp(prev.rightEye.y, curr.rightEye.y, t) },
     noseTip:   { x: lerp(prev.noseTip.x, curr.noseTip.x, t),      y: lerp(prev.noseTip.y, curr.noseTip.y, t) },
     mouthLeft: { x: lerp(prev.mouthLeft.x, curr.mouthLeft.x, t),  y: lerp(prev.mouthLeft.y, curr.mouthLeft.y, t) },
     mouthRight:{ x: lerp(prev.mouthRight.x, curr.mouthRight.x, t),y: lerp(prev.mouthRight.y, curr.mouthRight.y, t) },
+    dense,
+  };
+}
+
+const FACE_OVAL_IDX = [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
+
+function averageLandmarks(points: Array<NormalizedLandmark | undefined>) {
+  const valid = points.filter(Boolean) as NormalizedLandmark[];
+  const n = Math.max(1, valid.length);
+  return {
+    x: valid.reduce((s, p) => s + p.x, 0) / n,
+    y: valid.reduce((s, p) => s + p.y, 0) / n,
+    z: valid.reduce((s, p) => s + (p.z ?? 0), 0) / n,
+    confidence: 1,
+  };
+}
+
+function denseToDetectedFace(denseLm: NormalizedLandmark[], idx: number): DetectedFace {
+  const dense = denseLm.map((p) => ({ x: p.x, y: p.y, z: p.z, confidence: 1 }));
+  const silhouette = FACE_OVAL_IDX.map((i) => dense[i]).filter(Boolean);
+  const source = silhouette.length >= 12 ? silhouette : dense;
+  const xs = source.map((p) => p.x);
+  const ys = source.map((p) => p.y);
+  const minX = Math.max(0, Math.min(...xs));
+  const minY = Math.max(0, Math.min(...ys));
+  const maxX = Math.min(1, Math.max(...xs));
+  const maxY = Math.min(1, Math.max(...ys));
+  const left = averageLandmarks([denseLm[33], denseLm[133], denseLm[159], denseLm[145]]);
+  const right = averageLandmarks([denseLm[362], denseLm[263], denseLm[386], denseLm[374]]);
+  const [leftEye, rightEye] = left.x <= right.x ? [left, right] : [right, left];
+
+  return {
+    trackId: `mp_mesh_${idx}_${Math.round(minX * 1000)}_${Math.round(minY * 1000)}`,
+    bbox: { x: minX, y: minY, w: Math.max(0, maxX - minX), h: Math.max(0, maxY - minY) },
+    landmarks: {
+      leftEye,
+      rightEye,
+      noseTip: dense[1] ?? averageLandmarks([denseLm[4], denseLm[5]]),
+      mouthLeft: dense[61] ?? averageLandmarks([denseLm[57], denseLm[78]]),
+      mouthRight: dense[291] ?? averageLandmarks([denseLm[287], denseLm[308]]),
+      dense,
+    },
+    quality: Math.min(1, Math.max(0.45, (maxX - minX) * (maxY - minY) * 18)),
+    recognition: null,
   };
 }
 
