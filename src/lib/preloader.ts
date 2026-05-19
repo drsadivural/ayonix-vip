@@ -388,4 +388,64 @@ export function startPreload(): void {
 export function preloadTenantData(tenantId: string): void {
   if (!tenantId || enrolledCaches.has(tenantId)) return;
   preloadEnrolledCount(tenantId);
+  warmupIdentifyRpc(tenantId);
+}
+
+// ─── Postgres identify_face RPC warmup ───
+// The first /identify call after Postgres goes idle re-plans the SECURITY
+// DEFINER function and reloads the cosine_similarity helper. Fire a safe
+// dummy /identify with a zero 512-dim embedding and an impossible threshold
+// so the RPC executes end-to-end (function lookup, plan cache, JIT) without
+// returning or logging any real match.
+
+const identifyWarmupDone = new Set<string>();
+
+export function warmupIdentifyRpc(tenantId: string): Promise<void> {
+  if (isOfflineMode) return Promise.resolve();
+  if (!tenantId || identifyWarmupDone.has(tenantId)) return Promise.resolve();
+  identifyWarmupDone.add(tenantId);
+
+  return (async () => {
+    const t0 = performance.now();
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        // Not authenticated yet — allow a retry on the next call.
+        identifyWarmupDone.delete(tenantId);
+        return;
+      }
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        apikey: ANON_KEY,
+        Authorization: `Bearer ${session.access_token}`,
+      };
+      // Zero embedding + threshold 1.01 guarantees zero matches and zero
+      // verification_logs side effects (top_match is null → matched=false,
+      // but the RPC has already executed the scan + helper functions).
+      const embedding = new Array(512).fill(0);
+      const res = await fetch(`${FUNC_URL}/identify`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tenant_id: tenantId,
+          embedding,
+          threshold: 1.01,
+          limit: 1,
+        }),
+      });
+      const ms = Math.round(performance.now() - t0);
+      if (!res.ok) {
+        // 401/403 means we should retry once auth settles
+        if (res.status === 401 || res.status === 403) {
+          identifyWarmupDone.delete(tenantId);
+        }
+        console.warn(`[Preloader] identify_face warmup ${res.status} in ${ms}ms`);
+        return;
+      }
+      console.log(`[Preloader] identify_face RPC warmed in ${ms}ms`);
+    } catch (e) {
+      identifyWarmupDone.delete(tenantId);
+      console.warn("[Preloader] identify_face warmup failed:", e);
+    }
+  })();
 }
