@@ -414,7 +414,10 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     # it at 0.50 because of laptop/Continuity camera exposure, scaling, or motion.
     # IP camera recognition already benefits from the RTSP lowering; apply it to
     # identify-frame uploads too so both sources enter the same FD→LM→FR pipeline.
-    primary_thresh = max(0.25, min(threshold, 0.40)) if needs_robust_fd else threshold
+    # Raise the floor to suppress false-positive detections on monitors,
+    # posters, and high-frequency texture. 0.40 was too permissive and
+    # produced spurious boxes with misaligned synthetic landmarks.
+    primary_thresh = max(0.45, min(threshold, 0.55)) if needs_robust_fd else max(threshold, 0.50)
 
     tensor, prep_meta = preprocess_for_fd(image, input_size=input_size)
     input_name = det_session.get_inputs()[0].name
@@ -428,7 +431,7 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
         enhanced = _enhance_rtsp_frame(image)
         tensor2, prep_meta2 = preprocess_for_fd(enhanced, input_size=input_size)
         det_outputs2 = det_session.run(None, {input_name: tensor2})
-        fb_thresh = max(0.25, primary_thresh - 0.08)
+        fb_thresh = max(0.40, primary_thresh - 0.05)
         bboxes, scores = postprocess_fd(det_outputs2, prep_meta2, score_thresh=fb_thresh)
         prep_meta = prep_meta2
 
@@ -443,7 +446,7 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
         _record_inference_debug(source, debug_info)
         return []
 
-    keep = _nms(bboxes, scores)
+    keep = _nms(bboxes, scores, thresh=0.35)
     bboxes = bboxes[keep][:max_faces]
     scores = scores[keep][:max_faces]
 
@@ -453,7 +456,20 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
         x1, y1 = max(0, x1), max(0, y1)
         x2, y2 = min(w, x2), min(h, y2)
 
-        if x2 - x1 < 10 or y2 - y1 < 10:
+        # Geometry sanity filter — drop tiny detections and extreme aspect
+        # ratios that almost always correspond to texture/edges rather than
+        # real faces.
+        bw_px = x2 - x1
+        bh_px = y2 - y1
+        if bw_px < 24 or bh_px < 24:
+            continue
+        aspect = bw_px / max(1, bh_px)
+        if aspect < 0.55 or aspect > 1.60:
+            continue
+        # Require a stronger confidence for very small faces where the
+        # detector's false-positive rate is highest.
+        min_edge = min(bw_px, bh_px)
+        if min_edge < 48 and float(score) < 0.60:
             continue
 
         lm_input = preprocess_for_lm(image, np.array([x1, y1, x2, y2]))
