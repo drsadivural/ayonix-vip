@@ -4,12 +4,14 @@
  * Includes temporal smoothing for stable overlays.
  */
 import { useRef, useCallback, useEffect, useState } from "react";
-import type { FaceDetector, FaceLandmarker, NormalizedLandmark } from "@mediapipe/tasks-vision";
+import type { FaceDetector, FaceLandmarker } from "@mediapipe/tasks-vision";
 import type { DetectedFace, NormalizedBBox, FaceLandmarks } from "@/types/verification";
 import { FaceTracker } from "@/lib/faceProcessing";
 import { getOrCreateDetector, getOrCreateFaceLandmarker, resetDetectorPromise, resetLandmarkerPromise } from "@/lib/preloader";
 import { validateFace, applyNMS } from "@/lib/faceValidation";
 import { getSettings } from "@/stores/settingsStore";
+
+type MPNormalizedLandmark = { x: number; y: number; z?: number };
 
 interface UseMediaPipeFaceDetectionOptions {
   enabled?: boolean;
@@ -65,8 +67,8 @@ function smoothLandmarks(prev: FaceLandmarks, curr: FaceLandmarks, t: number): F
 
 const FACE_OVAL_IDX = [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
 
-function averageLandmarks(points: Array<NormalizedLandmark | undefined>) {
-  const valid = points.filter(Boolean) as NormalizedLandmark[];
+function averageLandmarks(points: Array<MPNormalizedLandmark | undefined>) {
+  const valid = points.filter(Boolean) as MPNormalizedLandmark[];
   const n = Math.max(1, valid.length);
   return {
     x: valid.reduce((s, p) => s + p.x, 0) / n,
@@ -76,7 +78,7 @@ function averageLandmarks(points: Array<NormalizedLandmark | undefined>) {
   };
 }
 
-function denseToDetectedFace(denseLm: NormalizedLandmark[], idx: number): DetectedFace {
+function denseToDetectedFace(denseLm: MPNormalizedLandmark[], idx: number): DetectedFace {
   const dense = denseLm.map((p) => ({ x: p.x, y: p.y, z: p.z, confidence: 1 }));
   const silhouette = FACE_OVAL_IDX.map((i) => dense[i]).filter(Boolean);
   const source = silhouette.length >= 12 ? silhouette : dense;
