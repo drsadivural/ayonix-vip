@@ -1,37 +1,64 @@
-# Cloudflare-Native VMS Cloud Relay — STATUS
+## Watchlist Feature — Implementation Plan
 
-## Shipped (this session)
-- **DB**: `relay_bandwidth_usage`, `relay_audit_logs`; gateways +`cf_tunnel_id`/`tunnel_hostname`/`tunnel_status`; camera_stream_sessions +`do_id`/`transport`.
-- **Worker**: `cloudflare/relay-edge/` — Worker + `CameraRelay` Durable Object, binary JPEG fan-out, viewer/start mints HMAC stream token, gateway/control + gateway/ingest WSS, R2 binding for snapshots, CORS allowlist.
-- **Gateway**: `gateway/service/relay/control_ws.py` (persistent control WSS + heartbeat + STREAM_START/STOP dispatcher), `gateway/service/relay/ingest_ws.py` (per-camera binary frame pusher), wired into lifespan + pair flow.
-- **Browser**: `src/lib/relayClient.ts` (CF Worker REST + binary WSS), `src/components/cameras/RelayPlayer.tsx` (canvas render via createImageBitmap, full diagnostics drawer, reconnect button, FPS/latency/drops/reconnects).
-- **Removed**: `gateway/service/relay/manager.py`, `supabase/functions/relay-publish`, `supabase/functions/relay-control`. Supabase Realtime path is fully gone.
+Add a per-enrollment Watchlist with independent alert channels (Email, HTTP, WhatsApp), cooldown-based trigger logic, and full audit logging.
 
-## You must do (one-time deploy)
-1. `cd cloudflare/relay-edge && npm install`
-2. `npx wrangler login`
-3. `npx wrangler r2 bucket create ayonix-relay-snapshots`
-4. `npx wrangler secret put SUPABASE_URL` (https://uixndefeaygcalhomppw.supabase.co)
-5. `npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY`
-6. `npx wrangler secret put SUPABASE_ANON_KEY`
-7. `npx wrangler secret put RELAY_JWT_SECRET` (use the value already set in Lovable secrets)
-8. Edit `wrangler.toml` → uncomment `routes` → set `relay.<your-zone>` from `CLOUDFLARE_RELAY_ZONE`
-9. `npx wrangler deploy`
-10. In the browser app: open DevTools → `localStorage.setItem('ayonix.relayWorkerUrl','https://relay.<your-zone>')` (or set `VITE_RELAY_WORKER_URL` build secret).
-11. Restart paired gateway → it auto-connects to the Worker.
+### 1. Database (migration)
 
-## Phase 7 (later)
-- Bundle `cloudflared` + LAN-mode probe via Cloudflare Tunnel hostname.
-- WebRTC transport via Cloudflare Calls (replaces MJPEG-over-WSS for low-latency live).
-- HLS for recording playback.
-- Tier-based bandwidth caps enforced inside the Worker (table is in place; enforcement TBD).
+Three new tenant-scoped tables with RLS:
 
-## Acceptance (run after deploy)
-- [ ] `curl https://<worker>/health` → `{ ok: true }`
-- [ ] Paired gateway shows `gateways.public_status='online'` within 5 s of start.
-- [ ] Live View on remote browser renders first frame within 3 s; no false "live".
-- [ ] Two browser tabs on same camera = one FFmpeg worker on gateway (`/v1/stream/stats`).
-- [ ] Closing both tabs → STREAM_STOP arrives at gateway within 5 s.
-- [ ] Killing gateway → diagnostics drawer flips to `Gateway: —` within 15 s.
-- [ ] Network tab shows zero `realtime/v1/...` traffic for `cam:*` channels.
-- [ ] Browser network calls never include RTSP URLs/credentials.
+- **`watchlist_items`** — `id`, `tenant_id`, `person_id` (→ persons), `enrollment_id` (nullable → enrollment_images), `created_by` (user_id), `status` (active|paused), `cooldown_seconds` (default 300), `last_alert_sent_at`, `notes`, `created_at`, `updated_at`. Unique (tenant_id, person_id, enrollment_id).
+- **`watchlist_alert_channels`** — `id`, `watchlist_item_id`, `type` (email|http|whatsapp), `enabled`, `config` jsonb, `created_at`, `updated_at`.
+- **`watchlist_alert_logs`** — `id`, `watchlist_item_id`, `channel_type`, `status` (success|failed), `request_payload` jsonb, `response_payload` jsonb, `error_message`, `created_at`.
+
+RLS: tenant members can SELECT; admins/managers can INSERT/UPDATE/DELETE on their own tenant. Platform admins have full access. Logs are insert-only by service role + select by tenant.
+
+Indexes on `(tenant_id, person_id)`, `(watchlist_item_id, created_at desc)`.
+
+### 2. Backend — Edge Function `watchlist-api`
+
+Single function with action router (`?action=...`) following the existing `verification-api` pattern. JWT verified in-code, `tenant_id` resolved from profile, all queries scoped.
+
+Actions:
+- `list` — items joined with person + channel summary + recent log count
+- `create` — `{ person_id, enrollment_id?, cooldown_seconds?, channels[] }`
+- `update` — item fields + replace channels array atomically
+- `remove` — delete item (cascades channels/logs)
+- `logs` — paginated logs for an item
+- `trigger` — **internal**: called by verification pipeline when a recognized face matches a watched person; checks cooldown, dispatches enabled channels, writes logs, updates `last_alert_sent_at`. Accepts service-role auth or tenant-user auth.
+- `test_channel` — send a one-off test (manual button in UI)
+
+Dispatchers (in-function helpers):
+- **Email**: uses existing Lovable Emails infra if a domain is configured; otherwise falls back to the `send-transactional-email` pattern. Templates support `{{person_name}}`, `{{camera}}`, `{{timestamp}}`, `{{confidence}}` token replacement (server-side sanitized — no HTML injection).
+- **HTTP**: `fetch` with configurable method (GET/POST), timeout via `AbortController` (default 5s, max 30s), records status + truncated response body.
+- **WhatsApp**: abstraction layer with a `provider` field in config (`twilio` | `meta_cloud` | `none`). Initial implementation supports Twilio (using existing pattern) and Meta Cloud API; if neither credential set, log a clear `provider_not_configured` failure rather than throwing.
+
+Hook into existing recognition flow: extend `verification-api` (the place where high-confidence matches are recorded into `event_logs`) to also call the internal `watchlist-api?action=trigger` whenever the matched `person_id` has an active watchlist row.
+
+### 3. Frontend
+
+- **New page `src/pages/Watchlist.tsx`** at `/watchlist` — table/card hybrid (responsive). Columns: person, person ID, enrollment ID, status, created, channels (icon row), last alert, actions.
+- **`src/components/watchlist/WatchlistDialog.tsx`** — create/edit modal with three collapsible channel sections (Email, HTTP, WhatsApp), each with enable toggle + fields. Zod validation for email, URL, phone (E.164), required template fields. Cooldown slider.
+- **`src/components/watchlist/AlertLogsDrawer.tsx`** — paginated logs viewer per item.
+- **"Add to Watchlist" button** on `src/pages/Enrollment.tsx` person detail / bulk toolbar.
+- **Sidebar nav** — new entry in `coreNav` (`src/components/AppSidebar.tsx`) with `Eye` icon, menu key `watchlist`, permission `view_events` (reasonable default).
+- **Route** registered in `src/App.tsx`.
+- **i18n keys** — `nav.watchlist`, plus page strings, added to all 5 locale files (EN/JA/AR/ES/RU).
+- **Hook `src/hooks/useWatchlist.ts`** — react-query wrappers over the edge function (list/create/update/remove/logs/test).
+
+### 4. Reliability & security
+
+- All input parsed with Zod server-side; templates escaped before rendering into HTML email.
+- HTTP dispatcher: timeout, redirect-follow disabled, response body capped to 4KB in logs.
+- Each action validates `watchlist_item.tenant_id === caller_tenant_id` before mutating.
+- Cooldown enforced atomically: `UPDATE ... WHERE last_alert_sent_at IS NULL OR last_alert_sent_at < now() - interval` returning affected rows; only dispatch when row updated.
+- Logs viewable per-tenant but never expose channel secrets (config redacted on read).
+
+### 5. Out of scope / deferred
+
+- WhatsApp provider credentials are NOT requested in this pass — abstraction is built and Twilio/Meta wiring stubs are in place; if the user wants live WhatsApp, they'll add the secret after.
+- No realtime push for log updates (manual refresh / 30s react-query refetch).
+
+### Files (created/edited)
+
+- New: migration, `supabase/functions/watchlist-api/index.ts`, `src/pages/Watchlist.tsx`, `src/components/watchlist/{WatchlistDialog,AlertLogsDrawer,AddToWatchlistButton}.tsx`, `src/hooks/useWatchlist.ts`, `src/lib/watchlistTemplates.ts`
+- Edited: `src/App.tsx`, `src/components/AppSidebar.tsx`, `src/pages/Enrollment.tsx`, `src/locales/{en,ja,ar,es,ru}.ts`, `supabase/functions/verification-api/index.ts` (trigger hook), `supabase/config.toml` (register new function)

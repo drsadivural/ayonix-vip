@@ -134,6 +134,7 @@ const ar: Record<string, string> = {
   "nav.enrollment": "التسجيل",
   "nav.verification": "التحقق",
   "nav.eventHistory": "سجل الأحداث",
+  "nav.watchlist": "قائمة المراقبة",
   "nav.billing": "الفواتير",
   "nav.integrations": "التكاملات",
   "nav.settings": "الإعدادات",
