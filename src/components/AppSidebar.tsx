@@ -9,7 +9,7 @@ import {
   LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
   ChevronLeft, ChevronRight, Scan, Key, Server,
   Building2, Activity, FileText, Sliders, Workflow, Box, FlaskConical,
-  Database, ClipboardCheck, Users, Menu, Bell,
+  Database, ClipboardCheck, Users, Menu, Bell, Eye,
 } from "lucide-react";
 import type { Permission } from "@/contexts/AuthContext";
 
@@ -27,6 +27,7 @@ const coreNav: NavItem[] = [
   { titleKey: "nav.enrollment", path: "/enrollment", icon: UserPlus, permission: "view_enrollment", menuKey: "enrollment" },
   { titleKey: "nav.verification", path: "/verification", icon: ShieldCheck, menuKey: "verification" },
   { titleKey: "nav.eventHistory", path: "/events", icon: Clock, permission: "view_events", menuKey: "events" },
+  { titleKey: "nav.watchlist", path: "/watchlist", icon: Eye, permission: "view_events", menuKey: "watchlist" },
   { titleKey: "nav.gateway", path: "/gateway", icon: Server, permission: "manage_settings", menuKey: "gateway" },
   { titleKey: "nav.integrations", path: "/integrations", icon: Key, permission: "manage_integrations", menuKey: "integrations" },
   { titleKey: "nav.alerts", path: "/settings/alerts", icon: Bell, permission: "manage_settings", menuKey: "alerts" },

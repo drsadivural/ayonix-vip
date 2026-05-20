@@ -36,6 +36,7 @@ import SystemDesign from "./pages/admin/SystemDesign";
 import MenuVisibility from "./pages/admin/MenuVisibility";
 import UserManagement from "./pages/UserManagement";
 import LicensePage from "./pages/LicensePage";
+import WatchlistPage from "./pages/Watchlist";
 import NotFound from "./pages/NotFound";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -123,6 +124,7 @@ const App = () => (
               <Route path="/index" element={<ProtectedRoute><IndexManagement /></ProtectedRoute>} />
               <Route path="/pipeline-audit" element={<ProtectedRoute><PipelineAudit /></ProtectedRoute>} />
               <Route path="/users" element={<ProtectedRoute><UserManagement /></ProtectedRoute>} />
+              <Route path="/watchlist" element={<ProtectedRoute><WatchlistPage /></ProtectedRoute>} />
               <Route path="/admin/tenants" element={<ProtectedRoute><AdminTenants /></ProtectedRoute>} />
               <Route path="/admin/health" element={<ProtectedRoute><PlatformHealth /></ProtectedRoute>} />
               <Route path="/admin/audit" element={<ProtectedRoute><AdminAuditLogs /></ProtectedRoute>} />
