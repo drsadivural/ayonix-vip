@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import BatchEnrollDialog from "@/components/enrollment/BatchEnrollDialog";
 import CreatePersonDialog from "@/components/enrollment/CreatePersonDialog";
 import BulkActionToolbar from "@/components/enrollment/BulkActionToolbar";
+import AddToWatchlistButton from "@/components/watchlist/AddToWatchlistButton";
 
 const tagStyles: Record<string, string> = {
   VIP: "bg-primary/20 text-primary",
@@ -361,14 +362,19 @@ const Enrollment = () => {
                   </div>
                   <p className="text-[10px] text-muted-foreground">{t("enrollment.enrolled")} {new Date(person.created_at).toLocaleDateString()}</p>
                 </div>
-                <button onClick={(e) => {
+                <div className="self-start flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <div onClick={(e) => e.stopPropagation()}>
+                    <AddToWatchlistButton personId={person.id} personName={person.display_name} size="sm" variant="ghost" />
+                  </div>
+                  <button onClick={(e) => {
                   e.stopPropagation();
                   if (confirm("Delete this person and all their data?")) {
                     deletePerson.mutate(person.id);
                   }
-                }} className="self-start opacity-0 group-hover:opacity-100 transition-opacity p-1 text-destructive hover:bg-destructive/10 rounded">
+                  }} className="p-1 text-destructive hover:bg-destructive/10 rounded">
                   <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                  </button>
+                </div>
               </div>
             );
           })}
@@ -428,6 +434,9 @@ const Enrollment = () => {
                   {person.status === "enrolled" ? "completed" : person.status}
                 </span>
                 <p className="text-[10px] text-muted-foreground w-24 text-right">{new Date(person.created_at).toLocaleDateString()}</p>
+                <div onClick={(e) => e.stopPropagation()} className="opacity-0 group-hover:opacity-100 transition-opacity">
+                  <AddToWatchlistButton personId={person.id} personName={person.display_name} size="sm" variant="ghost" />
+                </div>
                 <button onClick={(e) => {
                   e.stopPropagation();
                   if (confirm("Delete this person?")) {
