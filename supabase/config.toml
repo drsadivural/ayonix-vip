@@ -17,3 +17,6 @@ verify_jwt = false
 
 [functions.billing-api]
 verify_jwt = false
+
+[functions.watchlist-api]
+verify_jwt = false
