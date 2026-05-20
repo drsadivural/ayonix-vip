@@ -264,19 +264,19 @@ export function deepWarmupPipeline(): Promise<void> {
     try {
       const image = buildSyntheticFaceDataUrl();
       if (!image) return;
-      // Fire the full extract-embedding path (loads SCRFD + ArcFace weights).
+      // /extract-embedding requires a valid JWT. If the user is not signed in
+      // yet (e.g. on the /login screen), skip the deep warmup — it will fire
+      // again after auth settles via preloadTenantData().
+      const { data: { session } } = await supabase.auth.getSession().catch(() => ({ data: { session: null } } as any));
+      if (!session?.access_token) {
+        deepWarmupInFlight = null;
+        return;
+      }
       const embedHeaders: Record<string, string> = {
         "Content-Type": "application/json",
         apikey: ANON_KEY,
+        Authorization: `Bearer ${session.access_token}`,
       };
-      // Best-effort auth header so the request actually reaches embedding
-      // (the embed endpoint accepts apikey-only, but identify needs JWT).
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.access_token) {
-          embedHeaders["Authorization"] = `Bearer ${session.access_token}`;
-        }
-      } catch { /* not signed in yet */ }
 
       const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
@@ -389,6 +389,8 @@ export function preloadTenantData(tenantId: string): void {
   if (!tenantId || enrolledCaches.has(tenantId)) return;
   preloadEnrolledCount(tenantId);
   warmupIdentifyRpc(tenantId);
+  // Retry deep pipeline warmup now that auth is available.
+  deepWarmupPipeline();
 }
 
 // ─── Postgres identify_face RPC warmup ───
