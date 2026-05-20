@@ -2071,6 +2071,127 @@ export type Database = {
         }
         Relationships: []
       }
+      watchlist_alert_channels: {
+        Row: {
+          config: Json
+          created_at: string
+          enabled: boolean
+          id: string
+          type: string
+          updated_at: string
+          watchlist_item_id: string
+        }
+        Insert: {
+          config?: Json
+          created_at?: string
+          enabled?: boolean
+          id?: string
+          type: string
+          updated_at?: string
+          watchlist_item_id: string
+        }
+        Update: {
+          config?: Json
+          created_at?: string
+          enabled?: boolean
+          id?: string
+          type?: string
+          updated_at?: string
+          watchlist_item_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "watchlist_alert_channels_watchlist_item_id_fkey"
+            columns: ["watchlist_item_id"]
+            isOneToOne: false
+            referencedRelation: "watchlist_items"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      watchlist_alert_logs: {
+        Row: {
+          channel_type: string
+          created_at: string
+          error_message: string | null
+          id: string
+          request_payload: Json
+          response_payload: Json
+          status: string
+          watchlist_item_id: string
+        }
+        Insert: {
+          channel_type: string
+          created_at?: string
+          error_message?: string | null
+          id?: string
+          request_payload?: Json
+          response_payload?: Json
+          status: string
+          watchlist_item_id: string
+        }
+        Update: {
+          channel_type?: string
+          created_at?: string
+          error_message?: string | null
+          id?: string
+          request_payload?: Json
+          response_payload?: Json
+          status?: string
+          watchlist_item_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "watchlist_alert_logs_watchlist_item_id_fkey"
+            columns: ["watchlist_item_id"]
+            isOneToOne: false
+            referencedRelation: "watchlist_items"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      watchlist_items: {
+        Row: {
+          cooldown_seconds: number
+          created_at: string
+          created_by: string | null
+          enrollment_id: string | null
+          id: string
+          last_alert_sent_at: string | null
+          notes: string | null
+          person_id: string
+          status: string
+          tenant_id: string
+          updated_at: string
+        }
+        Insert: {
+          cooldown_seconds?: number
+          created_at?: string
+          created_by?: string | null
+          enrollment_id?: string | null
+          id?: string
+          last_alert_sent_at?: string | null
+          notes?: string | null
+          person_id: string
+          status?: string
+          tenant_id: string
+          updated_at?: string
+        }
+        Update: {
+          cooldown_seconds?: number
+          created_at?: string
+          created_by?: string | null
+          enrollment_id?: string | null
+          id?: string
+          last_alert_sent_at?: string | null
+          notes?: string | null
+          person_id?: string
+          status?: string
+          tenant_id?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       webhook_configs: {
         Row: {
           created_at: string
