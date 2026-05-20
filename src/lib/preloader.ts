@@ -389,6 +389,8 @@ export function preloadTenantData(tenantId: string): void {
   if (!tenantId || enrolledCaches.has(tenantId)) return;
   preloadEnrolledCount(tenantId);
   warmupIdentifyRpc(tenantId);
+  // Retry deep pipeline warmup now that auth is available.
+  deepWarmupPipeline();
 }
 
 // ─── Postgres identify_face RPC warmup ───
