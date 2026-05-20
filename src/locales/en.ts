@@ -134,6 +134,7 @@ const en: Record<string, string> = {
   "nav.enrollment": "Enrollment",
   "nav.verification": "Verification",
   "nav.eventHistory": "Event History",
+  "nav.watchlist": "Watchlist",
   "nav.billing": "Billing",
   "nav.integrations": "Integrations",
   "nav.alerts": "Alerts",

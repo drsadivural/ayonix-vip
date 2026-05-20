@@ -599,6 +599,20 @@ Deno.serve(async (req) => {
         metadata: { match_count: matches.length },
       });
 
+      // Fire-and-forget watchlist trigger for the top match
+      if (topMatch?.person_id) {
+        try {
+          fetch(`${supabaseUrl}/functions/v1/watchlist-api?action=trigger`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${serviceKey}` },
+            body: JSON.stringify({
+              tenant_id, person_id: topMatch.person_id,
+              camera_id: camera_id || null, confidence: topMatch.confidence,
+            }),
+          }).catch(() => {});
+        } catch { /* ignore */ }
+      }
+
       return json({ matches, top_match: topMatch });
     }
 

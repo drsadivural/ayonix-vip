@@ -134,6 +134,7 @@ const ja: Record<string, string> = {
   "nav.enrollment": "登録",
   "nav.verification": "認証",
   "nav.eventHistory": "イベント履歴",
+  "nav.watchlist": "ウォッチリスト",
   "nav.billing": "請求",
   "nav.integrations": "連携",
   "nav.settings": "設定",
