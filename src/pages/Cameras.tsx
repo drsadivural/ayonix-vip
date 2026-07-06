@@ -156,17 +156,49 @@ const CameraThumbnail = ({ cam }: { cam: CameraRow }) => {
   const [tick, setTick] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [errored, setErrored] = useState(false);
+  const [streamFailed, setStreamFailed] = useState(false);
+
+  // Live MJPEG for online cameras (offline mode) — the grid streams motion video, not a
+  // 5s-refreshed still. Falls back to the polled JPEG thumbnail if the stream can't load.
+  const live = cam.type !== "WEBCAM" && cam.status === "ONLINE" && isOfflineMode && !streamFailed;
+  const mjpegSrc = useMemo(
+    () => (live ? assertSecureMediaUrl(getStreamMjpegUrl(cam.id, "sub")) : null),
+    [live, cam.id],
+  );
 
   const url = useMemo(
     () => (cam.type === "WEBCAM" ? null : getCameraThumbnailUrl(cam.id, { width: 480, quality: 70, cacheBust: tick })),
     [cam.id, cam.type, tick],
   );
 
+  // Poll the still thumbnail only when not streaming live video.
   useEffect(() => {
-    if (!url) return;
+    if ((live && mjpegSrc) || !url) return;
     const id = window.setInterval(() => setTick((n) => n + 1), 5000);
     return () => window.clearInterval(id);
-  }, [url]);
+  }, [live, mjpegSrc, url]);
+
+  // Live streaming tile.
+  if (live && mjpegSrc) {
+    return (
+      <>
+        {!loaded && (
+          <div className="absolute inset-0 animate-pulse bg-gradient-to-br from-muted/10 via-muted/5 to-transparent" />
+        )}
+        <img
+          key={mjpegSrc}
+          src={mjpegSrc}
+          alt={`${cam.name} live`}
+          draggable={false}
+          onLoad={() => setLoaded(true)}
+          onError={() => { setStreamFailed(true); setLoaded(false); }}
+          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-500 ${loaded ? "opacity-100" : "opacity-0"}`}
+          style={{ willChange: "opacity" }}
+        />
+        {!loaded && <Camera className="w-8 h-8 text-muted-foreground/20 relative" strokeWidth={1} />}
+      </>
+    );
+  }
 
   if (!url) {
     return <Camera className="w-8 h-8 text-muted-foreground/20" strokeWidth={1} />;
