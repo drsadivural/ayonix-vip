@@ -13,6 +13,7 @@ import { TenantProvider } from "@/contexts/TenantContext";
 import { I18nProvider } from "@/contexts/I18nContext";
 import { LicenseProvider, useLicense } from "@/contexts/LicenseContext";
 import { AppLayout } from "@/components/AppLayout";
+import { ThemeProvider } from "next-themes";
 import LoginPage from "./pages/LoginPage";
 import Dashboard from "./pages/Dashboard";
 import Cameras from "./pages/Cameras";
@@ -95,6 +96,7 @@ const ProtectedRoute = ({ children }: { children: React.ReactNode }) => (
 );
 
 const App = () => (
+  <ThemeProvider attribute="class" defaultTheme="dark" enableSystem storageKey="ayonix-theme" disableTransitionOnChange>
   <I18nProvider>
   <QueryClientProvider client={queryClient}>
     <TooltipProvider>
@@ -140,6 +142,7 @@ const App = () => (
     </TooltipProvider>
   </QueryClientProvider>
   </I18nProvider>
+  </ThemeProvider>
 );
 
 export default App;
