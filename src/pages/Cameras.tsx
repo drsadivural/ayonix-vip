@@ -14,7 +14,6 @@ import IpChangeBanner from "@/components/cameras/IpChangeBanner";
 import EditCameraDialog from "@/components/cameras/EditCameraDialog";
 import { RelayPlayer } from "@/components/cameras/RelayPlayer";
 import WebcamTile from "@/components/verification/WebcamTile";
-import CameraWorkersPanel from "@/components/cameras/CameraWorkersPanel";
 
 interface DiscoveredDevice {
   ip: string;
@@ -1525,7 +1524,6 @@ const Cameras = () => {
       )}
 
       {/* NVR groups */}
-      <CameraWorkersPanel />
       {nvrs.length > 0 && (
         <div className="space-y-4">
           {nvrs.map((nvr) => {
