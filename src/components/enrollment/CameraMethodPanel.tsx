@@ -3,11 +3,22 @@
  * Single <video> element (never conditionally unmounted) to prevent black preview.
  */
 import { useState, useRef, useEffect, useCallback } from "react";
-import { Camera, RefreshCw, ChevronDown, Loader2, AlertCircle, X, Info, RotateCcw } from "lucide-react";
+import { Camera, RefreshCw, ChevronDown, Loader2, AlertCircle, X, Info, RotateCcw, ScanFace, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getOrCreateImageDetector } from "@/lib/preloader";
 import type { EnrollmentFace } from "./CreatePersonDialog";
 import FaceTileGrid, { type FaceTileItem } from "./FaceTileGrid";
+// Live-overlay + duplicate-check: reuse the app's existing detection + overlay + embedding stack.
+import { useMediaPipeFaceDetection } from "@/hooks/useMediaPipeFaceDetection";
+import { drawFaceOverlays } from "@/lib/drawOverlay";
+import { supabase } from "@/integrations/supabase/client";
+import { useTenant } from "@/contexts/TenantContext";
+import { getAuthHeaders } from "@/lib/apiAuth";
+import { toast } from "sonner";
+
+const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
+
+interface DuplicateWarning { faceId: string; personId: string; name: string; score: number; }
 
 const getDetector = () => getOrCreateImageDetector(0.3);
 
@@ -57,6 +68,96 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
   const startAbortRef = useRef<AbortController | null>(null);
   const lastPlayErrorRef = useRef("");
   const diagIntervalRef = useRef<number>(0);
+
+  // ─── Live face-detection overlay (boxes + eye/nose/mouth landmarks + quality) ───
+  const { currentTenant } = useTenant();
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const rafRef = useRef<number>(0);
+  const [liveFaceCount, setLiveFaceCount] = useState(0);
+  const [liveQuality, setLiveQuality] = useState(0);
+  const [dupWarnings, setDupWarnings] = useState<DuplicateWarning[]>([]);
+
+  // Reuses the same MediaPipe detector + tracker the verification tiles use.
+  const { facesRef } = useMediaPipeFaceDetection(videoRef, {
+    enabled: streamReady,
+    sourceType: "WEB_CAMERA",
+    selectedDeviceId: selectedDevice,
+  });
+
+  // Overlay render loop: draws bounding boxes, eye/nose/mouth landmarks and a live
+  // quality/confidence HUD onto a canvas layered over the (mirrored) video.
+  const drawOverlay = useCallback(() => {
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    const video = videoRef.current;
+    if (!canvas || !container) { rafRef.current = requestAnimationFrame(drawOverlay); return; }
+
+    const rect = container.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+    canvas.style.width = `${rect.width}px`;
+    canvas.style.height = `${rect.height}px`;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) { rafRef.current = requestAnimationFrame(drawOverlay); return; }
+    ctx.scale(dpr, dpr);
+
+    const faces = facesRef.current || [];
+    const videoW = video?.videoWidth || 0;
+    const videoH = video?.videoHeight || 0;
+    const overlayOpts = { showLandmarks: true, showBbox: true, showMesh: false, showLandmarkPoints: true };
+
+    if (faces.length > 0 && videoW > 0) {
+      drawFaceOverlays(ctx, faces, rect.width, rect.height, videoW, videoH, false, undefined, null, overlayOpts);
+      const avgQ = faces.reduce((s, f) => s + (f.quality ?? 0), 0) / faces.length;
+      if (liveFaceCount !== faces.length) setLiveFaceCount(faces.length);
+      const qPct = Math.round(avgQ * 100);
+      if (Math.abs(liveQuality - qPct) >= 3) setLiveQuality(qPct);
+    } else {
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      if (liveFaceCount !== 0) setLiveFaceCount(0);
+    }
+    rafRef.current = requestAnimationFrame(drawOverlay);
+  }, [facesRef, liveFaceCount, liveQuality]);
+
+  useEffect(() => {
+    if (streamReady) {
+      rafRef.current = requestAnimationFrame(drawOverlay);
+      return () => cancelAnimationFrame(rafRef.current);
+    }
+  }, [streamReady, drawOverlay]);
+
+  // ─── Duplicate check: embed a captured face and search enrolled identities ───
+  const blobToBase64 = (blob: Blob) => new Promise<string>((resolve) => {
+    const r = new FileReader(); r.onloadend = () => resolve(r.result as string); r.readAsDataURL(blob);
+  });
+
+  const checkDuplicate = useCallback(async (faceId: string, blob: Blob) => {
+    try {
+      const base64 = await blobToBase64(blob);
+      const headers = await getAuthHeaders();
+      const res = await fetch(`${FUNC_URL}/extract-embedding`, {
+        method: "POST", headers, body: JSON.stringify({ image: base64 }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.no_face || !data.embedding) return;
+      const { data: matches } = await supabase.rpc("identify_face", {
+        p_embedding: data.embedding,
+        p_tenant_id: currentTenant?.id ?? "",
+        p_threshold: 0.45,
+        p_limit: 1,
+      });
+      const top = (matches ?? [])[0] as any;
+      if (top && top.person_id) {
+        const name = top.name || top.full_name || "an enrolled person";
+        setDupWarnings((prev) => [...prev.filter((w) => w.faceId !== faceId),
+          { faceId, personId: top.person_id, name, score: top.similarity ?? top.score ?? 0 }]);
+        toast.warning(`Possible duplicate: "${name}" is already enrolled`);
+      }
+    } catch { /* duplicate check is best-effort; never blocks enrollment */ }
+  }, [currentTenant?.id]);
 
   // ─── Enumerate devices ───
   const enumerateDevices = useCallback(async () => {
@@ -372,13 +473,16 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
         fc.getContext("2d")!.drawImage(canvas, x, y, w, h, 0, 0, fc.width, fc.height);
 
         const blob = await new Promise<Blob>(r => fc.toBlob(b => r(b!), "image/jpeg", 0.92));
+        const faceId = `cam_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         faces.push({
-          id: `cam_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          id: faceId,
           thumbnail: URL.createObjectURL(blob),
           blob,
           confidence: det.categories?.[0]?.score ?? 0.9,
           selected: false,
         });
+        // Warn if this face is already enrolled (best-effort, non-blocking).
+        void checkDuplicate(faceId, blob);
       }
 
       setDetectedFaces(prev => [...prev, ...faces]);
@@ -450,6 +554,7 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
         Hidden via CSS when not streaming to prevent 0-size/missing ref bugs.
       */}
       <div
+        ref={containerRef}
         className={`relative rounded overflow-hidden ${streaming ? "block" : "hidden"}`}
         style={{ minHeight: streaming ? "320px" : 0, background: "#000" }}
       >
@@ -468,12 +573,34 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
           }}
         />
 
+        {/* Real-time detection overlay (mirrored to match the video): bbox + eye/nose/mouth landmarks */}
+        <canvas
+          ref={canvasRef}
+          className="absolute inset-0 pointer-events-none"
+          style={{ transform: "scaleX(-1)" }}
+        />
+
         {/* Live indicator */}
         {streamReady && (
           <div className="absolute top-2 left-2 flex items-center gap-1 px-2 py-0.5 rounded bg-background/70 text-[10px] font-mono">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
             <span className="text-emerald-500">LIVE</span>
             <span className="text-muted-foreground">{liveRes}</span>
+          </div>
+        )}
+
+        {/* Live detection HUD: face count + quality */}
+        {streamReady && (
+          <div className="absolute top-2 right-2 flex items-center gap-2 px-2 py-0.5 rounded bg-background/70 text-[10px] font-mono">
+            <ScanFace className="w-3 h-3 text-primary" />
+            <span className={liveFaceCount > 0 ? "text-emerald-500" : "text-muted-foreground"}>
+              {liveFaceCount} face{liveFaceCount === 1 ? "" : "s"}
+            </span>
+            {liveFaceCount > 0 && (
+              <span className={liveQuality >= 60 ? "text-emerald-500" : liveQuality >= 35 ? "text-amber-500" : "text-destructive"}>
+                Q {liveQuality}%
+              </span>
+            )}
           </div>
         )}
 
@@ -538,6 +665,21 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
               <RotateCcw className="w-3 h-3" /> Force Restart Camera
             </Button>
           </div>
+        </div>
+      )}
+
+      {/* Duplicate-match warnings for captured faces */}
+      {dupWarnings.length > 0 && (
+        <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 space-y-1">
+          {dupWarnings.map((w) => (
+            <div key={w.faceId} className="flex items-center gap-2 text-[11px] text-amber-500">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                A captured face already matches <span className="font-semibold">{w.name}</span>
+                {w.score ? ` (${(w.score * 100).toFixed(0)}%)` : ""} — enrolling will add another template.
+              </span>
+            </div>
+          ))}
         </div>
       )}
 
