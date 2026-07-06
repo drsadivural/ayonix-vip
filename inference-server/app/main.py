@@ -650,6 +650,47 @@ async def cameras_status(tenant_id: str = "default"):
     return cameras
 
 
+@app.get("/api/cameras/nx-config")
+async def nx_config_status():
+    """Report whether Nx Witness import is configured (never returns the password)."""
+    from .nx_witness import load_config
+    cfg = load_config()
+    return {"configured": bool(cfg.get("nx_user")), "nx_url": cfg.get("nx_url", ""), "nx_user": cfg.get("nx_user", "")}
+
+
+@app.post("/api/cameras/import-nx")
+async def import_nx_cameras(req: Request):
+    """Import/refresh cameras from an Nx Witness server. Credentials come from the request
+    body on first use and are then persisted (mounted /data volume) for subsequent syncs."""
+    if not settings.offline_mode:
+        raise HTTPException(404, "Offline-only endpoint")
+    from .nx_witness import sync, load_config, save_config
+    from .rtsp_stream import stream_manager
+
+    try:
+        body = await req.json()
+    except Exception:
+        body = {}
+    cfg = load_config()
+    base = (body.get("nx_url") or cfg.get("nx_url") or "https://127.0.0.1:7001").strip()
+    user = (body.get("nx_user") or cfg.get("nx_user") or "").strip()
+    password = body.get("nx_password") or cfg.get("nx_password") or ""
+    if not user or not password:
+        raise HTTPException(400, "Nx credentials required (nx_url, nx_user, nx_password)")
+
+    save_config({"nx_url": base, "nx_user": user, "nx_password": password})
+
+    db = _get_offline_db()
+    try:
+        result = sync(db, stream_manager, base, user, password)
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(502, f"Nx server error: {e.response.status_code}")
+    except Exception as e:
+        raise HTTPException(502, f"Nx import failed: {e}")
+    logger.info("[API] POST /api/cameras/import-nx -> %s", result)
+    return result
+
+
 @app.post("/api/cameras/{camera_id}/start")
 async def start_camera_stream(camera_id: str, rtsp_url: str = "", fps: int = 10):
     if not settings.offline_mode:

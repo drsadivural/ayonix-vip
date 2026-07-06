@@ -236,10 +236,46 @@ const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: s
 const Cameras = () => {
   const { t } = useI18n();
   const queryClient = useQueryClient();
+  const [importingNx, setImportingNx] = useState(false);
   const { data: cameras = [], isLoading } = useCameras();
   const addCamera = useAddCamera();
   const deleteCamera = useDeleteCamera();
   const onlineGateways = useOnlineGateways();
+
+  // Import cameras from an Nx Witness server. Credentials are stored on the backend after the
+  // first import, so subsequent syncs need no re-entry.
+  const handleImportNx = async () => {
+    setImportingNx(true);
+    try {
+      const doImport = async (body: Record<string, string> | undefined) =>
+        fetch(`${API_BASE}/api/cameras/import-nx`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body || {}),
+        });
+      let res = await doImport(undefined);
+      if (res.status === 400) {
+        // Not configured yet — ask for the Nx server + credentials once.
+        const nx_url = window.prompt("Nx Witness server URL", "https://127.0.0.1:7001");
+        if (!nx_url) return;
+        const nx_user = window.prompt("Nx username", "admin");
+        if (!nx_user) return;
+        const nx_password = window.prompt("Nx password") || "";
+        res = await doImport({ nx_url, nx_user, nx_password });
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.detail || `Nx import failed (${res.status})`);
+        return;
+      }
+      toast.success(`Imported ${data.added} new + ${data.existing} existing Nx cameras (${data.streamsStarted} streaming)`);
+      queryClient.invalidateQueries({ queryKey: ["cameras"] });
+    } catch (e: any) {
+      toast.error(`Nx import failed: ${e.message}`);
+    } finally {
+      setImportingNx(false);
+    }
+  };
   const createCommand = useCreateCommand();
 
   const [selectedCamera, setSelectedCamera] = useState<string | null>(null);
@@ -976,6 +1012,12 @@ const Cameras = () => {
           <button onClick={() => setShowNvrModal(true)} disabled={!isOfflineMode && !selectedGatewayId}
             className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
             <Server className="w-4 h-4" strokeWidth={1.5} />Add NVR
+          </button>
+          <button onClick={handleImportNx} disabled={importingNx}
+            className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50"
+            title="Import cameras from Nx Witness">
+            {importingNx ? <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} /> : <Link className="w-4 h-4" strokeWidth={1.5} />}
+            Import from Nx
           </button>
           <button onClick={() => setShowLiveGrid(true)}
             className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors">
