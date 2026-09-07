@@ -352,6 +352,37 @@ are all publishable Supabase identifiers, so nothing sensitive has leaked. The r
 the next contributor who adds a real key to the file it already exists for will commit it without a
 warning. Add `.env` and `.env.*` to `.gitignore`, keep a checked-in `.env.example`, untrack the file.
 
+**Status: fixed on this branch — but not the way this finding prescribed, because the prescription
+was wrong.** Untracking `.env` was tested rather than assumed: with the file absent, `npm run build`
+still *succeeds*, but **eight bundle chunks lose their Supabase configuration**, producing an
+artifact that silently cannot reach the backend. CI and the Docker UI image both build from a clean
+checkout, so both would have shipped that quietly.
+
+The committed values are also genuinely public. The key decodes to `role: anon` — the publishable
+key, designed to be inlined into the browser bundle and guarded by the row-level security this same
+audit found solid across all 44 tables. Committing it is Vite's documented convention (`.env` for
+shared non-secret config, `.env.local` for secrets), not a leak.
+
+So the file stays tracked, and the *actual* risk this finding named — nothing stops someone adding a
+real secret to the file that already exists for config — is made enforceable rather than left to
+discipline, which is also all that ignoring the file would have achieved:
+
+* `.gitignore` gains explicit `.env.local` and `.env.*.local` entries, so secrets have an obvious
+  home that is never committed.
+* `.env` gains a header stating the rule plainly.
+* `src/test/env-files.test.ts` scans **every** `.env` file git tracks and fails on: a JWT whose role
+  claim is anything but `anon` (pasting the service_role key in place of the anon key is the
+  realistic version of this mistake — the two look nearly identical), values matching known secret
+  formats (Stripe, AWS, GitHub, Slack, PEM private keys), variables named `*SECRET*`, `*PASSWORD*`,
+  `*SERVICE_ROLE*`, `*PRIVATE*` or `*CREDENTIAL*` carrying a value, and any non-`VITE_` variable in
+  the root `.env` — anything without that prefix is not read by the client build and has no reason
+  to be there.
+
+Verified by planting each mistake in turn — a forged `service_role` JWT, `sk_live_…`, an AWS key id,
+a `ghp_` token, a `*_SECRET` variable, an SMTP password, and a bare `SUPABASE_SERVICE_ROLE_KEY` —
+and confirming every one fails the suite, then that it goes green again once removed. The suite also
+asserts it found at least one tracked `.env`, so it cannot pass vacuously.
+
 ### F11 — Medium: detected-face thumbnails never revoked during camera enrollment
 
 `src/components/enrollment/CameraMethodPanel.tsx:479`
