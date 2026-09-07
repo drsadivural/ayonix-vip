@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Bell, Mail, MessageSquare, Send, Loader2, AlertTriangle } from "lucide-react";
 import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
 import { toast } from "sonner";
@@ -216,7 +216,18 @@ export default function AlertsSettings() {
   );
 }
 
-function ChannelCard({ title, icon, cfg, onToggle, onTest, testing, children }: any) {
+interface ChannelCardProps {
+  title: string;
+  icon: ReactNode;
+  /** The channel's stored config; absent until the operator enables it. */
+  cfg?: { enabled?: boolean } | null;
+  onToggle: (enabled: boolean) => void;
+  onTest: () => void;
+  testing: boolean;
+  children?: ReactNode;
+}
+
+function ChannelCard({ title, icon, cfg, onToggle, onTest, testing, children }: ChannelCardProps) {
   return (
     <section className="rounded-lg border border-border/40 bg-card/40 p-6 space-y-4">
       <div className="flex items-center justify-between">
@@ -236,7 +247,14 @@ function ChannelCard({ title, icon, cfg, onToggle, onTest, testing, children }: 
   );
 }
 
-function Field({ label, value, onChange, type = "text" }: any) {
+interface FieldProps {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  type?: string;
+}
+
+function Field({ label, value, onChange, type = "text" }: FieldProps) {
   return (
     <label className="space-y-1 block">
       <span className="text-muted-foreground text-xs">{label}</span>

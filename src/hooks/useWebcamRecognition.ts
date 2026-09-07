@@ -794,9 +794,22 @@ export function useWebcamRecognition(
       }
 
       if (isOfflineMode && bestMatch) {
-        const matchedPersonId = bestMatch.personId;
+        // SUSPECTED BUG — behaviour deliberately preserved.
+        //
+        // This was `det.face.recognition || det.face.recognition?.personId === matchedPersonId`.
+        // The second operand is only reachable when `recognition` is falsy, where
+        // `?.personId` is always `undefined`; `personId` is typed `string`, so the
+        // comparison is always false. The filter therefore keeps every detection
+        // carrying a recognition and drops every one without, and `matchedPersonId`
+        // never influences the result — which is presumably not why it was computed.
+        // Enabling strict mode surfaced this by narrowing that operand to `never`.
+        //
+        // The intent was probably `!det.face.recognition || ...personId === matchedPersonId`
+        // (keep unrecognised faces plus those matching this person), but changing what
+        // a live recognition feed shows is not a typing change. Left as-is and recorded
+        // in docs/SYSTEM_AUDIT.md under F9.
         detectionsRef.current = detectionsRef.current.filter(
-          (det) => det.face.recognition || det.face.recognition?.personId === matchedPersonId
+          (det) => Boolean(det.face.recognition)
         );
       }
 

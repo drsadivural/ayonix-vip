@@ -315,6 +315,36 @@ are `no-explicit-any`, a symptom of the same setting.
 Enabling `strictNullChecks` for `src/lib/` and `src/hooks/` first would cover the face-processing core
 without a 38k-line migration.
 
+**Status: fixed on this branch — and the recommendation above was wrong.** "Not realistic across 38k
+lines" was an assumption I did not test. Measured, full `strict` produced **20 errors across 4
+files**. The incremental, directory-by-directory migration was unnecessary; `strict: true` is now on
+in both `tsconfig.json` and `tsconfig.app.json`, with none of the sub-option opt-outs that were
+silently overriding it.
+
+Note the original config was worse than it looked: `noImplicitAny: false` was set explicitly, which
+overrides the `strict` umbrella, so even flipping `strict` on would not have enabled it. That is why
+a naive `tsc --strict` run reports far fewer errors than the real total.
+
+Of the 20, eighteen were implicit-`any` callback parameters flowing from three local components
+typed `: any` — `ChannelCard` and `Field` in `AlertsSettings.tsx`, `ChannelSection` in
+`WatchlistDialog.tsx`. Typing those three prop bags fixed all eighteen at once and removed three
+`no-explicit-any` lint errors, so the lint baseline dropped 354 → 351.
+
+The remaining two were real:
+
+* `EventHistory.tsx:178` rendered `{event.metadata?.source && <p>…</p>}`, where `source` is
+  `unknown`. A falsy-but-renderable value (`0`, `""`) would be rendered raw. Now a ternary.
+* `useWebcamRecognition.ts:799` — see **F15** below. Strict mode found a latent logic bug.
+
+`noUnusedLocals` and `noUnusedParameters` stay off deliberately: they are style rather than
+soundness, and would fail the build on work-in-progress code.
+
+Guarded by `src/test/tsconfig-strictness.test.ts`. The CI typecheck catches unsound *code* but not
+someone switching the setting back off, which would leave the build green while removing the
+checking. Verified three ways: reverting `strict: true` fails the guard; re-adding
+`noImplicitAny: false` (the exact original hole) fails it; and unsound code now genuinely errors
+(`'x' is possibly 'null'`), so the checking is real rather than nominal.
+
 ### F10 — Medium: `.env` is committed and not ignored
 
 `.env` is tracked in git and `.gitignore` contains no rule for it. The three values currently in it
@@ -437,6 +467,32 @@ and listed them — and passing again once removed.
 Each job was verified by running its exact command sequence against a clean checkout with no
 pre-existing `node_modules`, and the gateway job against a fresh virtualenv holding only
 `requirements-test.txt`.
+
+### F15 — Medium: a dead comparison in the offline detection filter
+
+`src/hooks/useWebcamRecognition.ts:796-812`
+
+Found by enabling strict mode (F9), not by the original review pass. The offline branch read:
+
+```ts
+const matchedPersonId = bestMatch.personId;
+detectionsRef.current = detectionsRef.current.filter(
+  (det) => det.face.recognition || det.face.recognition?.personId === matchedPersonId
+);
+```
+
+The second operand is only reachable when `recognition` is falsy, where `?.personId` is always
+`undefined`; `personId` is typed `string`, so the comparison can never be true. The filter therefore
+keeps every detection carrying a recognition and drops every one without, and `matchedPersonId` never
+influences the result — which is presumably not why it was computed. TypeScript surfaced it by
+narrowing that operand to `never`.
+
+The intent was most likely `!det.face.recognition || det.face.recognition.personId === matchedPersonId`
+— keep unrecognised faces plus those matching the identified person. **Behaviour was deliberately
+preserved** (rewritten to the equivalent `Boolean(det.face.recognition)` with a comment) rather than
+guessed at: changing what a live recognition feed displays is not a typing change, and picking the
+wrong reading in a biometric UI has consequences. Needs a decision from someone who knows the intended
+behaviour.
 
 ## What holds up
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -228,7 +228,17 @@ export default function WatchlistDialog({ open, onOpenChange, personId, personNa
   );
 }
 
-function ChannelSection({ icon, title, enabled, onToggle, onTest, testing, children }: any) {
+interface ChannelSectionProps {
+  icon: ReactNode;
+  title: string;
+  enabled: boolean;
+  onToggle: (enabled: boolean) => void;
+  onTest: () => void;
+  testing: boolean;
+  children?: ReactNode;
+}
+
+function ChannelSection({ icon, title, enabled, onToggle, onTest, testing, children }: ChannelSectionProps) {
   return (
     <div className="border border-border rounded-lg p-4 bg-card/30">
       <div className="flex items-center justify-between mb-3">
