@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { Navigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLicense } from "@/contexts/LicenseContext";
@@ -49,8 +50,21 @@ export function RequireLicense({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+/** Shown while a lazily-loaded route chunk is in flight. */
+export const PageFallback = () => (
+  <div className="p-8 space-y-4" role="status" aria-label="Loading page">
+    <Skeleton className="h-8 w-64" />
+    <Skeleton className="h-4 w-96" />
+    <Skeleton className="h-64 w-full" />
+  </div>
+);
+
+// The Suspense boundary sits inside AppLayout so the sidebar and top bar stay
+// put while a route chunk downloads — only the content area swaps.
 const MainLayout = ({ children }: { children: React.ReactNode }) => (
-  <AppLayout>{children}</AppLayout>
+  <AppLayout>
+    <Suspense fallback={<PageFallback />}>{children}</Suspense>
+  </AppLayout>
 );
 
 /**

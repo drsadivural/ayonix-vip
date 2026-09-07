@@ -2,6 +2,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { startPreload } from "@/lib/preloader";
 
@@ -14,30 +15,40 @@ import { LicenseProvider } from "@/contexts/LicenseContext";
 import { ProtectedRoute, LicensedRoute } from "@/components/RouteGuards";
 import { ThemeProvider } from "next-themes";
 import LoginPage from "./pages/LoginPage";
-import Dashboard from "./pages/Dashboard";
-import Cameras from "./pages/Cameras";
-import Enrollment from "./pages/Enrollment";
-import Verification from "./pages/Verification";
-import EventHistory from "./pages/EventHistory";
-import Integrations from "./pages/Integrations";
-import SettingsPage from "./pages/SettingsPage";
-import GatewaysSettings from "./pages/GatewaysSettings";
-import AlertsSettings from "./pages/AlertsSettings";
-import Onboarding from "./pages/Onboarding";
-import PipelineSettings from "./pages/PipelineSettings";
-import ModelManagement from "./pages/ModelManagement";
-import Evaluation from "./pages/Evaluation";
-import IndexManagement from "./pages/IndexManagement";
-import PipelineAudit from "./pages/PipelineAudit";
-import AdminTenants from "./pages/admin/AdminTenants";
-import PlatformHealth from "./pages/admin/PlatformHealth";
-import AdminAuditLogs from "./pages/admin/AdminAuditLogs";
-import SystemDesign from "./pages/admin/SystemDesign";
-import MenuVisibility from "./pages/admin/MenuVisibility";
-import UserManagement from "./pages/UserManagement";
-import LicensePage from "./pages/LicensePage";
-import WatchlistPage from "./pages/Watchlist";
 import NotFound from "./pages/NotFound";
+
+// Route components are code-split: statically importing all of them put the
+// MediaPipe integration, Recharts, the admin console and every locale into
+// one chunk that had to download before the login form could paint.
+// LoginPage and NotFound stay eager — the first is the cold entry point for
+// an unauthenticated visitor, and a lazy chunk there is a wasted round trip.
+const Dashboard        = lazy(() => import("./pages/Dashboard"));
+const Cameras          = lazy(() => import("./pages/Cameras"));
+const Enrollment       = lazy(() => import("./pages/Enrollment"));
+const Verification     = lazy(() => import("./pages/Verification"));
+const EventHistory     = lazy(() => import("./pages/EventHistory"));
+const Integrations     = lazy(() => import("./pages/Integrations"));
+const SettingsPage     = lazy(() => import("./pages/SettingsPage"));
+const GatewaysSettings = lazy(() => import("./pages/GatewaysSettings"));
+const AlertsSettings   = lazy(() => import("./pages/AlertsSettings"));
+const Onboarding       = lazy(() => import("./pages/Onboarding"));
+const PipelineSettings = lazy(() => import("./pages/PipelineSettings"));
+const ModelManagement  = lazy(() => import("./pages/ModelManagement"));
+const Evaluation       = lazy(() => import("./pages/Evaluation"));
+const IndexManagement  = lazy(() => import("./pages/IndexManagement"));
+const PipelineAudit    = lazy(() => import("./pages/PipelineAudit"));
+const AdminTenants     = lazy(() => import("./pages/admin/AdminTenants"));
+const PlatformHealth   = lazy(() => import("./pages/admin/PlatformHealth"));
+const AdminAuditLogs   = lazy(() => import("./pages/admin/AdminAuditLogs"));
+const SystemDesign     = lazy(() => import("./pages/admin/SystemDesign"));
+const MenuVisibility   = lazy(() => import("./pages/admin/MenuVisibility"));
+const UserManagement   = lazy(() => import("./pages/UserManagement"));
+const LicensePage      = lazy(() => import("./pages/LicensePage"));
+const WatchlistPage    = lazy(() => import("./pages/Watchlist"));
+
+const RouteFallback = () => (
+  <div className="min-h-screen bg-background" aria-label="Loading" role="status" />
+);
 
 const queryClient = new QueryClient();
 
@@ -52,6 +63,9 @@ const App = () => (
         <TenantProvider>
           <LicenseProvider>
           <BrowserRouter>
+            {/* Outer boundary for routes that render outside AppLayout
+                (e.g. /onboarding); guarded routes suspend inside the layout. */}
+            <Suspense fallback={<RouteFallback />}>
             <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route path="/license" element={<ProtectedRoute><LicensePage /></ProtectedRoute>} />
@@ -81,6 +95,7 @@ const App = () => (
               <Route path="/admin/menu" element={<LicensedRoute><MenuVisibility /></LicensedRoute>} />
               <Route path="*" element={<LicensedRoute><NotFound /></LicensedRoute>} />
             </Routes>
+            </Suspense>
           </BrowserRouter>
           </LicenseProvider>
         </TenantProvider>

@@ -365,6 +365,30 @@ integration, Recharts, the admin console and all five locale bundles before the 
 2,092 kB raw, 596 kB gzipped, over Vite's warning threshold. Converting routes to `React.lazy` is a
 contained change.
 
+**Status: fixed on this branch.** All 23 product routes are now `React.lazy`. The entry chunk went
+from **2,191,815 bytes (596 kB gzip) to 938,180 (277 kB gzip)** — a 57% cut in what a visitor
+downloads before anything paints.
+
+`LoginPage` and `NotFound` stay eager on purpose: the first is the cold entry point for an
+unauthenticated visitor, so a lazy chunk there is a wasted round trip, and the second is tiny. The
+Suspense boundary sits *inside* `AppLayout`, so the sidebar and top bar stay put while a route chunk
+downloads and only the content area swaps; a second boundary wraps the whole route tree for
+`/onboarding`, which renders outside the layout.
+
+`scripts/bundle-budget.mjs` guards it, wired into CI after the build. It budgets the entry chunk
+specifically — lazily-loaded route chunks are the point, so total size is the wrong measure — with
+10% headroom so ordinary feature work does not trip it. Verified by reintroducing exactly the
+regression it exists to catch: making `Verification` a static import again pushed the entry chunk to
+1,251 kB and the check failed with an actionable message, then passed once reverted.
+
+**Left for a separate decision:** 160 kB of the remaining entry chunk is the five locale files, all
+statically imported by `I18nContext`, though only one is ever used — roughly 132 kB is dead weight
+per visitor. Loading them on demand is the largest remaining win, but it makes `t()` asynchronous on
+first paint, so a non-English user either sees a flash of English or waits on a blocking load. That
+is a visible UX trade rather than a pure optimisation, so it is not folded in here. The rest of the
+chunk is genuinely app-wide: React, the router, supabase-js, Radix primitives and TanStack Query.
+Recharts (377 kB) and framer-motion already split out on their own.
+
 ### F13 — Medium: two smaller hardening items
 
 `supabase/functions/gateway-api/index.ts:457` — the release-publish token is compared with `!==`
