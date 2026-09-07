@@ -162,6 +162,12 @@ Command construction itself is sound: both use `create_subprocess_exec` with an 
 a shell, and `width` is typed `int` in the Pydantic model, so there is no filter-string injection.
 The issue is purely the missing caller check on a network-egress primitive.
 
+**Status: largely mitigated by the F1 fix.** Both routes now require the API key and the service
+binds loopback by default, so they are no longer reachable by an unauthenticated caller. The
+underlying behaviour is unchanged — an authenticated caller can still point `rtspUrl` at an
+arbitrary host — so if the gateway is deliberately LAN-bound, an SSRF allowlist is still worth
+adding. Left open rather than folded into F1.
+
 ### F5 — High: blob URLs created during render leak the enrollment batch into memory
 
 `src/components/enrollment/BatchEnrollDialog.tsx:287, 321`
@@ -198,6 +204,27 @@ deployment note.
 gateway to the cloud tenant — to `~/.ayonix-gateway/config.json` using default permissions. Neither
 directory nor file is chmod'd, so on a shared machine it lands at 0644 under a 0755 directory. Set
 `0o600` on the file and `0o700` on the directory after writing.
+
+**Status: fixed on this branch.** `config.py` gained `restrict_path()` and `ensure_config_dir()`,
+and `GatewayConfig.save()` now creates `config.json` via `os.open(..., 0o600)` rather than writing
+it and chmod'ing afterwards, so the token is never briefly readable by other accounts. It chmods
+after writing too, which repairs files left at 0644 by older versions, and keeps `CONFIG_DIR` at
+0700.
+
+The same treatment is extended to the other credential stores in that directory, which the finding
+did not name but which hold the same class of secret: `~/.ayonix-gateway/api_key` (added by the F1
+fix) and `cameras.db`, whose `onvif_password` column and RTSP URLs are cleartext — including the
+`-wal`/`-shm` siblings WAL mode creates. `auth.py`'s private copy of the permission helper is gone
+in favour of the shared one.
+
+Verified end-to-end: after writing a pairing token, an API key and a camera row, every file in the
+config directory is 0600 and the directory is 0700 — the check also asserts the token and camera
+password really are present in those files, so it covers real data. The two permission tests were
+confirmed to fail against the previous `save()` and pass against the new one.
+
+Not addressed, and worth a separate decision: `save()` still truncates in place rather than writing
+to a temp file and renaming, so a crash mid-write can leave a paired gateway with a corrupt config.
+That is a durability question, not a permissions one.
 
 ### F8 — Medium: `npm ci` fails, the lockfile does not match package.json
 

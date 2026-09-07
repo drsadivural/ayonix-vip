@@ -169,6 +169,61 @@ def test_error_body_does_not_echo_the_key(client, api_key):
     assert api_key not in r.text
 
 
+# ── Credential file permissions ───────────────────────────────
+
+pytestmark_posix = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX permission bits are not meaningful on Windows"
+)
+
+
+@pytest.fixture
+def cfg(tmp_path, monkeypatch):
+    """The config module pointed at a throwaway config directory."""
+    module = _load_real_module("config_real", "config.py")
+    monkeypatch.setattr(module, "CONFIG_DIR", tmp_path / "gw")
+    monkeypatch.setattr(module, "CONFIG_FILE", tmp_path / "gw" / "config.json")
+    return module
+
+
+@pytestmark_posix
+def test_saved_config_is_owner_only(cfg):
+    c = cfg.GatewayConfig(gateway_id="gw1", gateway_token="secret-bearer-token")
+    c.save()
+
+    assert cfg.CONFIG_FILE.stat().st_mode & 0o077 == 0, "config.json must not be group/world readable"
+    assert cfg.CONFIG_DIR.stat().st_mode & 0o077 == 0, "config dir must not be group/world accessible"
+
+
+@pytestmark_posix
+def test_save_repairs_a_world_readable_config_from_an_older_version(cfg):
+    cfg.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    cfg.CONFIG_DIR.chmod(0o755)
+    cfg.CONFIG_FILE.write_text("{}")
+    cfg.CONFIG_FILE.chmod(0o644)
+
+    cfg.GatewayConfig(gateway_id="gw1", gateway_token="secret").save()
+
+    assert cfg.CONFIG_FILE.stat().st_mode & 0o077 == 0
+    assert cfg.CONFIG_DIR.stat().st_mode & 0o077 == 0
+
+
+def test_saved_config_still_round_trips(cfg):
+    cfg.GatewayConfig(gateway_id="gw1", gateway_token="tok", tenant_name="Acme").save()
+    loaded = cfg.GatewayConfig.load()
+    assert loaded.gateway_id == "gw1"
+    assert loaded.gateway_token == "tok"
+    assert loaded.tenant_name == "Acme"
+
+
+def test_clear_removes_the_token_and_still_restricts(cfg):
+    c = cfg.GatewayConfig(gateway_id="gw1", gateway_token="tok")
+    c.save()
+    c.clear()
+    assert cfg.GatewayConfig.load().gateway_token is None
+    if sys.platform != "win32":
+        assert cfg.CONFIG_FILE.stat().st_mode & 0o077 == 0
+
+
 # ── Loopback detection (gates inlining the key into the served UI) ──
 
 

@@ -10,13 +10,26 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .config import CONFIG_DIR
+from .config import CONFIG_DIR, FILE_MODE, ensure_config_dir, restrict_path
 
 DB_PATH = CONFIG_DIR / "cameras.db"
 
 
+def _restrict_db_files() -> None:
+    """Keep the camera database owner-only.
+
+    It stores onvif_password and credential-bearing RTSP URLs in cleartext, so
+    it gets the same treatment as the config file. WAL mode makes sqlite create
+    -wal/-shm siblings holding recent pages, so those are covered too. Called
+    after the connection is set up, since sqlite creates those siblings itself.
+    """
+    for path in (DB_PATH, Path(f"{DB_PATH}-wal"), Path(f"{DB_PATH}-shm")):
+        if path.exists():
+            restrict_path(path, FILE_MODE)
+
+
 def _connect() -> sqlite3.Connection:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    ensure_config_dir()
     conn = sqlite3.connect(str(DB_PATH))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
@@ -54,6 +67,7 @@ def _connect() -> sqlite3.Connection:
         "substream_url": "TEXT",
     })
     conn.commit()
+    _restrict_db_files()
     return conn
 
 

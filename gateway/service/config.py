@@ -3,10 +3,21 @@ Gateway configuration — persisted to ~/.ayonix-gateway/config.json
 """
 
 import json
+import logging
 import os
+import stat
 from pathlib import Path
 from dataclasses import dataclass, asdict
 from typing import Optional
+
+logger = logging.getLogger("ayonix.config")
+
+# Owner-only permissions for the files under CONFIG_DIR. The gateway token,
+# the local API key and the camera database all sit there in cleartext, so on a
+# shared machine the defaults (0644 under a 0755 directory) would expose them
+# to every other local account.
+DIR_MODE = stat.S_IRWXU                      # 0o700
+FILE_MODE = stat.S_IRUSR | stat.S_IWUSR      # 0o600
 
 try:
     from build_info import APP_VERSION
@@ -27,6 +38,8 @@ SERVICE_HOST = os.environ.get("AYONIX_GATEWAY_HOST", "127.0.0.1")
 
 def is_loopback_host(host: str) -> bool:
     return host in ("127.0.0.1", "::1", "localhost")
+
+
 SERVICE_PORT = int(os.environ.get("AYONIX_GATEWAY_PORT", "17610"))
 # Companion HTTPS listener so cloud (HTTPS) browsers can reach the gateway
 # without mixed-content blocking. Uses a self-signed cert auto-generated on
@@ -52,6 +65,26 @@ DEFAULT_RELAY_WORKER_URL = os.environ.get(
 )
 
 
+def restrict_path(path: Path, mode: int) -> None:
+    """Best-effort permission tightening.
+
+    A no-op where chmod is not meaningful (Windows ignores POSIX bits, and the
+    path may live on a filesystem that does not carry them). Failure is logged,
+    never raised — the gateway must still start.
+    """
+    try:
+        os.chmod(path, mode)
+    except (OSError, NotImplementedError):  # pragma: no cover - platform dependent
+        logger.debug("Could not set permissions on %s", path)
+
+
+def ensure_config_dir() -> Path:
+    """Create ~/.ayonix-gateway if needed and keep it owner-only."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    restrict_path(CONFIG_DIR, DIR_MODE)
+    return CONFIG_DIR
+
+
 @dataclass
 class GatewayConfig:
     gateway_id: Optional[str] = None
@@ -65,9 +98,15 @@ class GatewayConfig:
         return bool(self.gateway_id and self.gateway_token and self.cloud_api_base)
 
     def save(self):
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(CONFIG_FILE, "w") as f:
+        ensure_config_dir()
+        # Open with 0600 rather than writing then chmod'ing, so the token is
+        # never briefly readable by other accounts. The mode only applies when
+        # the file is created, so chmod afterwards as well to repair configs
+        # written by older versions at 0644.
+        fd = os.open(CONFIG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
+        with os.fdopen(fd, "w") as f:
             json.dump(asdict(self), f, indent=2)
+        restrict_path(CONFIG_FILE, FILE_MODE)
 
     @classmethod
     def load(cls) -> "GatewayConfig":

@@ -25,13 +25,11 @@ import ipaddress
 import logging
 import os
 import secrets
-import stat
-from pathlib import Path
 from typing import Optional
 
 from fastapi import HTTPException, Request
 
-from .config import CONFIG_DIR
+from .config import CONFIG_DIR, DIR_MODE, FILE_MODE, restrict_path
 
 logger = logging.getLogger("ayonix.auth")
 
@@ -42,14 +40,6 @@ API_KEY_FILE = CONFIG_DIR / "api_key"
 PUBLIC_PATHS = frozenset({"/health", "/api/health"})
 
 _cached_key: Optional[str] = None
-
-
-def _restrict(path: Path, mode: int) -> None:
-    """Best-effort permission tightening. No-op where chmod is meaningless."""
-    try:
-        os.chmod(path, mode)
-    except (OSError, NotImplementedError):  # pragma: no cover - platform dependent
-        logger.debug("Could not set permissions on %s", path)
 
 
 def get_api_key() -> str:
@@ -68,7 +58,7 @@ def get_api_key() -> str:
         if API_KEY_FILE.exists():
             existing = API_KEY_FILE.read_text(encoding="utf-8").strip()
             if existing:
-                _restrict(API_KEY_FILE, stat.S_IRUSR | stat.S_IWUSR)
+                restrict_path(API_KEY_FILE, FILE_MODE)
                 _cached_key = existing
                 return _cached_key
     except OSError as exc:
@@ -76,10 +66,16 @@ def get_api_key() -> str:
 
     key = secrets.token_urlsafe(32)
     try:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        _restrict(CONFIG_DIR, stat.S_IRWXU)
-        API_KEY_FILE.write_text(key, encoding="utf-8")
-        _restrict(API_KEY_FILE, stat.S_IRUSR | stat.S_IWUSR)
+        # Use the key file's own parent, not CONFIG_DIR, so a relocated path
+        # (tests, alternate installs) is honoured.
+        parent = API_KEY_FILE.parent
+        parent.mkdir(parents=True, exist_ok=True)
+        restrict_path(parent, DIR_MODE)
+        # Created 0600 so the key is never briefly world-readable.
+        fd = os.open(API_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(key)
+        restrict_path(API_KEY_FILE, FILE_MODE)
         logger.info("Generated a new gateway API key at %s", API_KEY_FILE)
     except OSError as exc:
         # Keep serving with an in-memory key rather than failing open. It will
