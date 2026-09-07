@@ -182,6 +182,24 @@ rows — tens of thousands of retained blob URLs.
 
 Fix: derive each URL once per file (`useMemo` over `files`) and revoke on unmount.
 
+**Status: fixed on this branch.** The URLs are now created once per selection in `handleFolderSelect`
+and held in a ref alongside state, with both render sites reading `previewUrls[i]`.
+
+Keying them on `files` — as the suggested fix above says — would have been wrong: legacy mode calls
+`setFiles([...updated])` twice per file while processing, giving the array a new identity each time
+even though the underlying `File` objects never change, so a `useMemo` over `files` would have
+churned the URLs (revoke + recreate) on every status update and flickered the previews. Tying them
+to the selection event instead means one allocation per file, full stop.
+
+Revocation happens on a new selection, on close, and on unmount. The `files[i]?.file` optional chain
+at the first render site is also gone: it admitted `undefined`, and `URL.createObjectURL(undefined)`
+throws, so the row now renders the image only when a URL exists.
+
+Covered by `src/test/batch-enroll-previews.test.tsx` (6 cases: one URL per file, no growth across
+ten re-renders, revocation on re-selection, on unmount, on close, and no net leak over a full
+select-reselect-unmount cycle). Confirmed load-bearing — 5 of the 6 fail against the previous code
+and all pass against the fix.
+
 ### F6 — High: the offline inference server exposes person and face CRUD with no auth
 
 `inference-server/app/main.py:199-200` and throughout
