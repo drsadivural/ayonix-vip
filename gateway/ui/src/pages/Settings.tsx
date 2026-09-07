@@ -10,6 +10,8 @@ import {
   exportServiceLogsUrl,
   checkForUpdate,
   applyUpdate,
+  getToken,
+  setToken,
   type UpdateInfo,
   type ServiceManagerStatus,
 } from "@/lib/api";
@@ -29,6 +31,18 @@ export default function SettingsPage() {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateApplying, setUpdateApplying] = useState(false);
+  // Injected by the gateway when this page is opened on the gateway machine.
+  // Opened from elsewhere on the LAN, the operator pastes it once.
+  const [apiKey, setApiKey] = useState("");
+  const keyIsInjected = typeof window !== "undefined" && !!window.__AYONIX_GATEWAY_TOKEN__;
+
+  useEffect(() => { setApiKey(getToken()); }, []);
+
+  const handleSaveKey = () => {
+    setToken(apiKey);
+    toast.success("API key saved for this browser");
+    getStatus().then(setStatus).catch((e: unknown) => toast.error(e instanceof Error ? e.message : String(e)));
+  };
 
   useEffect(() => { getStatus().then(setStatus).catch(() => {}); }, []);
 
@@ -113,8 +127,48 @@ export default function SettingsPage() {
         <p className="text-muted-foreground text-sm mt-2 tracking-wide">Gateway configuration and FRS connection</p>
       </div>
 
-      {/* Connection Status */}
+      {/* Gateway API key */}
       <GlassCard className="overflow-hidden">
+        <div className="px-6 py-5 border-b border-border/30">
+          <p className="text-sm text-foreground">Gateway API Key</p>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Required for every request to this gateway
+          </p>
+        </div>
+        <div className="px-6 py-5 space-y-4">
+          {keyIsInjected ? (
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              This console is running on the gateway machine, so the key is applied
+              automatically. To manage this gateway from another computer, copy the key
+              from <code className="text-foreground">~/.ayonix-gateway/api_key</code> and
+              paste it into that browser&apos;s Settings page.
+            </p>
+          ) : (
+            <>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Paste the key from <code className="text-foreground">~/.ayonix-gateway/api_key</code> on
+                the gateway machine. It is stored in this browser only.
+              </p>
+              <InputField
+                label="API Key"
+                type="password"
+                value={apiKey}
+                onChange={setApiKey}
+                placeholder="Paste the gateway API key"
+              />
+              <button
+                onClick={handleSaveKey}
+                className="px-5 py-2.5 bg-primary text-primary-foreground rounded text-sm tracking-wide hover:opacity-90 transition-opacity"
+              >
+                Save Key
+              </button>
+            </>
+          )}
+        </div>
+      </GlassCard>
+
+      {/* Connection Status */}
+      <GlassCard className="overflow-hidden" delay={50}>
         <div className="px-6 py-5 border-b border-border/30">
           <p className="text-sm text-foreground">FRS Connection</p>
           <p className="text-xs text-muted-foreground mt-0.5">Link this gateway to your Ayonix FRS tenant</p>

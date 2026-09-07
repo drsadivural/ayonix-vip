@@ -1,6 +1,9 @@
 """
 Ayonix Camera Gateway — Local FastAPI Service
-Listens on 127.0.0.1:17610 (localhost only, no external exposure).
+
+Binds 127.0.0.1:17610 by default. Set AYONIX_GATEWAY_HOST=0.0.0.0 to expose it
+to the LAN. Every route requires the gateway API key (see service/auth.py)
+regardless of the bind address.
 """
 
 import asyncio
@@ -26,15 +29,17 @@ except Exception:
     def identity_line(executable: str = "AyonixGatewayService") -> str:
         return f"BUILD_IDENTITY executable={executable} unavailable=true"
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 from pydantic import BaseModel
 
+from .auth import API_KEY_FILE, get_api_key, is_loopback_client, require_api_key
 from .config import (
     GatewayConfig,
+    is_loopback_host,
     SERVICE_HOST,
     SERVICE_PORT,
     SERVICE_TLS_PORT,
@@ -87,8 +92,20 @@ def _ensure_windows_firewall_rules() -> None:
 
     The installer creates these too, but runtime enforcement fixes machines whose
     active network profile is Public or whose rules were removed after install.
+
+    Only meaningful when the service is actually bound to a routable address.
+    On the default loopback bind there is nothing for an inbound rule to admit,
+    so opening the port — previously with ``profile=any``, which includes the
+    Public profile used on untrusted networks — would widen exposure for no
+    functional gain.
     """
     if sys.platform != "win32":
+        return
+    if is_loopback_host(SERVICE_HOST):
+        logger.info(
+            "Bound to %s — skipping Windows Firewall rules (no inbound access needed)",
+            SERVICE_HOST,
+        )
         return
     rules = [
         ("Ayonix Camera Gateway HTTP 17610", "TCP", str(SERVICE_PORT)),
@@ -115,7 +132,8 @@ def _ensure_windows_firewall_rules() -> None:
                     "action=allow",
                     f"protocol={protocol}",
                     f"localport={port}",
-                    "profile=any",
+                    # Private/domain networks only — never the Public profile.
+                    "profile=private,domain",
                 ],
                 check=False,
                 capture_output=True,
@@ -263,6 +281,15 @@ async def lifespan(app: FastAPI):
     logger.info(identity_line("AyonixGatewayService"))
     logger.info(f"Ayonix Camera Gateway v{VERSION}")
     logger.info(f"Listening on http://{SERVICE_HOST}:{SERVICE_PORT}")
+    # Touch the key at boot so the file exists before anyone looks for it.
+    get_api_key()
+    logger.info(f"API key: {API_KEY_FILE}")
+    if not is_loopback_host(SERVICE_HOST):
+        logger.warning(
+            "Bound to %s — this gateway is reachable from the network. Every "
+            "route requires the API key, but keep the port off untrusted networks.",
+            SERVICE_HOST,
+        )
     if config.is_paired:
         logger.info(f"Paired to tenant: {config.tenant_name} (gateway {config.gateway_id})")
         await cloud.start_background_loops(handle_command)
@@ -292,8 +319,29 @@ async def _auto_discovery_loop():
         await asyncio.sleep(AUTO_DISCOVERY_INTERVAL_SEC)
 
 
-app = FastAPI(title="Ayonix Camera Gateway", version=VERSION, lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app = FastAPI(
+    title="Ayonix Camera Gateway",
+    version=VERSION,
+    lifespan=lifespan,
+    # Every route is key-protected. Routes that must stay open are listed in
+    # auth.PUBLIC_PATHS and short-circuit inside the dependency.
+    dependencies=[Depends(require_api_key)],
+)
+
+# The bundled UI is same-origin, so no cross-origin access is required at all.
+# A wildcard here previously let any page the operator visited read camera
+# credentials off this service. Keep the local dev server working and nothing
+# else.
+_DEV_UI_ORIGINS = [
+    "http://127.0.0.1:3100",
+    "http://localhost:3100",
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_DEV_UI_ORIGINS,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 app.include_router(streaming_router)
 
 
@@ -708,6 +756,21 @@ async def update_apply(req: ApplyUpdateRequest):
 # (running from source without a build) this gracefully degrades to a
 # small landing page that links to the API.
 
+async def _read_response_body(response) -> "bytes | None":
+    """Pull the bytes out of either a plain or a streaming static-file response."""
+    body = getattr(response, "body", None)
+    if isinstance(body, (bytes, bytearray)):
+        return bytes(body)
+    path = getattr(response, "path", None)
+    if path:
+        try:
+            with open(path, "rb") as fh:
+                return fh.read()
+        except OSError:
+            return None
+    return None
+
+
 def _resolve_ui_dir() -> "os.PathLike | None":
     candidates = []
     env_dir = os.environ.get("AYONIX_GATEWAY_UI_DIR")
@@ -737,12 +800,56 @@ def _resolve_ui_dir() -> "os.PathLike | None":
 _ui_dir = _resolve_ui_dir()
 if _ui_dir:
     class _SpaStaticFiles(StaticFiles):
+        """Serves the bundled UI and hands it the API key.
+
+        The UI is same-origin, so a cross-origin page cannot read this HTML and
+        therefore cannot lift the key — which is what stops a website the
+        operator visits from driving the gateway on their behalf.
+        """
+
         async def get_response(self, path: str, scope):
             try:
-                return await super().get_response(path, scope)
+                response = await super().get_response(path, scope)
             except Exception:
                 # SPA fallback to index.html for client-side routes
-                return await super().get_response("index.html", scope)
+                response = await super().get_response("index.html", scope)
+            # Only hand the key to a caller on this machine. A local user can
+            # already read the key file; a remote one must supply the key
+            # themselves, so a LAN-bound gateway never gives it away.
+            if not is_loopback_client(scope):
+                return response
+            return await self._inject_token(response)
+
+        async def _inject_token(self, response):
+            if getattr(response, "status_code", 200) != 200:
+                return response
+            media_type = (response.headers.get("content-type") or "")
+            if not media_type.startswith("text/html"):
+                return response
+
+            body = await _read_response_body(response)
+            if body is None:
+                return response
+
+            try:
+                html = body.decode("utf-8")
+            except UnicodeDecodeError:
+                return response
+
+            token = get_api_key().replace("\\", "\\\\").replace('"', '\\"').replace("<", "\\u003c")
+            snippet = f'<script>window.__AYONIX_GATEWAY_TOKEN__="{token}";</script>'
+            if "<head>" in html:
+                html = html.replace("<head>", "<head>" + snippet, 1)
+            else:
+                html = snippet + html
+
+            encoded = html.encode("utf-8")
+            headers = dict(response.headers)
+            headers.pop("content-length", None)
+            # The page now embeds a per-install secret — never let a proxy or
+            # the browser cache keep a copy.
+            headers["cache-control"] = "no-store"
+            return HTMLResponse(content=encoded, status_code=200, headers=headers)
     try:
         app.mount("/", _SpaStaticFiles(directory=str(_ui_dir), html=True), name="ui")
         logger.info(f"Web UI mounted from {_ui_dir}")

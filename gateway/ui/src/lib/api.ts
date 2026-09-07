@@ -6,14 +6,65 @@
 
 const BASE = "/api";
 
+const TOKEN_STORAGE_KEY = "ayonix.gateway.token";
+
+declare global {
+  interface Window {
+    __AYONIX_GATEWAY_TOKEN__?: string;
+  }
+}
+
+/**
+ * The gateway API key.
+ *
+ * When the console is opened on the gateway machine itself, the service injects
+ * the key into the page it serves and there is nothing to configure. Opened
+ * from elsewhere on the LAN, the key is not injected — an operator pastes it
+ * once (it lives in ~/.ayonix-gateway/api_key) and it is kept for this browser.
+ */
+export function getToken(): string {
+  if (typeof window === "undefined") return "";
+  if (window.__AYONIX_GATEWAY_TOKEN__) return window.__AYONIX_GATEWAY_TOKEN__;
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setToken(token: string): void {
+  try {
+    const trimmed = token.trim();
+    if (trimmed) localStorage.setItem(TOKEN_STORAGE_KEY, trimmed);
+    else localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    /* private mode — the key just won't persist */
+  }
+}
+
+/** Thrown when the gateway rejects the key, so the UI can prompt for one. */
+export class UnauthorizedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnauthorizedError";
+  }
+}
+
 async function request<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
+  const token = getToken();
   const res = await fetch(`${BASE}${path}`, {
-    headers: { "Content-Type": "application/json", ...opts.headers },
     ...opts,
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { "X-Ayonix-Token": token } : {}),
+      ...opts.headers,
+    },
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(body.detail || body.error || res.statusText);
+    const message = body.detail || body.error || res.statusText;
+    if (res.status === 401) throw new UnauthorizedError(message);
+    throw new Error(message);
   }
   return res.json();
 }

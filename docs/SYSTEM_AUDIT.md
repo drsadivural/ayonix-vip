@@ -61,6 +61,37 @@ operator visits can script requests to their own gateway and read the responses.
 **Impact:** camera credentials, live video and camera control are available to any host on the same
 network, and to any website the operator opens.
 
+**Status: fixed on this branch.** Five changes, because the exposure was five things at once:
+
+1. **Authentication.** New `gateway/service/auth.py` generates an API key on first run into
+   `~/.ayonix-gateway/api_key` (mode 0600, directory 0700) and `main.py` applies it as an
+   app-wide FastAPI dependency, so a new route is protected by default rather than by remembering.
+   The key is accepted as `X-Ayonix-Token`, `Authorization: Bearer`, or `?token=`, and compared
+   with `hmac.compare_digest`. `GET /health` stays open for liveness probes.
+2. **Bind address.** `SERVICE_HOST` now defaults to `127.0.0.1`. Cloud streaming never needed an
+   inbound port — the gateway dials out to the Cloudflare relay — and the bundled UI is
+   same-origin. `AYONIX_GATEWAY_HOST=0.0.0.0` re-opens it deliberately.
+3. **CORS.** The `["*"]` wildcard is replaced by the Vite dev origins only. This is what stops a
+   page the operator visits from reading responses off the service.
+4. **Firewall.** Runtime rules are skipped entirely on a loopback bind, and `profile=any` became
+   `profile=private,domain` in both `main.py` and `packaging/windows/installer.iss`, so the port
+   is never opened on the Public profile.
+5. **Credential leak.** `camera_registry` splits into redacted accessors (`list_cameras`,
+   `get_camera`) and explicit `*_with_secrets` ones used only by stream setup. API responses now
+   carry `onvif_password: "__stored__"` and mask `user:pass@` in `rtsp_url`/`substream_url`.
+
+The bundled console keeps working with no configuration: the service injects the key into the
+`index.html` it serves, but **only for loopback clients**, so a LAN-bound gateway never hands the
+key to a remote caller. From another machine the operator pastes the key once under
+**Settings → Gateway API Key**. `gateway/README.md` documents all of this, replacing the line that
+claimed the service was loopback-only when it was not.
+
+Covered by `gateway/tests/test_auth.py` (29 cases). Verified end-to-end against the real app
+object: `/v1/cameras`, `/unpair`, `/status`, `/v1/logs`, `/v1/rtsp/snapshot` and `/relay/status`
+all return 401 unauthenticated; an authenticated read succeeds and contains no password; stream
+setup still receives real credentials; no `Access-Control-Allow-Origin` is returned to a foreign
+origin; and the served page carries the key for `127.0.0.1` but not for `192.168.1.77`.
+
 ### F2 — Critical: every Stripe webhook throws on a method that does not exist
 
 `supabase/functions/stripe-webhook/index.ts:60-67`

@@ -17,10 +17,16 @@ CONFIG_DIR = Path.home() / ".ayonix-gateway"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 LOG_FILE = CONFIG_DIR / "gateway.log"
 
-# Bind on all interfaces so the LAN-based web UI can pull MJPEG streams from
-# this gateway (e.g. http://192.168.x.x:17610/v1/stream/...). Override with the
-# AYONIX_GATEWAY_HOST env var if you want to restrict to loopback.
-SERVICE_HOST = os.environ.get("AYONIX_GATEWAY_HOST", "0.0.0.0")
+# Bind to loopback by default. Cloud streaming does not need an inbound port —
+# the gateway dials out to the Cloudflare relay (see relay/control_ws.py) — so
+# the only local consumer is the bundled web UI on this same machine.
+# Set AYONIX_GATEWAY_HOST=0.0.0.0 to manage the gateway from elsewhere on the
+# LAN; requests are authenticated either way (see service/auth.py).
+SERVICE_HOST = os.environ.get("AYONIX_GATEWAY_HOST", "127.0.0.1")
+
+
+def is_loopback_host(host: str) -> bool:
+    return host in ("127.0.0.1", "::1", "localhost")
 SERVICE_PORT = int(os.environ.get("AYONIX_GATEWAY_PORT", "17610"))
 # Companion HTTPS listener so cloud (HTTPS) browsers can reach the gateway
 # without mixed-content blocking. Uses a self-signed cert auto-generated on

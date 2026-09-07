@@ -67,18 +67,75 @@ def _ensure_columns(conn: sqlite3.Connection, table: str, cols: dict) -> None:
                 pass
 
 
-def list_cameras() -> List[Dict[str, Any]]:
+# Columns that must never leave the process in an API response. The gateway
+# needs the ONVIF password to talk to the camera, and the RTSP URL commonly
+# carries user:pass@ credentials — neither belongs in a payload handed to a
+# browser.
+SECRET_COLUMNS = ("onvif_password",)
+
+
+def redact(cam: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Strip stored credentials from a camera row bound for an API response.
+
+    Callers that genuinely need the secrets (stream setup, ONVIF calls) use the
+    ``*_with_secrets`` accessors instead.
+    """
+    if cam is None:
+        return None
+    out = dict(cam)
+    for key in SECRET_COLUMNS:
+        if out.get(key):
+            out[key] = "__stored__"
+        else:
+            out[key] = None
+    if out.get("rtsp_url"):
+        out["rtsp_url"] = _mask_url_credentials(out["rtsp_url"])
+    if out.get("substream_url"):
+        out["substream_url"] = _mask_url_credentials(out["substream_url"])
+    return out
+
+
+def _mask_url_credentials(url: str) -> str:
+    """Replace the userinfo in rtsp://user:pass@host/... with rtsp://***:***@host/..."""
+    try:
+        scheme_sep = url.index("://") + 3
+    except ValueError:
+        return url
+    rest = url[scheme_sep:]
+    at = rest.find("@")
+    if at == -1:
+        return url
+    # A '/' before the '@' means the '@' is in the path, not the userinfo.
+    slash = rest.find("/")
+    if slash != -1 and slash < at:
+        return url
+    return f"{url[:scheme_sep]}***:***@{rest[at + 1:]}"
+
+
+def list_cameras_with_secrets() -> List[Dict[str, Any]]:
+    """Full rows, credentials included. Internal callers only."""
     conn = _connect()
     rows = conn.execute("SELECT * FROM cameras ORDER BY created_at DESC").fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
 
-def get_camera(camera_id: str) -> Optional[Dict[str, Any]]:
+def list_cameras() -> List[Dict[str, Any]]:
+    """Camera rows safe to return over the API."""
+    return [redact(c) for c in list_cameras_with_secrets()]
+
+
+def get_camera_with_secrets(camera_id: str) -> Optional[Dict[str, Any]]:
+    """Full row, credentials included. Internal callers only."""
     conn = _connect()
     row = conn.execute("SELECT * FROM cameras WHERE id = ?", (camera_id,)).fetchone()
     conn.close()
     return dict(row) if row else None
+
+
+def get_camera(camera_id: str) -> Optional[Dict[str, Any]]:
+    """Camera row safe to return over the API."""
+    return redact(get_camera_with_secrets(camera_id))
 
 
 def add_camera(cam: Dict[str, Any]) -> Dict[str, Any]:
@@ -109,7 +166,7 @@ def add_camera(cam: Dict[str, Any]) -> Dict[str, Any]:
     conn.commit()
     row = conn.execute("SELECT * FROM cameras WHERE id = ?", (cam_id,)).fetchone()
     conn.close()
-    return dict(row)
+    return redact(dict(row))
 
 
 def update_camera(camera_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -130,7 +187,7 @@ def update_camera(camera_id: str, updates: Dict[str, Any]) -> Optional[Dict[str,
             vals.append(v)
     if not sets:
         conn.close()
-        return dict(existing)
+        return redact(dict(existing))
     sets.append("updated_at = ?")
     vals.append(datetime.utcnow().isoformat())
     vals.append(camera_id)
@@ -138,7 +195,7 @@ def update_camera(camera_id: str, updates: Dict[str, Any]) -> Optional[Dict[str,
     conn.commit()
     row = conn.execute("SELECT * FROM cameras WHERE id = ?", (camera_id,)).fetchone()
     conn.close()
-    return dict(row)
+    return redact(dict(row))
 
 
 def delete_camera(camera_id: str) -> bool:
@@ -150,8 +207,18 @@ def delete_camera(camera_id: str) -> bool:
 
 
 def get_sync_payload() -> List[Dict[str, Any]]:
-    """Return camera list formatted for FRS upsert (no passwords)."""
-    cameras = list_cameras()
+    """Return camera list formatted for FRS upsert (no passwords).
+
+    Deliberately reads the unredacted rows. This payload goes to the tenant's
+    own cloud over an authenticated HTTPS channel, not to a local API caller,
+    so it keeps the behaviour it had before local responses were redacted.
+
+    Note the ``rtsp_url`` comment below is aspirational: credentials embedded
+    in the URL are NOT masked here today. Masking them would change what the
+    cloud stores and display, so it is left as a separate decision rather than
+    folded into the local-API hardening.
+    """
+    cameras = list_cameras_with_secrets()
     payload = []
     for c in cameras:
         if not c.get("enabled", True):

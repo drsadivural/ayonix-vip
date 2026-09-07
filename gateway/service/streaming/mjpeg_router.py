@@ -31,7 +31,8 @@ async def stats():
 
 @router.get("/{camera_id}/mjpeg")
 async def mjpeg(camera_id: str, request: Request, quality: str = "sub"):
-    cam = camera_registry.get_camera(camera_id)
+    # Needs the real RTSP credentials to open the stream.
+    cam = camera_registry.get_camera_with_secrets(camera_id)
     if not cam:
         raise HTTPException(404, "camera not found")
     rtsp = cam.get("substream_url") if quality == "sub" and cam.get("substream_url") else cam.get("rtsp_url")
