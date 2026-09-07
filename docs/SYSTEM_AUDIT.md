@@ -1,0 +1,262 @@
+# Ayonix FRSHUB — Code & Security Audit
+
+Audit performed against commit `bfbcb3f` on branch `claude/system-code-audit-x4p908`, 7 September 2026.
+Build, typecheck, test and lint results are measured from a clean install on this checkout; every
+`file:line` reference was read directly. No application code was modified by this audit.
+
+## Measured health
+
+| Check | Result | Note |
+|---|---|---|
+| `npm run build` | passes | 13.4s, 2.09 MB bundle (596 kB gzip) |
+| `tsc --noEmit` | passes | strict mode is off — see F9 |
+| `npm test` | 69 / 69 pass | 5 files, vitest |
+| `eslint .` | 382 problems | 354 errors, 28 warnings |
+| `npm ci` | **fails** | lockfile out of sync — see F8 |
+
+## System structure
+
+Five independently deployed components share one Supabase project. The browser talks to Postgres
+directly under row-level security, and to thirteen Deno edge functions that hold the service-role
+key. Camera hardware is reached two ways: a Python gateway installed on the operator's LAN, and an
+on-premise inference server for offline deployments.
+
+| Component | Stack | Role | Size |
+|---|---|---|---|
+| `src/` | React 18, Vite, shadcn | Operator console — 26 routes, in-browser MediaPipe detection | 184 files, 38,214 lines |
+| `supabase/functions/` | Deno edge | Verification, gateway, billing, watchlist, model mgmt, admin | 13 functions, 5,536 lines |
+| `supabase/migrations/` | Postgres | 44 tables, all RLS-enabled, tenant-scoped | 33 migrations |
+| `gateway/` | Python, FastAPI | LAN service: ONVIF/RTSP discovery, MJPEG relay, NVR, self-update | 81 files |
+| `inference-server/` | Python, FastAPI | Offline face engine, tracker, ArcFace, Nx Witness bridge | 16 files |
+| `cloudflare/relay-edge/` | Worker, Durable Object | Camera stream relay for cloud browsers over WSS | 13 files |
+
+## Findings, ordered by fix priority
+
+### F1 — Critical: the camera gateway serves 26 endpoints to the whole network with no authentication
+
+`gateway/service/main.py`, `gateway/service/config.py:24`, `gateway/service/camera_registry.py:70`
+
+The gateway's FastAPI service has no authentication of any kind. It binds every interface, sets a
+fully permissive CORS policy, and on Windows actively opens inbound firewall rules for itself with
+`profile=any` — which includes the Public profile used on hotel and café networks.
+
+```
+config.py:24   SERVICE_HOST = os.environ.get("AYONIX_GATEWAY_HOST", "0.0.0.0")
+main.py:296    app.add_middleware(CORSMiddleware, allow_origins=["*"],
+                                 allow_methods=["*"], allow_headers=["*"])
+main.py:117    "profile=any"          # netsh advfirewall ... dir=in action=allow
+grep -rn "Depends(\|HTTPBearer\|APIKeyHeader" gateway/service/   ->  no matches
+```
+
+`GET /v1/cameras` returns `SELECT * FROM cameras`, and that table stores `onvif_password` in
+cleartext — camera credentials are readable by anyone who can reach the port. Also unauthenticated:
+`POST /unpair`, full camera create/update/delete, `GET /v1/{camera_id}/mjpeg` (live video),
+`GET /v1/logs`, and `POST /v1/update/apply`.
+
+Because CORS is `*` and no credentials are required, this is not only a LAN issue: any web page the
+operator visits can script requests to their own gateway and read the responses.
+
+`gateway/README.md:23` documents the service as running on `127.0.0.1:17610`. It does not.
+
+**Impact:** camera credentials, live video and camera control are available to any host on the same
+network, and to any website the operator opens.
+
+### F2 — Critical: every Stripe webhook throws on a method that does not exist
+
+`supabase/functions/stripe-webhook/index.ts:60-67`
+
+The event-recording helper chains `.onConflict(...).ignore()` onto `.insert()`. That is the
+PostgREST v1 API. Under supabase-js v2 — the version this function imports — `insert()` returns a
+`PostgrestFilterBuilder`, which has neither method. Verified against the installed client:
+
+```
+$ node -e "const q = createClient(u,k).from('t').insert({a:1});
+           console.log(q.constructor.name, typeof q.onConflict, typeof q.ignore)"
+PostgrestFilterBuilder undefined undefined
+```
+
+`insertEvent()` is awaited at all seven call sites inside the main `try`, so every invocation raises
+`TypeError` and falls through to the catch, which returns 500. Stripe treats that as failed delivery
+and retries with backoff. The retry then re-runs the subscription mutation, because the dedupe guard
+at the top of the handler reads `billing_webhook_events` — the table this same broken call was
+supposed to populate. It is always empty, so no event is ever recognised as a duplicate. Stripe
+disables endpoints that fail consistently for around three days.
+
+Fix: `.upsert({...}, { onConflict: "provider,event_id", ignoreDuplicates: true })`.
+
+**Impact:** billing state updates are retried indefinitely and never acknowledged; subscription
+events are processed repeatedly; the webhook endpoint is on track to be disabled by Stripe.
+
+### F3 — High: the license gate is dead code, no route is ever blocked
+
+`src/App.tsx:67-86`
+
+`RequireLicense` is written, complete and correct — and never rendered. `ProtectedRoute`, the wrapper
+every one of the 26 routes actually uses, composes `RequireAuth` and `AppLayout` only.
+
+```
+$ grep -rn "RequireLicense" src/
+src/App.tsx:67:function RequireLicense({ children }: { children: React.ReactNode }) {
+```
+
+`REQUIRE_LICENSE = true` in `src/lib/license.ts` therefore has no effect on access. The only
+surviving consumer is a dismissable banner on the Dashboard.
+
+Separately: license validation is entirely client-side — signature check, expiry and clock-rollback
+all run in the browser — so even once wired up it is advisory rather than enforced. If licensing
+needs to be real, the check belongs behind the edge functions.
+
+**Impact:** licensing is not enforced anywhere in the product.
+
+### F4 — High: unauthenticated SSRF through the gateway's RTSP probes
+
+`gateway/service/main.py:472-478`, `gateway/service/rtsp_handler.py:68-140`
+
+`POST /v1/rtsp/test` and `POST /v1/rtsp/snapshot` accept an arbitrary `rtspUrl` and hand it to
+`ffprobe` / `ffmpeg`. With no caller check (F1), any network peer can drive outbound connections from
+inside the operator's network and read the result — the snapshot route returns a decoded JPEG.
+
+Command construction itself is sound: both use `create_subprocess_exec` with an argument list, never
+a shell, and `width` is typed `int` in the Pydantic model, so there is no filter-string injection.
+The issue is purely the missing caller check on a network-egress primitive.
+
+### F5 — High: blob URLs created during render leak the enrollment batch into memory
+
+`src/components/enrollment/BatchEnrollDialog.tsx:287, 321`
+
+Both file lists call `URL.createObjectURL()` inside the JSX body, so every render allocates a fresh
+blob URL for every visible row, and the file has no `revokeObjectURL` anywhere. Each URL pins the
+full-resolution image in memory until the document is discarded.
+
+`useBatchDedupe.ts` calls `onProgress` up to five times per file (lines 217, 226, 236, 242, 267), and
+each call re-renders the whole list. A 200-image batch produces several hundred renders across 200
+rows — tens of thousands of retained blob URLs.
+
+Fix: derive each URL once per file (`useMemo` over `files`) and revoke on unmount.
+
+### F6 — High: the offline inference server exposes person and face CRUD with no auth
+
+`inference-server/app/main.py:199-200` and throughout
+
+Same shape as F1 on the on-premise path: `allow_origins=["*"]`, no `Depends` anywhere, roughly forty
+routes including `/register`, `/identify`, `/api/persons` (GET/POST/PATCH/DELETE), camera management,
+MJPEG streams, and a debug family exposing raw frames and ffmpeg state.
+
+The frontend matches this by design — `src/lib/offlineMode.ts` sends no auth headers when
+`VITE_OFFLINE_MODE=true`, and `RequireAuth` in `App.tsx:53` returns children immediately in offline
+mode. Defensible for an air-gapped install, but the entire product's access control is then a single
+build-time flag, and the same image on a routable network is fully open. Worth an explicit
+deployment note.
+
+### F7 — Medium: the gateway pairing token is written to a world-readable file
+
+`gateway/service/config.py:60-64`
+
+`GatewayConfig.save()` writes `gateway_token` — the long-lived bearer credential authenticating this
+gateway to the cloud tenant — to `~/.ayonix-gateway/config.json` using default permissions. Neither
+directory nor file is chmod'd, so on a shared machine it lands at 0644 under a 0755 directory. Set
+`0o600` on the file and `0o700` on the directory after writing.
+
+### F8 — Medium: `npm ci` fails, the lockfile does not match package.json
+
+```
+npm error `npm ci` can only install packages when your package.json and
+npm error package-lock.json are in sync.
+npm error   Missing: @testing-library/dom@10.4.1 from lock file
+npm error   Missing: @babel/code-frame@7.29.7 from lock file
+npm error   Missing: aria-query@5.3.0 from lock file          (+5 more)
+npm error   Invalid: lock file's picomatch@2.3.1 does not satisfy picomatch@4.0.7
+```
+
+Any CI job or container build using `npm ci` fails outright; `npm install` succeeds and then silently
+resolves different versions than the lockfile pins. Three lockfiles for two package managers are
+checked in (`package-lock.json`, `bun.lock`, `bun.lockb`), so which is authoritative is ambiguous.
+Regenerate the npm lockfile, pick one manager, delete the others.
+
+### F9 — Medium: TypeScript strictness is fully disabled
+
+`tsconfig.app.json:16-25`, `tsconfig.json:4-13`
+
+`strict: false`, `strictNullChecks: false` and `noImplicitAny: false` are all set. `tsc --noEmit`
+passing therefore says very little — null and undefined are assignable everywhere, which is precisely
+the class of bug that shows up in the stream, frame and embedding paths. 324 of the 354 ESLint errors
+are `no-explicit-any`, a symptom of the same setting.
+
+Enabling `strictNullChecks` for `src/lib/` and `src/hooks/` first would cover the face-processing core
+without a 38k-line migration.
+
+### F10 — Medium: `.env` is committed and not ignored
+
+`.env` is tracked in git and `.gitignore` contains no rule for it. The three values currently in it
+are all publishable Supabase identifiers, so nothing sensitive has leaked. The risk is structural:
+the next contributor who adds a real key to the file it already exists for will commit it without a
+warning. Add `.env` and `.env.*` to `.gitignore`, keep a checked-in `.env.example`, untrack the file.
+
+### F11 — Medium: detected-face thumbnails never revoked during camera enrollment
+
+`src/components/enrollment/CameraMethodPanel.tsx:479`
+
+Each detection pass appends faces with `thumbnail: URL.createObjectURL(blob)` and the panel has no
+`revokeObjectURL`. Unlike F5 the allocation is not in render, so it grows per detection rather than
+per frame — but a long enrollment session accumulates every cropped face for the page's lifetime.
+`YouTubeMethodPanel`, `ImageMethodPanel`, `WebcamCapturePanel` and `CreatePersonDialog` all revoke
+correctly; this panel is the one that was missed.
+
+### F12 — Medium: the console ships as one 2.09 MB chunk with no code splitting
+
+`src/App.tsx:17-41`, `vite.config.ts`
+
+All 26 route components are statically imported, so every visitor downloads the MediaPipe
+integration, Recharts, the admin console and all five locale bundles before the login form paints —
+2,092 kB raw, 596 kB gzipped, over Vite's warning threshold. Converting routes to `React.lazy` is a
+contained change.
+
+### F13 — Medium: two smaller hardening items
+
+`supabase/functions/gateway-api/index.ts:457` — the release-publish token is compared with `!==`
+against the full `Bearer ...` string, which is not constant-time. Practical risk over a network with
+a high-entropy token is low, but a timing-safe compare is a one-line change on an endpoint that
+controls what every gateway downloads as an update.
+
+`src/lib/uuid.ts:20` — `fallbackUUID` drops to `Math.random()` when `crypto.getRandomValues` is
+unavailable. That path only triggers on browsers without WebCrypto, but the same helper generates
+identifiers used in enrollment; failing loudly would be safer than silently producing predictable IDs.
+
+## What holds up
+
+Several things that commonly go wrong in a multi-tenant biometric system are done correctly here,
+and are worth recording so they don't get refactored away.
+
+- **Tenant isolation in Postgres.** All 44 tables have RLS enabled. The early wide-open
+  `USING (true)` policies were systematically dropped and replaced in migration `20260308003752`
+  with `tenant_id = get_user_tenant_id(auth.uid())`. The `USING (true)` policies that remain are on
+  genuine reference tables — plans, tool registry, release manifest.
+- **Edge function authorization.** Every function runs with `verify_jwt = false` and the service-role
+  key, so RLS is bypassed and enforcement is manual — and the manual checks are there. Each
+  tenant-scoped route in `verification-api` and `gateway-api` calls `enforceTenant` on the
+  request-supplied `tenant_id` before touching data.
+- **Stripe signature verification.** The webhook refuses to run without `STRIPE_WEBHOOK_SECRET`,
+  requires the `stripe-signature` header, and verifies with `constructEventAsync` before parsing.
+  Fails closed on every branch — separate from the F2 bug further down the handler.
+- **No shell injection surface.** Every ffmpeg, ffprobe and netsh invocation across the gateway uses
+  `create_subprocess_exec` or `subprocess.run` with an argument list. No `shell=True`, no
+  `os.system`, no string interpolation into a command line anywhere in the Python tree.
+- **No committed secrets.** A scan for private keys, live provider tokens and AWS identifiers across
+  every source tree returns only mocks. The license signing key correctly lives outside the repo.
+- **Relay token design.** The Cloudflare relay mints short-lived HS256 viewer tokens with an explicit
+  expiry check, verifies Supabase users against `auth/v1/user` rather than embedding JWKS, and looks
+  up gateway tokens by SHA-256 hash with a `revoked_at` check rather than storing them in the clear.
+
+## Suggested sequence
+
+F2 first — it is failing in production right now, the fix is a single method call, and there is a
+deadline attached in the form of Stripe's endpoint-disable policy.
+
+F1 is the largest exposure but needs a design decision: a shared pairing secret between console and
+gateway, or binding to loopback and reaching the gateway only through the Cloudflare relay that
+already exists.
+
+F3 is a two-line change to `ProtectedRoute`, though it is worth settling first whether licensing
+should be enforced server-side at the same time.
+
+F5 and F8 are each contained, self-evident fixes worth folding into the same pass.
