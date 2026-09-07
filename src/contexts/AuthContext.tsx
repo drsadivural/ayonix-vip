@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useEffect } from "react";
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import type { Session } from "@supabase/supabase-js";
 
@@ -59,6 +59,13 @@ interface AuthContextValue {
   hasPermission: (p: Permission) => boolean;
   isPlatformAdmin: boolean;
   isTrial: boolean;
+  /**
+   * True once the profile fetch has settled (successfully or not). `loading`
+   * only covers the session, which resolves before the profile does — so
+   * `isTrial`, `isPlatformAdmin` and `currentRole` all read as their defaults
+   * in between. Guards that branch on those must wait for this instead.
+   */
+  profileLoaded: boolean;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -67,6 +74,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  // Which user the currently-held profile belongs to, so a user switch can be
+  // told apart from a token refresh.
+  const loadedProfileUserId = useRef<string | null>(null);
 
   const fetchProfile = useCallback(async (userId: string) => {
     try {
@@ -101,6 +112,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     } catch {
       console.error("Failed to fetch profile");
+    } finally {
+      // Settle either way — a failed profile fetch must not leave guards
+      // waiting on this forever.
+      loadedProfileUserId.current = userId;
+      setProfileLoaded(true);
     }
   }, []);
 
@@ -109,9 +125,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       async (_event, sess) => {
         setSession(sess);
         if (sess?.user) {
+          // Only re-open the loading window when this is a different user than
+          // the profile we already hold. TOKEN_REFRESHED fires with the same
+          // user and must not flash the guard fallback.
+          if (loadedProfileUserId.current !== sess.user.id) {
+            setProfileLoaded(false);
+          }
           setTimeout(() => fetchProfile(sess.user.id), 0);
         } else {
           setUserProfile(null);
+          loadedProfileUserId.current = null;
+          setProfileLoaded(true);
         }
         setLoading(false);
       }
@@ -121,6 +145,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSession(s);
       if (s?.user) {
         fetchProfile(s.user.id);
+      } else {
+        setProfileLoaded(true);
       }
       setLoading(false);
     });
@@ -207,6 +233,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       hasPermission,
       isPlatformAdmin,
       isTrial,
+      profileLoaded,
     }}>
       {children}
     </AuthContext.Provider>

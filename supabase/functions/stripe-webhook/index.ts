@@ -55,9 +55,11 @@ Deno.serve(async (req) => {
       return new Response(JSON.stringify({ received: true, duplicate: true }), { status: 200 });
     }
 
-    // Store webhook event
+    // Store webhook event. Uses upsert against the UNIQUE(provider, event_id)
+    // constraint so a Stripe redelivery of an event we already recorded is a
+    // no-op rather than a duplicate-key error.
     const insertEvent = async (tenantId?: string, subscriptionId?: string) => {
-      await adminClient.from("billing_webhook_events").insert({
+      const { error } = await adminClient.from("billing_webhook_events").upsert({
         provider: "stripe",
         event_id: event.id,
         event_type: event.type,
@@ -65,7 +67,12 @@ Deno.serve(async (req) => {
         processed_at: new Date().toISOString(),
         tenant_id: tenantId || null,
         subscription_id: subscriptionId || null,
-      }).onConflict("provider,event_id").ignore();
+      }, { onConflict: "provider,event_id", ignoreDuplicates: true });
+
+      // Never let bookkeeping fail the webhook: the business effect above has
+      // already been applied, so a 500 here would make Stripe redeliver and
+      // re-apply it. Log and acknowledge instead.
+      if (error) logStep("WARN: failed to record webhook event", { error: error.message });
     };
 
     // Helper to resolve tenant from Stripe subscription metadata

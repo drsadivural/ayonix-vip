@@ -4,15 +4,14 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { startPreload } from "@/lib/preloader";
-import { isOfflineMode } from "@/lib/offlineMode";
 
 // Kick off model + provider preloading immediately at module load time
 startPreload();
-import { AuthProvider, useAuth } from "@/contexts/AuthContext";
+import { AuthProvider } from "@/contexts/AuthContext";
 import { TenantProvider } from "@/contexts/TenantContext";
 import { I18nProvider } from "@/contexts/I18nContext";
-import { LicenseProvider, useLicense } from "@/contexts/LicenseContext";
-import { AppLayout } from "@/components/AppLayout";
+import { LicenseProvider } from "@/contexts/LicenseContext";
+import { ProtectedRoute, LicensedRoute } from "@/components/RouteGuards";
 import { ThemeProvider } from "next-themes";
 import LoginPage from "./pages/LoginPage";
 import Dashboard from "./pages/Dashboard";
@@ -39,61 +38,8 @@ import UserManagement from "./pages/UserManagement";
 import LicensePage from "./pages/LicensePage";
 import WatchlistPage from "./pages/Watchlist";
 import NotFound from "./pages/NotFound";
-import { Skeleton } from "@/components/ui/skeleton";
 
 const queryClient = new QueryClient();
-
-function RequireAuth({ children }: { children: React.ReactNode }) {
-  const { session, loading } = useAuth();
-
-  // In offline mode, skip auth entirely
-  if (isOfflineMode) return <>{children}</>;
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="space-y-4 w-64">
-          <Skeleton className="h-8 w-full" />
-          <Skeleton className="h-4 w-3/4" />
-        </div>
-      </div>
-    );
-  }
-  if (!session) return <Navigate to="/login" replace />;
-  return <>{children}</>;
-}
-
-/** License guard — blocks all protected pages when unlicensed (skipped for trial users) */
-function RequireLicense({ children }: { children: React.ReactNode }) {
-  const { isLicensed, loading } = useLicense();
-  const { isTrial } = useAuth();
-
-  // Trial users bypass the license gate entirely
-  if (isTrial) return <>{children}</>;
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="space-y-4 w-64">
-          <Skeleton className="h-8 w-full" />
-          <Skeleton className="h-4 w-3/4" />
-        </div>
-      </div>
-    );
-  }
-  if (!isLicensed) return <Navigate to="/license" replace />;
-  return <>{children}</>;
-}
-
-const MainLayout = ({ children }: { children: React.ReactNode }) => (
-  <AppLayout>{children}</AppLayout>
-);
-
-const ProtectedRoute = ({ children }: { children: React.ReactNode }) => (
-  <RequireAuth>
-    <MainLayout>{children}</MainLayout>
-  </RequireAuth>
-);
 
 const App = () => (
   <ThemeProvider attribute="class" defaultTheme="dark" enableSystem storageKey="ayonix-theme" disableTransitionOnChange>
@@ -110,30 +56,30 @@ const App = () => (
               <Route path="/login" element={<LoginPage />} />
               <Route path="/license" element={<ProtectedRoute><LicensePage /></ProtectedRoute>} />
               <Route path="/onboarding" element={<Onboarding />} />
-              <Route path="/" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
-              <Route path="/cameras" element={<ProtectedRoute><Cameras /></ProtectedRoute>} />
-              <Route path="/enrollment" element={<ProtectedRoute><Enrollment /></ProtectedRoute>} />
-              <Route path="/verification" element={<ProtectedRoute><Verification /></ProtectedRoute>} />
-              <Route path="/events" element={<ProtectedRoute><EventHistory /></ProtectedRoute>} />
-              <Route path="/integrations" element={<ProtectedRoute><Integrations /></ProtectedRoute>} />
-              <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
-              <Route path="/settings/alerts" element={<ProtectedRoute><AlertsSettings /></ProtectedRoute>} />
-              <Route path="/gateway" element={<ProtectedRoute><GatewaysSettings /></ProtectedRoute>} />
+              <Route path="/" element={<LicensedRoute><Dashboard /></LicensedRoute>} />
+              <Route path="/cameras" element={<LicensedRoute><Cameras /></LicensedRoute>} />
+              <Route path="/enrollment" element={<LicensedRoute><Enrollment /></LicensedRoute>} />
+              <Route path="/verification" element={<LicensedRoute><Verification /></LicensedRoute>} />
+              <Route path="/events" element={<LicensedRoute><EventHistory /></LicensedRoute>} />
+              <Route path="/integrations" element={<LicensedRoute><Integrations /></LicensedRoute>} />
+              <Route path="/settings" element={<LicensedRoute><SettingsPage /></LicensedRoute>} />
+              <Route path="/settings/alerts" element={<LicensedRoute><AlertsSettings /></LicensedRoute>} />
+              <Route path="/gateway" element={<LicensedRoute><GatewaysSettings /></LicensedRoute>} />
               <Route path="/settings/gateways" element={<Navigate to="/gateway" replace />} />
-              <Route path="/pipeline" element={<ProtectedRoute><PipelineSettings /></ProtectedRoute>} />
-              <Route path="/models" element={<ProtectedRoute><ModelManagement /></ProtectedRoute>} />
-              <Route path="/evaluation" element={<ProtectedRoute><Evaluation /></ProtectedRoute>} />
-              <Route path="/index" element={<ProtectedRoute><IndexManagement /></ProtectedRoute>} />
-              <Route path="/pipeline-audit" element={<ProtectedRoute><PipelineAudit /></ProtectedRoute>} />
-              <Route path="/users" element={<ProtectedRoute><UserManagement /></ProtectedRoute>} />
-              <Route path="/watchlist" element={<ProtectedRoute><WatchlistPage /></ProtectedRoute>} />
-              <Route path="/admin/tenants" element={<ProtectedRoute><AdminTenants /></ProtectedRoute>} />
-              <Route path="/admin/health" element={<ProtectedRoute><PlatformHealth /></ProtectedRoute>} />
-              <Route path="/admin/audit" element={<ProtectedRoute><AdminAuditLogs /></ProtectedRoute>} />
-              <Route path="/admin/system" element={<ProtectedRoute><SystemDesign /></ProtectedRoute>} />
-              <Route path="/admin/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
-              <Route path="/admin/menu" element={<ProtectedRoute><MenuVisibility /></ProtectedRoute>} />
-              <Route path="*" element={<ProtectedRoute><NotFound /></ProtectedRoute>} />
+              <Route path="/pipeline" element={<LicensedRoute><PipelineSettings /></LicensedRoute>} />
+              <Route path="/models" element={<LicensedRoute><ModelManagement /></LicensedRoute>} />
+              <Route path="/evaluation" element={<LicensedRoute><Evaluation /></LicensedRoute>} />
+              <Route path="/index" element={<LicensedRoute><IndexManagement /></LicensedRoute>} />
+              <Route path="/pipeline-audit" element={<LicensedRoute><PipelineAudit /></LicensedRoute>} />
+              <Route path="/users" element={<LicensedRoute><UserManagement /></LicensedRoute>} />
+              <Route path="/watchlist" element={<LicensedRoute><WatchlistPage /></LicensedRoute>} />
+              <Route path="/admin/tenants" element={<LicensedRoute><AdminTenants /></LicensedRoute>} />
+              <Route path="/admin/health" element={<LicensedRoute><PlatformHealth /></LicensedRoute>} />
+              <Route path="/admin/audit" element={<LicensedRoute><AdminAuditLogs /></LicensedRoute>} />
+              <Route path="/admin/system" element={<LicensedRoute><SystemDesign /></LicensedRoute>} />
+              <Route path="/admin/settings" element={<LicensedRoute><SettingsPage /></LicensedRoute>} />
+              <Route path="/admin/menu" element={<LicensedRoute><MenuVisibility /></LicensedRoute>} />
+              <Route path="*" element={<LicensedRoute><NotFound /></LicensedRoute>} />
             </Routes>
           </BrowserRouter>
           </LicenseProvider>

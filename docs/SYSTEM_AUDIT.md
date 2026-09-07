@@ -87,6 +87,10 @@ Fix: `.upsert({...}, { onConflict: "provider,event_id", ignoreDuplicates: true }
 **Impact:** billing state updates are retried indefinitely and never acknowledged; subscription
 events are processed repeatedly; the webhook endpoint is on track to be disabled by Stripe.
 
+**Status: fixed on this branch.** Switched to `upsert` with
+`{ onConflict: "provider,event_id", ignoreDuplicates: true }`, and the recording error is now logged
+rather than thrown, so bookkeeping can never fail a webhook whose business effect already landed.
+
 ### F3 — High: the license gate is dead code, no route is ever blocked
 
 `src/App.tsx:67-86`
@@ -107,6 +111,13 @@ all run in the browser — so even once wired up it is advisory rather than enfo
 needs to be real, the check belongs behind the edge functions.
 
 **Impact:** licensing is not enforced anywhere in the product.
+
+**Status: fixed on this branch.** The guards moved to `src/components/RouteGuards.tsx` and all 23
+product routes now use a `LicensedRoute` wrapper; `/license` stays auth-only so an unlicensed user
+can still reach it. Two things had to change for the gate to be safe to switch on: `AuthContext` now
+exposes `profileLoaded`, because `loading` clears before the profile lands and `isTrial` reads false
+in that window, and platform admins bypass the gate so a missing license cannot lock the vendor out
+of the tenant console. Covered by `src/test/route-guards.test.tsx`.
 
 ### F4 — High: unauthenticated SSRF through the gateway's RTSP probes
 
