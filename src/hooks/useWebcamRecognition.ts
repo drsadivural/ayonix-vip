@@ -286,6 +286,24 @@ function canEmitEvent(key: string): boolean {
   return true;
 }
 
+/**
+ * Drop detections that carry no recognition.
+ *
+ * Used in offline mode once a match lands: recognition there can resolve a face
+ * a frame or two after it was first recorded as unknown, so the pending
+ * unrecognised entries are pruned from the detections list.
+ *
+ * Note what this does *not* do. Unknown faces stay visible in the UI: they are
+ * rendered from `unknownRecordsRef`, which this never touches. And
+ * `LiveMatchesPanel` already skips entries without a recognition when it
+ * aggregates matches (`if (!rec) continue`), so pruning them changes nothing
+ * there either. The observable effect is confined to the detections list and
+ * its event-rate counter.
+ */
+export function pruneUnrecognizedDetections(detections: LiveDetection[]): LiveDetection[] {
+  return detections.filter((det) => Boolean(det.face.recognition));
+}
+
 export function useWebcamRecognition(
   videoRef: React.RefObject<HTMLVideoElement | null>,
   facesRef: React.MutableRefObject<DetectedFace[]>,
@@ -794,23 +812,21 @@ export function useWebcamRecognition(
       }
 
       if (isOfflineMode && bestMatch) {
-        // SUSPECTED BUG — behaviour deliberately preserved.
+        // Offline recognition can resolve a face a frame or two after it was
+        // first recorded as unknown, so once a match lands, the still-pending
+        // unrecognised entries are pruned from the detections list.
         //
-        // This was `det.face.recognition || det.face.recognition?.personId === matchedPersonId`.
-        // The second operand is only reachable when `recognition` is falsy, where
-        // `?.personId` is always `undefined`; `personId` is typed `string`, so the
-        // comparison is always false. The filter therefore keeps every detection
-        // carrying a recognition and drops every one without, and `matchedPersonId`
-        // never influences the result — which is presumably not why it was computed.
-        // Enabling strict mode surfaced this by narrowing that operand to `never`.
-        //
-        // The intent was probably `!det.face.recognition || ...personId === matchedPersonId`
-        // (keep unrecognised faces plus those matching this person), but changing what
-        // a live recognition feed shows is not a typing change. Left as-is and recorded
-        // in docs/SYSTEM_AUDIT.md under F9.
-        detectionsRef.current = detectionsRef.current.filter(
-          (det) => Boolean(det.face.recognition)
-        );
+        // This originally read
+        //   `det.face.recognition || det.face.recognition?.personId === matchedPersonId`
+        // where the second operand is unreachable — it is only evaluated when
+        // `recognition` is falsy, and `?.personId` is then always `undefined`
+        // against a `personId` typed `string`. `matchedPersonId` never affected
+        // the result. See F15 in docs/SYSTEM_AUDIT.md for why the apparently
+        // obvious repair (adding `!` and keeping the comparison) would be
+        // wrong: it would drop *other* people's matches whenever someone was
+        // identified, emptying the live matches panel in any multi-person
+        // scene. The dead comparison is removed rather than revived.
+        detectionsRef.current = pruneUnrecognizedDetections(detectionsRef.current);
       }
 
       setState((s) => ({

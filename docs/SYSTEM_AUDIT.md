@@ -585,12 +585,30 @@ keeps every detection carrying a recognition and drops every one without, and `m
 influences the result — which is presumably not why it was computed. TypeScript surfaced it by
 narrowing that operand to `never`.
 
-The intent was most likely `!det.face.recognition || det.face.recognition.personId === matchedPersonId`
-— keep unrecognised faces plus those matching the identified person. **Behaviour was deliberately
-preserved** (rewritten to the equivalent `Boolean(det.face.recognition)` with a comment) rather than
-guessed at: changing what a live recognition feed displays is not a typing change, and picking the
-wrong reading in a biometric UI has consequences. Needs a decision from someone who knows the intended
-behaviour.
+The obvious repair — add `!` and keep the comparison, so the filter keeps unrecognised faces plus
+those matching the identified person — is wrong, and the code says so rather than anyone's memory:
+
+* `LiveMatchesPanel` is what aggregates this list, and its loop opens with
+  `const rec = det.face.recognition; if (!rec) continue;` (`LiveMatchesPanel.tsx:86`). It **already**
+  skips entries without a recognition, so keeping them would change nothing there — while the
+  `personId === matchedPersonId` half would drop every *other* identified person, emptying the panel
+  in any scene with more than one face in it. The half that would have an effect is the half that
+  breaks the feature.
+* Pruning does not lose unknown faces. They are held separately in `unknownRecordsRef`, which the
+  filter never touches and which the hook returns alongside `detectionsRef`.
+* There is no earlier correct version to restore: the expression was born this way in `7911a7b`.
+
+So the dead comparison is **removed rather than revived**. Behaviour is unchanged — the original
+already evaluated to `Boolean(det.face.recognition)` — and the filter now lives in an exported
+`pruneUnrecognizedDetections()` with its reasoning in a comment, so a future reader is not tempted to
+"fix" it back into the multi-person bug.
+
+**Status: fixed on this branch.** The dead comparison is gone from
+`src/hooks/useWebcamRecognition.ts`, the filter is now the exported `pruneUnrecognizedDetections()`,
+and the call site carries a comment explaining why the apparent repair is a regression.
+`src/test/detection-prune.test.ts` adds 6 tests; the load-bearing one is `keeps every identified
+person, not just the one just matched`, which is exactly what the `!`-repair would break. Verified by injecting that regression — 4 of the 6 tests fail — and confirming they pass
+again once reverted.
 
 ## What holds up
 
