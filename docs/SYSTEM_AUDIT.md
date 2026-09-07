@@ -299,6 +299,30 @@ per frame — but a long enrollment session accumulates every cropped face for t
 `YouTubeMethodPanel`, `ImageMethodPanel`, `WebcamCapturePanel` and `CreatePersonDialog` all revoke
 correctly; this panel is the one that was missed.
 
+**Status: fixed on this branch.** The panel now revokes on unmount (via a ref mirror, so the cleanup
+sees the final list rather than the one captured when the effect first ran) and gained a
+`clearFaces` control wired to `FaceTileGrid`'s already-supported `onClearAll`, which it simply never
+passed — so until now there was no way at all to release accumulated faces short of navigating away.
+
+Fixing it safely required untangling a second problem the finding did not name. `handleAddSelected`
+passed its own `f.thumbnail` up to the parent, and `CreatePersonDialog.clearEnrollmentSet` revokes
+whatever it is given — while this panel keeps rendering the same face in its own grid. One URL, two
+owners: whichever side cleared first broke the other's thumbnails, and both would revoke it. Adding
+revocation here without that fix would have turned a leak into a use-after-revoke. The panel now
+mints a separate URL from the same blob for the parent, so each side owns and releases its own.
+
+Covered by `src/test/object-url-lifecycle.test.ts`. These are source-level rather than behavioural:
+driving this panel for real needs MediaPipe, a live MediaStream and a working canvas, none of which
+jsdom provides. They assert the invariant that would have caught F11 — every enrollment component
+that mints an object URL also releases one — plus the unmount cleanup, the clear control, and the
+ownership split. Confirmed load-bearing: all four CameraMethodPanel assertions fail against the
+previous code.
+
+**Same hazard, not fixed:** `YouTubeMethodPanel` and `ImageMethodPanel` hand their own thumbnail URLs
+to the parent in exactly the same way, so clearing either panel still breaks the parent's previews
+and vice versa. They were left alone because they are outside F11 and the change is theirs to make
+deliberately, but they carry the identical defect.
+
 ### F12 — Medium: the console ships as one 2.09 MB chunk with no code splitting
 
 `src/App.tsx:17-41`, `vite.config.ts`

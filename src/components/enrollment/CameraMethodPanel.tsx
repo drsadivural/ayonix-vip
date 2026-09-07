@@ -499,10 +499,41 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
     const selected = detectedFaces.filter(f => idSet.has(f.id));
     if (selected.length === 0) return;
     onAddFaces(selected.map(f => ({
-      id: f.id, thumbnail: f.thumbnail, blob: f.blob,
+      id: f.id,
+      // Mint a separate URL for the same blob rather than handing over this
+      // panel's. The parent revokes what it receives (see
+      // CreatePersonDialog.clearEnrollmentSet), and this panel keeps showing
+      // the face in its own grid afterwards — sharing one URL means whichever
+      // side clears first breaks the other's thumbnails.
+      thumbnail: URL.createObjectURL(f.blob),
+      blob: f.blob,
       embedding: null, confidence: f.confidence, source: "camera" as const,
     })));
   }, [detectedFaces, onAddFaces]);
+
+  // Detected faces each hold an object URL, and nothing released them: they
+  // accumulated for the lifetime of the page, one per detected face per
+  // detection pass. Give the grid a clear control and release everything on
+  // unmount.
+  const clearFaces = useCallback(() => {
+    detectedFaces.forEach(f => URL.revokeObjectURL(f.thumbnail));
+    setDetectedFaces([]);
+    setDupWarnings([]);
+  }, [detectedFaces]);
+
+  // A ref mirror so the unmount cleanup sees the final list rather than the
+  // one captured when the effect first ran.
+  const detectedFacesRef = useRef<DetectedFace[]>([]);
+  useEffect(() => {
+    detectedFacesRef.current = detectedFaces;
+  }, [detectedFaces]);
+
+  useEffect(() => {
+    return () => {
+      detectedFacesRef.current.forEach(f => URL.revokeObjectURL(f.thumbnail));
+      detectedFacesRef.current = [];
+    };
+  }, []);
 
   const faceTileItems: FaceTileItem[] = detectedFaces.map(f => ({
     id: f.id,
@@ -687,6 +718,7 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
       <FaceTileGrid
         faces={faceTileItems}
         onAddSelected={handleAddSelected}
+        onClearAll={clearFaces}
       />
     </div>
   );
