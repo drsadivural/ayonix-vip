@@ -214,6 +214,39 @@ mode. Defensible for an air-gapped install, but the entire product's access cont
 build-time flag, and the same image on a routable network is fully open. Worth an explicit
 deployment note.
 
+**Status: fixed on this branch.** `inference-server/app/auth.py` adds an API key enforced by a pure
+ASGI middleware, so HTTP routes *and* the realtime recognition WebSocket are both covered — a route
+dependency would not do, since raising `HTTPException` is not how Starlette refuses a WebSocket, and
+that socket streams the same recognition data as the HTTP routes. Health probes and CORS preflights
+stay open; everything else is refused. `allow_origins=["*"]` (which was paired with
+`allow_credentials=True`) is replaced by an empty default, opt-in via `AYONIX_ALLOWED_ORIGINS`.
+
+The browser needs no credential and the offline UX is unchanged. The stack already puts nginx in
+front and proxies `/api/` and `/ws/`, so the key rides the proxy hop: `Dockerfile.ui` now writes an
+nginx *template* that the official entrypoint runs `envsubst` over at boot, with
+`NGINX_ENVSUBST_FILTER=^AYONIX_` so nginx's own `$host`/`$uri`/`$http_upgrade` survive. Both proxied
+locations set `X-Ayonix-Token`. `src/lib/offlineMode.ts` is untouched.
+
+Two callers had to be brought along, and missing either would have broken a working deployment:
+
+* **`verification-api`** calls this server at three sites when `INFERENCE_SERVER_URL` is set (the
+  "fastapi" provider). All three now send the key via a shared `inferenceHeaders()` helper, read from
+  a new `INFERENCE_SERVER_TOKEN`.
+* **The compose stacks.** The offline files require `AYONIX_API_KEY` with compose's `:?` syntax, so
+  an unset key fails at `docker compose up` with a readable message rather than bringing up a stack
+  that returns 401 for everything. `install-offline.sh` generates one automatically, so the scripted
+  install stays a single step. The cloud-path compose files take it as an optional override.
+
+Covered by `inference-server/tests/test_auth.py` (20 cases: key precedence and persistence, file
+permissions, HTTP rejection for reads and writes, health and preflight exemptions, all three key
+channels, non-ASCII query tokens rejected cleanly rather than 500, and the WebSocket closed with
+1008 unkeyed but accepted with either the query token or the proxy header). A new CI job runs them
+against a minimal `requirements-test.txt`, avoiding the insightface/onnxruntime wheels.
+
+**Not changed:** `RequireAuth` in `src/App.tsx` still waves offline mode through, so the *UI* has no
+login in an air-gapped install. That remains the documented design, and is a separate decision from
+the server being reachable by anything on the network, which is what this finding was about.
+
 ### F7 — Medium: the gateway pairing token is written to a world-readable file
 
 `gateway/service/config.py:60-64`

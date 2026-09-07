@@ -1,0 +1,12 @@
+# Minimal dependency set for `pytest inference-server/tests`.
+#
+# The full requirements.txt pulls in insightface, onnxruntime, opencv and numpy
+# — hundreds of megabytes of ML wheels the auth tests do not touch. app/auth.py
+# depends only on app/config.py, so these are enough.
+#
+# Versions match requirements.txt where they overlap.
+fastapi==0.115.0
+httpx==0.28.1
+pydantic==2.9.1
+pydantic-settings==2.5.2
+pytest==8.3.4

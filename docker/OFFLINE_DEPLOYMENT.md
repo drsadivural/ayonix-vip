@@ -97,15 +97,54 @@ Or manually:
 ```bash
 cd docker/
 cp .env.offline .env
+
+# Required: the API key shared by the server and the UI proxy.
+echo "AYONIX_API_KEY=$(openssl rand -base64 32)" >> .env
+
 docker compose -f docker-compose.offline.yml build
 docker compose -f docker-compose.offline.yml up -d
 ```
 
+Compose refuses to start if `AYONIX_API_KEY` is unset, rather than bringing the
+stack up in a state where every request returns 401.
+
 ### 3. Access
 
-- **Frontend**: http://localhost:8080
-- **API**: http://localhost:8100
-- **Health check**: http://localhost:8100/health
+- **Frontend**: https://localhost:8443
+- **API**: http://localhost:8100 (requires the API key — see below)
+- **Health check**: http://localhost:8100/health (no key needed)
+
+## Authentication
+
+The inference server holds the biometric gallery, so **every route requires the
+API key** except the health probes. Camera management, person and face CRUD,
+MJPEG streams, the debug endpoints and the realtime recognition WebSocket are
+all covered.
+
+You do not configure anything in the browser. nginx presents the key on the
+proxy hop for `/api/` and `/ws/`, so the UI stays credential-free and the
+server can still refuse anything that did not arrive through the proxy — which
+is what stops another host on the network, or a website the operator happens to
+visit, from reading the gallery off port 8100.
+
+Calling the API directly, present the key in any of:
+
+```bash
+KEY=$(grep AYONIX_API_KEY docker/.env | cut -d= -f2-)
+
+curl -H "X-Ayonix-Token: $KEY"      http://localhost:8100/api/persons
+curl -H "Authorization: Bearer $KEY" http://localhost:8100/api/persons
+curl "http://localhost:8100/api/persons?token=$KEY"      # for <img>/WebSocket
+```
+
+If `AYONIX_API_KEY` is not set, the server generates one on first boot and
+writes it next to the database (`/data/api_key`, owner-readable only), logging
+the location at startup. It never runs unauthenticated — but in that state the
+UI proxy has a different key, so set the variable.
+
+Cross-origin access is off by default, since the UI is served same-origin
+through nginx. Set `AYONIX_ALLOWED_ORIGINS` (comma separated) only if a
+genuinely separate origin has to reach the server.
 
 ### 4. GPU Support
 

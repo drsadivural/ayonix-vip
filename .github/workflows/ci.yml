@@ -75,6 +75,31 @@ jobs:
       - name: Test
         run: python -m pytest gateway/tests -q -c gateway/tests/pytest.ini
 
+  inference-server:
+    name: Inference server (Python)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: inference-server
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: inference-server/requirements-test.txt
+
+      # Only the test dependencies — the full requirements.txt pulls in
+      # insightface, onnxruntime and opencv, which these tests do not touch.
+      - name: Install test dependencies
+        run: pip install -r requirements-test.txt
+
+      # Run from inference-server/, not the repo root: app/config.py reads a
+      # .env from the working directory and the root one holds unrelated keys.
+      - name: Test
+        run: python -m pytest tests -q -c tests/pytest.ini
+
   gateway-ui:
     name: Gateway console
     runs-on: ubuntu-latest

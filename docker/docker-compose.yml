@@ -17,6 +17,11 @@ services:
     network_mode: host          # needed for ONVIF multicast discovery on LAN
     env_file: .env
     environment:
+      # The server authenticates every route (see inference-server/app/auth.py).
+      # Set this and pass the same value to the verification-api edge function
+      # as INFERENCE_SERVER_TOKEN. If unset, the server generates a key on
+      # first boot and logs where it stored it.
+      - AYONIX_API_KEY=${AYONIX_API_KEY:-}
       - SUPABASE_URL=${SUPABASE_URL}
       - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY}
       - MODEL_NAME=${MODEL_NAME:-buffalo_l}

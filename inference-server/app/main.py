@@ -6,6 +6,7 @@ Supports both online (HuggingFace) and offline (local ONNX) modes.
 """
 import asyncio
 import logging
+import os
 import time
 import json
 from contextlib import asynccontextmanager
@@ -19,6 +20,7 @@ from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .auth import ApiKeyMiddleware
 from .config import settings
 from .face_engine import (
     detect_faces,
@@ -195,13 +197,27 @@ app = FastAPI(
     description="Face detection + recognition API (online/offline)",
     lifespan=lifespan,
 )
+# The offline UI is served by nginx, which proxies /api/ and /ws/ to this
+# service, so every browser request is same-origin and needs no CORS grant at
+# all. A wildcard here previously let any page the operator visited read the
+# biometric gallery off this server. Set AYONIX_ALLOWED_ORIGINS (comma
+# separated) if a genuinely separate origin has to reach it.
+_allowed_origins = [
+    origin.strip()
+    for origin in os.environ.get("AYONIX_ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Added last so it wraps CORS: an unauthenticated caller is refused before any
+# handler runs. Covers WebSockets as well as HTTP — see app/auth.py.
+app.add_middleware(ApiKeyMiddleware)
 
 
 async def request_logging_middleware(request: Request, call_next):
