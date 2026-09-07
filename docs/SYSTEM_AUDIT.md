@@ -222,6 +222,20 @@ controls what every gateway downloads as an update.
 unavailable. That path only triggers on browsers without WebCrypto, but the same helper generates
 identifiers used in enrollment; failing loudly would be safer than silently producing predictable IDs.
 
+### F14 — Medium: no CI runs on pull requests
+
+`.github/workflows/release.yml`
+
+The repository has exactly one workflow, and it triggers only on `push` to `gateway-v*` tags and
+`workflow_dispatch`. There is no `pull_request` trigger anywhere, so nothing runs on a PR: the 69
+passing tests, the build, the typecheck and the lint are all manual-only. Confirmed against this
+audit's own PR, which reports zero check runs.
+
+Combined with F8 — `npm ci` failing on a clean checkout — the delivery pipeline has no gate at all
+between a commit and `main`. A minimal `pull_request` workflow running `npm ci`, `npm run build`,
+`tsc --noEmit` and `npm test` would catch both classes of regression, and would have caught F8 the
+day it appeared.
+
 ## What holds up
 
 Several things that commonly go wrong in a multi-tenant biometric system are done correctly here,
