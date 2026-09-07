@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict
 
+from .url_guard import UnsafeUrlError, validate_rtsp_url
+
 logger = logging.getLogger("ayonix.rtsp")
 
 
@@ -71,6 +73,10 @@ async def test_rtsp(params: Dict[str, Any]) -> Dict[str, Any]:
     timeout_sec = params.get("timeoutSec", 8)
     if not rtsp_url:
         return {"error": "rtspUrl required"}
+    try:
+        rtsp_url = validate_rtsp_url(rtsp_url)
+    except UnsafeUrlError as exc:
+        return {"ok": False, "details": {"error": str(exc)}}
 
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -121,6 +127,10 @@ async def capture_snapshot(params: Dict[str, Any]) -> Dict[str, Any]:
     timeout_sec = params.get("timeoutSec", 15)
     if not rtsp_url:
         return {"error": "rtspUrl required"}
+    try:
+        rtsp_url = validate_rtsp_url(rtsp_url)
+    except UnsafeUrlError as exc:
+        return {"error": str(exc)}
 
     try:
         proc = await asyncio.create_subprocess_exec(

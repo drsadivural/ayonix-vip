@@ -37,6 +37,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from pydantic import BaseModel
 
 from .auth import API_KEY_FILE, get_api_key, is_loopback_client, require_api_key
+from .url_guard import UnsafeUrlError, validate_rtsp_url
 from .config import (
     GatewayConfig,
     is_loopback_host,
@@ -558,14 +559,29 @@ async def list_cameras_endpoint():
     return camera_registry.list_cameras()
 
 
+def _reject_unsafe_camera_urls(payload: Dict[str, Any]) -> None:
+    """Validate any stream URL in a camera payload, as a 400 rather than a
+    stream that fails obscurely later. ffmpeg_worker re-checks before exec."""
+    for field in ("rtsp_url", "substream_url"):
+        value = payload.get(field)
+        if value:
+            try:
+                validate_rtsp_url(value)
+            except UnsafeUrlError as exc:
+                raise HTTPException(400, f"{field}: {exc}") from exc
+
+
 @app.post("/v1/cameras")
 async def create_camera(req: CameraCreateRequest):
-    return camera_registry.add_camera(req.model_dump())
+    payload = req.model_dump()
+    _reject_unsafe_camera_urls(payload)
+    return camera_registry.add_camera(payload)
 
 
 @app.patch("/v1/cameras/{camera_id}")
 async def patch_camera(camera_id: str, req: CameraUpdateRequest):
     updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    _reject_unsafe_camera_urls(updates)
     cam = camera_registry.update_camera(camera_id, updates)
     if not cam:
         raise HTTPException(404, "Camera not found")

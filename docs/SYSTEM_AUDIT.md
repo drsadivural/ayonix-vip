@@ -162,11 +162,49 @@ Command construction itself is sound: both use `create_subprocess_exec` with an 
 a shell, and `width` is typed `int` in the Pydantic model, so there is no filter-string injection.
 The issue is purely the missing caller check on a network-egress primitive.
 
-**Status: largely mitigated by the F1 fix.** Both routes now require the API key and the service
-binds loopback by default, so they are no longer reachable by an unauthenticated caller. The
-underlying behaviour is unchanged — an authenticated caller can still point `rtspUrl` at an
-arbitrary host — so if the gateway is deliberately LAN-bound, an SSRF allowlist is still worth
-adding. Left open rather than folded into F1.
+**Status: fixed on this branch.** F1 removed the *unauthenticated* case by putting these routes
+behind the API key and binding loopback. What remained — an authenticated caller pointing `rtspUrl`
+anywhere — is now closed by `gateway/service/url_guard.py`.
+
+This is deliberately **not** a conventional SSRF filter. Cameras live on the operator's LAN, so
+refusing private address ranges (the usual advice) would break the product entirely. The question is
+not "is this address internal" but "could a camera URL legitimately ever be this". Three things
+never can:
+
+* **A non-RTSP scheme.** ffmpeg and ffprobe accept dozens of protocols, and the sharpest edge is
+  `file:` — handing `file:///etc/passwd` to ffprobe reads a local file and returns what it found.
+  `http:`, `concat:` and the rest are not camera streams either. Only `rtsp` and `rtsps` are allowed.
+* **Link-local addresses.** `169.254.0.0/16` holds the cloud instance metadata endpoint;
+  `fe80::/10` is the IPv6 counterpart. Unspecified and multicast addresses go too.
+* **Control characters**, which make a URL malformed regardless.
+
+Validation runs at three points, and the third is the one that matters: the two probe endpoints
+(clear rejection), camera create/update (a 400 rather than a stream that fails obscurely later), and
+**`ffmpeg_worker._build_args()` immediately before exec** — the only point every code path must pass
+through. That last one is not belt-and-braces: the NVR import path calls `camera_registry.add_camera`
+directly and bypasses the HTTP endpoint entirely, so a `substream_url` stored that way is caught
+only there. Verified by storing one exactly that way and confirming the worker refuses it.
+
+`AYONIX_RTSP_ALLOWED_HOSTS` takes a comma-separated list of hosts and CIDR ranges for deployments
+that want a hard boundary; unset means no host restriction, so it cannot lock an operator out of
+their own cameras.
+
+**Known limit, asserted in the tests rather than left implicit:** hostnames are not resolved, so a
+DNS name pointing at a link-local address is not caught unless an allowlist is configured. Resolving
+here would be security theatre — ffmpeg resolves the name again when it connects, so any check would
+be defeated by a DNS entry that changes between the two lookups.
+
+**Not done, deliberately:** ffmpeg's own `-protocol_whitelist` would add defence in depth, but
+ffmpeg is not installed in this environment and shipping an unverified flag into the live video
+pipeline risks breaking real camera streams for a marginal gain over the scheme check. Recommended
+for someone who can test against real hardware: `-protocol_whitelist rtsp,rtsps,rtp,udp,tcp,tls`.
+
+Covered by `gateway/tests/test_url_guard.py` (41 cases), including ten legitimate LAN URLs that must
+keep working — private ranges, IPv6 literals, credentials in the URL, hostnames — so the guard
+cannot pass by being over-strict. Verified end-to-end against the real app object with a valid API
+key: `file:`, `http:`, `concat:` and the metadata address are all refused at both probe endpoints,
+a malicious `rtsp_url` is a 400 at create, a legitimate LAN camera still reaches ffprobe, and the
+worker refuses a URL stored by the path that bypasses the endpoint.
 
 ### F5 — High: blob URLs created during render leak the enrollment batch into memory
 
