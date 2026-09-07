@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { bearerToken, timingSafeEqual } from "../_shared/timing-safe-equal.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -456,8 +457,8 @@ Deno.serve(async (req) => {
       const publishToken = Deno.env.get("GATEWAY_RELEASE_PUBLISH_TOKEN");
       if (!publishToken) return err("Server misconfigured: publish token not set", 500);
 
-      const auth = req.headers.get("authorization");
-      if (!auth || auth !== `Bearer ${publishToken}`) {
+      const presented = bearerToken(req.headers.get("authorization"));
+      if (!presented || !(await timingSafeEqual(presented, publishToken))) {
         return err("Unauthorized", 401);
       }
 

@@ -461,6 +461,35 @@ controls what every gateway downloads as an update.
 unavailable. That path only triggers on browsers without WebCrypto, but the same helper generates
 identifiers used in enrollment; failing loudly would be safer than silently producing predictable IDs.
 
+**Status: fixed on this branch.**
+
+*Constant-time comparison.* `supabase/functions/_shared/timing-safe-equal.ts` hashes both inputs to
+SHA-256 and compares the fixed 32-byte digests, so the loop length is independent of input length
+and content. Measured over 20,000 iterations, a mismatch in the first byte and one in the last byte
+differ by **2.5%** — flat.
+
+The finding named only `gateway-api`, but `watchlist-api:167` had the identical defect on a
+**higher-value secret**: `bearer === SERVICE_KEY`, guarding the service-role key. Fixing the publish
+token while leaving the service-role comparison short-circuiting would have been illogical, so both
+now use the shared helper.
+
+The two sites parsed the `Authorization` header differently — `gateway-api` required the `Bearer`
+scheme, `watchlist-api` stripped an optional prefix and accepted a bare token. Both semantics are
+preserved exactly (`bearerToken` vs `stripBearerPrefix`): tightening header acceptance is a
+different change from fixing the comparison, and combining them would risk an auth regression for
+any client sending a bare token.
+
+*UUID entropy.* `fallbackUUID` now throws rather than degrading to `Math.random()`. The reasoning in
+the finding was slightly off: `crypto.randomUUID` requires a secure context but `getRandomValues`
+does not, so the `Math.random()` branch was not "browsers without WebCrypto" — it was essentially
+unreachable, which is exactly why silently degrading there was the wrong default. These ids become
+enrollment image storage paths (`${tenantId}/${personId}/${safeUUID()}.jpg`), so predictable values
+would make those paths guessable.
+
+Covered by `src/test/hardening.test.ts` (19 cases). Confirmed load-bearing: restoring the
+`Math.random()` fallback fails two of them. Lint dropped 351 → 349, since the rewrite removed two
+`any` casts.
+
 ### F14 — Medium: no CI runs on pull requests
 
 `.github/workflows/release.yml`
