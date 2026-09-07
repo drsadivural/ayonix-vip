@@ -242,6 +242,16 @@ resolves different versions than the lockfile pins. Three lockfiles for two pack
 checked in (`package-lock.json`, `bun.lock`, `bun.lockb`), so which is authoritative is ambiguous.
 Regenerate the npm lockfile, pick one manager, delete the others.
 
+**Status: partially fixed on this branch.** `package-lock.json` was regenerated, so `npm ci` now
+succeeds from a clean checkout — this had to happen for F14's CI workflow to install at all. Build,
+typecheck, tests and lint were all re-run against the fresh resolve and are unchanged (77/77 tests,
+354 lint errors).
+
+Still open: `bun.lock` and `bun.lockb` remain alongside `package-lock.json`, so which package
+manager is authoritative is still ambiguous. Deleting the bun lockfiles is a call for whoever owns
+the build, not something to do silently. `gateway/ui` has no lockfile at all, so its CI job installs
+unpinned.
+
 ### F9 — Medium: TypeScript strictness is fully disabled
 
 `tsconfig.app.json:16-25`, `tsconfig.json:4-13`
@@ -304,6 +314,30 @@ Combined with F8 — `npm ci` failing on a clean checkout — the delivery pipel
 between a commit and `main`. A minimal `pull_request` workflow running `npm ci`, `npm run build`,
 `tsc --noEmit` and `npm test` would catch both classes of regression, and would have caught F8 the
 day it appeared.
+
+**Status: fixed on this branch.** `.github/workflows/ci.yml` runs on `pull_request` and on pushes
+to `main`, with `permissions: contents: read` and concurrency cancellation. Four jobs, covering
+every component that has runnable checks:
+
+| Job | Runs |
+|-----|------|
+| Web console | `npm ci`, `tsc --noEmit`, `npm test` (77), `npm run build`, lint ratchet |
+| Camera gateway | `pytest gateway/tests` (52) against a new minimal `requirements-test.txt` |
+| Gateway console | `tsc --noEmit` under `strict: true`, `npm run build` |
+| Cloudflare relay | `npm ci`, `npm test` (8) |
+
+That is 137 tests that previously ran only when somebody remembered to run them.
+
+Lint could not simply be switched on: the backlog from F9 is 354 errors, so a plain `eslint .` would
+fail every PR. `scripts/lint-ratchet.mjs` instead compares the count against a committed
+`.eslint-baseline.json` and fails only when a change adds errors, naming the offending files. It
+also reports when the count drops so the baseline can be lowered, which means the backlog can only
+shrink. The ratchet was verified by introducing two deliberate `any` errors — it failed with exit 1
+and listed them — and passing again once removed.
+
+Each job was verified by running its exact command sequence against a clean checkout with no
+pre-existing `node_modules`, and the gateway job against a fresh virtualenv holding only
+`requirements-test.txt`.
 
 ## What holds up
 
