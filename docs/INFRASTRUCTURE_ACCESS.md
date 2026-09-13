@@ -11,7 +11,7 @@ rediscovering during an incident.
 
 | Component | Where it runs | Deployed by | Reachable today |
 |---|---|---|---|
-| Web console | `frs.ayonix.com` | Originally Lovable; now `deploy.yml` → Cloudflare Pages | **Yes**, once Cloudflare secrets are set |
+| Web console | `frs.ayonix.com` | Originally Lovable; now `deploy.yml` → Cloudflare Pages | Serving **522** until the Cloudflare secrets are set — see below |
 | Edge functions | Supabase project `uixndefeaygcalhomppw` | `deploy.yml` → `supabase functions deploy` | **No** — needs a Supabase access token |
 | Postgres + RLS + storage | Same Supabase project | Migrations, applied by hand | **No** — same account |
 | Relay Worker | Cloudflare `ayonix-relay-edge` | `deploy.yml` → `wrangler deploy` | **Yes**, once Cloudflare secrets are set |
@@ -122,13 +122,48 @@ not silently repoint the console at different infrastructure.
 The same check also shows the live console is old: its entry bundle is ~2.1 MB,
 the size before the route code-splitting in F12 cut it to ~938 kB.
 
-First-time setup:
+### Where this stands
 
-```bash
-# once, with a Cloudflare token that can edit Pages
-wrangler pages project create ayonix-frs-console
-```
+The Pages project and the domain are done. Only the credentials are missing.
 
-Then attach `frs.ayonix.com` to the project under **Workers & Pages → the
-project → Custom domains**, and run **Actions → Deploy → Run workflow** with
-target `web-console`.
+| Step | State |
+|---|---|
+| Pages project `ayonix-frs-console` created | Done |
+| `frs.ayonix.com` attached to it | Done |
+| `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` in repository secrets | **Missing** |
+| Anything ever published into the project | **Nothing** |
+
+Until that last row changes, `frs.ayonix.com` returns **Cloudflare error 522**.
+The code normally means "the origin timed out", which sends people hunting
+through DNS. Here it means something simpler: the domain is attached to a Pages
+project nothing has ever been published into, so the edge has nothing to serve
+— and the old Lovable origin is gone, so nothing answers in its place either.
+
+What establishes that reading over a DNS fault:
+
+- `ayonix-frs-console.pages.dev` returns the same 522. A Pages project that
+  does not exist gets no DNS record at all, so the project is real — and the
+  custom domain and the project's own hostname failing identically means they
+  resolve to the same empty project.
+- `frs.ayonix.com/cdn-cgi/trace` answers normally, so the edge holds the
+  hostname and DNS is fine.
+- `ayonix.com` serves 200, so the zone is healthy; only this one hostname is
+  affected.
+
+To finish it:
+
+1. Create an API token at <https://dash.cloudflare.com/profile/api-tokens>
+   with **Account → Cloudflare Pages → Edit**. Add the **Edit Cloudflare
+   Workers** template too if the same token should also deploy the relay.
+2. Copy the **Account ID** from the sidebar of any domain's overview page in
+   the Cloudflare dashboard.
+3. Add both under **Settings → Secrets and variables → Actions**, named
+   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+4. Run **Actions → Deploy → Run workflow**, target `web-console`.
+
+The run checks its own work. It reads the production branch from the Cloudflare
+API rather than assuming `main` — publishing under the wrong branch name makes
+a preview on a hashed URL and leaves the custom domain untouched — and after
+publishing it fetches `frs.ayonix.com` and fails if the live page is not
+serving the bundle it just built. A green run therefore means the site is up,
+which is the one thing the previous version could not tell you.

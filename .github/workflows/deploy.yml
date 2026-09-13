@@ -66,6 +66,11 @@ jobs:
     if: contains(fromJSON('["web-console","all"]'), github.event.inputs.target)
     runs-on: ubuntu-latest
     environment: production
+    env:
+      PAGES_PROJECT: ayonix-frs-console
+      # The hostname the project is meant to serve. Used only to confirm, after
+      # publishing, that it really is serving what was just published.
+      CONSOLE_DOMAIN: frs.ayonix.com
     steps:
       - uses: actions/checkout@v4
 
@@ -109,18 +114,78 @@ jobs:
       - name: Bundle budget
         run: node scripts/bundle-budget.mjs
 
-      - name: Deploy
+      # Which branch counts as "production" is a property of the Pages project,
+      # not something this deploy gets to declare. Publishing under any other
+      # name lands a *preview* on a hashed URL while the custom domain goes on
+      # serving whatever production last was — a green run over an unchanged
+      # site. So ask the project instead of assuming "main".
+      - name: Resolve the production branch
+        id: project
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          # --branch=main marks this a production deployment. Without it,
-          # Pages treats the upload as a preview and the custom domain keeps
-          # serving whatever was last published to production.
+          set -euo pipefail
+          body="$(mktemp)"
+          code="$(curl -sS -o "$body" -w '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$PAGES_PROJECT")"
+          if [ "$code" != "200" ]; then
+            echo "::error::Cloudflare API returned HTTP $code for Pages project" \
+                 "\"$PAGES_PROJECT\". 404 means the project does not exist — create" \
+                 "it once with \`wrangler pages project create $PAGES_PROJECT\`." \
+                 "403 means the token is missing the Cloudflare Pages — Edit" \
+                 "permission."
+            head -c 1000 "$body"
+            exit 1
+          fi
+          branch="$(jq -er '.result.production_branch' "$body")"
+          echo "Pages project \"$PAGES_PROJECT\" serves production from: $branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PRODUCTION_BRANCH: ${{ steps.project.outputs.branch }}
+        run: |
+          set -euo pipefail
           npx --yes wrangler@3 pages deploy dist \
-            --project-name=ayonix-frs-console \
-            --branch=main \
+            --project-name="$PAGES_PROJECT" \
+            --branch="$PRODUCTION_BRANCH" \
             --commit-dirty=true
+
+      # An upload can succeed while the site stays dead: if the custom domain
+      # is attached to a different project, or to none, the deployment is live
+      # on its *.pages.dev URL and the domain serves nothing. Not hypothetical
+      # — frs.ayonix.com answered with Cloudflare 522 for exactly this reason,
+      # the project having been created but never deployed into.
+      - name: Verify the live site serves this build
+        run: |
+          set -euo pipefail
+          entry="$(sed -n 's/.*<script[^>]*type="module"[^>]*src="\([^"]*\)".*/\1/p' \
+            dist/index.html | head -1)"
+          if [ -z "$entry" ]; then
+            echo "::warning::No module script in dist/index.html; cannot verify."
+            exit 0
+          fi
+          echo "Looking for $entry on https://$CONSOLE_DOMAIN"
+          for attempt in 1 2 3 4 5; do
+            if curl -sS -m 30 \
+                 "https://$CONSOLE_DOMAIN/?deploy-check=$GITHUB_RUN_ID.$attempt" \
+                 | grep -qF "$entry"; then
+              echo "$CONSOLE_DOMAIN is serving this build."
+              exit 0
+            fi
+            echo "attempt $attempt: not serving it yet"
+            if [ "$attempt" -lt 5 ]; then sleep 10; fi
+          done
+          echo "::error::Published to \"$PAGES_PROJECT\", but https://$CONSOLE_DOMAIN" \
+               "is not serving this build ($entry). The deployment itself is live" \
+               "— find it on its *.pages.dev URL. Check that $CONSOLE_DOMAIN is" \
+               "attached to this project under Workers & Pages → $PAGES_PROJECT →" \
+               "Custom domains."
+          exit 1
 
       - name: Summary
         if: always()
@@ -128,13 +193,13 @@ jobs:
           {
             echo "### Web console"
             echo
-            echo "Published \`dist/\` from \`${GITHUB_SHA::7}\` to Pages project"
-            echo "\`ayonix-frs-console\`."
-            echo
-            echo "The Pages project must already exist — create it once with"
-            echo "\`wrangler pages project create ayonix-frs-console\`, then attach"
-            echo "frs.ayonix.com to it under Workers & Pages → the project →"
-            echo "Custom domains."
+            if [ "${{ job.status }}" = "success" ]; then
+              echo "Published \`dist/\` from \`${GITHUB_SHA::7}\` to Pages project"
+              echo "\`$PAGES_PROJECT\`, and confirmed https://$CONSOLE_DOMAIN serves it."
+            else
+              echo "**Nothing was published.** The run stopped at the failing step"
+              echo "above; see its error for what to fix."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   supabase-functions:
@@ -217,6 +282,12 @@ jobs:
             echo '```'
             echo "${{ steps.pick.outputs.selected }}"
             echo '```'
+            echo
+            if [ "${{ job.status }}" != "success" ]; then
+              echo "**The run failed.** Functions deploy one at a time, so any"
+              echo "listed before the failure are already live and the rest are"
+              echo "not — check the Deploy step's log for where it stopped."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   cloudflare-relay:
@@ -270,7 +341,12 @@ jobs:
           {
             echo "### Cloudflare relay Worker"
             echo
-            echo "\`ayonix-relay-edge\` from \`${GITHUB_SHA::7}\`."
+            if [ "${{ job.status }}" = "success" ]; then
+              echo "\`ayonix-relay-edge\` deployed from \`${GITHUB_SHA::7}\`."
+            else
+              echo "**Nothing was deployed** — \`ayonix-relay-edge\` is still running"
+              echo "its previous version. See the failing step above."
+            fi
             echo
             echo "Worker **secrets** are not managed here — set them once with"
             echo "\`wrangler secret put <NAME>\`: SUPABASE_URL,"
