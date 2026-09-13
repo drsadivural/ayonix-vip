@@ -1,5 +1,18 @@
 project_id = "uixndefeaygcalhomppw"
 
+# Stripe signs its webhooks and sends no Supabase JWT, so the platform must not
+# demand one — `stripe-webhook` authenticates the request itself by verifying
+# the `stripe-signature` header with `constructEventAsync`, and refuses to run
+# without STRIPE_WEBHOOK_SECRET.
+#
+# This entry was missing while the live function ran with verify_jwt disabled,
+# set out of band. Any `supabase functions deploy stripe-webhook` from this
+# repo would therefore have flipped it to JWT-required and rejected every
+# Stripe call at the edge with a 401 — before the handler could see it.
+# src/test/edge-function-config.test.ts fails the build if it is removed.
+[functions.stripe-webhook]
+verify_jwt = false
+
 [functions.gateway-api]
 verify_jwt = false
 
