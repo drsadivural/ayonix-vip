@@ -10,6 +10,11 @@
   /* Light theme (default). Dark theme lives in the .dark block below and is toggled
      by next-themes (attribute="class"). Both keep the Ayonix gold accent. */
   :root {
+    /* Tells the browser to render native UI — scrollbars, form controls, the
+       canvas behind the page, spellcheck underlines — in the matching scheme.
+       Without it a light page keeps dark scrollbars and vice versa. */
+    color-scheme: light;
+
     --background: 40 20% 98%;
     --foreground: 0 0% 12%;
 
@@ -57,10 +62,28 @@
     --success: 145 45% 38%;
     --warning: 35 85% 45%;
 
+    /* Match Inspector overlay. It was built as a dark-only surface with the
+       colours hardcoded inline (#0B0B0C chrome, rgba(255,255,255,…) hairlines),
+       so it stayed black when the rest of the app went light. These four tokens
+       are what that modal now reads instead.
+         --inspector-ink    an HSL triple used as hsl(var(--inspector-ink)/α):
+                            it flips white→near-black so every hairline and
+                            subtle fill keeps its intended contrast direction.
+         --inspector-well   a complete colour (not a triple) for recessed bars,
+                            which have to darken on light and on dark alike and
+                            so cannot be expressed by flipping ink. */
+    --inspector-surface: 40 20% 99%;
+    --inspector-ink: 0 0% 8%;
+    --inspector-well: hsl(40 14% 94%);
+    --inspector-shadow-card: 0 20px 60px rgba(0, 0, 0, 0.12);
+    --inspector-shadow-modal: 0 40px 100px rgba(0, 0, 0, 0.22);
+
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   }
 
   .dark {
+    color-scheme: dark;
+
     --background: 0 0% 7%;
     --foreground: 0 0% 90%;
 
@@ -104,6 +127,12 @@
     --surface-elevated: 0 0% 12%;
     --success: 145 40% 45%;
     --warning: 35 80% 55%;
+
+    --inspector-surface: 240 4% 4%;
+    --inspector-ink: 0 0% 100%;
+    --inspector-well: rgba(0, 0, 0, 0.3);
+    --inspector-shadow-card: 0 20px 60px rgba(0, 0, 0, 0.6);
+    --inspector-shadow-modal: 0 40px 100px rgba(0, 0, 0, 0.8);
   }
 }
 
@@ -143,7 +172,7 @@
     left: -100%;
     width: 100%;
     height: 100%;
-    background: linear-gradient(90deg, transparent, hsl(0 0% 100% / 0.03), transparent);
+    background: linear-gradient(90deg, transparent, hsl(var(--foreground) / 0.04), transparent);
     animation: shimmer 3s infinite;
   }
 

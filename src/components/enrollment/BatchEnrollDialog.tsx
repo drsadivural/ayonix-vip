@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { FolderOpen, Loader2, X, CheckCircle, AlertCircle, Upload, Merge, UserPlus, Ban, AlertTriangle } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -68,6 +68,43 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
   const [dedupeProgress, setDedupeProgress] = useState<BatchDedupeProgress | null>(null);
   const stopRef = useRef(false);
   const folderInputRef = useRef<HTMLInputElement>(null);
+
+  // Preview object URLs, one per selected file.
+  //
+  // These were previously created inline in the JSX, so every render allocated
+  // a fresh URL for every visible row and none were ever revoked — each one
+  // pinning a full-resolution image in memory for the life of the document.
+  // Both modes re-render the list repeatedly while working (the dedupe pipeline
+  // reports progress up to five times per file, legacy mode calls setFiles
+  // twice per file), so a large batch could exhaust the tab.
+  //
+  // They are keyed to the selection rather than to `files`, because `files`
+  // gets a new array identity on every status update while the underlying File
+  // objects stay the same.
+  const previewUrlsRef = useRef<string[]>([]);
+  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
+
+  const replacePreviews = useCallback((selected: File[]) => {
+    previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    const next = selected.map((file) => URL.createObjectURL(file));
+    previewUrlsRef.current = next;
+    setPreviewUrls(next);
+  }, []);
+
+  const clearPreviews = useCallback(() => {
+    previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrlsRef.current = [];
+    setPreviewUrls([]);
+  }, []);
+
+  // Release anything still held if the dialog unmounts without being closed.
+  useEffect(() => {
+    return () => {
+      previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      previewUrlsRef.current = [];
+    };
+  }, []);
+
   const createPerson = useCreatePerson();
   const uploadImage = useUploadEnrollmentImage();
   const { currentTenant } = useTenant();
@@ -80,6 +117,7 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
       toast.error("No image files found in selected folder");
       return;
     }
+    replacePreviews(imageFiles);
     setFiles(
       imageFiles.map((file) => ({
         file,
@@ -88,7 +126,7 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
       }))
     );
     setDedupeProgress(null);
-  }, []);
+  }, [replacePreviews]);
 
   // ─── Legacy flow (dedupe OFF) ───
   const handleProcessLegacy = async () => {
@@ -178,6 +216,7 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
 
   const handleClose = () => {
     if (processing) return;
+    clearPreviews();
     setFiles([]);
     setProgress(0);
     setDedupeProgress(null);
@@ -283,11 +322,13 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
               {dedupeProgress.results.map((r, i) => (
                 <div key={i} className="flex items-center gap-3 px-3 py-2 text-sm">
                   <div className="w-8 h-8 rounded bg-background border border-border overflow-hidden flex-shrink-0">
-                    <img
-                      src={URL.createObjectURL(files[i]?.file)}
-                      alt=""
-                      className="w-full h-full object-cover"
-                    />
+                    {previewUrls[i] && (
+                      <img
+                        src={previewUrls[i]}
+                        alt=""
+                        className="w-full h-full object-cover"
+                      />
+                    )}
                   </div>
                   <div className="flex-1 min-w-0">
                     <span className="truncate text-foreground block">{r.personName}</span>
@@ -317,11 +358,13 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
               {files.map((entry, i) => (
                 <div key={i} className="flex items-center gap-3 px-3 py-2 text-sm">
                   <div className="w-8 h-8 rounded bg-background border border-border overflow-hidden flex-shrink-0">
-                    <img
-                      src={URL.createObjectURL(entry.file)}
-                      alt=""
-                      className="w-full h-full object-cover"
-                    />
+                    {previewUrls[i] && (
+                      <img
+                        src={previewUrls[i]}
+                        alt=""
+                        className="w-full h-full object-cover"
+                      />
+                    )}
                   </div>
                   <span className="flex-1 truncate text-foreground">{entry.personName}</span>
                   {STATUS_ICON[entry.status] || null}

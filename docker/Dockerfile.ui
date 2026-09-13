@@ -25,7 +25,20 @@ COPY --from=build /app/dist /usr/share/nginx/html
 
 # SPA routing + HTTPS (self-signed). Webcam getUserMedia requires a secure
 # context, so we serve TLS by default and redirect plain HTTP to HTTPS.
-RUN mkdir -p /etc/nginx/certs && cat > /etc/nginx/conf.d/default.conf <<'EOF'
+#
+# Written as a template rather than a finished config: the official nginx
+# entrypoint runs envsubst over /etc/nginx/templates at boot, which is how the
+# inference server's API key reaches the proxy_set_header below. The key is
+# added here rather than in the browser so the offline UI stays credential-free
+# and the server can still refuse anything that did not come through this hop.
+#
+# NGINX_ENVSUBST_FILTER restricts substitution to AYONIX_* so nginx's own
+# runtime variables ($host, $uri, $request_uri, $http_upgrade) survive intact.
+ENV NGINX_ENVSUBST_FILTER="^AYONIX_"
+ENV AYONIX_API_KEY=""
+
+RUN mkdir -p /etc/nginx/certs /etc/nginx/templates \
+ && cat > /etc/nginx/templates/default.conf.template <<'EOF'
 server {
     listen 80;
     return 301 https://$host:8443$request_uri;
@@ -46,6 +59,7 @@ server {
     location /api/ {
         proxy_pass http://host.docker.internal:8100;
         proxy_set_header Host $host;
+        proxy_set_header X-Ayonix-Token "${AYONIX_API_KEY}";
         proxy_connect_timeout 5s;
         proxy_read_timeout 300s;
     }
@@ -55,6 +69,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
+        proxy_set_header X-Ayonix-Token "${AYONIX_API_KEY}";
         proxy_read_timeout 86400s;
     }
 }

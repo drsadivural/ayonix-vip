@@ -8,6 +8,7 @@ import {
   Settings,
   FileText,
 } from "lucide-react";
+import ThemeToggle from "./ThemeToggle";
 
 const links = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -23,13 +24,24 @@ export default function Sidebar() {
   return (
     <aside className="w-56 h-screen flex flex-col border-r border-border/50 bg-[hsl(var(--sidebar-background))] fixed left-0 top-0">
       {/* Brand */}
-      <div className="px-5 py-6 border-b border-border/30">
-        <h2 className="font-display text-xl tracking-wider text-foreground">
-          Ayonix
-        </h2>
-        <p className="text-[10px] tracking-[0.25em] uppercase text-muted-foreground mt-0.5">
-          Camera Gateway
-        </p>
+      <div className="px-5 py-6 border-b border-border/30 flex items-center gap-3">
+        <img
+          src="/ayonix-logo.png"
+          width={32}
+          height={32}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          className="flex-shrink-0 select-none object-contain"
+        />
+        <div className="min-w-0">
+          <h2 className="font-display text-xl tracking-wider text-foreground">
+            Ayonix
+          </h2>
+          <p className="text-[10px] tracking-[0.25em] uppercase text-muted-foreground mt-0.5">
+            Camera Gateway
+          </p>
+        </div>
       </div>
 
       {/* Navigation */}
@@ -50,8 +62,9 @@ export default function Sidebar() {
       </nav>
 
       {/* Footer */}
-      <div className="px-5 py-4 border-t border-border/30">
-        <p className="text-[10px] text-muted-foreground">v1.0.82</p>
+      <div className="px-3 py-3 border-t border-border/30 space-y-2">
+        <ThemeToggle />
+        <p className="text-[10px] text-muted-foreground px-2">v1.0.82</p>
       </div>
     </aside>
   );

@@ -100,6 +100,26 @@ if [ ! -f "$SCRIPT_DIR/.env" ]; then
   echo "  ✓ Created .env from offline template"
 fi
 
+# ── Generate the shared API key if it is still blank ───────
+# The inference server and the UI's nginx proxy must agree on this; compose
+# refuses to start without it. Generating it here keeps the scripted install a
+# single step while still giving every deployment its own key.
+if ! grep -qE '^AYONIX_API_KEY=.+' "$SCRIPT_DIR/.env"; then
+  if command -v openssl &>/dev/null; then
+    GENERATED_KEY="$(openssl rand -base64 32 | tr -d '\n')"
+  else
+    GENERATED_KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+  fi
+  # Replace the empty assignment, or append if the key is absent entirely.
+  if grep -qE '^AYONIX_API_KEY=' "$SCRIPT_DIR/.env"; then
+    sed -i "s|^AYONIX_API_KEY=.*|AYONIX_API_KEY=${GENERATED_KEY}|" "$SCRIPT_DIR/.env"
+  else
+    echo "AYONIX_API_KEY=${GENERATED_KEY}" >> "$SCRIPT_DIR/.env"
+  fi
+  chmod 600 "$SCRIPT_DIR/.env"
+  echo "  ✓ Generated AYONIX_API_KEY (stored in docker/.env)"
+fi
+
 # ── Check for GPU ──────────────────────────────────────────
 GPU_COMPOSE=""
 if command -v nvidia-smi &>/dev/null; then

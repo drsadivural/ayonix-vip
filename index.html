@@ -1,24 +1,59 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+
+    <!--
+      Resolve the theme before first paint.
+
+      `class="dark"` used to be hardcoded on <html>, which pinned the very
+      first paint to dark for everyone and made the light theme look like it
+      did not exist. next-themes takes over as soon as React mounts; this
+      script only has to cover the gap before that, and it has to agree with
+      next-themes (attribute="class", storageKey="ayonix-theme",
+      defaultTheme="system") or the page would flash the wrong theme.
+
+      Kept inline and synchronous on purpose: an external or deferred script
+      would paint first and defeat the point.
+    -->
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("ayonix-theme");
+          var theme =
+            stored === "light" || stored === "dark"
+              ? stored
+              : window.matchMedia("(prefers-color-scheme: light)").matches
+              ? "light"
+              : "dark";
+          document.documentElement.classList.add(theme);
+          document.documentElement.style.colorScheme = theme;
+        } catch (e) {
+          // Private mode / storage blocked — fall back to the historical default.
+          document.documentElement.classList.add("dark");
+        }
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" crossorigin />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
-    <!-- TODO: Set the document title to the name of your application -->
     <title>Ayonix</title>
     <meta name="description" content="Ayonix Face Recognition Platform" />
     <meta name="author" content="Ayonix" />
 
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" href="/ayonix-logo.png" sizes="512x512" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
     <meta property="og:title" content="Ayonix" />
     <meta property="og:description" content="Ayonix Face Recognition Platform" />
     <meta property="og:type" content="website" />
-    <meta property="og:image" content="https://lovable.dev/opengraph-image-p98pqg.png" />
+    <meta property="og:image" content="/ayonix-logo.png" />
 
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:site" content="@Lovable" />
-    <meta name="twitter:image" content="https://lovable.dev/opengraph-image-p98pqg.png" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:image" content="/ayonix-logo.png" />
   </head>
 
   <body>

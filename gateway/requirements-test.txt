@@ -1,0 +1,13 @@
+# Minimal dependency set for `pytest gateway/tests`.
+#
+# The full requirements.txt pulls in onvif-zeep, pystray, Pillow, netifaces and
+# pywin32 — none of which the tests need, and several of which are slow or
+# platform-specific in CI. gateway/tests/conftest.py stubs the heavy modules
+# before importing anything from gateway.service, so only these are required.
+#
+# Versions match requirements.txt where they overlap.
+fastapi==0.115.0
+httpx==0.28.1
+websockets==13.1
+pytest==8.3.4
+pytest-asyncio==0.25.2

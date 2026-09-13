@@ -2,101 +2,62 @@ import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { startPreload } from "@/lib/preloader";
-import { isOfflineMode } from "@/lib/offlineMode";
 
 // Kick off model + provider preloading immediately at module load time
 startPreload();
-import { AuthProvider, useAuth } from "@/contexts/AuthContext";
+import { AuthProvider } from "@/contexts/AuthContext";
 import { TenantProvider } from "@/contexts/TenantContext";
 import { I18nProvider } from "@/contexts/I18nContext";
-import { LicenseProvider, useLicense } from "@/contexts/LicenseContext";
-import { AppLayout } from "@/components/AppLayout";
+import { LicenseProvider } from "@/contexts/LicenseContext";
+import { ProtectedRoute, LicensedRoute } from "@/components/RouteGuards";
 import { ThemeProvider } from "next-themes";
 import LoginPage from "./pages/LoginPage";
-import Dashboard from "./pages/Dashboard";
-import Cameras from "./pages/Cameras";
-import Enrollment from "./pages/Enrollment";
-import Verification from "./pages/Verification";
-import EventHistory from "./pages/EventHistory";
-import Integrations from "./pages/Integrations";
-import SettingsPage from "./pages/SettingsPage";
-import GatewaysSettings from "./pages/GatewaysSettings";
-import AlertsSettings from "./pages/AlertsSettings";
-import Onboarding from "./pages/Onboarding";
-import PipelineSettings from "./pages/PipelineSettings";
-import ModelManagement from "./pages/ModelManagement";
-import Evaluation from "./pages/Evaluation";
-import IndexManagement from "./pages/IndexManagement";
-import PipelineAudit from "./pages/PipelineAudit";
-import AdminTenants from "./pages/admin/AdminTenants";
-import PlatformHealth from "./pages/admin/PlatformHealth";
-import AdminAuditLogs from "./pages/admin/AdminAuditLogs";
-import SystemDesign from "./pages/admin/SystemDesign";
-import MenuVisibility from "./pages/admin/MenuVisibility";
-import UserManagement from "./pages/UserManagement";
-import LicensePage from "./pages/LicensePage";
-import WatchlistPage from "./pages/Watchlist";
 import NotFound from "./pages/NotFound";
-import { Skeleton } from "@/components/ui/skeleton";
+
+// Route components are code-split: statically importing all of them put the
+// MediaPipe integration, Recharts, the admin console and every locale into
+// one chunk that had to download before the login form could paint.
+// LoginPage and NotFound stay eager — the first is the cold entry point for
+// an unauthenticated visitor, and a lazy chunk there is a wasted round trip.
+const Dashboard        = lazy(() => import("./pages/Dashboard"));
+const Cameras          = lazy(() => import("./pages/Cameras"));
+const Enrollment       = lazy(() => import("./pages/Enrollment"));
+const Verification     = lazy(() => import("./pages/Verification"));
+const EventHistory     = lazy(() => import("./pages/EventHistory"));
+const Integrations     = lazy(() => import("./pages/Integrations"));
+const SettingsPage     = lazy(() => import("./pages/SettingsPage"));
+const GatewaysSettings = lazy(() => import("./pages/GatewaysSettings"));
+const AlertsSettings   = lazy(() => import("./pages/AlertsSettings"));
+const Onboarding       = lazy(() => import("./pages/Onboarding"));
+const PipelineSettings = lazy(() => import("./pages/PipelineSettings"));
+const ModelManagement  = lazy(() => import("./pages/ModelManagement"));
+const Evaluation       = lazy(() => import("./pages/Evaluation"));
+const IndexManagement  = lazy(() => import("./pages/IndexManagement"));
+const PipelineAudit    = lazy(() => import("./pages/PipelineAudit"));
+const AdminTenants     = lazy(() => import("./pages/admin/AdminTenants"));
+const PlatformHealth   = lazy(() => import("./pages/admin/PlatformHealth"));
+const AdminAuditLogs   = lazy(() => import("./pages/admin/AdminAuditLogs"));
+const SystemDesign     = lazy(() => import("./pages/admin/SystemDesign"));
+const MenuVisibility   = lazy(() => import("./pages/admin/MenuVisibility"));
+const UserManagement   = lazy(() => import("./pages/UserManagement"));
+const LicensePage      = lazy(() => import("./pages/LicensePage"));
+const WatchlistPage    = lazy(() => import("./pages/Watchlist"));
+
+const RouteFallback = () => (
+  <div className="min-h-screen bg-background" aria-label="Loading" role="status" />
+);
 
 const queryClient = new QueryClient();
 
-function RequireAuth({ children }: { children: React.ReactNode }) {
-  const { session, loading } = useAuth();
-
-  // In offline mode, skip auth entirely
-  if (isOfflineMode) return <>{children}</>;
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="space-y-4 w-64">
-          <Skeleton className="h-8 w-full" />
-          <Skeleton className="h-4 w-3/4" />
-        </div>
-      </div>
-    );
-  }
-  if (!session) return <Navigate to="/login" replace />;
-  return <>{children}</>;
-}
-
-/** License guard — blocks all protected pages when unlicensed (skipped for trial users) */
-function RequireLicense({ children }: { children: React.ReactNode }) {
-  const { isLicensed, loading } = useLicense();
-  const { isTrial } = useAuth();
-
-  // Trial users bypass the license gate entirely
-  if (isTrial) return <>{children}</>;
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="space-y-4 w-64">
-          <Skeleton className="h-8 w-full" />
-          <Skeleton className="h-4 w-3/4" />
-        </div>
-      </div>
-    );
-  }
-  if (!isLicensed) return <Navigate to="/license" replace />;
-  return <>{children}</>;
-}
-
-const MainLayout = ({ children }: { children: React.ReactNode }) => (
-  <AppLayout>{children}</AppLayout>
-);
-
-const ProtectedRoute = ({ children }: { children: React.ReactNode }) => (
-  <RequireAuth>
-    <MainLayout>{children}</MainLayout>
-  </RequireAuth>
-);
-
 const App = () => (
-  <ThemeProvider attribute="class" defaultTheme="dark" enableSystem storageKey="ayonix-theme" disableTransitionOnChange>
+  // defaultTheme="system": follow the operating system unless the user has
+  // explicitly picked Light or Dark in the theme switcher. It was "dark",
+  // which meant a user on a light desktop still landed in dark and had to
+  // find the switcher to discover the light theme existed at all.
+  <ThemeProvider attribute="class" defaultTheme="system" enableSystem storageKey="ayonix-theme" disableTransitionOnChange>
   <I18nProvider>
   <QueryClientProvider client={queryClient}>
     <TooltipProvider>
@@ -106,35 +67,39 @@ const App = () => (
         <TenantProvider>
           <LicenseProvider>
           <BrowserRouter>
+            {/* Outer boundary for routes that render outside AppLayout
+                (e.g. /onboarding); guarded routes suspend inside the layout. */}
+            <Suspense fallback={<RouteFallback />}>
             <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route path="/license" element={<ProtectedRoute><LicensePage /></ProtectedRoute>} />
               <Route path="/onboarding" element={<Onboarding />} />
-              <Route path="/" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
-              <Route path="/cameras" element={<ProtectedRoute><Cameras /></ProtectedRoute>} />
-              <Route path="/enrollment" element={<ProtectedRoute><Enrollment /></ProtectedRoute>} />
-              <Route path="/verification" element={<ProtectedRoute><Verification /></ProtectedRoute>} />
-              <Route path="/events" element={<ProtectedRoute><EventHistory /></ProtectedRoute>} />
-              <Route path="/integrations" element={<ProtectedRoute><Integrations /></ProtectedRoute>} />
-              <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
-              <Route path="/settings/alerts" element={<ProtectedRoute><AlertsSettings /></ProtectedRoute>} />
-              <Route path="/gateway" element={<ProtectedRoute><GatewaysSettings /></ProtectedRoute>} />
+              <Route path="/" element={<LicensedRoute><Dashboard /></LicensedRoute>} />
+              <Route path="/cameras" element={<LicensedRoute><Cameras /></LicensedRoute>} />
+              <Route path="/enrollment" element={<LicensedRoute><Enrollment /></LicensedRoute>} />
+              <Route path="/verification" element={<LicensedRoute><Verification /></LicensedRoute>} />
+              <Route path="/events" element={<LicensedRoute><EventHistory /></LicensedRoute>} />
+              <Route path="/integrations" element={<LicensedRoute><Integrations /></LicensedRoute>} />
+              <Route path="/settings" element={<LicensedRoute><SettingsPage /></LicensedRoute>} />
+              <Route path="/settings/alerts" element={<LicensedRoute><AlertsSettings /></LicensedRoute>} />
+              <Route path="/gateway" element={<LicensedRoute><GatewaysSettings /></LicensedRoute>} />
               <Route path="/settings/gateways" element={<Navigate to="/gateway" replace />} />
-              <Route path="/pipeline" element={<ProtectedRoute><PipelineSettings /></ProtectedRoute>} />
-              <Route path="/models" element={<ProtectedRoute><ModelManagement /></ProtectedRoute>} />
-              <Route path="/evaluation" element={<ProtectedRoute><Evaluation /></ProtectedRoute>} />
-              <Route path="/index" element={<ProtectedRoute><IndexManagement /></ProtectedRoute>} />
-              <Route path="/pipeline-audit" element={<ProtectedRoute><PipelineAudit /></ProtectedRoute>} />
-              <Route path="/users" element={<ProtectedRoute><UserManagement /></ProtectedRoute>} />
-              <Route path="/watchlist" element={<ProtectedRoute><WatchlistPage /></ProtectedRoute>} />
-              <Route path="/admin/tenants" element={<ProtectedRoute><AdminTenants /></ProtectedRoute>} />
-              <Route path="/admin/health" element={<ProtectedRoute><PlatformHealth /></ProtectedRoute>} />
-              <Route path="/admin/audit" element={<ProtectedRoute><AdminAuditLogs /></ProtectedRoute>} />
-              <Route path="/admin/system" element={<ProtectedRoute><SystemDesign /></ProtectedRoute>} />
-              <Route path="/admin/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
-              <Route path="/admin/menu" element={<ProtectedRoute><MenuVisibility /></ProtectedRoute>} />
-              <Route path="*" element={<ProtectedRoute><NotFound /></ProtectedRoute>} />
+              <Route path="/pipeline" element={<LicensedRoute><PipelineSettings /></LicensedRoute>} />
+              <Route path="/models" element={<LicensedRoute><ModelManagement /></LicensedRoute>} />
+              <Route path="/evaluation" element={<LicensedRoute><Evaluation /></LicensedRoute>} />
+              <Route path="/index" element={<LicensedRoute><IndexManagement /></LicensedRoute>} />
+              <Route path="/pipeline-audit" element={<LicensedRoute><PipelineAudit /></LicensedRoute>} />
+              <Route path="/users" element={<LicensedRoute><UserManagement /></LicensedRoute>} />
+              <Route path="/watchlist" element={<LicensedRoute><WatchlistPage /></LicensedRoute>} />
+              <Route path="/admin/tenants" element={<LicensedRoute><AdminTenants /></LicensedRoute>} />
+              <Route path="/admin/health" element={<LicensedRoute><PlatformHealth /></LicensedRoute>} />
+              <Route path="/admin/audit" element={<LicensedRoute><AdminAuditLogs /></LicensedRoute>} />
+              <Route path="/admin/system" element={<LicensedRoute><SystemDesign /></LicensedRoute>} />
+              <Route path="/admin/settings" element={<LicensedRoute><SettingsPage /></LicensedRoute>} />
+              <Route path="/admin/menu" element={<LicensedRoute><MenuVisibility /></LicensedRoute>} />
+              <Route path="*" element={<LicensedRoute><NotFound /></LicensedRoute>} />
             </Routes>
+            </Suspense>
           </BrowserRouter>
           </LicenseProvider>
         </TenantProvider>

@@ -45,7 +45,8 @@ async def handle_stream_start(params: Dict[str, Any], *, config) -> Dict[str, An
     quality = params.get("quality") or "sub"
     if not camera_id or not session_id:
         return {"ok": False, "error": "camera_id + session_id required"}
-    cam = camera_registry.get_camera(camera_id)
+    # Needs the real RTSP credentials to open the stream.
+    cam = camera_registry.get_camera_with_secrets(camera_id)
     if not cam:
         return {"ok": False, "error": "camera_not_found"}
     rtsp = cam.get("substream_url") if quality == "sub" and cam.get("substream_url") else cam.get("rtsp_url")

@@ -3,7 +3,43 @@
 @tailwind utilities;
 
 @layer base {
+  /* Light theme (default). Values mirror the main console so the two apps
+     read as one product. The dark block below is the palette this console
+     shipped with, moved out of :root so it can be toggled rather than being
+     the only option. */
   :root {
+    color-scheme: light;
+
+    --background: 40 20% 98%;
+    --foreground: 0 0% 12%;
+    --card: 0 0% 100%;
+    --card-foreground: 0 0% 12%;
+    --primary: 40 48% 44%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 40 15% 94%;
+    --secondary-foreground: 0 0% 20%;
+    --muted: 40 12% 93%;
+    --muted-foreground: 0 0% 42%;
+    --accent: 40 20% 92%;
+    --accent-foreground: 0 0% 12%;
+    --destructive: 0 62% 46%;
+    --border: 40 12% 86%;
+    --input: 40 12% 86%;
+    --ring: 40 48% 44%;
+    --gold: 40 48% 44%;
+    --gold-muted: 40 35% 55%;
+    --surface: 40 20% 97%;
+    --surface-elevated: 0 0% 100%;
+    --success: 145 45% 38%;
+    --warning: 35 85% 45%;
+    --sidebar-background: 40 22% 96%;
+    --sidebar-foreground: 0 0% 28%;
+    font-family: "Inter", sans-serif;
+  }
+
+  .dark {
+    color-scheme: dark;
+
     --background: 0 0% 7%;
     --foreground: 0 0% 90%;
     --card: 0 0% 10%;
@@ -28,7 +64,6 @@
     --warning: 35 80% 55%;
     --sidebar-background: 0 0% 5%;
     --sidebar-foreground: 0 0% 70%;
-    font-family: "Inter", sans-serif;
   }
 
   * { border-color: hsl(var(--border)); }

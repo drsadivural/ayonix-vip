@@ -15,6 +15,11 @@ services:
     restart: unless-stopped
     network_mode: host          # needed for ONVIF multicast discovery
     environment:
+      # Shared with ayonix-ui below: nginx presents this on the proxy hop so
+      # the browser never handles a credential. Required — compose fails fast
+      # here rather than letting the stack come up returning 401 for
+      # everything. Generate one with:  openssl rand -base64 32
+      - AYONIX_API_KEY=${AYONIX_API_KEY:?set AYONIX_API_KEY in docker/.env — see OFFLINE_DEPLOYMENT.md}
       - OFFLINE_MODE=true
       - GPU_ENABLED=${GPU_ENABLED:-false}
       - MODELS_DIR=/models/arcface
@@ -38,6 +43,10 @@ services:
         VITE_API_BASE: ""
     container_name: ayonix-ui
     restart: unless-stopped
+    environment:
+      # Substituted into the nginx template at boot (see Dockerfile.ui) so
+      # /api/ and /ws/ carry X-Ayonix-Token upstream. Must match ayonix-server.
+      - AYONIX_API_KEY=${AYONIX_API_KEY:?set AYONIX_API_KEY in docker/.env — see OFFLINE_DEPLOYMENT.md}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

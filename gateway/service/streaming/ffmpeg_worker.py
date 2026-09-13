@@ -12,6 +12,8 @@ import shutil
 import time
 from typing import Optional
 
+from ..url_guard import validate_rtsp_url
+
 logger = logging.getLogger("ayonix.streaming.worker")
 
 _BOUNDARY = b"--ayonixframe"
@@ -40,6 +42,10 @@ class FFmpegWorker:
         self.lock = asyncio.Lock()
 
     def _build_args(self) -> list[str]:
+        # Re-validated here, immediately before exec, rather than trusting that
+        # whatever stored this URL checked it. This is the only point every
+        # code path must pass through.
+        validate_rtsp_url(self.rtsp_url)
         args = [_ffmpeg(), "-hide_banner", "-loglevel", "error",
                 "-rtsp_transport", "tcp",
                 "-stimeout", "5000000",

@@ -14,6 +14,13 @@ const HF_FACE_DETECT_URL = Deno.env.get("HF_FACE_DETECT_URL");
 const HF_ARCFACE_EMBED_URL = Deno.env.get("HF_ARCFACE_EMBED_URL");
 const HF_API_TOKEN = Deno.env.get("HF_API_TOKEN");
 const INFERENCE_SERVER_URL = Deno.env.get("INFERENCE_SERVER_URL");
+// The inference server authenticates every route (see inference-server/app/auth.py).
+// Set this to the same value as its AYONIX_API_KEY.
+const INFERENCE_SERVER_TOKEN = Deno.env.get("INFERENCE_SERVER_TOKEN");
+const inferenceHeaders = (): Record<string, string> => ({
+  "Content-Type": "application/json",
+  ...(INFERENCE_SERVER_TOKEN ? { "X-Ayonix-Token": INFERENCE_SERVER_TOKEN } : {}),
+});
 
 // Cloudflare-hosted inference (Workers / Workers AI / R2-fronted endpoint)
 const CF_FACE_DETECT_URL = Deno.env.get("CF_FACE_DETECT_URL");
@@ -231,7 +238,7 @@ Deno.serve(async (req) => {
         } else if (provider === "fastapi" && INFERENCE_SERVER_URL) {
           await fetch(`${INFERENCE_SERVER_URL}/extract`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: inferenceHeaders(),
             body: JSON.stringify({ image: dummyImage }),
           }).catch(() => {});
         }
@@ -317,7 +324,7 @@ Deno.serve(async (req) => {
       if (provider === "fastapi") {
         const res = await fetch(`${INFERENCE_SERVER_URL}/detect`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: inferenceHeaders(),
           body: JSON.stringify({ image }),
         });
         if (!res.ok) {
@@ -492,7 +499,7 @@ Deno.serve(async (req) => {
       if (provider === "fastapi") {
         const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: inferenceHeaders(),
           body: JSON.stringify({ image }),
         });
         if (!res.ok) {

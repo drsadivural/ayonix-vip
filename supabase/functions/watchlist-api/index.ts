@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { stripBearerPrefix, timingSafeEqual } from "../_shared/timing-safe-equal.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -163,8 +164,10 @@ Deno.serve(async (req) => {
   const action = url.searchParams.get("action") || "";
 
   const authHeader = req.headers.get("Authorization") || "";
-  const bearer = authHeader.replace(/^Bearer\s+/i, "");
-  const isServiceCall = bearer && bearer === SERVICE_KEY;
+  const bearer = stripBearerPrefix(authHeader);
+  // Constant-time: this one guards the service-role key, so a short-circuiting
+  // compare here leaks more than the publish token in gateway-api does.
+  const isServiceCall = Boolean(bearer) && (await timingSafeEqual(bearer, SERVICE_KEY));
 
   const admin = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
 

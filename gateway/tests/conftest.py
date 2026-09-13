@@ -73,6 +73,10 @@ def _get_camera(cid):
     return camreg._db.get(cid)
 
 
+# The real module splits these: `get_camera` redacts credentials for API
+# responses, `get_camera_with_secrets` is what stream setup uses. The stub
+# returns the same fixture row for both.
 camreg.get_camera = _get_camera
+camreg.get_camera_with_secrets = _get_camera
 sys.modules["gateway.service.camera_registry"] = camreg
 service_pkg.camera_registry = camreg

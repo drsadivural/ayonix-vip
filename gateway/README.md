@@ -25,6 +25,35 @@ A lightweight edge service installed on customer premises to bridge IP cameras w
 | `packaging/` | PyInstaller specs, Inno Setup, macOS DMG scripts |
 | `.github/workflows/` | CI/CD for building installers |
 
+## Local API access
+
+The service binds `127.0.0.1` and **every route requires an API key**, because it
+exposes camera credentials, live video, camera CRUD and pairing control.
+
+* The key is generated on first run and stored in `~/.ayonix-gateway/api_key`
+  (owner-readable only). `AYONIX_GATEWAY_API_KEY` overrides it.
+* Present it as `X-Ayonix-Token: <key>`, `Authorization: Bearer <key>`, or a
+  `?token=<key>` query parameter for URLs given to `<img>`/`<video>`.
+* `GET /health` is the only route that needs no key, so liveness probes work.
+* The bundled console at `http://127.0.0.1:17610` receives the key inline from
+  the page the service serves — nothing to configure on the gateway machine.
+  Opened from another computer, paste the key once under **Settings → Gateway
+  API Key**; it is kept in that browser.
+
+```bash
+curl -H "X-Ayonix-Token: $(cat ~/.ayonix-gateway/api_key)" \
+     http://127.0.0.1:17610/v1/cameras
+```
+
+Camera payloads returned by the API never include `onvif_password`, and
+credentials embedded in `rtsp_url` are masked. Stream setup reads the
+unredacted rows in-process.
+
+To manage the gateway from elsewhere on the LAN, set
+`AYONIX_GATEWAY_HOST=0.0.0.0`. The key is still required, and the key is not
+injected into pages served to non-loopback clients. Cloud streaming does **not**
+need this — the gateway dials out to the Cloudflare relay.
+
 ## Quick Start (Development)
 
 ```bash

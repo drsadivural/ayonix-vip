@@ -2,8 +2,9 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLicense } from "@/contexts/LicenseContext";
 import { getMachineId } from "@/lib/license";
+import { BrandLogo } from "@/components/BrandLogo";
 import {
-  Scan, ShieldCheck, ShieldAlert, ShieldX, Clock, Fingerprint,
+  ShieldCheck, ShieldAlert, ShieldX, Clock, Fingerprint,
   Key, AlertTriangle, Loader2, Copy, Check,
 } from "lucide-react";
 import { toast } from "@/components/ui/sonner";
@@ -78,7 +79,7 @@ export default function LicensePage() {
         {/* Header */}
         <div className="text-center space-y-3">
           <div className="flex justify-center">
-            <Scan className="w-10 h-10 text-primary" />
+            <BrandLogo size={64} />
           </div>
           <h1 className="text-3xl font-display tracking-widest text-foreground uppercase">
             Ayonix FRS

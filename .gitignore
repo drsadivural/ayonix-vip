@@ -12,6 +12,20 @@ dist
 dist-ssr
 *.local
 
+# Environment files.
+#
+# `.env` IS tracked: it carries only VITE_-prefixed, publishable values (the
+# Supabase project URL and the `anon` key), which are compiled into the browser
+# bundle and are public by design — guarded by row-level security, not secrecy.
+# The build needs them, so untracking it would produce a bundle that silently
+# cannot reach the backend.
+#
+# Secrets go in `.env.local`, which is never committed. A test enforces that
+# nothing secret-shaped reaches a tracked .env file — see
+# src/test/env-files.test.ts.
+.env.local
+.env.*.local
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
@@ -22,3 +36,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv
+venv/

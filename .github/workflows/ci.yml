@@ -1,0 +1,154 @@
+name: CI
+
+# Runs on every pull request and on pushes to main. Until this existed the
+# repository had only release.yml, which triggers on `gateway-v*` tags and
+# workflow_dispatch — so nothing verified a change before it reached main.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push supersedes the run in flight for the same ref.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  frontend:
+    name: Web console
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      # `npm ci` rather than `npm install`, so a lockfile that drifts out of
+      # sync with package.json fails here instead of silently resolving
+      # different versions than the ones that were tested.
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit -p tsconfig.app.json
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      # Routes are code-split; a static import reintroduced in App.tsx would
+      # pull its whole subtree back into the initial download without being
+      # obvious in review. See scripts/bundle-budget.mjs.
+      - name: Bundle budget
+        run: node scripts/bundle-budget.mjs
+
+      # The codebase carries a large pre-existing ESLint backlog, so this fails
+      # only when a change adds to it. See scripts/lint-ratchet.mjs.
+      - name: Lint (no new errors)
+        run: node scripts/lint-ratchet.mjs
+
+  gateway:
+    name: Camera gateway (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: gateway/requirements-test.txt
+
+      # Only the test dependencies: conftest.py stubs onvif, pystray and the
+      # rest before importing gateway.service, so the full requirements.txt
+      # (which includes platform-specific wheels) is not needed here.
+      - name: Install test dependencies
+        run: pip install -r gateway/requirements-test.txt
+
+      - name: Test
+        run: python -m pytest gateway/tests -q -c gateway/tests/pytest.ini
+
+  inference-server:
+    name: Inference server (Python)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: inference-server
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: inference-server/requirements-test.txt
+
+      # Only the test dependencies — the full requirements.txt pulls in
+      # insightface, onnxruntime and opencv, which these tests do not touch.
+      - name: Install test dependencies
+        run: pip install -r requirements-test.txt
+
+      # Run from inference-server/, not the repo root: app/config.py reads a
+      # .env from the working directory and the root one holds unrelated keys.
+      - name: Test
+        run: python -m pytest tests -q -c tests/pytest.ini
+
+  gateway-ui:
+    name: Gateway console
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gateway/ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # This package has no lockfile, so installs are not reproducible and a
+      # transitive release can break the build. Committing one would fix that
+      # and is worth doing separately.
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      # tsconfig here sets `strict: true`, unlike the root project.
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build
+
+  relay-edge:
+    name: Cloudflare relay
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudflare/relay-edge
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: cloudflare/relay-edge/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Test
+        run: npm test

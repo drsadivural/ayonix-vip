@@ -175,7 +175,9 @@ const EventHistory = () => {
                 {event.isStatic && (
                   <p className="text-amber-500">⚠ Static face (poster/photo detected)</p>
                 )}
-                {event.metadata?.source && <p>Source: {String(event.metadata.source)}</p>}
+                {/* Ternary rather than `&&`: metadata.source is unknown, and a
+                    falsy-but-renderable value (0, "") would be rendered raw. */}
+                {event.metadata?.source ? <p>Source: {String(event.metadata.source)}</p> : null}
                 {event.trackId && <p className="font-mono text-xs">Track: {event.trackId}</p>}
               </div>
             )}

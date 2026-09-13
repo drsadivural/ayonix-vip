@@ -7,6 +7,8 @@ import type { SidebarCamera } from "@/components/verification/CameraSidebar";
 import { useAnalyticsPipeline } from "@/hooks/useAnalyticsPipeline";
 import { useOfflineRecognition } from "@/hooks/useOfflineRecognition";
 import { useCameras } from "@/hooks/useCameras";
+import { useTenant } from "@/contexts/TenantContext";
+import { warmupRecognitionPipeline } from "@/lib/preloader";
 import VerificationTopBar from "@/components/verification/VerificationTopBar";
 import CameraSidebar from "@/components/verification/CameraSidebar";
 import CameraGrid from "@/components/verification/CameraGrid";
@@ -47,6 +49,20 @@ const Verification = () => {
   }, []);
 
   const { data: dbCameras = [], isLoading: camerasLoading } = useCameras();
+  const { currentTenant } = useTenant();
+
+  // Warm the recognition backend the moment Verification opens, not when the
+  // camera turns on.
+  //
+  // Model load (SCRFD + ArcFace on-prem, or the hosted embed worker) used to
+  // begin only once the webcam went active, so the very first frame waited out
+  // the whole cold start — the "matching appears a few seconds after the camera
+  // does" gap. Starting here overlaps that load with the camera permission
+  // prompt and stream negotiation, which is dead time anyway.
+  const warmTenantId = isOfflineMode ? "default" : (currentTenant?.id ?? "");
+  useEffect(() => {
+    warmupRecognitionPipeline(warmTenantId);
+  }, [warmTenantId]);
 
   // Map DB cameras to sidebar format
   const sidebarCameras: SidebarCamera[] = useMemo(

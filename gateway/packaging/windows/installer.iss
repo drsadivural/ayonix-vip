@@ -84,8 +84,8 @@ Filename: "{sys}\sc.exe"; Parameters: "description {#MyServiceName} ""Local agen
 Filename: "{sys}\sc.exe"; Parameters: "failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/15000/restart/60000"; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Ayonix Camera Gateway HTTP 17610"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Ayonix Camera Gateway HTTPS 17611"""; Flags: runhidden
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Ayonix Camera Gateway HTTP 17610"" dir=in action=allow protocol=TCP localport=17610 profile=any"; Flags: runhidden
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Ayonix Camera Gateway HTTPS 17611"" dir=in action=allow protocol=TCP localport=17611 profile=any"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Ayonix Camera Gateway HTTP 17610"" dir=in action=allow protocol=TCP localport=17610 profile=private,domain"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Ayonix Camera Gateway HTTPS 17611"" dir=in action=allow protocol=TCP localport=17611 profile=private,domain"; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "start {#MyServiceName}"; Flags: runhidden
 
 ; Launch the tray UI immediately so the user sees the notification-area icon
