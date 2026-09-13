@@ -43,3 +43,7 @@ __pycache__/
 *.egg-info/
 .venv
 venv/
+
+# Supabase CLI scratch space. `supabase` writes version-check markers and
+# link state here on any invocation; none of it is project content.
+supabase/.temp/
