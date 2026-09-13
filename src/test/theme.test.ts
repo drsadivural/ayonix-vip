@@ -129,3 +129,41 @@ describe("match inspector", () => {
     for (const [, line] of whiteLines) expect(line).toMatch(/ID:|text-xs text-white\/60/);
   });
 });
+
+describe("camera gateway console", () => {
+  // A separate app with its own palette and no next-themes. It shipped with a
+  // single dark token set in :root, no darkMode in its Tailwind config and a
+  // hardcoded class="dark" — light mode was not switched off there, it did not
+  // exist. These pin the parts that make it a real second theme.
+  const css = read("gateway/ui/src/index.css");
+  const html = read("gateway/ui/index.html");
+
+  it("drives the theme from a class", () => {
+    expect(read("gateway/ui/tailwind.config.js")).toContain('darkMode: ["class"]');
+  });
+
+  it("defines both palettes rather than only the dark one", () => {
+    expect(css).toContain("color-scheme: light");
+    expect(css).toContain("color-scheme: dark");
+    const dark = css.slice(css.indexOf(".dark {"));
+    // The palette it shipped with, now behind the class instead of in :root.
+    expect(dark).toContain("--background: 0 0% 7%");
+    const light = css.slice(css.indexOf(":root {"), css.indexOf(".dark {"));
+    expect(light).toContain("--background: 40 20% 98%");
+  });
+
+  it("no longer hardcodes dark on the html element", () => {
+    expect(html).not.toMatch(/<html[^>]*class="[^"]*\bdark\b/);
+  });
+
+  it("resolves the theme before first paint, in step with its switcher", () => {
+    const toggle = read("gateway/ui/src/components/ThemeToggle.tsx");
+    const key = toggle.match(/THEME_STORAGE_KEY = "([^"]+)"/)?.[1];
+    expect(key).toBe("ayonix-theme");
+    expect(html).toContain(`localStorage.getItem("${key}")`);
+  });
+
+  it("gives the operator a way to switch", () => {
+    expect(read("gateway/ui/src/components/Sidebar.tsx")).toContain("ThemeToggle");
+  });
+});

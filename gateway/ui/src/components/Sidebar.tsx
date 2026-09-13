@@ -8,6 +8,7 @@ import {
   Settings,
   FileText,
 } from "lucide-react";
+import ThemeToggle from "./ThemeToggle";
 
 const links = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -61,8 +62,9 @@ export default function Sidebar() {
       </nav>
 
       {/* Footer */}
-      <div className="px-5 py-4 border-t border-border/30">
-        <p className="text-[10px] text-muted-foreground">v1.0.82</p>
+      <div className="px-3 py-3 border-t border-border/30 space-y-2">
+        <ThemeToggle />
+        <p className="text-[10px] text-muted-foreground px-2">v1.0.82</p>
       </div>
     </aside>
   );
