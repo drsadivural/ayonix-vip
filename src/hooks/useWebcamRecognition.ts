@@ -20,7 +20,7 @@ import {
   UnknownCache,
   type UnknownRecord,
 } from "@/lib/faceProcessing";
-import { warmupInferenceBackend } from "@/lib/preloader";
+import { warmupRecognitionPipeline } from "@/lib/preloader";
 import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
 
 // FUNC_URL and ANON_KEY used for per-face embedding/identify calls.
@@ -49,7 +49,7 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
 /** Prime the auth cache at import time so first recognition tick is instant */
 getAuthHeaders().catch(() => {});
 
-import { getCachedProvider, getCachedEnrolledCount, preloadEnrolledCount, deepWarmupPipeline, warmupIdentifyRpc, type InferenceProvider } from "@/lib/preloader";
+import { getCachedProvider, getCachedEnrolledCount, preloadEnrolledCount, type InferenceProvider } from "@/lib/preloader";
 
 export type { InferenceProvider };
 
@@ -278,6 +278,16 @@ const unknownCache = new UnknownCache(10 * 60 * 1000, 0.75);
 const eventCooldowns = new Map<string, number>();
 const EVENT_COOLDOWN_MS = 5000; // 5 seconds between events for same person/track
 
+/**
+ * How often the recognition loop checks whether a face has appeared.
+ *
+ * This is deliberately shorter than the recognition interval and is NOT the
+ * identify rate: `recognize()` caps productive passes at `intervalMs` itself.
+ * A poll that finds no face costs one array-length check, so the only thing a
+ * tighter poll changes is how quickly the *first* face reaches the matcher.
+ */
+export const FACE_POLL_MS = 50;
+
 function canEmitEvent(key: string): boolean {
   const last = eventCooldowns.get(key);
   const now = Date.now();
@@ -340,20 +350,22 @@ export function useWebcamRecognition(
 
   // Kick a warmup whenever recognition becomes enabled — handles the case
   // where the user opens Verification after the inference backend has gone
-  // cold. The /warmup endpoint is fire-and-forget; subsequent recognition
-  // calls will land on a hot worker.
+  // cold. Fire-and-forget; subsequent recognition calls land on a hot worker.
+  //
+  // Verification.tsx also warms on page mount, which is the one that actually
+  // hides the cold start: it overlaps model loading with the camera permission
+  // prompt and stream negotiation. This one is the backstop for tiles mounted
+  // some other way, and for a backend that went cold while the page sat open.
   useEffect(() => {
-    if (enabled) {
-      warmupInferenceBackend();
-      // Full pipeline warmup so the first frame's identify is hot
-      // (HF embed weights + Postgres identify_face RPC).
-      deepWarmupPipeline();
-      if (tenantId) warmupIdentifyRpc(tenantId);
-    }
+    if (enabled) warmupRecognitionPipeline(tenantId);
   }, [enabled, tenantId]);
 
   const busyRef = useRef(false);
-  const lastCallRef = useRef(0);
+  // -Infinity, not 0: the rate gate below compares against performance.now(),
+  // and seeding it with 0 means the very first pass is gated whenever the
+  // clock is still near zero. Starting "infinitely long ago" says what is
+  // meant — no pass has happened yet, so the next one is never too soon.
+  const lastCallRef = useRef(-Infinity);
   const detectionsRef = useRef<LiveDetection[]>([]);
   const providerRef = useRef<InferenceProvider>(getCachedProvider().ready ? getCachedProvider().provider : "huggingface");
   const providerMsgRef = useRef<string>(getCachedProvider().message || "");
@@ -856,10 +868,28 @@ export function useWebcamRecognition(
     }
   }, [enabled, tenantId, facesRef, videoRef, threshold, intervalMs, processSingleFace]);
 
-  // Recognition loop
+  // Recognition loop.
+  //
+  // Two things here exist to make matching start the instant the camera is
+  // live rather than a beat later:
+  //
+  //  1. A leading-edge call. `setInterval` alone fires nothing until a full
+  //     interval has elapsed, so the very first identify was always deferred —
+  //     by 200ms at the default 5fps, and by a full second or more on installs
+  //     that lower recognitionFps.
+  //
+  //  2. Polling faster than the recognition interval. The loop used to tick on
+  //     the interval only, so a face appearing just after a tick waited out the
+  //     remainder of that interval before anyone looked at it. `recognize()`
+  //     rate-limits its own *productive* passes to `intervalMs` (see the
+  //     lastCallRef guard), so polling more often does not increase the
+  //     identify rate — a poll with no face on screen returns immediately after
+  //     a length check. What it buys is that the first face is picked up within
+  //     FACE_POLL_MS instead of within intervalMs.
   useEffect(() => {
     if (!enabled) return;
-    const iv = setInterval(recognize, intervalMs);
+    recognize();
+    const iv = setInterval(recognize, Math.min(intervalMs, FACE_POLL_MS));
     return () => clearInterval(iv);
   }, [enabled, recognize, intervalMs]);
 

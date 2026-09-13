@@ -23,13 +23,24 @@ export default function Sidebar() {
   return (
     <aside className="w-56 h-screen flex flex-col border-r border-border/50 bg-[hsl(var(--sidebar-background))] fixed left-0 top-0">
       {/* Brand */}
-      <div className="px-5 py-6 border-b border-border/30">
-        <h2 className="font-display text-xl tracking-wider text-foreground">
-          Ayonix
-        </h2>
-        <p className="text-[10px] tracking-[0.25em] uppercase text-muted-foreground mt-0.5">
-          Camera Gateway
-        </p>
+      <div className="px-5 py-6 border-b border-border/30 flex items-center gap-3">
+        <img
+          src="/ayonix-logo.png"
+          width={32}
+          height={32}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          className="flex-shrink-0 select-none object-contain"
+        />
+        <div className="min-w-0">
+          <h2 className="font-display text-xl tracking-wider text-foreground">
+            Ayonix
+          </h2>
+          <p className="text-[10px] tracking-[0.25em] uppercase text-muted-foreground mt-0.5">
+            Camera Gateway
+          </p>
+        </div>
       </div>
 
       {/* Navigation */}

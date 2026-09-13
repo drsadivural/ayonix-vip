@@ -451,3 +451,76 @@ export function warmupIdentifyRpc(tenantId: string): Promise<void> {
     }
   })();
 }
+
+// ─── Offline (on-premise) pipeline warmup ───
+//
+// Every warmup above short-circuits in offline mode, which left the on-prem
+// build with no warmup at all: the first webcam frame paid the full ONNX cold
+// start (SCRFD detector + ArcFace weights + the gallery embedding cache), and
+// that is the multi-second gap between "camera is live" and "first match".
+//
+// This posts one synthetic face through /identify-frame — the exact endpoint
+// the webcam path uses — so the models and the gallery cache are already
+// resident by the time a real face arrives. identify-frame is read-only: it
+// detects, embeds and searches, but writes no events, so warming it leaves no
+// trace in the event history.
+
+let offlineWarmupDone = false;
+let offlineWarmupInFlight: Promise<void> | null = null;
+
+export function warmupOfflinePipeline(tenantId = "default"): Promise<void> {
+  if (!isOfflineMode) return Promise.resolve();
+  if (offlineWarmupDone) return Promise.resolve();
+  if (offlineWarmupInFlight) return offlineWarmupInFlight;
+
+  offlineWarmupInFlight = (async () => {
+    const t0 = performance.now();
+    try {
+      const frameImage = buildSyntheticFaceDataUrl();
+      if (!frameImage) return;
+      const res = await fetch(`${FUNC_URL}/identify-frame`, {
+        method: "POST",
+        headers: await getApiHeaders(),
+        body: JSON.stringify({
+          sourceType: "WEB_CAMERA",
+          tenant_id: tenantId,
+          camera_id: null,
+          frameImage,
+          isMirrored: false,
+          mirrorPreviewOnly: true,
+          originalFrameSize: { width: 128, height: 128 },
+          displaySize: { width: 128, height: 128 },
+        }),
+      });
+      const ms = Math.round(performance.now() - t0);
+      if (!res.ok) {
+        console.warn(`[Preloader] Offline pipeline warmup ${res.status} in ${ms}ms`);
+        return;
+      }
+      offlineWarmupDone = true;
+      console.log(`[Preloader] Offline recognition pipeline warmed in ${ms}ms`);
+    } catch (e) {
+      console.warn("[Preloader] Offline pipeline warmup failed:", e);
+    } finally {
+      offlineWarmupInFlight = null;
+    }
+  })();
+  return offlineWarmupInFlight;
+}
+
+/**
+ * Warm whichever recognition backend this build talks to.
+ *
+ * Call this as early as the user's intent is clear (opening Verification) —
+ * not when the camera turns on — so the cold start overlaps with the camera
+ * permission prompt and stream negotiation instead of delaying the first match.
+ */
+export function warmupRecognitionPipeline(tenantId: string): void {
+  if (isOfflineMode) {
+    warmupOfflinePipeline(tenantId || "default");
+    return;
+  }
+  warmupInferenceBackend();
+  deepWarmupPipeline();
+  if (tenantId) warmupIdentifyRpc(tenantId);
+}

@@ -2,7 +2,9 @@ import { useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useI18n } from "@/contexts/I18nContext";
 import { Navigate } from "react-router-dom";
-import { Scan, Eye, EyeOff, Building2, Rocket } from "lucide-react";
+import { Eye, EyeOff, Building2, Rocket } from "lucide-react";
+import { BrandLogo } from "@/components/BrandLogo";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -101,9 +103,15 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-4">
+      {/* The login screen renders outside AppLayout, so it never had the top
+          bar's theme switcher. That made this — the first screen anyone sees —
+          the one place with no way to change the theme. */}
+      <div className="absolute top-4 end-4">
+        <ThemeToggle />
+      </div>
       <div className="w-full max-w-sm space-y-8">
         <div className="text-center space-y-2">
-          <Scan className="w-10 h-10 text-primary mx-auto" />
+          <BrandLogo size={64} className="mx-auto" />
           <h1 className="text-3xl font-display tracking-widest text-foreground uppercase">Ayonix</h1>
           <p className="text-xs text-muted-foreground tracking-wide">
             {isTrialMode

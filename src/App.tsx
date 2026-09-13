@@ -53,7 +53,11 @@ const RouteFallback = () => (
 const queryClient = new QueryClient();
 
 const App = () => (
-  <ThemeProvider attribute="class" defaultTheme="dark" enableSystem storageKey="ayonix-theme" disableTransitionOnChange>
+  // defaultTheme="system": follow the operating system unless the user has
+  // explicitly picked Light or Dark in the theme switcher. It was "dark",
+  // which meant a user on a light desktop still landed in dark and had to
+  // find the switcher to discover the light theme existed at all.
+  <ThemeProvider attribute="class" defaultTheme="system" enableSystem storageKey="ayonix-theme" disableTransitionOnChange>
   <I18nProvider>
   <QueryClientProvider client={queryClient}>
     <TooltipProvider>

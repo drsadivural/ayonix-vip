@@ -1,13 +1,14 @@
 import { NavLink, useLocation } from "react-router-dom";
 import { useEffect } from "react";
 import { useI18n } from "@/contexts/I18nContext";
+import { BrandLogo } from "@/components/BrandLogo";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
 import { useMenuVisibility } from "@/hooks/useMenuVisibility";
 import { supabase } from "@/integrations/supabase/client";
 import {
   LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
-  ChevronLeft, ChevronRight, Scan, Key, Server,
+  ChevronLeft, ChevronRight, Key, Server,
   Building2, Activity, FileText, Sliders, Workflow, Box, FlaskConical,
   Database, ClipboardCheck, Users, Menu, Bell, Eye,
 } from "lucide-react";
@@ -137,7 +138,7 @@ export function AppSidebar() {
       className="fixed top-0 h-screen bg-sidebar border-e border-sidebar-border flex flex-col z-50 transition-all duration-300 ease-in-out"
     >
       <div className={`flex items-center gap-3 h-14 border-b border-sidebar-border ${collapsed ? "justify-center px-2" : "px-5"}`}>
-        <Scan className="w-6 h-6 text-primary flex-shrink-0" />
+        <BrandLogo size={28} />
         {!collapsed && <span className="font-display text-lg tracking-widest text-foreground uppercase">Ayonix</span>}
       </div>
       <nav className="flex-1 py-4 px-2 space-y-1 overflow-y-auto">
