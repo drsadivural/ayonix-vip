@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from app.geometry import l2_normalize
+
 logger = logging.getLogger(__name__)
 
 
@@ -614,18 +616,32 @@ class OfflineDB:
         conn.close()
 
         result = []
+        skipped = 0
         for r in rows:
             try:
                 emb = json.loads(r["embedding"])
                 tags = json.loads(r["tags"]) if r["tags"] else []
+                vec = np.asarray(emb, dtype=np.float32)
+                # A gallery vector that is not unit length turns every
+                # comparison against it into `cos * ||v||` — the person reads
+                # as a weaker match than they are, and below ~||v|| < threshold
+                # they can never match at all. Normalising here, once per load,
+                # makes the dot product in identify()/verify() a real cosine
+                # whatever produced the vector.
+                if vec.size == 0 or not np.all(np.isfinite(vec)) or np.linalg.norm(vec) == 0:
+                    skipped += 1
+                    continue
                 result.append({
                     "person_id": r["person_id"],
                     "display_name": r["display_name"],
                     "tags": tags,
-                    "embedding": np.array(emb, dtype=np.float32),
+                    "embedding": l2_normalize(vec),
                 })
             except Exception:
+                skipped += 1
                 continue
+        if skipped:
+            logger.warning(f"Skipped {skipped} unusable embedding(s) for tenant {tenant_id}")
         return result
 
     def _invalidate_cache(self, tenant_id: str):
@@ -649,19 +665,27 @@ class OfflineDB:
         if query_norm > 0:
             query = query / query_norm
 
-        matches = []
+        # Collapse to the best score per person before applying `limit`.
+        # The gallery holds one row per enrolled photo, so without this a
+        # person enrolled from five images can occupy every slot in a top-3
+        # and hide the runners-up entirely — the caller asked for three
+        # candidates and got one person three times. Taking the max keeps the
+        # top match identical while making the rest of the list useful.
+        best: Dict[str, Dict] = {}
         for entry in gallery:
             sim = float(np.dot(query, entry["embedding"]))
-            if sim >= threshold:
-                matches.append({
+            if sim < threshold:
+                continue
+            current = best.get(entry["person_id"])
+            if current is None or sim > current["confidence"]:
+                best[entry["person_id"]] = {
                     "person_id": entry["person_id"],
                     "display_name": entry["display_name"],
                     "tags": entry["tags"],
                     "confidence": round(sim, 5),
-                })
+                }
 
-        matches.sort(key=lambda x: x["confidence"], reverse=True)
-        matches = matches[:limit]
+        matches = sorted(best.values(), key=lambda m: m["confidence"], reverse=True)[:limit]
 
         return {
             "matches": matches,

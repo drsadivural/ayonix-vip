@@ -1,11 +1,15 @@
 # Minimal dependency set for `pytest inference-server/tests`.
 #
-# The full requirements.txt pulls in insightface, onnxruntime, opencv and numpy
-# — hundreds of megabytes of ML wheels the auth tests do not touch. app/auth.py
-# depends only on app/config.py, so these are enough.
+# The full requirements.txt pulls in insightface and onnxruntime — hundreds of
+# megabytes of ML wheels these tests do not touch. app/auth.py depends only on
+# app/config.py; the recognition tests need numpy for the alignment maths and
+# the headless OpenCV build to import app/face_engine.py, but never load a
+# model: they feed post-processing the arrays a detector would have returned.
 #
 # Versions match requirements.txt where they overlap.
 fastapi==0.115.0
+numpy==2.1.1
+opencv-python-headless==4.10.0.84
 httpx==0.28.1
 pydantic==2.9.1
 pydantic-settings==2.5.2

@@ -14,6 +14,8 @@ from typing import Any, Dict, Optional
 import cv2
 import numpy as np
 
+from app.geometry import arcface_template, decode_kps, similarity_transform
+
 logger = logging.getLogger(__name__)
 
 _app = None
@@ -140,23 +142,33 @@ def _get_offline_sessions(models_dir: str, gpu: bool = False):
     landmark_path = os.path.join(models_dir, "2d106det.onnx")
     rec_path = os.path.join(models_dir, "w600k_r50.onnx")
 
-    for p in [det_path, landmark_path, rec_path]:
+    # 2d106det is a dense-landmark refiner. ArcFace alignment needs only the
+    # five points SCRFD already returns, so this pipeline does not run it —
+    # it is loaded when present for callers that want it, and its absence is
+    # not a reason to refuse to start.
+    for p in [det_path, rec_path]:
         if not os.path.isfile(p):
             raise FileNotFoundError(f"Model file not found: {p}")
+    has_landmark = os.path.isfile(landmark_path)
+    if not has_landmark:
+        logger.info(f"Optional landmark model absent ({landmark_path}); alignment uses SCRFD keypoints")
 
     try:
         _offline_sessions = {
             "det": ort.InferenceSession(det_path, providers=providers),
-            "landmark": ort.InferenceSession(landmark_path, providers=providers),
             "rec": ort.InferenceSession(rec_path, providers=providers),
         }
+        if has_landmark:
+            _offline_sessions["landmark"] = ort.InferenceSession(landmark_path, providers=providers)
     except Exception as e:
         logger.warning(f"GPU init failed for offline models ({e}), falling back to CPU")
+        cpu = ["CPUExecutionProvider"]
         _offline_sessions = {
-            "det": ort.InferenceSession(det_path, providers=["CPUExecutionProvider"]),
-            "landmark": ort.InferenceSession(landmark_path, providers=["CPUExecutionProvider"]),
-            "rec": ort.InferenceSession(rec_path, providers=["CPUExecutionProvider"]),
+            "det": ort.InferenceSession(det_path, providers=cpu),
+            "rec": ort.InferenceSession(rec_path, providers=cpu),
         }
+        if has_landmark:
+            _offline_sessions["landmark"] = ort.InferenceSession(landmark_path, providers=cpu)
 
     logger.info(f"Offline ONNX models loaded from {models_dir}")
     return _offline_sessions
@@ -235,16 +247,30 @@ def _softmax(x):
 
 
 def postprocess_fd(outputs, prep_meta: Dict[str, Any], score_thresh=0.5):
-    """Shared FD post-processing for webcam + ONVIF."""
+    """
+    Shared FD post-processing for webcam + ONVIF.
+
+    Returns (bboxes, scores, kpss). `kpss` is (N, 5, 2) in original-image
+    pixels when the detector emits keypoints — SCRFD variants with `kps` in
+    them, which det_10g is — and an empty (0, 5, 2) array when it does not.
+
+    The keypoints come out of the same forward pass as the boxes: three more
+    output tensors, already computed, previously dropped on the floor. They
+    are what the face is actually doing, as opposed to where a fixed fraction
+    of the box says the eyes ought to be.
+    """
     input_size = tuple(prep_meta.get("fdInputSize", [640, 640]))
     fmc = 3
     strides = [8, 16, 32]
     bboxes_list = []
     scores_list = []
+    kps_list = []
+    has_kps = len(outputs) >= fmc * 3
 
     for idx in range(fmc):
         scores_raw = np.asarray(outputs[idx])
         bbox_raw = np.asarray(outputs[idx + fmc])
+        kps_raw = np.asarray(outputs[idx + fmc * 2]).reshape(-1, 10) if has_kps else None
 
         if scores_raw.ndim > 1 and scores_raw.shape[-1] == 2:
             scores = _softmax(scores_raw.reshape(-1, 2))[:, 1]
@@ -281,9 +307,15 @@ def postprocess_fd(outputs, prep_meta: Dict[str, Any], score_thresh=0.5):
 
             bboxes_list.append([x1, y1, x2, y2])
             scores_list.append(float(scores[i]))
+            if kps_raw is not None and i < len(kps_raw):
+                kps_list.append(decode_kps(anchor_x, anchor_y, kps_raw[i], strides[idx]))
 
     if not bboxes_list:
-        return np.zeros((0, 4), dtype=np.float32), np.zeros((0,), dtype=np.float32)
+        return (
+            np.zeros((0, 4), dtype=np.float32),
+            np.zeros((0,), dtype=np.float32),
+            np.zeros((0, 5, 2), dtype=np.float32),
+        )
 
     bboxes = np.array(bboxes_list, dtype=np.float32)
     scores = np.array(scores_list, dtype=np.float32)
@@ -299,7 +331,18 @@ def postprocess_fd(outputs, prep_meta: Dict[str, Any], score_thresh=0.5):
     bboxes[:, [0, 2]] = np.clip(bboxes[:, [0, 2]], 0, max(orig_w - 1, 0))
     bboxes[:, [1, 3]] = np.clip(bboxes[:, [1, 3]], 0, max(orig_h - 1, 0))
 
-    return bboxes, scores
+    # Keypoints ride the same letterbox as the boxes, so they undo it the same
+    # way. They are deliberately NOT clipped to the frame: a landmark just off
+    # the edge still carries the geometry the alignment needs, and clamping it
+    # would quietly drag the face's scale and angle toward the border.
+    if len(kps_list) == len(bboxes_list):
+        kpss = np.array(kps_list, dtype=np.float32)
+        kpss[:, :, 0] = (kpss[:, :, 0] - pad_x) / scale
+        kpss[:, :, 1] = (kpss[:, :, 1] - pad_y) / scale
+    else:
+        kpss = np.zeros((0, 5, 2), dtype=np.float32)
+
+    return bboxes, scores, kpss
 
 
 def _nms(bboxes, scores, thresh=0.4):
@@ -333,38 +376,32 @@ def _nms(bboxes, scores, thresh=0.4):
 
 
 def _align_face(image: np.ndarray, landmarks_5: np.ndarray, output_size=(112, 112)) -> np.ndarray:
-    """Align face using 5-point landmarks (ArcFace standard alignment)."""
-    dst = np.array([
-        [38.2946, 51.6963],
-        [73.5318, 51.5014],
-        [56.0252, 71.7366],
-        [41.5493, 92.3655],
-        [70.7299, 92.2041],
-    ], dtype=np.float32)
+    """
+    Warp a face onto the canonical ArcFace 5-point template.
 
-    src = landmarks_5.astype(np.float32)
-    M = cv2.estimateAffinePartial2D(src, dst)[0]
-    if M is None:
+    The fit is a least-squares similarity transform over all five points
+    (see geometry.similarity_transform). It replaces cv2.estimateAffinePartial2D,
+    whose RANSAC default could drop a genuine landmark and return a transform
+    fitted to four — or None — giving the same face a different embedding on
+    different frames.
+    """
+    dst = arcface_template(int(output_size[0]))
+    src = np.asarray(landmarks_5, dtype=np.float32)
+
+    M = None
+    try:
+        M = similarity_transform(src, dst)
+    except ValueError as e:
+        logger.warning(f"[Align] similarity transform failed ({e}); falling back to centre crop")
+
+    if M is None or not np.all(np.isfinite(M)):
         h, w = image.shape[:2]
         cx, cy = w // 2, h // 2
         half = min(cx, cy, 56)
         crop = image[cy - half:cy + half, cx - half:cx + half]
         return cv2.resize(crop, output_size)
 
-    aligned = cv2.warpAffine(image, M, output_size, borderValue=0)
-    return aligned
-
-
-def preprocess_for_lm(image: np.ndarray, bbox: np.ndarray) -> np.ndarray:
-    """Shared landmark stage input preparation."""
-    x1, y1, x2, y2 = [int(v) for v in bbox]
-    h, w = image.shape[:2]
-    x1, y1 = max(0, x1), max(0, y1)
-    x2, y2 = min(w, x2), min(h, y2)
-    if x2 <= x1 or y2 <= y1:
-        return np.zeros((112, 112, 3), dtype=np.uint8)
-    crop = image[y1:y2, x1:x2]
-    return cv2.resize(crop, (112, 112), interpolation=cv2.INTER_LINEAR)
+    return cv2.warpAffine(image, M, output_size, borderValue=0)
 
 
 def preprocess_for_fr(aligned_face: np.ndarray) -> np.ndarray:
@@ -389,6 +426,52 @@ def _extract_embedding_offline(rec_session, aligned_face: np.ndarray) -> list:
         embedding = embedding / norm
 
     return embedding.tolist()
+
+
+def _bbox_fraction_landmarks(x1: float, y1: float, x2: float, y2: float) -> np.ndarray:
+    """
+    The five points a face would have if every face were identical and facing
+    straight ahead. Used only when the detector gives us nothing better.
+
+    This was the pipeline's sole source of landmarks. Because the points are a
+    fixed shape scaled into the box, the resulting warp carries no pose
+    information at all: every face is aligned as though frontal, so a head
+    turned or tilted lands in the crop turned or tilted, and its embedding
+    drifts away from the frontal gallery shot it should match.
+    """
+    w, h = x2 - x1, y2 - y1
+    return np.array([
+        [x1 + w * 0.3, y1 + h * 0.35],
+        [x1 + w * 0.7, y1 + h * 0.35],
+        [x1 + w * 0.5, y1 + h * 0.55],
+        [x1 + w * 0.35, y1 + h * 0.75],
+        [x1 + w * 0.65, y1 + h * 0.75],
+    ], dtype=np.float32)
+
+
+def _landmarks_for(kps, x1: float, y1: float, x2: float, y2: float) -> np.ndarray:
+    """
+    Prefer the detector's own keypoints; fall back to box fractions.
+
+    The guards are for a keypoint head that regressed nonsense: non-finite
+    values, or eyes so close together that the similarity fit would blow the
+    crop up to an arbitrary scale. Half the box width is a generous ceiling on
+    interocular distance and a tenth of it a generous floor, so this rejects
+    only genuinely broken output.
+    """
+    if kps is None:
+        return _bbox_fraction_landmarks(x1, y1, x2, y2)
+
+    pts = np.asarray(kps, dtype=np.float32)
+    if pts.shape != (5, 2) or not np.all(np.isfinite(pts)):
+        return _bbox_fraction_landmarks(x1, y1, x2, y2)
+
+    box_w = max(1.0, float(x2 - x1))
+    eye_dist = float(np.linalg.norm(pts[1] - pts[0]))
+    if eye_dist < box_w * 0.10 or eye_dist > box_w * 1.50:
+        return _bbox_fraction_landmarks(x1, y1, x2, y2)
+
+    return pts
 
 
 def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
@@ -433,7 +516,7 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     tensor, prep_meta = preprocess_for_fd(image, input_size=input_size)
     input_name = det_session.get_inputs()[0].name
     det_outputs = det_session.run(None, {input_name: tensor})
-    bboxes, scores = postprocess_fd(det_outputs, prep_meta, score_thresh=primary_thresh)
+    bboxes, scores, kpss = postprocess_fd(det_outputs, prep_meta, score_thresh=primary_thresh)
 
     logger.info(f"[FD] source={source} detSize={input_size} thresh={primary_thresh:.2f} rawDetections={len(bboxes)} frameShape={h}x{w}")
 
@@ -443,7 +526,7 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
         tensor2, prep_meta2 = preprocess_for_fd(enhanced, input_size=input_size)
         det_outputs2 = det_session.run(None, {input_name: tensor2})
         fb_thresh = max(0.40, primary_thresh - 0.05)
-        bboxes, scores = postprocess_fd(det_outputs2, prep_meta2, score_thresh=fb_thresh)
+        bboxes, scores, kpss = postprocess_fd(det_outputs2, prep_meta2, score_thresh=fb_thresh)
         prep_meta = prep_meta2
 
     debug_info = {
@@ -458,11 +541,14 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
         return []
 
     keep = _nms(bboxes, scores, thresh=0.35)
+    have_kps = len(kpss) == len(bboxes)
     bboxes = bboxes[keep][:max_faces]
     scores = scores[keep][:max_faces]
+    kpss = kpss[keep][:max_faces] if have_kps else [None] * len(bboxes)
+    debug_info["alignmentSource"] = "scrfd_keypoints" if have_kps else "bbox_fractions"
 
     results = []
-    for bbox, score in zip(bboxes, scores):
+    for bbox, score, kps in zip(bboxes, scores, kpss):
         x1, y1, x2, y2 = bbox.astype(int)
         x1, y1 = max(0, x1), max(0, y1)
         x2, y2 = min(w, x2), min(h, y2)
@@ -483,19 +569,7 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
         if min_edge < 48 and float(score) < 0.60:
             continue
 
-        lm_input = preprocess_for_lm(image, np.array([x1, y1, x2, y2]))
-        bh, bw = lm_input.shape[:2]
-        landmarks_5 = np.array([
-            [x1 + (x2 - x1) * 0.3, y1 + (y2 - y1) * 0.35],
-            [x1 + (x2 - x1) * 0.7, y1 + (y2 - y1) * 0.35],
-            [x1 + (x2 - x1) * 0.5, y1 + (y2 - y1) * 0.55],
-            [x1 + (x2 - x1) * 0.35, y1 + (y2 - y1) * 0.75],
-            [x1 + (x2 - x1) * 0.65, y1 + (y2 - y1) * 0.75],
-        ], dtype=np.float32)
-
-        if bw <= 0 or bh <= 0:
-            continue
-
+        landmarks_5 = _landmarks_for(kps, x1, y1, x2, y2)
         aligned = _align_face(image, landmarks_5)
         embedding = _extract_embedding_offline(rec_session, aligned)
 
