@@ -8,7 +8,8 @@ import { useRef, useCallback, useEffect, useState } from "react";
 import type { DetectedFace, PersonCategory, LiveDetection } from "@/types/verification";
 import { useTenant } from "@/contexts/TenantContext";
 import { useSettings } from "@/stores/settingsStore";
-import { fetchPersonThumbnailUrl } from "@/hooks/usePersonThumbnail";
+import { fetchPersonThumbnailUrl, peekPersonThumbnailUrl } from "@/hooks/usePersonThumbnail";
+import { calibratedConfidence, cosineForConfidence, isCalibration, type Calibration } from "@/lib/calibration";
 import { generateIdentityThumbnail } from "@/lib/identityThumbnail";
 import { supabase } from "@/integrations/supabase/client";
 import { getAuthHeadersOrPublic } from "@/lib/apiAuth";
@@ -159,6 +160,25 @@ function faceFromIdentifyFramePayload(
     recognition: fallback?.recognition ?? null,
     validation: fallback?.validation,
   };
+}
+
+/**
+ * Attach a person's enrolment photo to a recognition result once it arrives.
+ *
+ * The photo decorates the result; it is not part of it. Matches are published
+ * the moment identify returns and the photo fills in afterwards — waiting for
+ * it first held every match back by a database lookup and an image fetch,
+ * about 1.5 s on the first sighting of each person.
+ */
+function attachEnrolmentPhoto(rec: { personId: string; photoUrl?: string }, tenantId: string): void {
+  const cached = peekPersonThumbnailUrl(rec.personId);
+  if (cached) {
+    rec.photoUrl = cached;
+    return;
+  }
+  void fetchPersonThumbnailUrl(tenantId, rec.personId).then((url) => {
+    if (url) rec.photoUrl = url;
+  });
 }
 
 function tagToCategory(tags: string[] | null): PersonCategory {
@@ -515,14 +535,13 @@ export function useWebcamRecognition(
       }
 
       if (currentMatch) {
-        const photoUrl = await fetchPersonThumbnailUrl(tenantId, currentMatch.personId);
-        const recognition = {
+        const recognition: { personId: string; name: string; category: PersonCategory; confidence: number; photoUrl?: string } = {
           personId: currentMatch.personId,
           name: currentMatch.name,
           category: currentMatch.category,
           confidence: currentMatch.confidence,
-          photoUrl: photoUrl ?? undefined,
         };
+        attachEnrolmentPhoto(recognition, tenantId);
         face.recognition = recognition;
         backendFace.recognition = recognition;
         const det: LiveDetection = {
@@ -569,7 +588,7 @@ export function useWebcamRecognition(
     let embedding: number[] | null = null;
     let usedFallback = false;
 
-    const tryExtractEmbedding = async (imageData: string): Promise<{ embedding: number[] | null; noFace: boolean }> => {
+    const tryExtractEmbedding = async (imageData: string): Promise<{ embedding: number[] | null; noFace: boolean; calibration?: Calibration }> => {
       const authHeaders = await getAuthHeaders();
       const res = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
@@ -591,19 +610,22 @@ export function useWebcamRecognition(
       if (!data.embedding || !Array.isArray(data.embedding)) {
         return { embedding: null, noFace: !!data.no_face };
       }
-      return { embedding: data.embedding, noFace: false };
+      return { embedding: data.embedding, noFace: false, calibration: isCalibration(data.calibration) ? data.calibration : undefined };
     };
 
     // Attempt 1: raw crop (best for normal conditions)
     const attempt1 = await tryExtractEmbedding(rawImage);
+    let calibration: Calibration | undefined;
     if (attempt1.embedding) {
       embedding = attempt1.embedding;
+      calibration = attempt1.calibration;
     } else if (attempt1.noFace && processedImage) {
       // Attempt 2: aligned + normalized crop (better for occlusion, angle, expressions)
       console.log(`[Recognition] Raw crop no-face for track ${trackId}, retrying with processed crop`);
       const attempt2 = await tryExtractEmbedding(processedImage);
       if (attempt2.embedding) {
         embedding = attempt2.embedding;
+        calibration = attempt2.calibration;
         usedFallback = true;
         console.log(`[Recognition] Fallback processed crop succeeded for track ${trackId}`);
       }
@@ -618,15 +640,24 @@ export function useWebcamRecognition(
       console.log(`[Recognition] Using fallback embedding for track ${trackId}`);
     }
 
-    // Multi-frame embedding stabilization
-    embedding = embeddingStabilizer.add(trackId, embedding);
+    // Multi-frame embedding stabilisation is for engines that report a raw
+    // cosine. A calibrated engine's numbers describe this exact probe:
+    // averaging it with earlier frames would score a different vector against
+    // this one's calibration. The first frame is never averaged either way.
+    if (!calibration) embedding = embeddingStabilizer.add(trackId, embedding);
+
+    // The hosted matcher compares raw cosines. With a calibrated engine the
+    // threshold is a confidence, so send the cosine this probe needs to reach
+    // it — exact per probe — and read the results back as confidence.
+    const matcherThreshold = calibration ? cosineForConfidence(calibration, threshold) : threshold;
+    const asConfidence = (cosine: number) => (calibration ? calibratedConfidence(calibration, cosine) : cosine);
 
     // Identify against enrolled persons
     const identHeaders = await getAuthHeaders();
     const identRes = await fetch(`${FUNC_URL}/identify`, {
       method: "POST",
       headers: identHeaders,
-      body: JSON.stringify({ tenant_id: tenantId, embedding, threshold, limit: 3 }),
+      body: JSON.stringify({ tenant_id: tenantId, embedding, threshold: matcherThreshold, limit: 3 }),
     });
 
     if (!identRes.ok) {
@@ -641,21 +672,21 @@ export function useWebcamRecognition(
           personId: top_match.person_id,
           name: top_match.display_name,
           category: tagToCategory(top_match.tags),
-          confidence: top_match.confidence,
+          confidence: asConfidence(top_match.confidence),
           tags: top_match.tags || [],
         }
       : null;
 
     if (currentMatch) {
       // MATCH — create detection event
-      const photoUrl = await fetchPersonThumbnailUrl(tenantId, currentMatch.personId);
-      face.recognition = {
+      const recognition: { personId: string; name: string; category: PersonCategory; confidence: number; photoUrl?: string } = {
         personId: currentMatch.personId,
         name: currentMatch.name,
         category: currentMatch.category,
         confidence: currentMatch.confidence,
-        photoUrl: photoUrl ?? undefined,
       };
+      attachEnrolmentPhoto(recognition, tenantId);
+      face.recognition = recognition;
 
       const det: LiveDetection = {
         id: `webcam_${Date.now()}_${trackId}`,

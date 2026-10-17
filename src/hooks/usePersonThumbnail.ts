@@ -55,6 +55,12 @@ export function usePersonThumbnail(personId: string | null) {
  */
 const thumbnailCache = new Map<string, { url: string | null; ts: number }>();
 
+/** A person's cached enrolment photo URL, or null — never fetches. */
+export function peekPersonThumbnailUrl(personId: string): string | null {
+  const cached = thumbnailCache.get(personId);
+  return cached && Date.now() - cached.ts < 5 * 60 * 1000 ? cached.url : null;
+}
+
 export async function fetchPersonThumbnailUrl(
   tenantId: string,
   personId: string

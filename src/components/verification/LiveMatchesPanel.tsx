@@ -87,6 +87,9 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
         const key = rec.personId;
         const existing = map.get(key);
         if (existing) {
+          // Matches are published before the person's enrolment photo has
+          // loaded; pick it up on a later poll rather than only at creation.
+          if (!existing.enrolledThumbnail && rec.photoUrl) existing.enrolledThumbnail = rec.photoUrl;
           if (det.timestamp > existing.lastMatchedAt) {
             existing.matchCount += 1;
             existing.lastMatchedAt = det.timestamp;
