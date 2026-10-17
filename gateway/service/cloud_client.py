@@ -5,7 +5,6 @@ All communication is outbound-only — no inbound firewall rules needed.
 
 import asyncio
 import logging
-import platform
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -25,6 +24,7 @@ class CloudClient:
         # which produces "Event ... is bound to a different event loop"
         # errors. Keep one client per event-loop instead of sharing one.
         self._clients: Dict[int, httpx.AsyncClient] = {}
+        self._tasks: List[asyncio.Task] = []
 
     def _get_client(self) -> httpx.AsyncClient:
         try:
@@ -50,24 +50,6 @@ class CloudClient:
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.config.gateway_token}",
         }
-
-    async def pair(self, code: str) -> Dict[str, Any]:
-        """Exchange pairing code for gateway credentials."""
-        url = self.config.cloud_api_base or ""
-        if not url:
-            raise ValueError("cloud_api_base not configured for pairing")
-
-        resp = await self._client.post(
-            f"{url}/gateways/pair",
-            json={
-                "code": code.upper().strip(),
-                "name": f"Gateway-{platform.node()[:20]}",
-                "os": platform.system(),
-                "version": VERSION,
-            },
-        )
-        resp.raise_for_status()
-        return resp.json()
 
     async def heartbeat(self):
         """Send heartbeat to SaaS."""
@@ -118,13 +100,23 @@ class CloudClient:
 
     async def start_background_loops(self, command_handler):
         """Start heartbeat, command polling, and camera sync loops."""
+        if self._running:
+            return
         self._running = True
-        asyncio.create_task(self._heartbeat_loop())
-        asyncio.create_task(self._poll_loop(command_handler))
-        asyncio.create_task(self._sync_loop())
+        self._tasks = [
+            asyncio.create_task(self._heartbeat_loop()),
+            asyncio.create_task(self._poll_loop(command_handler)),
+            asyncio.create_task(self._sync_loop()),
+        ]
 
     def stop(self):
+        # Cancel rather than only clearing the flag: a loop asleep between
+        # rounds would otherwise wake after a quick unpair → pair, find the
+        # flag set again, and run alongside the new loops with stale state.
         self._running = False
+        for task in self._tasks:
+            task.cancel()
+        self._tasks = []
 
     async def _heartbeat_loop(self):
         while self._running:

@@ -12,7 +12,7 @@ MUTEX_NAME = "Global\\AyonixGatewayServiceSingleton"
 
 def _log(message: str) -> None:
     try:
-        log_dir = Path.home() / ".ayonix-gateway"
+        log_dir = Path(os.environ.get("AYONIX_GATEWAY_HOME", "").strip() or Path.home() / ".ayonix-gateway")
         log_dir.mkdir(parents=True, exist_ok=True)
         with open(log_dir / "gateway.log", "a", encoding="utf-8") as f:
             f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}\n")
@@ -30,7 +30,13 @@ except Exception:
     pass
 
 
-if sys.platform == "win32":
+# `pair`, `status` and `unpair` are commands run alongside the service (by the
+# setup wizard, or an administrator), not a second service instance: they skip
+# the mutex. Same list as CLI_COMMANDS in service_entry.py, which runs them.
+CLI_COMMANDS = ("pair", "status", "unpair")
+_is_cli = len(sys.argv) > 1 and sys.argv[1].lower() in CLI_COMMANDS
+
+if sys.platform == "win32" and not _is_cli:
     try:
         kernel32 = ctypes.windll.kernel32
         kernel32.CreateMutexW.restype = wintypes.HANDLE
