@@ -172,8 +172,12 @@ const Verification = () => {
   const hasWebcam = selectedCameraIds.includes("webcam");
   const { width: sidebarWidth } = useSidebarCollapsed();
 
+  // The console is a dark surface in both themes: a video wall, with chrome
+  // and overlays drawn in white over footage. `dark` scopes the dark palette
+  // to it, so its theme-token text stays light on that surface — in the
+  // light theme it otherwise came out dark-on-dark (names, camera labels).
   return (
-    <div className="fixed inset-0 mt-14 flex flex-col bg-[hsl(0,0%,5%)]" style={{ marginLeft: `${sidebarWidth}px` }}>
+    <div className="dark fixed inset-0 mt-14 flex flex-col bg-[hsl(0,0%,5%)] text-foreground" style={{ marginLeft: `${sidebarWidth}px` }}>
       <VerificationTopBar
         gridPreset={gridPreset}
         onGridPresetChange={handlePresetChange}

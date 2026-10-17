@@ -130,6 +130,18 @@ describe("match inspector", () => {
   });
 });
 
+describe("surveillance console", () => {
+  // Verification draws on a fixed dark surface whatever the theme, but its
+  // text used theme tokens, so in the light theme the matched person's name,
+  // the camera list and the title were near-black on near-black.
+  it("scopes the dark palette to its own dark surface", () => {
+    const src = read("src/pages/Verification.tsx");
+    const root = src.match(/<div className="([^"]*bg-\[hsl\(0,0%,5%\)\][^"]*)"/)?.[1];
+    expect(root).toBeDefined();
+    expect(root).toMatch(/(^|\s)dark(\s|$)/);
+  });
+});
+
 describe("camera gateway console", () => {
   // A separate app with its own palette and no next-themes. It shipped with a
   // single dark token set in :root, no darkMode in its Tailwind config and a

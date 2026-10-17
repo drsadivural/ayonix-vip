@@ -218,7 +218,12 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
           className="absolute top-11 left-0 right-0 z-20 flex items-center justify-center px-4 py-2.5"
           style={{ background: `linear-gradient(to right, ${matchColor}40, ${matchColor}15, ${matchColor}40)`, borderBottom: `2px solid ${matchColor}60` }}
         >
-          <span className="text-base font-bold tracking-wide drop-shadow-lg" style={{ color: matchColor }}>
+          {/* The name is white: the banner behind it is tinted with the
+              category colour, so a name drawn in that colour too (Guest's
+              grey-green) was barely legible. The colour stays on the banner,
+              its border and this dot. */}
+          <span className="w-2 h-2 rounded-full mr-2 shrink-0" style={{ background: matchColor }} aria-hidden />
+          <span className="text-base font-bold tracking-wide text-white drop-shadow-lg">
             {match.name}
           </span>
           <span className="text-xs text-white/70 ml-3 font-medium">
