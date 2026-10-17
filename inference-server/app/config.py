@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     offline_mode: bool = False
     models_dir: str = "/models/arcface"  # Local model directory when offline
     db_path: str = "/data/ayonix.db"  # SQLite path for offline gallery
+    # Uploaded enrollment photos. Nothing is written or served outside it
+    # (see enrollment_files.py).
+    enrollment_dir: str = "/data/enrollment"
 
     # ── Recognition engine ──
     # "auto" uses the Ayonix FRS 1:N engine when its package is mounted at

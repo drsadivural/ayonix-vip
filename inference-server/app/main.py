@@ -21,7 +21,7 @@ from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import ayonix_engine, reembed
+from . import ayonix_engine, enrollment_files, reembed
 from .ayonix_engine import EngineUnavailable
 from .auth import ApiKeyMiddleware
 from .config import settings
@@ -2360,9 +2360,13 @@ async def add_enrollment_image(
 ):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
-    from pathlib import Path
-    safe_path = image_path or f"{tenant_id}/{person_id}/{int(time.time() * 1000)}.jpg"
-    target = Path("/data/enrollment") / safe_path.strip("/")
+    # `image_path` is the name the console proposes; only its extension is kept.
+    try:
+        target = enrollment_files.new_image_path(
+            settings.enrollment_dir, tenant_id, person_id, image_path or image.filename or ""
+        )
+    except enrollment_files.UnsafePath as exc:
+        raise HTTPException(400, str(exc))
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(await image.read())
     db = _get_offline_db()
@@ -2377,9 +2381,10 @@ async def get_enrollment_image_file(image_id: str):
         raise HTTPException(404, "Offline-only endpoint")
     db = _get_offline_db()
     matches = [r for r in db.list_enrollment_images("default") if r["id"] == image_id]
-    if not matches:
+    path = enrollment_files.contained(settings.enrollment_dir, matches[0]["image_path"]) if matches else None
+    if path is None or not path.is_file():
         raise HTTPException(404, "Enrollment image not found")
-    return FileResponse(matches[0]["image_path"], media_type="image/jpeg")
+    return FileResponse(path, media_type="image/jpeg")
 
 
 @app.delete("/api/enrollment-images/{image_id}")
@@ -2390,11 +2395,14 @@ async def delete_enrollment_image(image_id: str):
     row = db.delete_enrollment_image(image_id)
     if not row:
         raise HTTPException(404, "Enrollment image not found")
-    try:
-        import os
-        os.remove(row["image_path"])
-    except OSError:
-        pass
+    # A row pointing outside the enrollment folder (written before uploads were
+    # confined) is dropped, but its path is never handed to os.remove.
+    path = enrollment_files.contained(settings.enrollment_dir, row["image_path"])
+    if path is not None:
+        try:
+            path.unlink()
+        except OSError:
+            pass
     return {"ok": True}
 
 
