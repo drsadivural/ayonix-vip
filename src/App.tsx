@@ -12,7 +12,7 @@ import { AuthProvider } from "@/contexts/AuthContext";
 import { TenantProvider } from "@/contexts/TenantContext";
 import { I18nProvider } from "@/contexts/I18nContext";
 import { LicenseProvider } from "@/contexts/LicenseContext";
-import { ProtectedRoute, LicensedRoute } from "@/components/RouteGuards";
+import { ProtectedRoute, LicensedShell } from "@/components/RouteGuards";
 import { ThemeProvider } from "next-themes";
 import LoginPage from "./pages/LoginPage";
 import NotFound from "./pages/NotFound";
@@ -25,7 +25,6 @@ import NotFound from "./pages/NotFound";
 const Dashboard        = lazy(() => import("./pages/Dashboard"));
 const Cameras          = lazy(() => import("./pages/Cameras"));
 const Enrollment       = lazy(() => import("./pages/Enrollment"));
-const Verification     = lazy(() => import("./pages/Verification"));
 const EventHistory     = lazy(() => import("./pages/EventHistory"));
 const Integrations     = lazy(() => import("./pages/Integrations"));
 const SettingsPage     = lazy(() => import("./pages/SettingsPage"));
@@ -74,30 +73,35 @@ const App = () => (
               <Route path="/login" element={<LoginPage />} />
               <Route path="/license" element={<ProtectedRoute><LicensePage /></ProtectedRoute>} />
               <Route path="/onboarding" element={<Onboarding />} />
-              <Route path="/" element={<LicensedRoute><Dashboard /></LicensedRoute>} />
-              <Route path="/cameras" element={<LicensedRoute><Cameras /></LicensedRoute>} />
-              <Route path="/enrollment" element={<LicensedRoute><Enrollment /></LicensedRoute>} />
-              <Route path="/verification" element={<LicensedRoute><Verification /></LicensedRoute>} />
-              <Route path="/events" element={<LicensedRoute><EventHistory /></LicensedRoute>} />
-              <Route path="/integrations" element={<LicensedRoute><Integrations /></LicensedRoute>} />
-              <Route path="/settings" element={<LicensedRoute><SettingsPage /></LicensedRoute>} />
-              <Route path="/settings/alerts" element={<LicensedRoute><AlertsSettings /></LicensedRoute>} />
-              <Route path="/gateway" element={<LicensedRoute><GatewaysSettings /></LicensedRoute>} />
-              <Route path="/settings/gateways" element={<Navigate to="/gateway" replace />} />
-              <Route path="/pipeline" element={<LicensedRoute><PipelineSettings /></LicensedRoute>} />
-              <Route path="/models" element={<LicensedRoute><ModelManagement /></LicensedRoute>} />
-              <Route path="/evaluation" element={<LicensedRoute><Evaluation /></LicensedRoute>} />
-              <Route path="/index" element={<LicensedRoute><IndexManagement /></LicensedRoute>} />
-              <Route path="/pipeline-audit" element={<LicensedRoute><PipelineAudit /></LicensedRoute>} />
-              <Route path="/users" element={<LicensedRoute><UserManagement /></LicensedRoute>} />
-              <Route path="/watchlist" element={<LicensedRoute><WatchlistPage /></LicensedRoute>} />
-              <Route path="/admin/tenants" element={<LicensedRoute><AdminTenants /></LicensedRoute>} />
-              <Route path="/admin/health" element={<LicensedRoute><PlatformHealth /></LicensedRoute>} />
-              <Route path="/admin/audit" element={<LicensedRoute><AdminAuditLogs /></LicensedRoute>} />
-              <Route path="/admin/system" element={<LicensedRoute><SystemDesign /></LicensedRoute>} />
-              <Route path="/admin/settings" element={<LicensedRoute><SettingsPage /></LicensedRoute>} />
-              <Route path="/admin/menu" element={<LicensedRoute><MenuVisibility /></LicensedRoute>} />
-              <Route path="*" element={<LicensedRoute><NotFound /></LicensedRoute>} />
+              {/* Licensed pages share one mounted shell. Verification is rendered
+                  by the shell itself and kept alive across navigation — see
+                  LicensedShell — so its route renders nothing here. */}
+              <Route element={<LicensedShell />}>
+                <Route path="/" element={<Dashboard />} />
+                <Route path="/cameras" element={<Cameras />} />
+                <Route path="/enrollment" element={<Enrollment />} />
+                <Route path="/verification" element={null} />
+                <Route path="/events" element={<EventHistory />} />
+                <Route path="/integrations" element={<Integrations />} />
+                <Route path="/settings" element={<SettingsPage />} />
+                <Route path="/settings/alerts" element={<AlertsSettings />} />
+                <Route path="/gateway" element={<GatewaysSettings />} />
+                <Route path="/settings/gateways" element={<Navigate to="/gateway" replace />} />
+                <Route path="/pipeline" element={<PipelineSettings />} />
+                <Route path="/models" element={<ModelManagement />} />
+                <Route path="/evaluation" element={<Evaluation />} />
+                <Route path="/index" element={<IndexManagement />} />
+                <Route path="/pipeline-audit" element={<PipelineAudit />} />
+                <Route path="/users" element={<UserManagement />} />
+                <Route path="/watchlist" element={<WatchlistPage />} />
+                <Route path="/admin/tenants" element={<AdminTenants />} />
+                <Route path="/admin/health" element={<PlatformHealth />} />
+                <Route path="/admin/audit" element={<AdminAuditLogs />} />
+                <Route path="/admin/system" element={<SystemDesign />} />
+                <Route path="/admin/settings" element={<SettingsPage />} />
+                <Route path="/admin/menu" element={<MenuVisibility />} />
+                <Route path="*" element={<NotFound />} />
+              </Route>
             </Routes>
             </Suspense>
           </BrowserRouter>
