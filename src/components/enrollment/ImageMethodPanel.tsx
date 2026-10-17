@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { getOrCreateImageDetector, getImageDetectorState } from "@/lib/preloader";
 import type { EnrollmentFace } from "./CreatePersonDialog";
 import FaceTileGrid, { type FaceTileItem } from "./FaceTileGrid";
+import { canvasFont } from "@/lib/typography";
 
 // ─── Detector singleton (shared via preloader) ───
 
@@ -365,7 +366,7 @@ export default function ImageMethodPanel({ onAddFaces }: Props) {
       ctx.lineWidth = 2;
       ctx.strokeRect(bb.originX, bb.originY, bb.width, bb.height);
       ctx.fillStyle = ctx.strokeStyle;
-      ctx.font = "12px monospace";
+      ctx.font = canvasFont(12, "400", "monospace");
       ctx.fillText(`${(score * 100).toFixed(1)}%`, bb.originX, bb.originY - 4);
 
       // Draw keypoints
@@ -544,7 +545,7 @@ export default function ImageMethodPanel({ onAddFaces }: Props) {
 
           {showDebugOverlay && lastCanvasRef.current && (
             <div className="border border-border rounded overflow-hidden bg-black">
-              <p className="text-[10px] text-muted-foreground px-2 py-1 bg-muted/50">
+              <p className="text-10 text-muted-foreground px-2 py-1 bg-muted/50">
                 Debug overlay — green=≥0.5, yellow=≥0.3, red=≥0.2, keypoints=cyan
               </p>
               <canvas ref={debugCanvasRef} className="w-full max-h-[400px] object-contain" />

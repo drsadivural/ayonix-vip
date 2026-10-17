@@ -349,10 +349,10 @@ const Enrollment = () => {
                 <div className="flex-1 min-w-0 space-y-1.5">
                   <p className="text-sm text-foreground truncate">{person.display_name}</p>
                   <div className="flex items-center gap-2">
-                    <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
+                    <span className={`inline-flex items-center gap-1 text-10 px-2 py-0.5 rounded ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
                       <TagIcon className="w-3 h-3" strokeWidth={1.5} />{mainTag}
                     </span>
-                    <span className={`text-[10px] px-2 py-0.5 rounded ${
+                    <span className={`text-10 px-2 py-0.5 rounded ${
                       person.status === "enrolled" ? "bg-success/20 text-success" : 
                       person.status === "failed" ? "bg-destructive/20 text-destructive" : 
                       "bg-warning/20 text-warning"
@@ -360,7 +360,7 @@ const Enrollment = () => {
                       {person.status === "enrolled" ? "completed" : person.status}
                     </span>
                   </div>
-                  <p className="text-[10px] text-muted-foreground">{t("enrollment.enrolled")} {new Date(person.created_at).toLocaleDateString()}</p>
+                  <p className="text-10 text-muted-foreground">{t("enrollment.enrolled")} {new Date(person.created_at).toLocaleDateString()}</p>
                 </div>
                 <div className="self-start flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                   <div onClick={(e) => e.stopPropagation()}>
@@ -391,10 +391,10 @@ const Enrollment = () => {
               onCheckedChange={toggleAll}
               className="data-[state=indeterminate]:bg-primary data-[state=indeterminate]:text-primary-foreground"
             />
-            <span className="text-[10px] text-muted-foreground uppercase tracking-wider flex-1">Name</span>
-            <span className="text-[10px] text-muted-foreground uppercase tracking-wider w-24">Category</span>
-            <span className="text-[10px] text-muted-foreground uppercase tracking-wider w-20">Status</span>
-            <span className="text-[10px] text-muted-foreground uppercase tracking-wider w-24 text-right">Date</span>
+            <span className="text-10 text-muted-foreground uppercase tracking-wider flex-1">Name</span>
+            <span className="text-10 text-muted-foreground uppercase tracking-wider w-24">Category</span>
+            <span className="text-10 text-muted-foreground uppercase tracking-wider w-20">Status</span>
+            <span className="text-10 text-muted-foreground uppercase tracking-wider w-24 text-right">Date</span>
             <span className="w-8" />
           </div>
           {filteredPersons.map((person) => {
@@ -423,17 +423,17 @@ const Enrollment = () => {
                 <div className="flex-1 min-w-0">
                   <p className="text-sm text-foreground truncate">{person.display_name}</p>
                 </div>
-                <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded w-24 ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
+                <span className={`inline-flex items-center gap-1 text-10 px-2 py-0.5 rounded w-24 ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
                   <TagIcon className="w-3 h-3" strokeWidth={1.5} />{mainTag}
                 </span>
-                <span className={`text-[10px] px-2 py-0.5 rounded w-20 text-center ${
+                <span className={`text-10 px-2 py-0.5 rounded w-20 text-center ${
                   person.status === "enrolled" ? "bg-success/20 text-success" : 
                   person.status === "failed" ? "bg-destructive/20 text-destructive" : 
                   "bg-warning/20 text-warning"
                 }`}>
                   {person.status === "enrolled" ? "completed" : person.status}
                 </span>
-                <p className="text-[10px] text-muted-foreground w-24 text-right">{new Date(person.created_at).toLocaleDateString()}</p>
+                <p className="text-10 text-muted-foreground w-24 text-right">{new Date(person.created_at).toLocaleDateString()}</p>
                 <div onClick={(e) => e.stopPropagation()} className="opacity-0 group-hover:opacity-100 transition-opacity">
                   <AddToWatchlistButton personId={person.id} personName={person.display_name} size="sm" variant="ghost" />
                 </div>

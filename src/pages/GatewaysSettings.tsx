@@ -129,7 +129,7 @@ const GatewaysSettings = () => {
                 </div>
               </div>
               <div className="flex items-center gap-3">
-                {d.sha && <span className="text-[10px] text-muted-foreground font-mono hidden md:block">SHA256: {d.sha}</span>}
+                {d.sha && <span className="text-10 text-muted-foreground font-mono hidden md:block">SHA256: {d.sha}</span>}
                 {d.url ? (
                   <a href={d.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">
                     <Download className="w-3.5 h-3.5" strokeWidth={1.5} />Download
@@ -144,10 +144,10 @@ const GatewaysSettings = () => {
           ))}
           {manifest && (
             <div className="flex items-center gap-3">
-              <p className="text-[10px] text-muted-foreground">Version {manifest.version}</p>
+              <p className="text-10 text-muted-foreground">Version {manifest.version}</p>
               {manifest.releaseNotesUrl && (
                 <a href={manifest.releaseNotesUrl} target="_blank" rel="noopener noreferrer"
-                  className="text-[10px] text-primary hover:underline flex items-center gap-1">
+                  className="text-10 text-primary hover:underline flex items-center gap-1">
                   Release notes <ExternalLink className="w-2.5 h-2.5" />
                 </a>
               )}

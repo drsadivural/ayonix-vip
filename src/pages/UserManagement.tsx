@@ -421,7 +421,7 @@ export default function UserManagement() {
                     <TableCell className="text-sm text-foreground font-medium">{u.full_name || "—"}</TableCell>
                     <TableCell className="text-sm text-muted-foreground">{u.email}</TableCell>
                     <TableCell>
-                      <Badge variant="secondary" className={`text-[10px] uppercase tracking-wider ${ROLE_COLORS[u.role] || ""}`}>
+                      <Badge variant="secondary" className={`text-10 uppercase tracking-wider ${ROLE_COLORS[u.role] || ""}`}>
                         <RoleIcon className="w-3 h-3 mr-1" />{u.role}
                       </Badge>
                     </TableCell>

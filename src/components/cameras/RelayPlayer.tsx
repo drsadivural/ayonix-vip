@@ -155,8 +155,8 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
       {/* Live + FPS pill */}
       <div className="absolute top-2 left-2 flex items-center gap-1.5 px-2 py-0.5 rounded bg-background/70 backdrop-blur">
         <Radio className={`w-3 h-3 ${live ? "text-success animate-pulse" : "text-muted-foreground"}`} strokeWidth={1.5} />
-        <span className="text-[10px] text-foreground">RELAY · {browserFps} fps</span>
-        {latencyMs != null && <span className="text-[10px] text-muted-foreground">· {latencyMs}ms</span>}
+        <span className="text-10 text-foreground">RELAY · {browserFps} fps</span>
+        {latencyMs != null && <span className="text-10 text-muted-foreground">· {latencyMs}ms</span>}
       </div>
 
       {/* Diagnostics toggle */}
@@ -180,7 +180,7 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
       </div>
 
       {(showStatusPanel || diagOpen) && (
-        <div className="absolute bottom-2 left-2 right-2 text-[10px] bg-background/85 backdrop-blur rounded p-2 grid grid-cols-2 gap-x-3 gap-y-0.5">
+        <div className="absolute bottom-2 left-2 right-2 text-10 bg-background/85 backdrop-blur rounded p-2 grid grid-cols-2 gap-x-3 gap-y-0.5">
           <Row k="Gateway" v={state?.gateway_id ? "ONLINE" : "—"} ok={!!state?.gateway_id} />
           <Row k="Tunnel" v="cloudflare" ok />
           <Row k="Relay session" v={(state?.stream_session_id || "—").slice(0, 8)} />

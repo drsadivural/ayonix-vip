@@ -90,7 +90,7 @@ const PipelineAudit = () => {
 
       {/* Records */}
       <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in" style={{ animationDelay: "100ms" }}>
-        <div className="grid grid-cols-[160px_120px_80px_80px_60px_80px_60px_40px] gap-3 px-6 py-3 text-[10px] text-muted-foreground tracking-widest uppercase border-b border-border/50">
+        <div className="grid grid-cols-[160px_120px_80px_80px_60px_80px_60px_40px] gap-3 px-6 py-3 text-10 text-muted-foreground tracking-widest uppercase border-b border-border/50">
           <span>Timestamp</span><span>Camera</span><span>Mode</span><span>Decision</span><span>Quality</span><span>Score</span><span>Time</span><span />
         </div>
         {filtered.map(r => (
@@ -105,7 +105,7 @@ const PipelineAudit = () => {
                 {r.matchMode === "1:1" ? <Shield className="w-3 h-3" strokeWidth={1.5} /> : <ScanFace className="w-3 h-3" strokeWidth={1.5} />}
                 {r.matchMode}
               </span>
-              <span className={`text-[10px] px-2 py-0.5 rounded self-center w-fit ${decisionStyles[r.decision]}`}>
+              <span className={`text-10 px-2 py-0.5 rounded self-center w-fit ${decisionStyles[r.decision]}`}>
                 {r.decision.replace("_", " ")}
               </span>
               <span className={`text-xs ${r.probeQuality.passed ? "text-success" : "text-warning"}`}>
@@ -134,7 +134,7 @@ const PipelineAudit = () => {
 
                 {/* Quality details */}
                 <div>
-                  <p className="text-[10px] text-muted-foreground tracking-widest uppercase mb-2">Probe Quality Assessment</p>
+                  <p className="text-10 text-muted-foreground tracking-widest uppercase mb-2">Probe Quality Assessment</p>
                   <div className="grid grid-cols-3 md:grid-cols-5 gap-2 text-xs">
                     <div className="p-2 bg-surface rounded">
                       <p className="text-muted-foreground">Score</p>
@@ -151,7 +151,7 @@ const PipelineAudit = () => {
                   {r.probeQuality.rejectReasons.length > 0 && (
                     <div className="mt-2 flex gap-1.5">
                       {r.probeQuality.rejectReasons.map(reason => (
-                        <span key={reason} className="text-[10px] px-2 py-0.5 rounded bg-warning/20 text-warning">{reason}</span>
+                        <span key={reason} className="text-10 px-2 py-0.5 rounded bg-warning/20 text-warning">{reason}</span>
                       ))}
                     </div>
                   )}
@@ -160,14 +160,14 @@ const PipelineAudit = () => {
                 {/* Candidates */}
                 {r.candidates.length > 0 && r.decision !== "rejected_quality" && (
                   <div>
-                    <p className="text-[10px] text-muted-foreground tracking-widest uppercase mb-2">Match Candidates (Top-K)</p>
+                    <p className="text-10 text-muted-foreground tracking-widest uppercase mb-2">Match Candidates (Top-K)</p>
                     <div className="space-y-1">
                       {r.candidates.map(c => (
                         <div key={c.personId} className="flex items-center justify-between p-2 bg-surface rounded text-xs">
                           <div className="flex items-center gap-3">
                             <span className="text-muted-foreground w-6">#{c.rank}</span>
                             <span className="text-foreground">{c.personName}</span>
-                            <span className="text-[10px] text-muted-foreground">{c.gallery}</span>
+                            <span className="text-10 text-muted-foreground">{c.gallery}</span>
                           </div>
                           <div className="flex items-center gap-4">
                             <span className="text-muted-foreground">sim: <span className="font-mono text-foreground">{c.similarity.toFixed(3)}</span></span>

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Upload, Play, Download, FileText, Check, Clock, AlertCircle } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart } from "recharts";
 import type { EvaluationRun } from "@/types/pipeline";
+import { scaledPx } from "@/lib/typography";
 
 // Mock ROC data
 const rocData = Array.from({ length: 50 }, (_, i) => {
@@ -84,7 +85,7 @@ const Evaluation = () => {
             >
               <div>
                 <p className="text-sm text-foreground">{run.name}</p>
-                <p className="text-[10px] text-muted-foreground">{run.createdAt}</p>
+                <p className="text-10 text-muted-foreground">{run.createdAt}</p>
               </div>
               <span className="text-xs text-muted-foreground self-center">{run.config.datasetName}</span>
               <span className="text-xs text-muted-foreground self-center font-mono">v{run.config.modelVersion}</span>
@@ -128,7 +129,7 @@ const Evaluation = () => {
                   { label: "FRR@FAR=0.1%", value: `${(selectedRun.results.verification.frrAtFar001 * 100).toFixed(2)}%` },
                 ].map(m => (
                   <div key={m.label} className="p-3 bg-surface rounded">
-                    <p className="text-[10px] text-muted-foreground">{m.label}</p>
+                    <p className="text-10 text-muted-foreground">{m.label}</p>
                     <p className="text-lg font-display text-foreground mt-1">{m.value}</p>
                   </div>
                 ))}
@@ -139,9 +140,9 @@ const Evaluation = () => {
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={rocData}>
                     <CartesianGrid strokeDasharray="3 3" stroke="hsl(0 0% 16%)" />
-                    <XAxis dataKey="far" tick={{ fill: "hsl(0 0% 50%)", fontSize: 10 }} />
-                    <YAxis tick={{ fill: "hsl(0 0% 50%)", fontSize: 10 }} domain={[90, 100]} />
-                    <Tooltip contentStyle={{ background: "hsl(0 0% 10%)", border: "1px solid hsl(0 0% 16%)", borderRadius: 4, fontSize: 11, color: "hsl(0 0% 90%)" }} />
+                    <XAxis dataKey="far" tick={{ fill: "hsl(0 0% 50%)", fontSize: scaledPx(10) }} />
+                    <YAxis tick={{ fill: "hsl(0 0% 50%)", fontSize: scaledPx(10) }} domain={[90, 100]} />
+                    <Tooltip contentStyle={{ background: "hsl(0 0% 10%)", border: "1px solid hsl(0 0% 16%)", borderRadius: 4, fontSize: scaledPx(11), color: "hsl(0 0% 90%)" }} />
                     <Area type="monotone" dataKey="tarNum" stroke="hsl(40 45% 55%)" fill="hsl(40 45% 55% / 0.1)" strokeWidth={1.5} name="TAR %" />
                   </AreaChart>
                 </ResponsiveContainer>
@@ -159,7 +160,7 @@ const Evaluation = () => {
                   { label: "FNIR@FPIR=0.1%", value: `${(selectedRun.results.identification.fnirAtFpir001 * 100).toFixed(1)}%` },
                 ].map(m => (
                   <div key={m.label} className="p-3 bg-surface rounded">
-                    <p className="text-[10px] text-muted-foreground">{m.label}</p>
+                    <p className="text-10 text-muted-foreground">{m.label}</p>
                     <p className="text-lg font-display text-foreground mt-1">{m.value}</p>
                   </div>
                 ))}
@@ -170,9 +171,9 @@ const Evaluation = () => {
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={cmcData}>
                     <CartesianGrid strokeDasharray="3 3" stroke="hsl(0 0% 16%)" />
-                    <XAxis dataKey="rank" tick={{ fill: "hsl(0 0% 50%)", fontSize: 10 }} />
-                    <YAxis tick={{ fill: "hsl(0 0% 50%)", fontSize: 10 }} domain={[90, 100]} />
-                    <Tooltip contentStyle={{ background: "hsl(0 0% 10%)", border: "1px solid hsl(0 0% 16%)", borderRadius: 4, fontSize: 11, color: "hsl(0 0% 90%)" }} />
+                    <XAxis dataKey="rank" tick={{ fill: "hsl(0 0% 50%)", fontSize: scaledPx(10) }} />
+                    <YAxis tick={{ fill: "hsl(0 0% 50%)", fontSize: scaledPx(10) }} domain={[90, 100]} />
+                    <Tooltip contentStyle={{ background: "hsl(0 0% 10%)", border: "1px solid hsl(0 0% 16%)", borderRadius: 4, fontSize: scaledPx(11), color: "hsl(0 0% 90%)" }} />
                     <Line type="monotone" dataKey="rate" stroke="hsl(40 45% 55%)" strokeWidth={1.5} dot={false} name="ID Rate %" />
                   </LineChart>
                 </ResponsiveContainer>

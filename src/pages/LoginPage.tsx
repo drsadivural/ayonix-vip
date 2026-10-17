@@ -164,7 +164,7 @@ export default function LoginPage() {
               {busy ? "Starting trial..." : "Start Free Test"}
             </Button>
 
-            <p className="text-center text-[10px] text-muted-foreground">
+            <p className="text-center text-10 text-muted-foreground">
               Your data will be isolated and available only to you during the session.
               Data is kept for 30 days for review, then automatically deleted.
             </p>

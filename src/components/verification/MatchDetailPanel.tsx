@@ -85,7 +85,7 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
           if (selectedDate) { setSelectedDate(null); return; }
           onBack();
         }}
-        className="flex items-center gap-1.5 px-4 py-2.5 text-[10px] text-muted-foreground hover:text-foreground transition-colors border-b border-border/20"
+        className="flex items-center gap-1.5 px-4 py-2.5 text-10 text-muted-foreground hover:text-foreground transition-colors border-b border-border/20"
       >
         <ArrowLeft className="w-3 h-3" strokeWidth={1.5} />
         {selectedMatchEvent ? "Back to day" : selectedDate ? "Back to calendar" : "Back to matches"}
@@ -95,41 +95,41 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
       {selectedMatchEvent && (
         <div className="flex-1 overflow-y-auto">
           <div className="px-4 py-3 border-b border-border/20">
-            <span className="text-[8px] text-muted-foreground/40 tracking-wider uppercase">Match Event Details</span>
+            <span className="text-8 text-muted-foreground/40 tracking-wider uppercase">Match Event Details</span>
           </div>
           <div className="px-4 py-3 space-y-3">
             <div className="space-y-1.5">
-              <div className="flex items-center gap-1.5 text-[9px]">
+              <div className="flex items-center gap-1.5 text-9">
                 <Clock className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
                 <span className="text-foreground/80">{fmtDate(selectedMatchEvent.created_at)} · {fmtTime(selectedMatchEvent.created_at)}</span>
               </div>
-              <div className="flex items-center gap-1.5 text-[9px]">
+              <div className="flex items-center gap-1.5 text-9">
                 <span className="text-muted-foreground/50">Score:</span>
                 <span className="text-foreground/80 font-medium">{Math.round(selectedMatchEvent.confidence * 100)}%</span>
               </div>
             </div>
 
             <div className="border-t border-border/10 pt-3">
-              <span className="text-[8px] text-muted-foreground/40 tracking-wider uppercase block mb-2">Camera Info</span>
+              <span className="text-8 text-muted-foreground/40 tracking-wider uppercase block mb-2">Camera Info</span>
               <div className="space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[9px]">
+                <div className="flex items-center gap-1.5 text-9">
                   <Camera className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
                   <span className="text-foreground/80">{selectedCameraName}</span>
                 </div>
                 {selectedMatchEvent.camera_id && (
-                  <div className="flex items-center gap-1.5 text-[9px]">
+                  <div className="flex items-center gap-1.5 text-9">
                     <span className="text-muted-foreground/50">ID:</span>
-                    <span className="text-foreground/60 font-mono text-[8px]">{selectedMatchEvent.camera_id}</span>
+                    <span className="text-foreground/60 font-mono text-8">{selectedMatchEvent.camera_id}</span>
                   </div>
                 )}
                 {selectedCamera && (
                   <>
-                    <div className="flex items-center gap-1.5 text-[9px]">
+                    <div className="flex items-center gap-1.5 text-9">
                       <span className="text-muted-foreground/50">Type:</span>
                       <span className="text-foreground/80">{selectedCamera.type}</span>
                     </div>
                     {selectedCamera.ip && (
-                      <div className="flex items-center gap-1.5 text-[9px]">
+                      <div className="flex items-center gap-1.5 text-9">
                         <MapPin className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
                         <span className="text-foreground/80">{selectedCamera.ip}</span>
                       </div>
@@ -137,7 +137,7 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
                   </>
                 )}
                 {!selectedMatchEvent.camera_id && (
-                  <div className="text-[9px] text-muted-foreground/50">
+                  <div className="text-9 text-muted-foreground/50">
                     Source: {((selectedMatchEvent.metadata as Record<string, unknown>)?.source as string) ?? "webcam"}
                   </div>
                 )}
@@ -169,13 +169,13 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
               <div className="min-w-0 flex-1">
                 <h3 className="text-sm text-foreground font-semibold truncate">{rec.name}</h3>
                 <span
-                  className={`inline-block text-[8px] px-1.5 py-0.5 rounded tracking-wider uppercase font-semibold mt-1 ${CATEGORY_BADGE[rec.category]}`}
+                  className={`inline-block text-8 px-1.5 py-0.5 rounded tracking-wider uppercase font-semibold mt-1 ${CATEGORY_BADGE[rec.category]}`}
                 >
                   {rec.category}
                 </span>
               </div>
             </div>
-            <div className="flex items-center gap-4 mt-3 text-[9px]">
+            <div className="flex items-center gap-4 mt-3 text-9">
               <span className="text-muted-foreground/60">
                 Best score: <span className="text-foreground/80 font-medium">{Math.round(bestScore * 100)}%</span>
               </span>
@@ -184,7 +184,7 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
               </span>
             </div>
             {personId && (
-              <div className="text-[8px] text-muted-foreground/30 mt-1 font-mono truncate">{personId}</div>
+              <div className="text-8 text-muted-foreground/30 mt-1 font-mono truncate">{personId}</div>
             )}
           </div>
 
@@ -192,7 +192,7 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
           <div className="flex border-b border-border/20">
             <button
               onClick={() => { setActiveTab("history"); setSelectedDate(null); }}
-              className={`flex-1 py-2 text-[9px] tracking-wider uppercase text-center transition-colors ${
+              className={`flex-1 py-2 text-9 tracking-wider uppercase text-center transition-colors ${
                 activeTab === "history" ? "text-foreground border-b-2 border-primary" : "text-muted-foreground/50 hover:text-muted-foreground"
               }`}
             >
@@ -200,7 +200,7 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
             </button>
             <button
               onClick={() => setActiveTab("calendar")}
-              className={`flex-1 py-2 text-[9px] tracking-wider uppercase text-center transition-colors ${
+              className={`flex-1 py-2 text-9 tracking-wider uppercase text-center transition-colors ${
                 activeTab === "calendar" ? "text-foreground border-b-2 border-primary" : "text-muted-foreground/50 hover:text-muted-foreground"
               }`}
             >
@@ -230,7 +230,7 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
             {selectedDate && (
               <>
                 <div className="px-4 py-2 border-b border-border/10">
-                  <span className="text-[9px] text-muted-foreground/60">{fmtDate(selectedDate + "T00:00:00Z")} — {dayMatches.length} match(es)</span>
+                  <span className="text-9 text-muted-foreground/60">{fmtDate(selectedDate + "T00:00:00Z")} — {dayMatches.length} match(es)</span>
                 </div>
                 <MatchHistoryList
                   matches={dayMatches}
@@ -262,7 +262,7 @@ function MatchHistoryList({
 }) {
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-20 text-[10px] text-muted-foreground/40">
+      <div className="flex items-center justify-center h-20 text-10 text-muted-foreground/40">
         Loading match history…
       </div>
     );
@@ -270,7 +270,7 @@ function MatchHistoryList({
 
   if (matches.length === 0) {
     return (
-      <div className="flex items-center justify-center h-20 text-[10px] text-muted-foreground/40">
+      <div className="flex items-center justify-center h-20 text-10 text-muted-foreground/40">
         No matches yet
       </div>
     );
@@ -294,15 +294,15 @@ function MatchHistoryList({
             className="w-full px-4 py-3 border-b border-border/10 hover:bg-accent/10 transition-colors text-left"
           >
             <div className="space-y-1">
-              <div className="flex items-center gap-1.5 text-[9px]">
+              <div className="flex items-center gap-1.5 text-9">
                 <Clock className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
                 <span className="text-muted-foreground/70">{fmtDate(m.created_at)} · {fmtTime(m.created_at)}</span>
               </div>
-              <div className="flex items-center gap-1.5 text-[9px]">
+              <div className="flex items-center gap-1.5 text-9">
                 <Camera className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
                 <span className="text-muted-foreground/70">{camName}</span>
               </div>
-              <div className="flex items-center gap-1.5 text-[9px]">
+              <div className="flex items-center gap-1.5 text-9">
                 <MapPin className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
                 <span className="text-muted-foreground/50">Score: {Math.round(m.confidence * 100)}%</span>
               </div>
@@ -349,14 +349,14 @@ function MatchCalendar({
         <button onClick={prevMonth} className="p-1 hover:bg-accent/20 rounded transition-colors">
           <ChevronLeft className="w-3.5 h-3.5 text-muted-foreground" strokeWidth={1.5} />
         </button>
-        <span className="text-[10px] text-foreground/80 font-medium">{monthName}</span>
+        <span className="text-10 text-foreground/80 font-medium">{monthName}</span>
         <button onClick={nextMonth} className="p-1 hover:bg-accent/20 rounded transition-colors">
           <ChevronRight className="w-3.5 h-3.5 text-muted-foreground" strokeWidth={1.5} />
         </button>
       </div>
       <div className="grid grid-cols-7 gap-px text-center">
         {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map(d => (
-          <div key={d} className="text-[7px] text-muted-foreground/40 py-1">{d}</div>
+          <div key={d} className="text-7 text-muted-foreground/40 py-1">{d}</div>
         ))}
         {cells.map((day, i) => {
           if (day === null) return <div key={`e${i}`} />;
@@ -368,7 +368,7 @@ function MatchCalendar({
               key={dateStr}
               onClick={() => hasMatches && onSelectDate(dateStr)}
               disabled={!hasMatches}
-              className={`py-1 text-[9px] rounded relative transition-colors ${
+              className={`py-1 text-9 rounded relative transition-colors ${
                 hasMatches
                   ? "text-foreground font-medium hover:bg-primary/20 cursor-pointer"
                   : "text-muted-foreground/30 cursor-default"

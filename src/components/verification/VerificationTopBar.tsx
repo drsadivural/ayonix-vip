@@ -37,10 +37,10 @@ const VerificationTopBar = memo(function VerificationTopBar({
       <div className="flex items-center gap-4">
         <div className="flex items-center gap-2">
           <Shield className="w-4 h-4 text-primary" strokeWidth={1.5} />
-          <span className="text-[13px] font-display text-foreground tracking-wider">Surveillance Console</span>
+          <span className="text-13 font-display text-foreground tracking-wider">Surveillance Console</span>
         </div>
         <div className="h-4 w-px bg-border/30" />
-        <span className="text-[10px] text-muted-foreground/60 tracking-widest uppercase">
+        <span className="text-10 text-muted-foreground/60 tracking-widest uppercase">
           {activeCameraCount} stream{activeCameraCount !== 1 ? "s" : ""} active
         </span>
       </div>
@@ -56,7 +56,7 @@ const VerificationTopBar = memo(function VerificationTopBar({
 
       {/* Right: Time, search, alerts, settings */}
       <div className="flex items-center gap-3">
-        <span className="text-[11px] text-muted-foreground/50 font-mono tracking-wider tabular-nums">
+        <span className="text-11 text-muted-foreground/50 font-mono tracking-wider tabular-nums">
           {time.toLocaleTimeString("en-US", { hour12: false })}
         </span>
 
@@ -72,7 +72,7 @@ const VerificationTopBar = memo(function VerificationTopBar({
             onBlur={() => { setSearchOpen(false); onSearch?.(searchQuery); }}
             onKeyDown={(e) => e.key === "Enter" && (onSearch?.(searchQuery), setSearchOpen(false))}
             placeholder="Search person…"
-            className="w-40 bg-background border border-border/30 rounded px-2.5 py-1 text-[11px] text-foreground focus:outline-none focus:border-primary/40 transition-colors"
+            className="w-40 bg-background border border-border/30 rounded px-2.5 py-1 text-11 text-foreground focus:outline-none focus:border-primary/40 transition-colors"
           />
         ) : (
           <button
@@ -87,7 +87,7 @@ const VerificationTopBar = memo(function VerificationTopBar({
         <button className="relative p-1.5 rounded text-muted-foreground/40 hover:text-muted-foreground hover:bg-accent/20 transition-colors">
           <Bell className="w-3.5 h-3.5" strokeWidth={1.5} />
           {alertCount > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 bg-destructive rounded-full flex items-center justify-center text-[7px] text-white font-bold">
+            <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 bg-destructive rounded-full flex items-center justify-center text-7 text-white font-bold">
               {alertCount}
             </span>
           )}

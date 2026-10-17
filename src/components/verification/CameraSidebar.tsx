@@ -56,8 +56,8 @@ const CameraSidebar = memo(function CameraSidebar({
       {/* Header */}
       <div className="px-4 py-3 border-b border-border/20">
         <div className="flex items-center justify-between mb-2">
-          <span className="text-[10px] text-muted-foreground tracking-[0.2em] uppercase">Cameras</span>
-          <span className="text-[10px] text-muted-foreground">
+          <span className="text-10 text-muted-foreground tracking-[0.2em] uppercase">Cameras</span>
+          <span className="text-10 text-muted-foreground">
             {onlineCount}/{allCameras.length} online
           </span>
         </div>
@@ -68,7 +68,7 @@ const CameraSidebar = memo(function CameraSidebar({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search cameras…"
-            className="w-full bg-background border border-border/30 rounded pl-7 pr-3 py-1.5 text-[11px] text-foreground placeholder:text-muted-foreground/40 focus:outline-none focus:border-primary/30 transition-colors"
+            className="w-full bg-background border border-border/30 rounded pl-7 pr-3 py-1.5 text-11 text-foreground placeholder:text-muted-foreground/40 focus:outline-none focus:border-primary/30 transition-colors"
           />
         </div>
       </div>
@@ -77,12 +77,12 @@ const CameraSidebar = memo(function CameraSidebar({
       <div className="px-3 py-2 border-b border-border/20">
         <div className="flex items-center gap-1 mb-1.5">
           <Filter className="w-3 h-3 text-muted-foreground/50" strokeWidth={1.5} />
-          <span className="text-[9px] text-muted-foreground/60 tracking-widest uppercase">Quick Filters</span>
+          <span className="text-9 text-muted-foreground/60 tracking-widest uppercase">Quick Filters</span>
         </div>
         <div className="flex flex-wrap gap-1">
           <button
             onClick={() => onCategoryFilter(null)}
-            className={`text-[9px] px-2 py-0.5 rounded tracking-wider uppercase transition-colors ${
+            className={`text-9 px-2 py-0.5 rounded tracking-wider uppercase transition-colors ${
               categoryFilter === null
                 ? "bg-primary/20 text-primary"
                 : "text-muted-foreground/50 hover:text-muted-foreground hover:bg-accent/30"
@@ -94,7 +94,7 @@ const CameraSidebar = memo(function CameraSidebar({
             <button
               key={cat}
               onClick={() => onCategoryFilter(categoryFilter === cat ? null : cat)}
-              className={`text-[9px] px-2 py-0.5 rounded tracking-wider uppercase transition-colors ${
+              className={`text-9 px-2 py-0.5 rounded tracking-wider uppercase transition-colors ${
                 categoryFilter === cat
                   ? "bg-primary/20 text-primary"
                   : "text-muted-foreground/50 hover:text-muted-foreground hover:bg-accent/30"
@@ -143,14 +143,14 @@ const CameraSidebar = memo(function CameraSidebar({
                 />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-[11px] text-foreground/90 truncate">{cam.name}</p>
-                <p className="text-[9px] text-muted-foreground/50 tracking-wider">
+                <p className="text-11 text-foreground/90 truncate">{cam.name}</p>
+                <p className="text-9 text-muted-foreground/50 tracking-wider">
                   {isWebcam ? "Real-time detection" : cam.location || cam.status}
                 </p>
               </div>
               {selected && (
                 <div className="w-4 h-4 rounded bg-primary/20 flex items-center justify-center">
-                  <span className="text-[9px] text-primary font-semibold">
+                  <span className="text-9 text-primary font-semibold">
                     {selectedIds.indexOf(cam.id) + 1}
                   </span>
                 </div>

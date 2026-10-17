@@ -111,7 +111,7 @@ export default function FaceTileGrid({
             variant="ghost"
             size="sm"
             onClick={allSelected ? clearSelection : selectAll}
-            className="h-6 text-[10px] gap-1 px-2 text-muted-foreground hover:text-foreground"
+            className="h-6 text-10 gap-1 px-2 text-muted-foreground hover:text-foreground"
           >
             {allSelected ? (
               <><CheckSquare2 className="w-3 h-3" /> Deselect all</>
@@ -124,7 +124,7 @@ export default function FaceTileGrid({
               variant="ghost"
               size="sm"
               onClick={clearSelection}
-              className="h-6 text-[10px] gap-1 px-2 text-muted-foreground hover:text-foreground"
+              className="h-6 text-10 gap-1 px-2 text-muted-foreground hover:text-foreground"
             >
               Clear
             </Button>
@@ -134,7 +134,7 @@ export default function FaceTileGrid({
               variant="ghost"
               size="sm"
               onClick={onClearAll}
-              className="h-6 text-[9px] text-muted-foreground hover:text-destructive gap-1"
+              className="h-6 text-9 text-muted-foreground hover:text-destructive gap-1"
             >
               <Trash2 className="w-3 h-3" /> Clear all
             </Button>
@@ -176,21 +176,21 @@ export default function FaceTileGrid({
 
               {/* Confidence badge */}
               {face.confidence !== undefined && (
-                <div className="absolute bottom-0.5 right-0.5 text-[7px] bg-background/80 px-1 rounded text-muted-foreground">
+                <div className="absolute bottom-0.5 right-0.5 text-7 bg-background/80 px-1 rounded text-muted-foreground">
                   {(face.confidence * 100).toFixed(0)}%
                 </div>
               )}
 
               {/* Timestamp badge */}
               {showTimestamp && face.frameTimestamp !== undefined && (
-                <div className="absolute bottom-0.5 left-0.5 text-[7px] bg-background/80 px-1 rounded text-muted-foreground">
+                <div className="absolute bottom-0.5 left-0.5 text-7 bg-background/80 px-1 rounded text-muted-foreground">
                   {face.frameTimestamp.toFixed(1)}s
                 </div>
               )}
 
               {/* Seen count badge */}
               {showSeenCount && (face.seenCount ?? 0) > 1 && (
-                <div className="absolute top-0.5 right-0.5 text-[7px] bg-primary/80 text-primary-foreground px-1 rounded">
+                <div className="absolute top-0.5 right-0.5 text-7 bg-primary/80 text-primary-foreground px-1 rounded">
                   ×{face.seenCount}
                 </div>
               )}

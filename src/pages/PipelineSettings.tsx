@@ -79,7 +79,7 @@ const PipelineSettings = () => {
                 <Icon className={`w-5 h-5 mb-3 ${active ? "text-primary" : "text-muted-foreground"}`} strokeWidth={1.5} />
                 <p className="text-sm text-foreground">{preset.label}</p>
                 <p className="text-xs text-muted-foreground mt-1">{preset.desc}</p>
-                <div className="mt-3 grid grid-cols-2 gap-2 text-[10px] text-muted-foreground">
+                <div className="mt-3 grid grid-cols-2 gap-2 text-10 text-muted-foreground">
                   <span>FAR: {preset.far}</span>
                   <span>FRR: {preset.frr}</span>
                   <span>1:1 thresh: {preset.verThresh}</span>
@@ -166,12 +166,12 @@ const PipelineSettings = () => {
         <SH id="matching" title="Matching (1:1 & 1:N)" sub="Verification and identification settings" />
         {openSection === "matching" && (
           <div className="px-6 py-4 border-b border-border/30">
-            <p className="text-[10px] text-muted-foreground tracking-widest uppercase mb-2">1:1 Verification</p>
+            <p className="text-10 text-muted-foreground tracking-widest uppercase mb-2">1:1 Verification</p>
             <Select label="Similarity Metric" options={["Cosine", "Euclidean"]} defaultVal="Cosine" />
             <Slider label="Verification Threshold" value={RISK_PRESETS[riskPreset].verThresh} min={0.2} max={0.95} unit="" step={0.01} />
             <Toggle label="Calibrated scoring" defaultOn />
             <div className="border-t border-border/30 my-3" />
-            <p className="text-[10px] text-muted-foreground tracking-widest uppercase mb-2">1:N Identification</p>
+            <p className="text-10 text-muted-foreground tracking-widest uppercase mb-2">1:N Identification</p>
             <Slider label="Top-K Results" value={5} min={1} max={50} unit="" />
             <Slider label="Open-Set Threshold" value={RISK_PRESETS[riskPreset].idThresh} min={0.2} max={0.95} unit="" step={0.01} />
             <Select label="Similarity Metric" options={["Cosine", "Euclidean"]} defaultVal="Cosine" />

@@ -15,6 +15,14 @@
        Without it a light page keeps dark scrollbars and vice versa. */
     color-scheme: light;
 
+    /* Text size for the whole app. Every font size — Tailwind's text-xs..6xl,
+       the small text-7..11 sizes (tailwind.config.ts), body text without a
+       size class, and the sizes charts and canvas overlays set from script
+       (lib/typography.ts) — is its design size times --font-scale. Spacing is
+       not scaled. Nothing renders below --font-min. Same in both themes. */
+    --font-scale: 1.15;
+    --font-min: 11px;
+
     --background: 40 20% 98%;
     --foreground: 0 0% 12%;
 
@@ -143,6 +151,8 @@
 
   body {
     @apply bg-background text-foreground antialiased;
+    /* Text with no size class of its own inherits this. */
+    font-size: calc(1rem * var(--font-scale));
   }
 
   h1, h2, h3, h4 {

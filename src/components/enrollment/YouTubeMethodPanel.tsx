@@ -462,16 +462,16 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
             <Youtube className="w-4 h-4" /> Load
           </Button>
         </div>
-        <p className="text-[10px] text-muted-foreground">Paste a YouTube URL or upload a local video file below for real-time face detection.</p>
+        <p className="text-10 text-muted-foreground">Paste a YouTube URL or upload a local video file below for real-time face detection.</p>
       </div>
 
       {/* Debug Status Panel */}
       <div className="p-3 rounded border border-border bg-muted/20 space-y-1">
         <div className="flex items-center gap-2 mb-1">
           <Info className="w-3 h-3 text-muted-foreground" />
-          <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">Extraction Status</span>
+          <span className="text-10 font-medium text-muted-foreground uppercase tracking-wider">Extraction Status</span>
         </div>
-        <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-[10px]">
+        <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-10">
           <span className="text-muted-foreground">Backend:</span>
           <span className={backendStatus === "connected" ? "text-green-500" : backendStatus === "checking" ? "text-yellow-500" : "text-destructive"}>
             {backendStatus === "checking" ? "Checking…" : backendStatus}
@@ -496,11 +496,11 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
             <AlertCircle className="w-4 h-4 text-destructive flex-shrink-0 mt-0.5" />
             <div className="space-y-1 min-w-0">
               <div className="flex items-center gap-2">
-                <span className="text-[9px] font-mono bg-destructive/10 text-destructive px-1.5 py-0.5 rounded">{backendError.code}</span>
+                <span className="text-9 font-mono bg-destructive/10 text-destructive px-1.5 py-0.5 rounded">{backendError.code}</span>
                 <span className="text-xs font-medium text-foreground">{backendError.message}</span>
               </div>
               {backendError.detail && (
-                <p className="text-[10px] text-muted-foreground">{backendError.detail}</p>
+                <p className="text-10 text-muted-foreground">{backendError.detail}</p>
               )}
             </div>
           </div>
@@ -508,7 +508,7 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
           {/* Prominent local upload CTA when backend fails */}
           <div className="p-3 bg-primary/5 border border-primary/15 rounded-lg space-y-2">
             <p className="text-xs text-foreground font-medium">Use Local Video Upload instead</p>
-            <p className="text-[10px] text-muted-foreground leading-relaxed">
+            <p className="text-10 text-muted-foreground leading-relaxed">
               Download the video from YouTube (e.g. using <a href="https://yt1s.com" target="_blank" rel="noopener noreferrer" className="text-primary underline">yt1s.com</a> or any YouTube downloader), then upload the file here for face detection.
             </p>
             <Button
@@ -547,17 +547,17 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
           {/* Controls */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1">
-              <Button variant="outline" size="sm" onClick={() => seek(-10)} className="h-7 text-[10px] px-1.5"><SkipBack className="w-3 h-3" /></Button>
-              <Button variant="outline" size="sm" onClick={() => seek(-5)} className="h-7 text-[10px] px-1.5">-5s</Button>
-              <Button variant="outline" size="sm" onClick={togglePlay} className="h-7 text-[10px] px-2 gap-1">
+              <Button variant="outline" size="sm" onClick={() => seek(-10)} className="h-7 text-10 px-1.5"><SkipBack className="w-3 h-3" /></Button>
+              <Button variant="outline" size="sm" onClick={() => seek(-5)} className="h-7 text-10 px-1.5">-5s</Button>
+              <Button variant="outline" size="sm" onClick={togglePlay} className="h-7 text-10 px-2 gap-1">
                 {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
               </Button>
-              <Button variant="outline" size="sm" onClick={() => seek(5)} className="h-7 text-[10px] px-1.5">+5s</Button>
-              <Button variant="outline" size="sm" onClick={() => seek(10)} className="h-7 text-[10px] px-1.5"><SkipForward className="w-3 h-3" /></Button>
+              <Button variant="outline" size="sm" onClick={() => seek(5)} className="h-7 text-10 px-1.5">+5s</Button>
+              <Button variant="outline" size="sm" onClick={() => seek(10)} className="h-7 text-10 px-1.5"><SkipForward className="w-3 h-3" /></Button>
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-[10px] text-muted-foreground font-mono">
+              <span className="text-10 text-muted-foreground font-mono">
                 {currentTime.toFixed(1)}s / {duration.toFixed(1)}s
               </span>
             </div>
@@ -569,12 +569,12 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
               variant={autoCapture ? "default" : "outline"}
               size="sm"
               onClick={() => setAutoCapture(!autoCapture)}
-              className="gap-1.5 text-[10px] h-8"
+              className="gap-1.5 text-10 h-8"
             >
               {autoCapture ? <Zap className="w-3 h-3" /> : <ZapOff className="w-3 h-3" />}
               Auto-Detect {autoCapture ? "ON" : "OFF"}
             </Button>
-            <Button variant="outline" size="sm" onClick={captureFrame} disabled={detecting} className="gap-1.5 text-[10px] h-8 flex-1">
+            <Button variant="outline" size="sm" onClick={captureFrame} disabled={detecting} className="gap-1.5 text-10 h-8 flex-1">
               {detecting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
               Capture Frame
             </Button>
@@ -582,14 +582,14 @@ export default function YouTubeMethodPanel({ onAddFaces }: Props) {
 
           {/* Auto-capture info */}
           {autoCapture && isPlaying && (
-            <div className="flex items-center gap-2 text-[10px] text-primary/70 bg-primary/5 px-3 py-1.5 rounded border border-primary/10">
+            <div className="flex items-center gap-2 text-10 text-primary/70 bg-primary/5 px-3 py-1.5 rounded border border-primary/10">
               <Zap className="w-3 h-3 animate-pulse" />
               Auto-detecting faces while playing (~1 frame/sec)
             </div>
           )}
 
           {/* Debug stats */}
-          <div className="flex items-center gap-4 text-[9px] text-muted-foreground/60 px-1">
+          <div className="flex items-center gap-4 text-9 text-muted-foreground/60 px-1">
             <span>Frames: {stats.framesProcessed}</span>
             <span>Faces total: {stats.facesDetected}</span>
             <span>Unique: {detectedFaces.length}</span>

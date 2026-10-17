@@ -285,7 +285,7 @@ function MatchInspector({
         style={{ borderColor: "rgba(212,175,55,0.15)" }}
       >
         <div className="flex items-center gap-4">
-          <h2 className="text-[26px] font-display font-medium tracking-wide text-foreground">
+          <h2 className="text-26 font-display font-medium tracking-wide text-foreground">
             Ayonix Inspector
           </h2>
           <div className="flex items-center gap-1.5 px-3 py-1 rounded-full" style={{ background: "rgba(16,185,129,0.15)" }}>
@@ -293,7 +293,7 @@ function MatchInspector({
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75" style={{ background: "#10B981" }} />
               <span className="relative inline-flex rounded-full h-2 w-2" style={{ background: "#10B981" }} />
             </span>
-            <span className="text-[11px] font-semibold tracking-wider" style={{ color: "#10B981" }}>LIVE</span>
+            <span className="text-11 font-semibold tracking-wider" style={{ color: "#10B981" }}>LIVE</span>
           </div>
         </div>
         <div className="flex items-center gap-6">
@@ -321,12 +321,12 @@ function MatchInspector({
           <GlassPanel className="p-4">
             <div className="flex items-center gap-2 mb-3">
               <span
-                className="text-[10px] uppercase tracking-wider font-semibold px-2.5 py-1 rounded"
+                className="text-10 uppercase tracking-wider font-semibold px-2.5 py-1 rounded"
                 style={{ background: "rgba(212,175,55,0.15)", color: "hsl(var(--primary))" }}
               >
                 Live Camera
               </span>
-              <span className="text-[11px] text-foreground/40 ml-auto">/ 45 FPS</span>
+              <span className="text-11 text-foreground/40 ml-auto">/ 45 FPS</span>
             </div>
             <div className="relative rounded-xl overflow-hidden border" style={{ borderColor: "rgba(212,175,55,0.2)" }}>
               {detectedSrc ? (
@@ -364,7 +364,7 @@ function MatchInspector({
                 </span>
                 <span className="text-xs font-semibold text-foreground/80 uppercase tracking-wide">Live Camera</span>
               </div>
-              <span className="text-[11px] text-foreground/40 ml-auto">45 FPS</span>
+              <span className="text-11 text-foreground/40 ml-auto">45 FPS</span>
             </div>
           </GlassPanel>
 
@@ -373,7 +373,7 @@ function MatchInspector({
             {/* Enrolled vs Detected */}
             <div className="flex gap-5 w-full justify-center mb-5">
               <div className="flex flex-col items-center gap-2 flex-1 max-w-[260px]">
-                <span className="text-[10px] uppercase tracking-[0.2em] text-foreground/40 font-medium">Enrolled</span>
+                <span className="text-10 uppercase tracking-[0.2em] text-foreground/40 font-medium">Enrolled</span>
                 <motion.div
                   initial={{ opacity: 0, scale: 0.95 }}
                   animate={{ opacity: 1, scale: 1 }}
@@ -391,7 +391,7 @@ function MatchInspector({
                 </motion.div>
               </div>
               <div className="flex flex-col items-center gap-2 flex-1 max-w-[260px]">
-                <span className="text-[10px] uppercase tracking-[0.2em] text-foreground/40 font-medium">Detected</span>
+                <span className="text-10 uppercase tracking-[0.2em] text-foreground/40 font-medium">Detected</span>
                 <motion.div
                   initial={{ opacity: 0, scale: 0.95 }}
                   animate={{ opacity: 1, scale: 1 }}
@@ -421,7 +421,7 @@ function MatchInspector({
               className="mt-4 mb-5"
             >
               <span
-                className="text-[22px] font-display font-medium tracking-[1px]"
+                className="text-22 font-display font-medium tracking-[1px]"
                 style={{ color: isMatch ? "hsl(var(--primary))" : "#EF4444" }}
               >
                 {isMatch ? "MATCH CONFIRMED" : "NO MATCH"}
@@ -466,7 +466,7 @@ function MatchInspector({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ delay: 0.2 }}
-              className="text-[22px] font-display font-medium text-foreground tracking-wide mb-4 uppercase"
+              className="text-22 font-display font-medium text-foreground tracking-wide mb-4 uppercase"
             >
               {row.personName}
             </motion.h3>
@@ -481,7 +481,7 @@ function MatchInspector({
               style={{ background: "rgba(212,175,55,0.1)", border: "1px solid rgba(212,175,55,0.2)" }}
             >
               <Shield className="w-3.5 h-3.5" style={{ color: "hsl(var(--primary))" }} />
-              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: "hsl(var(--primary))" }}>
+              <span className="text-11 font-semibold tracking-wider uppercase" style={{ color: "hsl(var(--primary))" }}>
                 Verified Identity
               </span>
             </motion.div>
@@ -508,7 +508,7 @@ function MatchInspector({
           >
             <div className="flex items-center justify-center gap-3 mb-4">
               <div className="h-px flex-1" style={{ background: "rgba(212,175,55,0.15)" }} />
-              <span className="text-[11px] uppercase tracking-[0.25em] text-foreground/40 font-medium">
+              <span className="text-11 uppercase tracking-[0.25em] text-foreground/40 font-medium">
                 Recent Matches
               </span>
               <div className="h-px flex-1" style={{ background: "rgba(212,175,55,0.15)" }} />
@@ -544,12 +544,12 @@ function MatchInspector({
                       <div className="text-sm font-semibold text-foreground/90 font-mono">
                         {fmtTime(ev.timestamp)}
                       </div>
-                      <div className="text-[11px] text-foreground/40 truncate">
+                      <div className="text-11 text-foreground/40 truncate">
                         {ev.cameraName} · {Math.round((ev.face.recognition?.confidence ?? 0) * 100)}%
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 mt-2 text-[10px]" style={{ color: "hsl(var(--primary))" }}>
+                  <div className="flex items-center gap-1.5 mt-2 text-10" style={{ color: "hsl(var(--primary))" }}>
                     <Shield className="w-3 h-3" />
                     <span>Confidence: {Math.round((ev.face.recognition?.confidence ?? 0) * 100)}%</span>
                   </div>
@@ -598,7 +598,7 @@ function MatchInspector({
         </motion.button>
         <button
           onClick={handleCopy}
-          className="ml-4 flex items-center gap-1.5 text-[11px] text-foreground/30 hover:text-foreground/60 transition-colors px-3 py-2 rounded-lg hover:bg-foreground/5"
+          className="ml-4 flex items-center gap-1.5 text-11 text-foreground/30 hover:text-foreground/60 transition-colors px-3 py-2 rounded-lg hover:bg-foreground/5"
         >
           <Copy className="w-3.5 h-3.5" />
           Copy
@@ -613,8 +613,8 @@ function MatchInspector({
 function InfoRow({ label, value, highlight }: { label: string; value: string; highlight?: boolean }) {
   return (
     <div className="flex items-center justify-between py-2 border-b" style={{ borderColor: "hsl(var(--inspector-ink) / 0.04)" }}>
-      <span className="text-[13px] text-foreground/40">{label}</span>
-      <span className={`text-[13px] font-medium ${highlight ? "" : "text-foreground/80"}`}
+      <span className="text-13 text-foreground/40">{label}</span>
+      <span className={`text-13 font-medium ${highlight ? "" : "text-foreground/80"}`}
         style={highlight ? { color: "hsl(var(--primary))" } : undefined}
       >
         {value}
@@ -648,10 +648,10 @@ function UnknownInspector({
         style={{ borderColor: "rgba(239,68,68,0.15)" }}
       >
         <div className="flex items-center gap-4">
-          <h2 className="text-[26px] font-display font-medium tracking-wide text-foreground">
+          <h2 className="text-26 font-display font-medium tracking-wide text-foreground">
             Ayonix Inspector
           </h2>
-          <span className="text-[11px] font-semibold tracking-wider px-3 py-1 rounded-full" style={{ background: "rgba(239,68,68,0.15)", color: "#EF4444" }}>
+          <span className="text-11 font-semibold tracking-wider px-3 py-1 rounded-full" style={{ background: "rgba(239,68,68,0.15)", color: "#EF4444" }}>
             NO MATCH
           </span>
         </div>
@@ -664,7 +664,7 @@ function UnknownInspector({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5 max-w-[1000px] mx-auto">
           {/* Images */}
           <GlassPanel className="p-5 flex flex-col items-center">
-            <span className="text-[10px] uppercase tracking-[0.2em] text-foreground/40 mb-3">Detected Face</span>
+            <span className="text-10 uppercase tracking-[0.2em] text-foreground/40 mb-3">Detected Face</span>
             <div className="w-full max-w-[320px] aspect-square rounded-xl overflow-hidden border" style={{ borderColor: "hsl(var(--inspector-ink) / 0.08)" }}>
               {unknownRecord.lastDetectedFaceThumbnail ? (
                 <img src={unknownRecord.lastDetectedFaceThumbnail} alt="Unknown" className="w-full h-full object-cover" />
@@ -678,7 +678,7 @@ function UnknownInspector({
 
           {/* Details */}
           <GlassPanel className="p-5">
-            <h3 className="text-[22px] font-display font-medium text-foreground mb-5 uppercase">
+            <h3 className="text-22 font-display font-medium text-foreground mb-5 uppercase">
               Unknown Person
             </h3>
             <div className="space-y-3">

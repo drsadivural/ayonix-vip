@@ -565,7 +565,7 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
             <p className="font-medium">{error}</p>
             {!showDiagnostics && (
               <button onClick={() => { setShowDiagnostics(true); setDiagnostics(collectDiagnostics()); }}
-                className="mt-1 underline text-destructive/70 hover:text-destructive text-[10px]">
+                className="mt-1 underline text-destructive/70 hover:text-destructive text-10">
                 Show diagnostics
               </button>
             )}
@@ -613,7 +613,7 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
 
         {/* Live indicator */}
         {streamReady && (
-          <div className="absolute top-2 left-2 flex items-center gap-1 px-2 py-0.5 rounded bg-background/70 text-[10px] font-mono">
+          <div className="absolute top-2 left-2 flex items-center gap-1 px-2 py-0.5 rounded bg-background/70 text-10 font-mono">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
             <span className="text-emerald-500">LIVE</span>
             <span className="text-muted-foreground">{liveRes}</span>
@@ -622,7 +622,7 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
 
         {/* Live detection HUD: face count + quality */}
         {streamReady && (
-          <div className="absolute top-2 right-2 flex items-center gap-2 px-2 py-0.5 rounded bg-background/70 text-[10px] font-mono">
+          <div className="absolute top-2 right-2 flex items-center gap-2 px-2 py-0.5 rounded bg-background/70 text-10 font-mono">
             <ScanFace className="w-3 h-3 text-primary" />
             <span className={liveFaceCount > 0 ? "text-emerald-500" : "text-muted-foreground"}>
               {liveFaceCount} face{liveFaceCount === 1 ? "" : "s"}
@@ -662,11 +662,11 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
       {streaming && (
         <div className="flex items-center gap-2">
           <button onClick={() => { setShowDiagnostics(!showDiagnostics); if (!showDiagnostics) setDiagnostics(collectDiagnostics()); }}
-            className="flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground transition-colors">
+            className="flex items-center gap-1 text-10 text-muted-foreground hover:text-foreground transition-colors">
             <Info className="w-3 h-3" /> {showDiagnostics ? "Hide" : "Show"} Camera Diagnostics
           </button>
           {status === "error" && (
-            <Button variant="ghost" size="sm" className="h-5 text-[10px] gap-1 px-2" onClick={() => startStream(selectedDevice)}>
+            <Button variant="ghost" size="sm" className="h-5 text-10 gap-1 px-2" onClick={() => startStream(selectedDevice)}>
               <RotateCcw className="w-3 h-3" /> Force Restart
             </Button>
           )}
@@ -675,7 +675,7 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
 
       {/* Diagnostics Panel */}
       {showDiagnostics && diagnostics && (
-        <div className="border border-border/30 rounded p-3 bg-muted/20 space-y-1 text-[10px] font-mono text-muted-foreground">
+        <div className="border border-border/30 rounded p-3 bg-muted/20 space-y-1 text-10 font-mono text-muted-foreground">
           <p className="text-xs font-sans font-medium text-foreground mb-2 flex items-center gap-1">
             <Info className="w-3 h-3" /> Camera Diagnostics
           </p>
@@ -692,7 +692,7 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
           <p>getUserMedia error: <span className="text-foreground">{diagnostics.lastError}</span></p>
           <p>play() error: <span className="text-foreground">{diagnostics.lastPlayError}</span></p>
           <div className="mt-2 pt-2 border-t border-border/30">
-            <Button variant="outline" size="sm" className="h-6 text-[10px] gap-1" onClick={() => startStream(selectedDevice)}>
+            <Button variant="outline" size="sm" className="h-6 text-10 gap-1" onClick={() => startStream(selectedDevice)}>
               <RotateCcw className="w-3 h-3" /> Force Restart Camera
             </Button>
           </div>
@@ -703,7 +703,7 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
       {dupWarnings.length > 0 && (
         <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 space-y-1">
           {dupWarnings.map((w) => (
-            <div key={w.faceId} className="flex items-center gap-2 text-[11px] text-amber-500">
+            <div key={w.faceId} className="flex items-center gap-2 text-11 text-amber-500">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>
                 A captured face already matches <span className="font-semibold">{w.name}</span>

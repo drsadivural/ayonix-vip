@@ -108,7 +108,7 @@ export function AppSidebar() {
     return (
       <div className="space-y-1">
         {labelKey && !collapsed && (
-          <p className="px-4 py-2 text-[10px] text-muted-foreground tracking-[0.2em] uppercase">{t(labelKey)}</p>
+          <p className="px-4 py-2 text-10 text-muted-foreground tracking-[0.2em] uppercase">{t(labelKey)}</p>
         )}
         {labelKey && collapsed && <div className="border-t border-sidebar-border mx-3 my-2" />}
         {visible.map((item) => {
@@ -122,7 +122,7 @@ export function AppSidebar() {
               title={collapsed ? title : undefined}
             >
               <item.icon className="w-[18px] h-[18px] flex-shrink-0" strokeWidth={1.5} />
-              {!collapsed && <span className="font-body text-[13px]">{title}</span>}
+              {!collapsed && <span className="font-body text-13">{title}</span>}
             </NavLink>
           );
         })}

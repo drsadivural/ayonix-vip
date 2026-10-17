@@ -24,7 +24,7 @@ export function TopBar() {
     <header className="h-14 border-b border-border/50 bg-surface flex items-center justify-end px-8 sticky top-0 z-40">
       <div className="flex items-center gap-6">
         <ThemeToggle />
-        <span className="text-[10px] text-muted-foreground tracking-widest uppercase">{currentRole}</span>
+        <span className="text-10 text-muted-foreground tracking-widest uppercase">{currentRole}</span>
 
         <div className="relative" ref={ref}>
           <button
@@ -41,7 +41,7 @@ export function TopBar() {
             <div className="absolute end-0 top-full mt-2 w-48 rounded-lg border border-border bg-card shadow-lg z-50">
               <div className="px-4 py-3 border-b border-border">
                 <p className="text-xs font-medium text-foreground truncate">{user?.fullName || t("common.name")}</p>
-                <p className="text-[10px] text-muted-foreground truncate">{user?.email}</p>
+                <p className="text-10 text-muted-foreground truncate">{user?.email}</p>
               </div>
               <ul className="py-1">
                 <li>

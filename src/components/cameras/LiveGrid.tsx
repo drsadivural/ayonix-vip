@@ -105,9 +105,9 @@ const StreamCell = ({
           {status === "live" && <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse flex-shrink-0" />}
           {status === "connecting" && <Loader2 className="w-3 h-3 text-primary animate-spin flex-shrink-0" />}
           {status === "error" && <WifiOff className="w-3 h-3 text-destructive flex-shrink-0" />}
-          <span className="text-[10px] text-foreground truncate">{cam.name}</span>
+          <span className="text-10 text-foreground truncate">{cam.name}</span>
           {(cam as any).channel_number != null && (
-            <span className="text-[9px] text-muted-foreground flex-shrink-0">CH{(cam as any).channel_number}</span>
+            <span className="text-9 text-muted-foreground flex-shrink-0">CH{(cam as any).channel_number}</span>
           )}
         </div>
         <button
@@ -121,7 +121,7 @@ const StreamCell = ({
       </div>
 
       {status === "error" && errorMsg && (
-        <div className="absolute bottom-2 left-2 right-2 text-[10px] text-destructive bg-background/80 rounded px-2 py-1 truncate">
+        <div className="absolute bottom-2 left-2 right-2 text-10 text-destructive bg-background/80 rounded px-2 py-1 truncate">
           {errorMsg}
         </div>
       )}
@@ -184,7 +184,7 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
         </div>
         <div className="flex items-center gap-2">
           {!isOfflineMode && (
-            <div className="flex items-center gap-1 mr-2 px-2 py-1 text-[10px] border border-border rounded text-muted-foreground">
+            <div className="flex items-center gap-1 mr-2 px-2 py-1 text-10 border border-border rounded text-muted-foreground">
               <Cloud className="w-3 h-3" strokeWidth={1.5} /> Cloud Relay
             </div>
           )}

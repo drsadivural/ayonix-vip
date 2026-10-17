@@ -264,7 +264,7 @@ export default function WebcamCapturePanel({ onCapture, disabled }: WebcamCaptur
 
       {/* No devices */}
       {!error && devices.length === 0 && (
-        <p className="text-[10px] text-muted-foreground/60">No video devices found. Connect a camera and click refresh.</p>
+        <p className="text-10 text-muted-foreground/60">No video devices found. Connect a camera and click refresh.</p>
       )}
 
       {/* Start camera button — must be user gesture to satisfy browser policy */}

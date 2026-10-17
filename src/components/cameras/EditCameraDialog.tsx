@@ -147,7 +147,7 @@ export const EditCameraDialog = ({ camera, onClose }: Props) => {
             <ul className="text-xs space-y-2">
               {changes.map((c) => (
                 <li key={c.field} className="border border-border/40 rounded p-2">
-                  <div className="text-muted-foreground uppercase tracking-wider text-[10px]">{c.field}</div>
+                  <div className="text-muted-foreground uppercase tracking-wider text-10">{c.field}</div>
                   <div className="font-mono text-foreground/70 line-through">
                     {c.field === "onvif_password" ? "***" : c.old || "—"}
                   </div>

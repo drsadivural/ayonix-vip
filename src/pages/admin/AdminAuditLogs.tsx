@@ -124,11 +124,11 @@ const AdminAuditLogs = () => {
               <div key={log.id} className="grid grid-cols-[140px_160px_1fr_100px_120px] gap-4 px-6 py-4 border-b border-border/30 last:border-0 hover:bg-accent/20 transition-colors">
                 <div>
                   <span className="text-xs text-muted-foreground font-mono block">{time.toLocaleDateString()}</span>
-                  <span className="text-[10px] text-muted-foreground font-mono">{time.toLocaleTimeString()}</span>
+                  <span className="text-10 text-muted-foreground font-mono">{time.toLocaleTimeString()}</span>
                 </div>
                 <div>
                   <span className="text-sm text-foreground block truncate">{log.actor_email}</span>
-                  <span className="text-[10px] text-muted-foreground">{log.actor_role}</span>
+                  <span className="text-10 text-muted-foreground">{log.actor_role}</span>
                 </div>
                 <span className="text-sm text-muted-foreground self-center">
                   {actionLabels[log.action] || log.action}
@@ -136,7 +136,7 @@ const AdminAuditLogs = () => {
                 <span className="flex items-center gap-1 text-xs text-muted-foreground self-center">
                   <Icon className="w-3 h-3" strokeWidth={1.5} />{log.entity_type}
                 </span>
-                <span className="text-[10px] text-muted-foreground self-center truncate" title={log.entity_id}>
+                <span className="text-10 text-muted-foreground self-center truncate" title={log.entity_id}>
                   {log.entity_id ? log.entity_id.substring(0, 12) + "…" : "—"}
                 </span>
               </div>
