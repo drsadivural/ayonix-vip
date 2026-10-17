@@ -69,17 +69,58 @@ python -m service.main
 python -m tray.main
 ```
 
-## Pairing
+## Install and pair
 
-1. Admin generates a pairing code in Ayonix SaaS → Settings → Gateways
-2. Install the gateway on a machine with camera network access
-3. Open the system tray / menu bar app
-4. Enter the pairing code
-5. The gateway connects to the SaaS and begins polling for commands
+An admin generates a pairing code in frs.ayonix.com → Settings → Gateways (it
+works once and expires after 10 minutes), then installs the gateway on a
+machine that can reach the cameras:
+
+| | Interactive | Unattended |
+|---|---|---|
+| **Windows** | Run `AyonixCameraGateway-Setup-<v>.exe`; after installing it asks for the code on **Connect to Ayonix FRS** (a rejected code can be retyped in place) | `Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /CODE=ABCD2345 [/NAME="Front office"] [/API=<url>]` |
+| **Linux** | `tar xzf ayonix-camera-gateway-<v>-linux-x86_64.tar.gz && cd ayonix-camera-gateway-<v>-linux-x86_64 && sudo ./install.sh --code ABCD2345 --name "Front office"` | the same command |
+
+Running either installer again updates the gateway and keeps its pairing.
+Pairing later, or on a machine already installed:
+
+```bash
+sudo ayonix-gateway pair --code ABCD2345 --name "Front office"   # Linux
+sudo ayonix-gateway status                                        # pairing, service, cloud link, cameras
+sudo ayonix-gateway unpair
+```
+
+On Windows the same commands are `AyonixGatewayService.exe pair|status|unpair`
+(run as Administrator), and the tray's local console still pairs too.
+
+`pair` redeems the code with the cloud API (`POST /gateways/pair`) and writes
+the credentials to the service's state; the running service notices within
+seconds and connects — no restart. Then add cameras in frs.ayonix.com →
+Cameras → Auto Scan; live view streams through the gateway over the relay.
+
+Exit codes (`pair`, `install.sh`): 0 done · 2 code rejected · 3 cloud
+unreachable · 4 already paired · 64 usage. A silent Windows setup whose
+pairing fails exits 10 + that code (12, 13, 11).
+
+### Linux layout
+
+| Path | What |
+|---|---|
+| `/opt/ayonix-gateway/` | program (a self-contained binary from the release tarball, or a venv when installed from a checkout with `gateway/installer/install.sh`) |
+| `/var/lib/ayonix-gateway/` | token, API key, camera database — `0700`, owned by the `ayonix-gateway` account |
+| `/etc/systemd/system/ayonix-gateway.service` | hardened unit (`ProtectSystem=strict`, writes only the state directory) |
+| `/usr/local/bin/ayonix-gateway` | the command line, run as the service account |
+
+`sudo /opt/ayonix-gateway/uninstall.sh [--purge]` removes it; `--purge` also
+deletes the state. Build the package with
+`packaging/linux/build_tarball.sh <version>` (release.yml does, on Ubuntu 22.04,
+and installs and pairs it on the runner before publishing).
 
 ## Environment / Config
 
-Configuration is stored in `~/.ayonix-gateway/config.json` after pairing:
+Configuration is stored in `config.json` in the service's state directory —
+`~/.ayonix-gateway` of the service account (on Windows, LocalSystem's
+`%SystemRoot%\System32\config\systemprofile\.ayonix-gateway`), or
+`AYONIX_GATEWAY_HOME` when set (Linux installs: `/var/lib/ayonix-gateway`):
 
 ```json
 {
@@ -92,7 +133,7 @@ Configuration is stored in `~/.ayonix-gateway/config.json` after pairing:
 
 ## System Requirements
 
-- **OS**: Windows 10+, macOS 12+, Linux (Ubuntu 20.04+)
+- **OS**: Windows 10+, macOS 12+, Linux x86_64 with systemd (Ubuntu 22.04+, Debian 12)
 - **CPU**: Any x86_64 (no GPU required)
 - **RAM**: 256 MB
 - **Network**: Outbound HTTPS to Ayonix SaaS, LAN access to IP cameras

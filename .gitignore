@@ -52,3 +52,6 @@ supabase/.temp/
 # ~1.9 GB, and its recognition weights are licensed for non-commercial use only.
 docker/models/ayonix_frs_1n/
 ayonix_frs_1n*.tar.gz
+
+# Gateway packaging work directory (PyInstaller, Linux tarball)
+gateway/build/
