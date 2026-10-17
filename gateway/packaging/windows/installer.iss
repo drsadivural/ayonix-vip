@@ -382,6 +382,205 @@ begin
   end;
 end;
 
+// ── Connect to Ayonix FRS (pairing) ─────────────────────────
+// Shown after the files are installed and the service has started: pairing
+// runs the installed AyonixGatewayService.exe with its `pair` command, which
+// redeems the code with the cloud and writes config.json into the service
+// account's state folder. The running service notices within seconds and
+// connects; no restart. Skipped when this PC is already paired (an update).
+//
+// Silent: /VERYSILENT /SUPPRESSMSGBOXES /CODE=ABCD2345 [/NAME="Front office"]
+//         [/API=https://...]. Without /CODE a silent install stays unpaired.
+// A silent install whose pairing fails exits with 10 + the `pair` exit code:
+// 12 code rejected, 13 cloud unreachable, 11 other failure.
+var
+  ConnectPage: TInputQueryWizardPage;
+  PairLaterBox: TNewCheckBox;
+  PairExitCode: Integer;
+  PairedTenant: String;
+
+function ServiceStateDir(): String;
+begin
+  // The service runs as LocalSystem; its profile, not the administrator's
+  // running setup, holds the gateway's state (service/cli.py agrees).
+  Result := ExpandConstant('{sys}\config\systemprofile\.ayonix-gateway');
+end;
+
+function IsPaired(): Boolean;
+var
+  S: AnsiString;
+begin
+  Result := False;
+  if LoadStringFromFile(ServiceStateDir() + '\config.json', S) then
+    Result := (Pos('"gateway_token"', S) > 0) and (Pos('"gateway_token": null', S) = 0);
+end;
+
+// The value of a top-level string field in the small JSON `pair` writes.
+function JsonField(const Json, Key: String): String;
+var
+  P: Integer;
+  Rest: String;
+begin
+  Result := '';
+  P := Pos('"' + Key + '": "', Json);
+  if P = 0 then Exit;
+  Rest := Copy(Json, P + Length(Key) + 5, Length(Json));
+  P := Pos('"', Rest);
+  if P > 0 then Result := Copy(Rest, 1, P - 1);
+end;
+
+function ValidCode(const Code: String): Boolean;
+var
+  I, N: Integer;
+  C: Char;
+begin
+  N := 0;
+  Result := True;
+  for I := 1 to Length(Code) do
+  begin
+    C := Code[I];
+    if ((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or ((C >= '0') and (C <= '9')) then
+      N := N + 1
+    else if (C <> '-') and (C <> ' ') then
+      Result := False;
+  end;
+  Result := Result and (N >= 4) and (N <= 32);
+end;
+
+function CleanArg(const S: String): String;
+begin
+  Result := Trim(S);
+  StringChangeEx(Result, '"', '', True);
+end;
+
+// Runs `AyonixGatewayService.exe pair`; on failure returns the message to show.
+function PairGateway(const Code, Name: String; var Msg: String): Boolean;
+var
+  ResultFile, Params, Api: String;
+  Text: AnsiString;
+begin
+  ResultFile := ExpandConstant('{tmp}\ayonix-pair-result.json');
+  DeleteFile(ResultFile);
+  Params := 'pair --code "' + CleanArg(Code) + '" --name "' + Copy(CleanArg(Name), 1, 100) + '"' +
+    ' --config-dir "' + ServiceStateDir() + '" --result-file "' + ResultFile + '"';
+  Api := CleanArg(ExpandConstant('{param:API|}'));
+  if Api <> '' then Params := Params + ' --api "' + Api + '"';
+  if not Exec(ExpandConstant('{app}\{#MyServiceExeName}'), Params, '', SW_HIDE, ewWaitUntilTerminated, PairExitCode) then
+    PairExitCode := 1;
+  Log('pair exit code ' + IntToStr(PairExitCode));
+  Text := '';
+  LoadStringFromFile(ResultFile, Text);
+  DeleteFile(ResultFile);
+  Result := PairExitCode = 0;
+  if Result then
+    PairedTenant := JsonField(String(Text), 'tenant_name')
+  else if PairExitCode = 2 then
+    Msg := 'Ayonix FRS did not accept this pairing code. It may be mistyped, already used, or expired (codes are valid for 10 minutes).' + #13#10#13#10 +
+      'Generate a new code in frs.ayonix.com > Settings > Gateways and enter it here.'
+  else if PairExitCode = 3 then
+    Msg := 'Ayonix FRS could not be reached. Check this PC''s internet connection (and proxy), then try again.'
+  else begin
+    Msg := JsonField(String(Text), 'message');
+    if Msg = '' then Msg := 'Pairing failed (exit code ' + IntToStr(PairExitCode) + ').';
+  end;
+end;
+
+procedure PairLaterClick(Sender: TObject);
+begin
+  ConnectPage.Edits[0].Enabled := not PairLaterBox.Checked;
+  ConnectPage.Edits[1].Enabled := not PairLaterBox.Checked;
+end;
+
+procedure InitializeWizard();
+var
+  GatewayName: String;
+begin
+  ConnectPage := CreateInputQueryPage(wpInstalling,
+    'Connect to Ayonix FRS',
+    'Pair this gateway with your FRS account.',
+    'In frs.ayonix.com open Settings > Gateways and click "Generate Pairing Code", then enter it below. ' +
+    'The code works once and is valid for 10 minutes.');
+  ConnectPage.Add('Pairing code:', False);
+  ConnectPage.Add('Gateway name (how this PC is listed in the console):', False);
+  ConnectPage.Values[0] := ExpandConstant('{param:CODE|}');
+  GatewayName := ExpandConstant('{param:NAME|}');
+  if GatewayName = '' then GatewayName := GetComputerNameString();
+  ConnectPage.Values[1] := GatewayName;
+
+  PairLaterBox := TNewCheckBox.Create(ConnectPage);
+  PairLaterBox.Parent := ConnectPage.Surface;
+  PairLaterBox.Top := ConnectPage.Edits[1].Top + ConnectPage.Edits[1].Height + ScaleY(16);
+  PairLaterBox.Width := ConnectPage.SurfaceWidth;
+  PairLaterBox.Height := ScaleY(20);
+  PairLaterBox.Caption := '&Pair later (from the tray icon''s console, or by running this setup again)';
+  PairLaterBox.OnClick := @PairLaterClick;
+  PairExitCode := 0;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = ConnectPage.ID) and IsPaired();
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Code, Msg: String;
+begin
+  Result := True;
+  if CurPageID <> ConnectPage.ID then Exit;
+  Code := Trim(ConnectPage.Values[0]);
+  if PairLaterBox.Checked or (WizardSilent() and (Code = '')) then Exit;
+  if not ValidCode(Code) then
+  begin
+    SuppressibleMsgBox('Enter the pairing code shown in frs.ayonix.com > Settings > Gateways (for example ABCD2345).', mbError, MB_OK, IDOK);
+    Result := WizardSilent();
+    if WizardSilent() then PairExitCode := 2;
+    Exit;
+  end;
+  if Trim(ConnectPage.Values[1]) = '' then
+    ConnectPage.Values[1] := GetComputerNameString();
+  WizardForm.NextButton.Enabled := False;
+  try
+    if not PairGateway(Code, ConnectPage.Values[1], Msg) then
+    begin
+      Log('pairing failed: ' + Msg);
+      SuppressibleMsgBox(Msg, mbError, MB_OK, IDOK);
+      // Stay on the page so another code can be entered; a silent install
+      // carries on unpaired and reports it in its exit code.
+      Result := WizardSilent();
+    end;
+  finally
+    WizardForm.NextButton.Enabled := True;
+  end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID <> wpFinished then Exit;
+  if IsPaired() then
+  begin
+    if PairedTenant <> '' then
+      WizardForm.FinishedLabel.Caption := 'Ayonix Camera Gateway is installed and connected to ' + PairedTenant + '.'
+    else
+      WizardForm.FinishedLabel.Caption := 'Ayonix Camera Gateway is installed and connected to Ayonix FRS.';
+    WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 +
+      'Next, in frs.ayonix.com > Cameras, use Auto Scan to find the cameras this PC can reach and add them. ' +
+      'Live view streams through this gateway.';
+  end
+  else
+    WizardForm.FinishedLabel.Caption := 'Ayonix Camera Gateway is installed but not yet connected.' + #13#10#13#10 +
+      'To connect it, generate a pairing code in frs.ayonix.com > Settings > Gateways and run this setup again, ' +
+      'or open the gateway console from the tray icon.';
+end;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  if WizardSilent() and (PairExitCode <> 0) then
+    Result := 10 + PairExitCode
+  else
+    Result := 0;
+end;
+
 // Set FFmpeg in PATH for the service
 procedure CurStepChanged(CurStep: TSetupStep);
 begin

@@ -1,0 +1,167 @@
+name: Gateway Windows installer
+
+# Builds the Windows gateway exactly as the release does (PyInstaller + Inno
+# Setup), installs it on the runner, and pairs it with a local stand-in for the
+# cloud API (gateway/tests/fake_cloud.py) through the setup wizard's own
+# silent parameters — the path a customer's RMM tool or a support engineer
+# uses, and the only end-to-end check of the installer's pairing page.
+#
+# Runs on pull requests that touch the gateway; release.yml remains the job
+# that publishes installers.
+
+on:
+  pull_request:
+    paths:
+      - "gateway/**"
+      - ".github/workflows/gateway-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gateway-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install-and-pair:
+    name: Build, install and pair (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      VERSION: "0.0.1"
+      CLOUD_PORT: "18901"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        working-directory: gateway
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pyinstaller==6.10.0
+
+      - name: Stamp build identity
+        working-directory: gateway
+        shell: pwsh
+        run: |
+          $Timestamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          ./scripts/write-windows-build-identity.ps1 -Version $env:VERSION -Commit $env:GITHUB_SHA -Timestamp $Timestamp -BuildMode release
+          $iss = "packaging/windows/installer.iss"
+          (Get-Content $iss) `
+            -replace '#define MyAppVersion ".*"', "#define MyAppVersion `"$env:VERSION`"" `
+            -replace '#define BuildCommit ".*"', "#define BuildCommit `"$env:GITHUB_SHA`"" `
+            -replace '#define BuildTimestamp ".*"', "#define BuildTimestamp `"$Timestamp`"" `
+            -replace '#define BuildMode ".*"', "#define BuildMode `"release`"" | Set-Content $iss
+
+      - name: Static release checks
+        working-directory: gateway
+        shell: pwsh
+        run: ./scripts/validate-windows-singleton-release.ps1
+
+      - name: Build executables (PyInstaller)
+        working-directory: gateway
+        env:
+          AYONIX_VERSION_FILE_SERVICE: build/version-info/service-version.txt
+          AYONIX_VERSION_FILE_TRAY: build/version-info/tray-version.txt
+        run: |
+          pyinstaller --clean --noconfirm packaging/pyinstaller/service.spec --distpath dist/pyinstaller --workpath build/service
+          pyinstaller --clean --noconfirm packaging/pyinstaller/tray.spec --distpath dist/pyinstaller --workpath build/tray
+
+      # The installer requires these to be present; nothing here streams video,
+      # so placeholders stand in for the 100 MB FFmpeg download.
+      - name: FFmpeg placeholders
+        working-directory: gateway
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/ffmpeg | Out-Null
+          New-Item -ItemType File -Force -Path dist/ffmpeg/ffmpeg.exe, dist/ffmpeg/ffprobe.exe | Out-Null
+
+      - name: Build installer (Inno Setup)
+        working-directory: gateway/packaging/windows
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Start the stand-in cloud API
+        shell: pwsh
+        run: |
+          $events = Join-Path $env:RUNNER_TEMP "cloud-events.jsonl"
+          "EVENTS=$events" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Start-Process -FilePath python -ArgumentList @("gateway/tests/fake_cloud.py", $env:CLOUD_PORT, $events) -WindowStyle Hidden
+          for ($i = 0; $i -lt 30; $i++) {
+            try { Invoke-WebRequest -Uri "http://127.0.0.1:$env:CLOUD_PORT/" -UseBasicParsing -ErrorAction Stop | Out-Null } catch {
+              if ($_.Exception.Response) { break }   # a 404 means it is listening
+            }
+            Start-Sleep -Milliseconds 500
+          }
+
+      - name: Install, pair, update — through the setup wizard
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Get-ChildItem gateway/dist/windows/AyonixCameraGateway-Setup-*.exe | Select-Object -First 1).FullName
+          $dir = Join-Path $env:RUNNER_TEMP "AyonixGateway"
+          $api = "http://127.0.0.1:$env:CLOUD_PORT/functions/v1/gateway-api"
+          $state = Join-Path $env:SystemRoot "System32\config\systemprofile\.ayonix-gateway"
+          $config = Join-Path $state "config.json"
+
+          function Install([string[]] $extra, [string] $label) {
+            $log = Join-Path $env:RUNNER_TEMP "setup-$label.log"
+            $argList = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir", "/LOG=$log", "/API=$api") + $extra
+            $p = Start-Process -FilePath $installer -ArgumentList $argList -PassThru
+            if (-not $p.WaitForExit(600000)) { Get-Content $log -Tail 100; throw "setup ($label) timed out" }
+            Write-Host "setup ($label) exit code $($p.ExitCode)"
+            Select-String -Path $log -Pattern 'pair' | ForEach-Object { Write-Host "  $($_.Line)" }
+            return $p.ExitCode
+          }
+          function Events() {
+            if (-not (Test-Path $env:EVENTS)) { return @() }
+            return @(Get-Content $env:EVENTS | ForEach-Object { $_ | ConvertFrom-Json })
+          }
+          function GatewayId() {
+            if (-not (Test-Path $config)) { return $null }
+            return (Get-Content $config -Raw | ConvertFrom-Json).gateway_id
+          }
+
+          # 1. A rejected code: installed, not paired, exit code 10 + 2.
+          $code = Install @('/CODE=WRONG999') 'rejected'
+          if ($code -ne 12) { throw "expected exit code 12 for a rejected code, got $code" }
+          if (GatewayId) { throw "a rejected code must not pair the gateway" }
+
+          # 2. The right code, typed the way people type it: paired.
+          $code = Install @('/CODE=abcd-2345', '/NAME="CI gateway"') 'paired'
+          if ($code -ne 0) { throw "pairing install failed with exit code $code" }
+          if ((GatewayId) -ne 'gw-123') { throw "config.json does not hold the new pairing" }
+
+          # The service (LocalSystem) picks the pairing up and calls the cloud with its token.
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) {
+            Start-Sleep -Seconds 1
+            $ok = @(Events | Where-Object { $_.ev -eq 'heartbeat' -and $_.auth_ok }).Count -gt 0
+          }
+          Get-Content $env:EVENTS
+          if (-not $ok) { throw "the installed service never sent an authenticated heartbeat" }
+          $pairs = @(Events | Where-Object { $_.ev -eq 'pair' -and $_.code_ok })
+          if ($pairs[0].name -ne 'CI gateway') { throw "gateway name not sent: $($pairs[0].name)" }
+
+          # The command line answers while the service runs (it skips the singleton mutex).
+          $result = Join-Path $env:RUNNER_TEMP "status.json"
+          $p = Start-Process -FilePath (Join-Path $dir 'AyonixGatewayService.exe') -ArgumentList @('status', '--config-dir', $state, '--result-file', $result, '--json') -PassThru -Wait
+          $status = Get-Content $result -Raw | ConvertFrom-Json
+          $status | Format-List
+          if (-not ($status.paired -and $status.service_running)) { throw "status does not report a paired, running gateway" }
+
+          # 3. An update with a code on a paired PC keeps the pairing.
+          $code = Install @('/CODE=WRONG999') 'update'
+          if ($code -ne 0) { throw "update failed with exit code $code" }
+          if ((GatewayId) -ne 'gw-123') { throw "an update must keep the existing pairing" }
+
+          ./gateway/scripts/windows-verify-singleton.ps1
