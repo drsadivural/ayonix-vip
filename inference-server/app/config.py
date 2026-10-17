@@ -17,6 +17,28 @@ class Settings(BaseSettings):
     models_dir: str = "/models/arcface"  # Local model directory when offline
     db_path: str = "/data/ayonix.db"  # SQLite path for offline gallery
 
+    # ── Recognition engine ──
+    # "auto" uses the Ayonix FRS 1:N engine when its package is mounted at
+    # ayonix_frs_home and the ArcFace models in models_dir otherwise; "ayonix"
+    # and "arcface" force one. The two produce incompatible templates (1536-d
+    # vs 512-d), so a gallery is only ever compared with its own engine.
+    face_engine: str = "auto"
+    ayonix_frs_home: str = "/opt/ayonix_frs_1n"
+    # general: matching against enrolment/ID photos (the FRS use case).
+    # video:   same-day re-identification across CCTV; port: Japan Port gates.
+    # Only "general" scores identically in the hosted Postgres matcher, which
+    # compares raw cosines; the other two apply a learned transform first.
+    ayonix_profile: str = "general"
+    ayonix_device: str = "auto"  # auto | cpu | cuda | dml
+    # Context kept around each detected face when it is handed to the engine,
+    # as a fraction of the face's longer side on every edge. The engine runs
+    # its own detector and alignment on what it receives.
+    ayonix_crop_margin: float = 0.6
+    # Re-embed enrolment photos stored on disk that have no template from the
+    # active engine yet, in the background at startup. Without it, switching
+    # engines leaves every enrolled person unmatchable until re-enrolled.
+    ayonix_reembed_on_start: bool = True
+
     # ── Streaming ──
     # Maximum width to downscale RTSP frames to. 0 = keep native source
     # resolution (no scaling). Default is 0 so cameras stream at their

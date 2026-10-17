@@ -153,6 +153,106 @@ docker compose -f docker-compose.offline.yml \
   -f docker-compose.offline-gpu.yml up -d
 ```
 
+## Ayonix FRS engine
+
+The server recognises faces with the **Ayonix FRS 1:N engine** (`ayonix_frs_1n`,
+engine 003) when its package is present, and with the ArcFace models otherwise.
+
+Engine 003 embeds each face with three networks — KP-RPE ViT-B, TopoFR-R100 and
+LVFace-B — after its own detection and DFA landmark refinement, and reports a
+**calibrated confidence**: a true match reads **≥ 0.9** and the runner-up **≤ 0.5**,
+whatever the size of the gallery.
+
+### Install it
+
+The package is not in this repository — it is ~1.9 GB, and see *Licensing* below.
+Unpack it next to the ArcFace models:
+
+```bash
+cd docker/models
+tar -xzf /path/to/ayonix_frs_1n-1.9.0.tar.gz        # creates ./ayonix_frs_1n/
+(cd ayonix_frs_1n && sha256sum -c SHA256SUMS)        # every line must say OK
+cd .. && docker compose -f docker-compose.offline.yml up -d --build
+```
+
+`--build` matters the first time: the image moved from Debian 12 to **Ubuntu 24.04**,
+because the engine needs glibc 2.38 and the OpenCV 4.6 runtime its `embed_server`
+links against.
+
+Check it came up — `"engine": "ayonix"` and `"state": "ready"`:
+
+```bash
+curl -s -H "X-Ayonix-Token: $AYONIX_API_KEY" http://localhost:8100/health | jq .recognition
+```
+
+Startup takes 5–15 s while the three networks load. Requests that arrive meanwhile
+wait for it rather than failing. If it cannot start, `/health` says `"state": "failed"`
+with the reason, and recognition requests answer **503** with the same reason — the
+server never falls back to ArcFace behind your back, because the two engines'
+templates cannot be compared.
+
+### Existing enrolments
+
+The two engines' templates live in different spaces (1536 vs 512 values), so after
+switching, everyone has to be embedded again. **This happens automatically:** at
+startup the server re-embeds every enrolment photo stored under `/data/enrollment`
+that has no Ayonix template yet, in the background (~1 s per photo on CPU). Progress
+is under `reembed` in `/health`. Old ArcFace templates are kept, so switching back
+is a configuration change.
+
+People enrolled **without a stored photo** cannot be re-embedded and must be
+enrolled again; `/health` counts them as `reembed.no_photo`.
+
+### Speed
+
+| | per face |
+|---|---|
+| CPU (4 cores) | ~1.1 s |
+| NVIDIA GPU (CUDA, RTX 2070, vendor figure) | ~0.08 s |
+
+For live cameras and instant matching in Verification, **use the GPU stack**
+(`docker-compose.offline-gpu.yml`); with `AYONIX_DEVICE=auto` the engine picks the
+GPU when it is available. `/health` → `recognition.provider` shows what it really
+runs on, e.g. `CUDA (GPU 0)`. On the target machine, confirm the GPU once with the
+package's own check:
+
+```bash
+docker compose exec ayonix-server python /opt/ayonix_frs_1n/python/selftest.py \
+  /data/enrollment/<any>.jpg /data/enrollment/<another>.jpg
+```
+
+### Profiles
+
+| `AYONIX_PROFILE` | Use for |
+|---|---|
+| `general` (default) | Matching live faces against enrolment / ID photos — the FRS use case |
+| `video` | Re-identifying the same person across CCTV cameras within a day |
+| `port` | Japan Port gate cameras (card photo vs cab CCTV) |
+
+Galleries store raw engine vectors, so changing profile needs no re-enrolment.
+Only `general` gives identical scores in the hosted console's matcher.
+
+### Threshold
+
+With this engine, `RECOGNITION_THRESHOLD` and the console's match threshold compare
+against the **calibrated confidence**, not a cosine. The default 0.48 sits at the
+"review" line; 0.9 is the vendor's recommended auto-accept. On the vendor's
+100,000-face validation a true match read ≥ 0.9 in 19 of 20 surveillance probes,
+with every runner-up ≤ 0.5.
+
+### Licensing
+
+> **The engine's recognition weights are licensed for research / non-commercial use
+> only** — `cvlface_vit_kprpe_fastrpe.onnx`, `topofr_r100.onnx`,
+> `lvface_b_glint360k.onnx` (ByteDance, non-commercial), `det_10g.onnx` and
+> `dfa_resnet50_160.onnx`. The package's `LICENSE_NOTICE.md` states it cannot be
+> deployed in a commercial product until those weights are commercially licensed or
+> replaced. The engine code, SDK and calibration are license-clean, and replacement
+> weights slot in by file name through `config/config.json`.
+>
+> (The ArcFace models this replaces — InsightFace `det_10g` and `w600k_r50` — carry
+> the same non-commercial restriction.)
+
 ## API Endpoints (Offline)
 
 ### Camera Management
@@ -245,8 +345,13 @@ docker compose -f docker-compose.offline.yml \
 | `MODELS_DIR` | `/models/arcface` | ONNX model directory |
 | `DB_PATH` | `/data/ayonix.db` | SQLite database path |
 | `DETECTION_THRESHOLD` | `0.5` | Face detection confidence |
-| `RECOGNITION_THRESHOLD` | `0.48` | Match similarity threshold |
+| `RECOGNITION_THRESHOLD` | `0.48` | Match threshold — calibrated confidence with the Ayonix engine, cosine with ArcFace |
 | `MAX_FACES` | `20` | Max faces per frame |
+| `FACE_ENGINE` | `auto` | `auto` (Ayonix when its package is mounted), `ayonix` or `arcface` |
+| `AYONIX_FRS_HOME` | `/opt/ayonix_frs_1n` | Where the Ayonix FRS package is mounted |
+| `AYONIX_PROFILE` | `general` | `general`, `video` or `port` (see *Ayonix FRS engine*) |
+| `AYONIX_DEVICE` | `auto` | `auto`, `cpu`, `cuda` or `dml` |
+| `AYONIX_REEMBED_ON_START` | `true` | Re-embed stored enrolment photos for the active engine at startup |
 
 ## Troubleshooting
 

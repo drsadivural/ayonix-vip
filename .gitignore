@@ -47,3 +47,8 @@ venv/
 # Supabase CLI scratch space. `supabase` writes version-check markers and
 # link state here on any invocation; none of it is project content.
 supabase/.temp/
+
+# The Ayonix FRS engine package is mounted at deploy time and never committed:
+# ~1.9 GB, and its recognition weights are licensed for non-commercial use only.
+docker/models/ayonix_frs_1n/
+ayonix_frs_1n*.tar.gz

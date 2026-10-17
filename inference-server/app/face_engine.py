@@ -56,7 +56,7 @@ def get_last_inference_debug(source: str) -> Dict[str, Any]:
     return _last_inference_debug.get(source or "unknown", {}).copy()
 
 
-def preprocess_frame(image: np.ndarray, source: str = "unknown") -> np.ndarray:
+def preprocess_frame(image: np.ndarray, source: str = "unknown", enhance: bool = True) -> np.ndarray:
     """
     Unified preprocessing for ALL inputs (webcam uploads + ONVIF/RTSP frames):
     - Ensure 3-channel BGR
@@ -88,7 +88,11 @@ def preprocess_frame(image: np.ndarray, source: str = "unknown") -> np.ndarray:
     if os.getenv("FRAME_MIRROR", "0").strip().lower() in {"1", "true", "yes", "on"}:
         frame = cv2.flip(frame, 1)
 
-    if os.getenv("FRAME_ENHANCE_LOW_LIGHT", "1").strip().lower() in {"1", "true", "yes", "on"}:
+    # `enhance=False` keeps the pixels the recogniser was calibrated on. The
+    # gamma/denoise/CLAHE chain below helps the detector find faces in the
+    # dark, but it also rewrites skin texture, and the Ayonix engine's
+    # confidence calibration was fitted on unprocessed camera frames.
+    if enhance and os.getenv("FRAME_ENHANCE_LOW_LIGHT", "1").strip().lower() in {"1", "true", "yes", "on"}:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         mean_luma = float(np.mean(gray)) if gray.size else 128.0
         contrast = float(np.std(gray)) if gray.size else 64.0
@@ -127,6 +131,26 @@ def get_face_app(model_name: str = "buffalo_l", gpu: bool = True):
 
 
 # ── Offline ONNX sessions ──────────────────────────────────
+
+_detector_sessions: dict = {}
+
+
+def _get_detector_session(det_path: str, gpu: bool = False):
+    """A cached SCRFD session for one detector file, independent of any recogniser."""
+    sess = _detector_sessions.get(det_path)
+    if sess is not None:
+        return sess
+    import onnxruntime as ort
+
+    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if gpu else ["CPUExecutionProvider"]
+    try:
+        sess = ort.InferenceSession(det_path, providers=providers)
+    except Exception as e:
+        logger.warning(f"GPU init failed for detector ({e}), falling back to CPU")
+        sess = ort.InferenceSession(det_path, providers=["CPUExecutionProvider"])
+    _detector_sessions[det_path] = sess
+    return sess
+
 
 def _get_offline_sessions(models_dir: str, gpu: bool = False):
     """Load individual ONNX model files from local disk."""
@@ -480,17 +504,30 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     """
     Detect faces and extract embeddings using individual ONNX models (offline mode).
     Uses one shared FD/LM/FR pipeline for all sources (webcam + ONVIF).
+
+    With the Ayonix FRS engine selected, detection is unchanged — the same
+    SCRFD det_10g, now read from the engine's own package — and each face is
+    embedded by the engine instead of the ArcFace session. Every caller of
+    this function (the HTTP routes, the RTSP pipeline, the debug tools)
+    switches engines here, in one place.
     """
-    image = preprocess_frame(image, source=source)
-    sessions = _get_offline_sessions(models_dir, gpu)
+    from app import ayonix_engine
+
+    engine = ayonix_engine.active()
+    image = preprocess_frame(image, source=source, enhance=engine is None)
+    if engine is not None:
+        det_session = _get_detector_session(engine.detector_path, gpu)
+        rec_session = None
+    else:
+        sessions = _get_offline_sessions(models_dir, gpu)
+        det_session = sessions["det"]
+        rec_session = sessions["rec"]
     t0 = time.time()
     h, w = image.shape[:2]
 
     is_rtsp_source = source.startswith("rtsp:")
     is_browser_frame_source = source.startswith("frame:web_camera") or source.startswith("frame:ip_camera")
     needs_robust_fd = is_rtsp_source or is_browser_frame_source
-    det_session = sessions["det"]
-    rec_session = sessions["rec"]
 
     default_det = 640  # Use full resolution for all sources
     det_size_env = os.getenv("OFFLINE_DET_SIZE", str(default_det))
@@ -570,8 +607,17 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
             continue
 
         landmarks_5 = _landmarks_for(kps, x1, y1, x2, y2)
-        aligned = _align_face(image, landmarks_5)
-        embedding = _extract_embedding_offline(rec_session, aligned)
+        if engine is not None:
+            # The engine aligns with its own detector and DFA refinement, so
+            # it gets the face with context, not our 112x112 warp.
+            aligned = None
+            vec = engine.embed_face(image, (x1, y1, x2, y2))
+            if vec is None:
+                continue
+            embedding = vec.tolist()
+        else:
+            aligned = _align_face(image, landmarks_5)
+            embedding = _extract_embedding_offline(rec_session, aligned)
 
         result = {
             "bbox": [float(x1), float(y1), float(x2), float(y2)],

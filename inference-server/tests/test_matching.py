@@ -142,3 +142,83 @@ class TestThresholdIsStillEnforced:
         result = db.verify(TENANT, pid, direction, threshold=0.9)
         assert result["matched"] is True
         assert result["confidence"] == pytest.approx(1.0, abs=1e-4)
+
+
+class TestEngineIsolation:
+    """
+    Templates from different engines live in unrelated spaces. A gallery that
+    holds both — every installation mid-upgrade — must score a probe only
+    against templates from its own engine.
+    """
+
+    def test_a_probe_ignores_templates_of_another_length(self, db):
+        pid = add_person(db, "Kate", [unit("kate")])                      # 512-d, the old engine
+        new = np.random.default_rng(1).normal(size=1536).astype(np.float32)
+        new /= np.linalg.norm(new)
+        db.add_embedding(TENANT, pid, new.tolist(), "ayonix-frs-003")
+
+        # Before the length filter this raised: shapes (1536,) and (512,) not aligned.
+        top = db.identify(TENANT, new.tolist(), threshold=0.0)["top_match"]
+        assert top["person_id"] == pid and top["confidence"] == pytest.approx(1.0, abs=1e-4)
+
+    def test_a_gallery_with_no_templates_of_the_probe_length_is_empty_not_an_error(self, db):
+        add_person(db, "Leo", [unit("leo")])
+        assert db.identify(TENANT, [0.1] * 1536, threshold=0.0) == {"matches": [], "top_match": None}
+
+    def test_verify_compares_like_with_like(self, db):
+        pid = add_person(db, "Mia", [unit("mia")])
+        result = db.verify(TENANT, pid, [0.1] * 1536, threshold=0.0)
+        assert result["matched"] is False and result["confidence"] == 0.0
+
+
+class TestEngineScorer:
+    """An engine's own calibration replaces the plain cosine for its templates."""
+
+    @staticmethod
+    def calibrated(cos):
+        return 1 / (1 + np.exp(-30 * (cos - 0.5)))      # a steep stand-in for the SDK's logistic
+
+    @pytest.fixture
+    def scored_db(self, db):
+        db.set_scorer(
+            512,
+            lambda q, G: (G @ q, self.calibrated(G @ q)),
+            lambda q, G: (G @ q, np.full(len(G), 0.77)),
+        )
+        return db
+
+    def test_threshold_applies_to_the_calibrated_confidence(self, scored_db):
+        probe = unit("nina")
+        add_person(scored_db, "Near", [blend(probe, unit("x"), 0.2)])
+        add_person(scored_db, "Far", [blend(probe, unit("y"), 0.75)])
+        matches = scored_db.identify(TENANT, probe, threshold=0.9)["matches"]
+        assert [m["display_name"] for m in matches] == ["Near"]
+        m = matches[0]
+        assert m["confidence"] == pytest.approx(float(self.calibrated(m["cosine"])), abs=1e-4)
+
+    def test_raw_cosine_is_reported_alongside(self, scored_db):
+        probe = unit("omar")
+        add_person(scored_db, "Omar", [probe])
+        m = scored_db.identify(TENANT, probe, threshold=0.0)["top_match"]
+        assert m["cosine"] == pytest.approx(1.0, abs=1e-4) and m["confidence"] == pytest.approx(1.0, abs=1e-4)
+
+    def test_verify_uses_the_one_to_one_scorer(self, scored_db):
+        pid = add_person(scored_db, "Pia", [unit("pia")])
+        result = scored_db.verify(TENANT, pid, unit("pia"), threshold=0.5)
+        assert result["confidence"] == pytest.approx(0.77) and result["matched"] is True
+
+    def test_other_lengths_keep_plain_cosine(self, scored_db):
+        # A scorer registered for one engine must not touch another's templates.
+        v = np.random.default_rng(2).normal(size=1536).astype(np.float32)
+        v /= np.linalg.norm(v)
+        pid = scored_db.create_person({"tenant_id": TENANT, "display_name": "Q"})["id"]
+        scored_db.add_embedding(TENANT, pid, (v * 0.5).tolist(), "x")
+        top = scored_db.identify(TENANT, v.tolist(), threshold=0.0)["top_match"]
+        assert top["confidence"] == pytest.approx(1.0, abs=1e-4) == top["cosine"]
+
+    def test_a_new_enrolment_is_visible_immediately(self, scored_db):
+        # The stacked-matrix cache must be invalidated on write.
+        probe = unit("rui")
+        assert scored_db.identify(TENANT, probe, threshold=0.0)["top_match"] is None
+        add_person(scored_db, "Rui", [probe])
+        assert scored_db.identify(TENANT, probe, threshold=0.0)["top_match"]["display_name"] == "Rui"

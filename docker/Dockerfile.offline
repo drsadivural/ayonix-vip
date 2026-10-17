@@ -1,26 +1,42 @@
-FROM python:3.11-slim
+# Ubuntu 24.04, not python:3.11-slim (Debian 12). The Ayonix FRS engine's
+# binaries need glibc 2.38 and GLIBCXX_3.4.32, which Debian 12 does not have,
+# and its embed_server links the distribution's OpenCV 4.6 runtime
+# (libopencv_*.so.406) alongside the OpenCV 4.10 copy the package bundles.
+# Ubuntu 24.04 is the environment those binaries were built in, and the only
+# current base that provides both.
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    VIRTUAL_ENV=/opt/venv \
+    PATH=/opt/venv/bin:$PATH
 
 WORKDIR /app
 
-# System dependencies: OpenCV, ffmpeg, ONVIF discovery
+# System dependencies: Python, OpenCV runtime, ffmpeg (RTSP), ONVIF discovery
+# build (netifaces), and the OpenCV 4.6 libraries the engine's embed_server needs.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libgl1 libglx-mesa0 libglib2.0-0 libsm6 libxrender1 libxext6 \
-    build-essential ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    python3 python3-venv python3-dev build-essential ca-certificates \
+    libgl1 libglib2.0-0t64 libsm6 libxrender1 libxext6 ffmpeg \
+    libopencv-core406t64 libopencv-imgproc406t64 libopencv-imgcodecs406t64 \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv "$VIRTUAL_ENV"
 
-# Python dependencies
+# Python dependencies. insightface is the online mode's model downloader; this
+# image only ever runs the local pipeline, never imports it, and it is the one
+# requirement that has to compile from source.
 COPY inference-server/requirements.txt /tmp/inference-requirements.txt
 COPY gateway/requirements.txt /tmp/gateway-requirements.txt
-RUN pip install --no-cache-dir \
-    -r /tmp/inference-requirements.txt \
-    -r /tmp/gateway-requirements.txt
+RUN grep -v '^insightface' /tmp/inference-requirements.txt > /tmp/inference-offline.txt \
+    && pip install -r /tmp/inference-offline.txt -r /tmp/gateway-requirements.txt
 
-# Copy application code
+# Application code
 COPY inference-server/app/ app/
 COPY gateway/service/ service/
 
-# Data directory
-RUN mkdir -p /data /models/arcface
+# Data, the ArcFace models (if used) and the Ayonix FRS package are mounted.
+RUN mkdir -p /data /models/arcface /opt/ayonix_frs_1n
 
 EXPOSE 8100
 

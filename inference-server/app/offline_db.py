@@ -8,7 +8,7 @@ import uuid
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 
@@ -23,6 +23,8 @@ class OfflineDB:
         self._path = db_path
         self._init_schema()
         self._embedding_cache: Dict[str, List[Dict]] = {}  # tenant_id -> [{person_id, embedding, ...}]
+        self._matrix_cache: Dict[tuple, tuple] = {}         # (tenant_id, dim) -> (rows, stacked matrix)
+        self._scorers: Dict[int, Dict[str, Callable]] = {}  # template dim -> {"1n": fn, "1to1": fn}
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._path)
@@ -646,6 +648,36 @@ class OfflineDB:
 
     def _invalidate_cache(self, tenant_id: str):
         self._embedding_cache.pop(tenant_id, None)
+        for key in [k for k in self._matrix_cache if k[0] == tenant_id]:
+            self._matrix_cache.pop(key, None)
+
+    def set_scorer(self, dim: int, score_1n: Callable, score_1to1: Callable) -> None:
+        """
+        Score templates of length `dim` with an engine's own calibration.
+
+        Each callable takes (probe, gallery_matrix) and returns (cosine,
+        confidence) arrays. Without one, a template is scored by its plain
+        cosine, which is what the ArcFace engine has always reported.
+        """
+        self._scorers[int(dim)] = {"1n": score_1n, "1to1": score_1to1}
+
+    def _gallery_matrix(self, tenant_id: str, dim: int):
+        """The tenant's templates of one length, stacked once and cached."""
+        key = (tenant_id, int(dim))
+        if key not in self._matrix_cache:
+            rows = [e for e in self._get_cached_embeddings(tenant_id) if e["embedding"].shape[0] == dim]
+            G = np.stack([e["embedding"] for e in rows]) if rows else np.zeros((0, dim), np.float32)
+            self._matrix_cache[key] = (rows, G)
+        return self._matrix_cache[key]
+
+    def _score(self, mode: str, query: np.ndarray, G: np.ndarray):
+        """(cosine, confidence) of a probe against a stacked gallery."""
+        scorer = self._scorers.get(query.shape[0], {}).get(mode)
+        if scorer is not None:
+            cos, conf = scorer(query, G)
+            return np.asarray(cos, np.float64), np.asarray(conf, np.float64)
+        cos = (G @ l2_normalize(query)).astype(np.float64)
+        return cos, cos
 
     def _get_cached_embeddings(self, tenant_id: str) -> List[Dict]:
         if tenant_id not in self._embedding_cache:
@@ -655,15 +687,24 @@ class OfflineDB:
     # ── Matching ──
 
     def identify(self, tenant_id: str, embedding: List[float], threshold: float = 0.48, limit: int = 5) -> Dict:
-        """1:N identification against enrolled gallery."""
-        gallery = self._get_cached_embeddings(tenant_id)
-        if not gallery:
+        """
+        1:N identification against the enrolled gallery.
+
+        `threshold` applies to the reported confidence: the calibrated 0..1
+        confidence for an engine that registered a scorer (Ayonix: a true
+        match reads >= 0.9, the runner-up <= 0.5), the plain cosine otherwise.
+
+        Only templates the same length as the probe are compared. Templates
+        from different engines live in unrelated spaces, so a probe from one
+        must never be scored against the other's — before this filter a
+        1536-d probe against a 512-d row raised on the dot product.
+        """
+        query = np.asarray(embedding, dtype=np.float32)
+        rows, G = self._gallery_matrix(tenant_id, query.shape[0])
+        if not rows:
             return {"matches": [], "top_match": None}
 
-        query = np.array(embedding, dtype=np.float32)
-        query_norm = np.linalg.norm(query)
-        if query_norm > 0:
-            query = query / query_norm
+        cos, conf = self._score("1n", query, G)
 
         # Collapse to the best score per person before applying `limit`.
         # The gallery holds one row per enrolled photo, so without this a
@@ -672,17 +713,16 @@ class OfflineDB:
         # candidates and got one person three times. Taking the max keeps the
         # top match identical while making the rest of the list useful.
         best: Dict[str, Dict] = {}
-        for entry in gallery:
-            sim = float(np.dot(query, entry["embedding"]))
-            if sim < threshold:
-                continue
+        for i in np.flatnonzero(conf >= threshold):
+            entry = rows[i]
             current = best.get(entry["person_id"])
-            if current is None or sim > current["confidence"]:
+            if current is None or conf[i] > current["confidence"]:
                 best[entry["person_id"]] = {
                     "person_id": entry["person_id"],
                     "display_name": entry["display_name"],
                     "tags": entry["tags"],
-                    "confidence": round(sim, 5),
+                    "confidence": round(float(conf[i]), 5),
+                    "cosine": round(float(cos[i]), 5),
                 }
 
         matches = sorted(best.values(), key=lambda m: m["confidence"], reverse=True)[:limit]
@@ -693,25 +733,28 @@ class OfflineDB:
         }
 
     def verify(self, tenant_id: str, person_id: str, embedding: List[float], threshold: float = 0.48) -> Dict:
-        """1:1 verification against a specific person."""
-        gallery = self._get_cached_embeddings(tenant_id)
-        query = np.array(embedding, dtype=np.float32)
-        query_norm = np.linalg.norm(query)
-        if query_norm > 0:
-            query = query / query_norm
+        """
+        1:1 verification against a specific person.
 
-        best_sim = 0.0
-        display_name = ""
-        for entry in gallery:
-            if entry["person_id"] == person_id:
-                sim = float(np.dot(query, entry["embedding"]))
-                if sim > best_sim:
-                    best_sim = sim
-                    display_name = entry["display_name"]
+        For an engine with a scorer the confidence is its 1:1 confidence — for
+        Ayonix, 0.5 exactly at the false-match-rate 1e-5 gate — not the 1:N
+        one, which the SDK documents as the wrong number to gate on.
+        """
+        query = np.asarray(embedding, dtype=np.float32)
+        rows, G = self._gallery_matrix(tenant_id, query.shape[0])
+        idx = [i for i, e in enumerate(rows) if e["person_id"] == person_id]
+
+        best_conf, best_cos, display_name = 0.0, 0.0, ""
+        if idx:
+            cos, conf = self._score("1to1", query, G[idx])
+            k = int(np.argmax(conf))
+            best_conf, best_cos = float(conf[k]), float(cos[k])
+            display_name = rows[idx[k]]["display_name"]
 
         return {
-            "matched": best_sim >= threshold,
-            "confidence": round(best_sim, 5),
+            "matched": bool(idx) and best_conf >= threshold,
+            "confidence": round(best_conf, 5),
+            "cosine": round(best_cos, 5),
             "display_name": display_name,
         }
 
