@@ -198,7 +198,7 @@ export default function MenuVisibility() {
                   <Menu className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
                   <div>
                     <p className="text-sm text-foreground">{item.label}</p>
-                    <p className="text-[10px] text-muted-foreground font-mono">{item.path}</p>
+                    <p className="text-10 text-muted-foreground font-mono">{item.path}</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-3">

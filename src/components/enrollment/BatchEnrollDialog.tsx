@@ -34,7 +34,7 @@ interface Props {
 }
 
 const STATUS_ICON: Record<string, React.ReactNode> = {
-  pending: <span className="text-[10px] text-muted-foreground">Pending</span>,
+  pending: <span className="text-10 text-muted-foreground">Pending</span>,
   extracting: <Loader2 className="w-4 h-4 text-primary animate-spin" />,
   checking: <Loader2 className="w-4 h-4 text-warning animate-spin" />,
   enrolling: <Loader2 className="w-4 h-4 text-primary animate-spin" />,
@@ -333,18 +333,18 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
                   <div className="flex-1 min-w-0">
                     <span className="truncate text-foreground block">{r.personName}</span>
                     {r.status === "merged_to_existing" && r.matchedPersonName && (
-                      <span className="text-[10px] text-muted-foreground">
+                      <span className="text-10 text-muted-foreground">
                         → {r.matchedPersonName} ({((r.similarity || 0) * 100).toFixed(1)}%)
                       </span>
                     )}
                     {r.status === "failed_processing" && r.error && (
-                      <span className="text-[10px] text-destructive">{r.error.slice(0, 50)}</span>
+                      <span className="text-10 text-destructive">{r.error.slice(0, 50)}</span>
                     )}
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
                     {STATUS_ICON[r.status] || null}
                     {STATUS_LABEL[r.status] && (
-                      <span className="text-[10px] text-muted-foreground">{STATUS_LABEL[r.status]}</span>
+                      <span className="text-10 text-muted-foreground">{STATUS_LABEL[r.status]}</span>
                     )}
                   </div>
                 </div>
@@ -369,7 +369,7 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
                   <span className="flex-1 truncate text-foreground">{entry.personName}</span>
                   {STATUS_ICON[entry.status] || null}
                   {entry.status === "error" && (
-                    <span className="text-[10px] text-destructive">{entry.error?.slice(0, 30)}</span>
+                    <span className="text-10 text-destructive">{entry.error?.slice(0, 30)}</span>
                   )}
                 </div>
               ))}

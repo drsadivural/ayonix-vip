@@ -135,7 +135,10 @@ const CameraTile = memo(function CameraTile({
   return (
     <div
       ref={containerRef}
-      className="relative w-full h-full bg-[hsl(0,0%,6%)] rounded overflow-hidden group border border-border/30"
+      // A screen in both themes: `dark` scopes the dark palette to the tile, so
+      // its overlays (drawn over footage) and theme-token text stay legible
+      // when the console around it is light.
+      className="dark relative w-full h-full bg-[hsl(0,0%,6%)] text-foreground rounded overflow-hidden group border border-border/30"
     >
       {/* Video feed background — use object-cover to match computeCoverMapping */}
       {isOfflineMode && (isOnline || isReconnecting) ? (
@@ -167,10 +170,10 @@ const CameraTile = memo(function CameraTile({
             className="w-2 h-2"
             style={{ color: stateInfo.color, fill: stateInfo.color }}
           />
-          <span className="text-[11px] text-white/90 font-medium tracking-wide">{cameraName}</span>
-          {location && <span className="text-[9px] text-white/40 tracking-wider uppercase">{location}</span>}
+          <span className="text-11 text-white/90 font-medium tracking-wide">{cameraName}</span>
+          {location && <span className="text-9 text-white/40 tracking-wider uppercase">{location}</span>}
         </div>
-        <div className="flex items-center gap-3 text-[9px] text-white/40 tracking-wider uppercase">
+        <div className="flex items-center gap-3 text-9 text-white/40 tracking-wider uppercase">
           {streamHealth?.fpsIn ? (
             <span>{streamHealth.fpsIn.toFixed(0)} FPS</span>
           ) : isOnline ? (
@@ -184,17 +187,17 @@ const CameraTile = memo(function CameraTile({
       <div className="absolute bottom-0 left-0 right-0 z-20 pointer-events-auto flex items-center justify-between px-3 py-2 bg-gradient-to-t from-black/60 to-transparent opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity duration-300">
         <div className="flex items-center gap-2">
           {faceCount > 0 && (
-            <span className="text-[10px] text-white/70 bg-white/10 px-2 py-0.5 rounded">
+            <span className="text-10 text-white/70 bg-white/10 px-2 py-0.5 rounded">
               {faceCount} face{faceCount !== 1 ? "s" : ""}
             </span>
           )}
           {streamHealth && streamHealth.reconnectCount > 0 && (
-            <span className="text-[10px] text-amber-400/80 bg-amber-500/10 px-2 py-0.5 rounded">
+            <span className="text-10 text-amber-400/80 bg-amber-500/10 px-2 py-0.5 rounded">
               ↻ {streamHealth.reconnectCount}
             </span>
           )}
           {streamHealth?.decodeErrors ? (
-            <span className="text-[10px] text-red-400/70 bg-red-500/10 px-2 py-0.5 rounded">
+            <span className="text-10 text-red-400/70 bg-red-500/10 px-2 py-0.5 rounded">
               {streamHealth.decodeErrors} err
             </span>
           ) : null}
@@ -235,7 +238,7 @@ const CameraTile = memo(function CameraTile({
       {!isOnline && !isReconnecting && streamState === "OFFLINE" && (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-black/50">
           <Camera className="w-8 h-8 text-muted-foreground/30" strokeWidth={1} />
-          <span className="text-[10px] text-muted-foreground tracking-widest uppercase">Offline</span>
+          <span className="text-10 text-muted-foreground tracking-widest uppercase">Offline</span>
         </div>
       )}
 
@@ -243,11 +246,11 @@ const CameraTile = memo(function CameraTile({
       {isReconnecting && (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-black/40">
           <RefreshCw className="w-6 h-6 text-amber-400 animate-spin" strokeWidth={1.5} />
-          <span className="text-[10px] text-amber-400 tracking-widest uppercase font-medium">
+          <span className="text-10 text-amber-400 tracking-widest uppercase font-medium">
             Reconnecting…
           </span>
           {streamHealth?.lastFrameAgeMs != null && (
-            <span className="text-[9px] text-white/40">
+            <span className="text-9 text-white/40">
               Last frame {(streamHealth.lastFrameAgeMs / 1000).toFixed(1)}s ago
             </span>
           )}
@@ -257,7 +260,7 @@ const CameraTile = memo(function CameraTile({
       {/* Status pill (top-right) */}
       {isOfflineMode && (
         <div
-          className="absolute top-2 right-2 z-20 flex items-center gap-1.5 px-2 py-0.5 rounded text-[9px] text-white font-semibold tracking-wider uppercase"
+          className="absolute top-2 right-2 z-20 flex items-center gap-1.5 px-2 py-0.5 rounded text-9 text-white font-semibold tracking-wider uppercase"
           style={{
             backgroundColor: `${stateInfo.color}cc`,
           }}
@@ -277,7 +280,7 @@ const CameraTile = memo(function CameraTile({
 
       {/* Non-offline live indicator (original behavior) */}
       {!isOfflineMode && isOnline && (
-        <div className="absolute top-2 right-2 z-20 flex items-center gap-1.5 bg-[hsl(0,60%,45%)]/80 px-2 py-0.5 rounded text-[9px] text-white font-semibold tracking-wider uppercase">
+        <div className="absolute top-2 right-2 z-20 flex items-center gap-1.5 bg-[hsl(0,60%,45%)]/80 px-2 py-0.5 rounded text-9 text-white font-semibold tracking-wider uppercase">
           <div className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
           LIVE
         </div>
@@ -329,7 +332,7 @@ function DebugHUD({
 
   return (
     <div className="absolute bottom-10 left-2 z-30 pointer-events-none">
-      <pre className="text-[9px] leading-[13px] text-green-400 bg-black/80 px-2 py-1.5 rounded font-mono whitespace-pre">
+      <pre className="text-9 leading-[13px] text-green-400 bg-black/80 px-2 py-1.5 rounded font-mono whitespace-pre">
         {info}
       </pre>
     </div>

@@ -1,5 +1,5 @@
-import { Suspense } from "react";
-import { Navigate } from "react-router-dom";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLicense } from "@/contexts/LicenseContext";
 import { AppLayout } from "@/components/AppLayout";
@@ -85,3 +85,55 @@ export const LicensedRoute = ({ children }: { children: React.ReactNode }) => (
     </RequireLicense>
   </RequireAuth>
 );
+
+const Verification = lazy(() => import("@/pages/Verification"));
+
+/** The one route whose page survives navigating away from it. */
+export const KEPT_ALIVE_PATH = "/verification";
+
+/**
+ * Layout route for every licensed page: the guards and the app shell are
+ * mounted once, and pages swap underneath them through <Outlet />.
+ *
+ * Verification is the exception. Once opened it stays mounted for the rest of
+ * the session and is only hidden while another page is showing, so coming
+ * back finds it exactly as it was left — camera still running, matches and
+ * selections intact — instead of a fresh page that has to ask for the camera
+ * and start over. Unmounting it was what stopped the camera: its stream hook
+ * releases the device on unmount.
+ *
+ * Hidden is still in the document, so the video keeps decoding and
+ * recognition keeps running while you are elsewhere, as it would at a desk
+ * with the camera left on. Signing out unmounts this shell — /login is
+ * outside it — and with it the camera.
+ */
+export function LicensedShell() {
+  const { pathname } = useLocation();
+  const onVerification = pathname === KEPT_ALIVE_PATH;
+  const [opened, setOpened] = useState(onVerification);
+
+  useEffect(() => {
+    if (onVerification) setOpened(true);
+  }, [onVerification]);
+
+  return (
+    <RequireAuth>
+      <RequireLicense>
+        <AppLayout>
+          {(opened || onVerification) && (
+            <div hidden={!onVerification} data-keep-alive="verification">
+              <Suspense fallback={<PageFallback />}>
+                <Verification />
+              </Suspense>
+            </div>
+          )}
+          {!onVerification && (
+            <Suspense fallback={<PageFallback />}>
+              <Outlet />
+            </Suspense>
+          )}
+        </AppLayout>
+      </RequireLicense>
+    </RequireAuth>
+  );
+}

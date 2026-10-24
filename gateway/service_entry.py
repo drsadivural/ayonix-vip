@@ -26,13 +26,33 @@ except Exception:
     def identity_line(executable: str = "AyonixGatewayService") -> str:
         return f"BUILD_IDENTITY executable={executable} unavailable=true"
 
+# Command-line subcommands (`pair`, `status`, `unpair` — see service/cli.py).
+# They must work while the service is running, so they are dispatched here,
+# before the single-instance mutex below; the PyInstaller runtime hook
+# (packaging/pyinstaller/runtime_hook_service_singleton.py) skips the mutex for
+# the same set. Keep the two lists identical.
+CLI_COMMANDS = ("pair", "status", "unpair")
+if len(sys.argv) > 1 and sys.argv[1].lower() in CLI_COMMANDS:
+    import logging as _cli_logging
+    # Importing the service package logs start-up notices meant for the
+    # service log; on a terminal they would read as problems with the command.
+    _cli_logging.basicConfig(level=_cli_logging.ERROR)
+    from service.cli import main as _cli_main
+    sys.exit(_cli_main(sys.argv[1:]))
+
+def _state_dir() -> Path:
+    """The service's state directory; same rule as service.config.CONFIG_DIR."""
+    override = os.environ.get("AYONIX_GATEWAY_HOME", "").strip()
+    return Path(override) if override else Path.home() / ".ayonix-gateway"
+
+
 SERVICE_MUTEX_NAME = "Global\\AyonixGatewayServiceSingleton"
 _SERVICE_MUTEX_HANDLE = None
 
 
 def _early_service_log(message: str) -> None:
     try:
-        config_dir = Path.home() / ".ayonix-gateway"
+        config_dir = _state_dir()
         config_dir.mkdir(parents=True, exist_ok=True)
         with open(config_dir / "gateway.log", "a", encoding="utf-8") as f:
             f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}\n")
@@ -96,7 +116,7 @@ except Exception as _log_exc:
 
 def _crash_log(exc: BaseException) -> None:
     try:
-        config_dir = Path.home() / ".ayonix-gateway"
+        config_dir = _state_dir()
         config_dir.mkdir(parents=True, exist_ok=True)
         with open(config_dir / "service-crash.log", "a", encoding="utf-8") as f:
             import time
@@ -166,7 +186,7 @@ mark_singleton_acquired(_SERVICE_MUTEX_HANDLE)
 
 def _log_singleton_block() -> None:
     try:
-        config_dir = Path.home() / ".ayonix-gateway"
+        config_dir = _state_dir()
         config_dir.mkdir(parents=True, exist_ok=True)
         with open(config_dir / "gateway.log", "a", encoding="utf-8") as f:
             import time

@@ -182,7 +182,20 @@ export function useWebcamStream(options: UseWebcamStreamOptions = {}) {
       else base.facingMode = facingMode;
       lastConstraintsRef.current = base;
 
-      const stream = await acquireWithFallback(base);
+      let stream: MediaStream;
+      try {
+        stream = await acquireWithFallback(base);
+      } catch (e: unknown) {
+        // The chosen camera (or the one remembered from last time) is no
+        // longer connected: use the default camera rather than failing on
+        // every Start and Retry.
+        const name = getErrorName(e);
+        if (!activeDeviceId || (name !== "OverconstrainedError" && name !== "NotFoundError")) throw e;
+        console.warn(TAG, "camera", activeDeviceId, "unavailable — using the default camera");
+        const fallback: MediaTrackConstraints = { facingMode };
+        lastConstraintsRef.current = fallback;
+        stream = await acquireWithFallback(fallback);
+      }
       streamRef.current = stream;
 
       // Cross-tab claim

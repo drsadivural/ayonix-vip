@@ -18,6 +18,26 @@ const MP_WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3
 const MP_MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
 const MP_FACE_LANDMARKER_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task";
 
+/**
+ * Run one inference on a blank frame so MediaPipe builds its graph and
+ * delegate now, during preload, rather than on the camera's first frame —
+ * where it landed before, ahead of the first detection the operator waits on.
+ * VIDEO mode needs increasing timestamps; the detection hook stamps frames
+ * with performance.now(), which is always later than this.
+ */
+function primeVideoTask(task: { detectForVideo(image: HTMLCanvasElement, timestamp: number): unknown }, name: string): void {
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    canvas.getContext("2d")?.fillRect(0, 0, 64, 64);
+    const t0 = performance.now();
+    task.detectForVideo(canvas, t0);
+    console.log(`[Preloader] ${name} primed in ${Math.round(performance.now() - t0)}ms`);
+  } catch (e) {
+    console.warn(`[Preloader] ${name} priming skipped:`, e);
+  }
+}
+
 // VIDEO mode detector (for live webcam verification)
 let detectorPromise: Promise<FaceDetector> | null = null;
 let landmarkerPromise: Promise<FaceLandmarker> | null = null;
@@ -39,6 +59,7 @@ export function getOrCreateDetector(minConfidence = 0.3): Promise<FaceDetector> 
         minDetectionConfidence: minConfidence,
       });
       console.log("[Preloader] MediaPipe VIDEO detector ready");
+      primeVideoTask(detector, "MediaPipe VIDEO detector");
       return detector;
     })();
   }
@@ -67,6 +88,9 @@ export function getOrCreateFaceLandmarker(minConfidence = 0.45): Promise<FaceLan
         outputFacialTransformationMatrixes: true,
       });
       console.log("[Preloader] MediaPipe FaceLandmarker VIDEO model ready");
+      // The detection hook runs the landmarker first on every frame and only
+      // falls back to the detector, so this is the model the first face hits.
+      primeVideoTask(landmarker, "MediaPipe FaceLandmarker");
       return landmarker;
     })();
   }
@@ -374,12 +398,38 @@ export function startPreload(): void {
     console.warn("[Preloader] FaceLandmarker preload failed:", e)
   );
   preloadProviderStatus();
+  // On-premise builds have no sign-in — the app starting is the session
+  // starting — so everything the camera's first match depends on is warmed
+  // here: the engine, and the gallery count the status line shows.
+  if (isOfflineMode) {
+    warmupOfflinePipeline("default");
+    preloadEnrolledCount("default");
+  }
+  prefetchVerificationPage();
   startWarmupKeepAlive();
   // Kick lightweight warmup immediately (don't wait for provider-status).
   warmupInferenceBackend();
   // Schedule deep warmup shortly after — this fully primes detect+embed+RPC
   // so the very first user match is near-instant.
   setTimeout(() => { deepWarmupPipeline(); }, 1500);
+}
+
+/**
+ * Download the Verification page's code ahead of the first visit, when the
+ * browser is idle. It is the heaviest page (the camera tile, the detection
+ * overlay, the recognition loop), and opening it otherwise waits on that.
+ */
+let verificationPrefetched = false;
+export function prefetchVerificationPage(): void {
+  if (verificationPrefetched || typeof window === "undefined") return;
+  verificationPrefetched = true;
+  const load = () => {
+    import("@/pages/Verification").catch(() => {
+      verificationPrefetched = false; // a later call may retry
+    });
+  };
+  if ("requestIdleCallback" in window) window.requestIdleCallback(load, { timeout: 3000 });
+  else setTimeout(load, 1500);
 }
 
 /**
@@ -468,6 +518,30 @@ export function warmupIdentifyRpc(tenantId: string): Promise<void> {
 let offlineWarmupDone = false;
 let offlineWarmupInFlight: Promise<void> | null = null;
 
+/**
+ * "ready" once the inference server reports a resident recogniser that is up,
+ * waiting while it starts; "starting" if it is still loading when the wait
+ * runs out (a cold boot can take minutes on a slow disk); "other" for an
+ * engine that loads on first use, or a server that does not say.
+ */
+async function waitForResidentEngine(timeoutMs = 60_000): Promise<"ready" | "starting" | "other"> {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    try {
+      const res = await fetch(`${FUNC_URL}/health`, { headers: await getApiHeaders() });
+      if (!res.ok) return "other";
+      const recognition = (await res.json())?.recognition;
+      if (recognition?.engine !== "ayonix") return "other";
+      if (recognition.state === "ready") return "ready";
+      if (recognition.state !== "starting") return "other";
+    } catch {
+      return "other";
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return "starting";
+}
+
 export function warmupOfflinePipeline(tenantId = "default"): Promise<void> {
   if (!isOfflineMode) return Promise.resolve();
   if (offlineWarmupDone) return Promise.resolve();
@@ -476,6 +550,28 @@ export function warmupOfflinePipeline(tenantId = "default"): Promise<void> {
   offlineWarmupInFlight = (async () => {
     const t0 = performance.now();
     try {
+      // The Ayonix engine is loaded by the server when it starts and stays
+      // resident, so warming it means confirming it is up — never pushing a
+      // synthetic face through it. That costs a second or more of engine
+      // time producing nothing, and the engine is one shared resource: an
+      // operator who opens the camera meanwhile has their first real face
+      // queued behind it, which is what made the first match slow to appear.
+      const engine = await waitForResidentEngine();
+      if (engine === "ready") {
+        offlineWarmupDone = true;
+        console.log(`[Preloader] Recognition engine ready (resident) — confirmed in ${Math.round(performance.now() - t0)}ms`);
+        return;
+      }
+      if (engine === "starting") {
+        // It is loading itself and will be up without our help; a synthetic
+        // face now would only queue behind it. Not marked done, so the next
+        // warm-up (opening Verification, starting the camera) checks again.
+        console.log("[Preloader] Recognition engine still starting — not warming it");
+        return;
+      }
+
+      // ArcFace, or a server too old to report its engine: its ONNX sessions
+      // load on first use, so one real pass through the pipeline warms them.
       const frameImage = buildSyntheticFaceDataUrl();
       if (!frameImage) return;
       const res = await fetch(`${FUNC_URL}/identify-frame`, {

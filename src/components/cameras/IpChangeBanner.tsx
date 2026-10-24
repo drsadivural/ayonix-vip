@@ -94,7 +94,7 @@ export const IpChangeBanner = ({ camera }: Props) => {
               </span>
             )}
           </p>
-          <p className="text-[11px] text-muted-foreground/70 mt-1">
+          <p className="text-11 text-muted-foreground/70 mt-1">
             The registered IP is locked. Confirm before applying any change.
           </p>
         </div>

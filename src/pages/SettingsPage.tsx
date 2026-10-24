@@ -31,7 +31,7 @@ const SettingsPage = () => {
     <button onClick={() => toggle(id)} className="w-full flex items-center justify-between px-6 py-5 border-b border-border/30 hover:bg-accent/20 transition-colors">
       <div className="text-left flex items-center gap-3">
         <div><p className="text-sm text-foreground">{title}</p><p className="text-xs text-muted-foreground mt-0.5">{subtitle}</p></div>
-        {badge && <span className="text-[10px] px-2 py-0.5 rounded bg-primary/10 text-primary uppercase tracking-widest">{badge}</span>}
+        {badge && <span className="text-10 px-2 py-0.5 rounded bg-primary/10 text-primary uppercase tracking-widest">{badge}</span>}
       </div>
       {openSection === id ? <ChevronDown className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} /> : <ChevronRight className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />}
     </button>

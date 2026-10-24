@@ -290,7 +290,7 @@ const AdminTenants = () => {
                 <Building2 className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
                 <div>
                   <p className="text-sm text-foreground">{t.company_name}</p>
-                  <p className="text-[10px] text-muted-foreground">Since {new Date(t.created_at).toLocaleDateString()}</p>
+                  <p className="text-10 text-muted-foreground">Since {new Date(t.created_at).toLocaleDateString()}</p>
                 </div>
               </div>
               <span className="text-xs text-primary self-center capitalize">{t.plan}</span>

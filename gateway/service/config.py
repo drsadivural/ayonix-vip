@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import stat
+import time
 from pathlib import Path
 from dataclasses import dataclass, asdict
 from typing import Optional
@@ -24,7 +25,20 @@ try:
 except Exception:
     APP_VERSION = "1.0.82"
 
-CONFIG_DIR = Path.home() / ".ayonix-gateway"
+
+def _config_dir() -> Path:
+    """Where the gateway keeps its token, API key and camera database.
+
+    `~/.ayonix-gateway` of the account the service runs as, unless
+    AYONIX_GATEWAY_HOME says otherwise: the Linux installer sets it to
+    /var/lib/ayonix-gateway, for the service and the `ayonix-gateway` command
+    alike, so both always read the same state.
+    """
+    override = os.environ.get("AYONIX_GATEWAY_HOME", "").strip()
+    return Path(override) if override else Path.home() / ".ayonix-gateway"
+
+
+CONFIG_DIR = _config_dir()
 CONFIG_FILE = CONFIG_DIR / "config.json"
 LOG_FILE = CONFIG_DIR / "gateway.log"
 
@@ -78,11 +92,12 @@ def restrict_path(path: Path, mode: int) -> None:
         logger.debug("Could not set permissions on %s", path)
 
 
-def ensure_config_dir() -> Path:
-    """Create ~/.ayonix-gateway if needed and keep it owner-only."""
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    restrict_path(CONFIG_DIR, DIR_MODE)
-    return CONFIG_DIR
+def ensure_config_dir(directory: Optional[Path] = None) -> Path:
+    """Create the config directory if needed and keep it owner-only."""
+    directory = directory or CONFIG_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    restrict_path(directory, DIR_MODE)
+    return directory
 
 
 @dataclass
@@ -97,22 +112,44 @@ class GatewayConfig:
     def is_paired(self) -> bool:
         return bool(self.gateway_id and self.gateway_token and self.cloud_api_base)
 
-    def save(self):
-        ensure_config_dir()
+    def save(self, directory: Optional[Path] = None):
+        directory = ensure_config_dir(directory)
+        target = directory / CONFIG_FILE.name
+        # Written to a temporary file and renamed into place: the running
+        # service re-reads this file when the command line pairs or unpairs,
+        # and must never see it half-written.
+        #
         # Open with 0600 rather than writing then chmod'ing, so the token is
         # never briefly readable by other accounts. The mode only applies when
         # the file is created, so chmod afterwards as well to repair configs
         # written by older versions at 0644.
-        fd = os.open(CONFIG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
+        tmp = directory / f".{CONFIG_FILE.name}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
         with os.fdopen(fd, "w") as f:
             json.dump(asdict(self), f, indent=2)
-        restrict_path(CONFIG_FILE, FILE_MODE)
+        restrict_path(tmp, FILE_MODE)
+        for attempt in range(10):
+            try:
+                os.replace(tmp, target)
+                break
+            except PermissionError:  # pragma: no cover - Windows: reader has it open
+                if attempt == 9:
+                    raise
+                time.sleep(0.05)
+        restrict_path(target, FILE_MODE)
 
     @classmethod
-    def load(cls) -> "GatewayConfig":
-        if CONFIG_FILE.exists():
+    def load(cls, directory: Optional[Path] = None, *, strict: bool = False) -> "GatewayConfig":
+        """Read the saved config; a missing file is an unpaired gateway.
+
+        A file that cannot be parsed also reads as unpaired, unless `strict`,
+        which raises instead — for a caller that must not mistake a damaged
+        file for an unpair.
+        """
+        path = (directory / CONFIG_FILE.name) if directory else CONFIG_FILE
+        if path.exists():
             try:
-                with open(CONFIG_FILE) as f:
+                with open(path) as f:
                     data = json.load(f)
                 inst = cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
                 # Backfill new defaults for fields that were absent or null in
@@ -124,12 +161,13 @@ class GatewayConfig:
                     inst.cloud_api_base = DEFAULT_CLOUD_API_BASE
                 return inst
             except Exception:
-                pass
+                if strict:
+                    raise
         return cls()
 
-    def clear(self):
+    def clear(self, directory: Optional[Path] = None):
         self.gateway_id = None
         self.gateway_token = None
         self.cloud_api_base = None
         self.tenant_name = None
-        self.save()
+        self.save(directory)

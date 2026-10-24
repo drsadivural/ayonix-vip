@@ -111,7 +111,7 @@ const Onboarding = () => {
                         </li>
                       ))}
                     </ul>
-                    <p className="text-[10px] text-muted-foreground mt-3">
+                    <p className="text-10 text-muted-foreground mt-3">
                       {plan.cameras === -1 ? "Unlimited" : plan.cameras} cameras · {plan.enrollments === -1 ? "∞" : plan.enrollments.toLocaleString()} identities
                     </p>
                   </button>

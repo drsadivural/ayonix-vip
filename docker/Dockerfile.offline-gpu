@@ -1,27 +1,47 @@
-FROM nvidia/cuda:12.2.0-runtime-ubuntu22.04
+# GPU variant of Dockerfile.offline. Ubuntu 24.04 for the same reason: the
+# Ayonix FRS engine needs glibc 2.38, which the previous CUDA 22.04 base
+# (glibc 2.35) does not have.
+#
+# CUDA 12 and cuDNN 9 come from NVIDIA's pip wheels rather than a CUDA base
+# image, because that is where the engine's SDK looks for them: with them
+# installed, AYONIX_DEVICE=auto selects the GPU and loads the CUDA build of
+# ONNX Runtime the package ships in lib-cuda/. The NVIDIA driver itself is
+# provided by the host through the NVIDIA Container Toolkit.
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    VIRTUAL_ENV=/opt/venv \
+    PATH=/opt/venv/bin:$PATH \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-pip python3-dev \
-    libgl1-mesa-glx libglib2.0-0 libsm6 libxrender1 libxext6 \
-    build-essential ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    python3 python3-venv python3-dev build-essential ca-certificates \
+    libgl1 libglib2.0-0t64 libsm6 libxrender1 libxext6 ffmpeg \
+    libopencv-core406t64 libopencv-imgproc406t64 libopencv-imgcodecs406t64 \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv "$VIRTUAL_ENV"
 
 COPY inference-server/requirements.txt /tmp/inference-requirements.txt
 COPY gateway/requirements.txt /tmp/gateway-requirements.txt
 
-# Replace onnxruntime with onnxruntime-gpu
-RUN sed -i 's/^onnxruntime==/# onnxruntime==/' /tmp/inference-requirements.txt && \
-    sed -i 's/^# onnxruntime-gpu/onnxruntime-gpu/' /tmp/inference-requirements.txt && \
-    pip3 install --no-cache-dir \
-    -r /tmp/inference-requirements.txt \
-    -r /tmp/gateway-requirements.txt
+# onnxruntime-gpu for the detector (and the ArcFace engine, if selected) in
+# place of the CPU build; insightface dropped as in Dockerfile.offline.
+RUN grep -v '^insightface' /tmp/inference-requirements.txt \
+      | sed -e 's/^onnxruntime==/# onnxruntime==/' -e 's/^# onnxruntime-gpu/onnxruntime-gpu/' \
+      > /tmp/inference-offline.txt \
+    && pip install -r /tmp/inference-offline.txt -r /tmp/gateway-requirements.txt \
+    && pip install nvidia-cuda-runtime-cu12 nvidia-cublas-cu12 nvidia-cufft-cu12 \
+                   nvidia-curand-cu12 nvidia-cudnn-cu12
 
 COPY inference-server/app/ app/
 COPY gateway/service/ service/
 
-RUN mkdir -p /data /models/arcface
+RUN mkdir -p /data /models/arcface /opt/ayonix_frs_1n
 
 EXPOSE 8100
 

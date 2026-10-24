@@ -7,11 +7,17 @@ import type { DetectedFace, PersonCategory } from "@/types/verification";
 import { CATEGORY_COLORS } from "@/types/verification";
 import { computeCoverMapping, mapNormToCanvas, type VideoDisplayMapping } from "@/lib/videoCoordMapper";
 import { drawFaceMesh } from "@/lib/faceMesh";
+import { canvasFont, scaledPx } from "@/lib/typography";
 
 const BBOX_LINE_WIDTH = 2;
 const LANDMARK_RADIUS = 3;
-const LABEL_FONT = '700 14px "Inter", sans-serif';
-const CATEGORY_FONT = '700 10px "Inter", sans-serif';
+// Design sizes in px; drawn at the app's text scale (lib/typography.ts).
+const LABEL_PX = 14;
+const CATEGORY_PX = 10;
+const MONO_PX = 10;
+const labelFont = () => canvasFont(LABEL_PX, "700", '"Inter", sans-serif');
+const categoryFont = () => canvasFont(CATEGORY_PX, "700", '"Inter", sans-serif');
+const monoFont = () => canvasFont(MONO_PX, "500", '"JetBrains Mono", monospace');
 
 export interface OverlayDebugInfo {
   videoWidth: number;
@@ -160,24 +166,26 @@ function drawSingleFace(
     const conf = `${Math.round(recognition.confidence * 100)}%`;
     const name = recognition.name;
 
-    ctx.font = LABEL_FONT;
+    ctx.font = labelFont();
     const nameW = ctx.measureText(name).width;
-    ctx.font = CATEGORY_FONT;
+    ctx.font = categoryFont();
     const catW = ctx.measureText(recognition.category).width;
     const confW = ctx.measureText(conf).width;
     const totalW = nameW + catW + confW + 32;
 
+    // The pill fits the name: 24px tall around 14px text at design size.
+    const namePx = scaledPx(LABEL_PX);
     const pillX = bx;
-    const pillY = labelY - 20;
+    const pillY = labelY - (namePx + 6);
     ctx.fillStyle = "rgba(0,0,0,0.8)";
-    roundRect(ctx, pillX, pillY, totalW, 24, 4);
+    roundRect(ctx, pillX, pillY, totalW, namePx + 10, 4);
     ctx.fill();
 
-    ctx.font = LABEL_FONT;
+    ctx.font = labelFont();
     ctx.fillStyle = "#fff";
     ctx.fillText(name, pillX + 8, labelY - 3);
 
-    ctx.font = CATEGORY_FONT;
+    ctx.font = categoryFont();
     ctx.fillStyle = color;
     ctx.fillText(recognition.category, pillX + nameW + 16, labelY - 3);
 
@@ -236,9 +244,9 @@ function drawRejectedFace(
     `yaw=${m2.yaw.toFixed(0)} pitch=${m2.pitch.toFixed(0)} roll=${m2.roll.toFixed(0)}`,
     `blur=${m2.blur.toFixed(0)} br=${m2.brightness.toFixed(0)} c=${m2.contrast.toFixed(0)}`,
   ];
-  ctx.font = '500 10px "JetBrains Mono", monospace';
+  ctx.font = monoFont();
   ctx.fillStyle = "rgba(0,0,0,0.75)";
-  const padX = 4, padY = 3, lh = 12;
+  const padX = 4, padY = 3, lh = Math.round(scaledPx(MONO_PX) * 1.2);
   const boxW = Math.max(...lines.map((l) => ctx.measureText(l).width)) + padX * 2;
   const boxH = lines.length * lh + padY * 2;
   ctx.fillRect(x, y - boxH - 2, boxW, boxH);
@@ -263,12 +271,13 @@ function drawDebugInfo(
   ];
 
   ctx.save();
-  ctx.font = '500 10px "JetBrains Mono", monospace';
+  ctx.font = monoFont();
+  const lineHeight = Math.round(scaledPx(MONO_PX) * 1.4);
   ctx.fillStyle = "rgba(0,255,120,0.85)";
   ctx.shadowColor = "rgba(0,0,0,0.8)";
   ctx.shadowBlur = 3;
   lines.forEach((line, i) => {
-    ctx.fillText(line, 8, 50 + i * 14);
+    ctx.fillText(line, 8, 50 + i * lineHeight);
   });
   ctx.restore();
 }

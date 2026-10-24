@@ -152,3 +152,37 @@ jobs:
 
       - name: Test
         run: npm test
+
+  offline-image:
+    name: On-prem server image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The production on-prem image. Its base moved to Ubuntu 24.04 for the
+      # Ayonix FRS engine, and nothing else builds it before an operator runs
+      # `docker compose up --build` on their own hardware.
+      - name: Build docker/Dockerfile.offline
+        run: docker build -f docker/Dockerfile.offline -t ayonix-server:ci .
+
+      # The engine's embed_server will not start without these: it links the
+      # distribution's OpenCV 4.6 runtime, which the package does not bundle.
+      - name: The OpenCV 4.6 runtime the engine links against is present
+        run: |
+          docker run --rm ayonix-server:ci sh -c \
+            'for l in core imgproc imgcodecs; do ldconfig -p | grep -q "libopencv_$l.so.406 " || { echo "missing libopencv_$l.so.406"; exit 1; }; done; echo ok'
+
+      # The engine package is licensed for non-commercial use and is never in
+      # CI, so this proves the image boots and degrades to the ArcFace engine
+      # with an explicit status rather than crashing.
+      - name: Server boots and reports its recogniser
+        run: |
+          docker run -d --name srv -p 8100:8100 \
+            -e AYONIX_API_KEY=ci -e OFFLINE_MODE=true -e GPU_ENABLED=false ayonix-server:ci
+          for i in $(seq 1 30); do
+            body=$(curl -fsS -H 'X-Ayonix-Token: ci' http://127.0.0.1:8100/health) && break
+            sleep 2
+          done
+          echo "$body"
+          echo "$body" | python3 -c 'import sys, json; r = json.load(sys.stdin)["recognition"]; assert r["engine"] == "arcface" and r["state"] == "disabled", r'
+          docker logs srv | tail -20

@@ -7,6 +7,7 @@ Supports both online (HuggingFace) and offline (local ONNX) modes.
 import asyncio
 import logging
 import os
+import threading
 import time
 import json
 from contextlib import asynccontextmanager
@@ -20,6 +21,8 @@ from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from . import ayonix_engine, enrollment_files, reembed
+from .ayonix_engine import EngineUnavailable
 from .auth import ApiKeyMiddleware
 from .config import settings
 from .face_engine import (
@@ -51,9 +54,75 @@ def _get_offline_db():
 def _detect(image, max_faces=20, threshold=None):
     """Unified detection — routes to offline or online engine."""
     thresh = threshold or settings.detection_threshold
-    if settings.offline_mode:
+    # The Ayonix engine always runs from local files, whatever OFFLINE_MODE
+    # says, so it always takes the local pipeline.
+    if settings.offline_mode or ayonix_engine.selected() == "ayonix":
         return detect_faces_offline(image, settings.models_dir, settings.gpu_enabled, max_faces, thresh)
     return detect_faces(image, max_faces, thresh)
+
+
+async def _detect_async(image, max_faces=20, threshold=None):
+    """
+    _detect on a worker thread.
+
+    The routes are `async def`, and calling the recogniser inline blocked the
+    event loop for the whole inference — every health check, MJPEG frame and
+    websocket message waited behind it. At ~100 ms per face that went
+    unnoticed; the Ayonix engine takes ~1 s per face on CPU.
+    """
+    return await asyncio.to_thread(_detect, image, max_faces, threshold)
+
+
+def _model_version() -> str:
+    """The template version the active engine writes."""
+    return ayonix_engine.ENGINE_ID if ayonix_engine.selected() == "ayonix" else "arcface-v1.0"
+
+
+def _engine_meta(embedding: Optional[list] = None) -> dict:
+    """
+    Which engine produced an embedding, plus — for Ayonix — the parameters
+    that turn any raw cosine against it into the calibrated confidence. A
+    matcher that only has cosines (the hosted Postgres identify_face) can use
+    them to report the same confidence this server's own matcher does.
+    """
+    meta: dict = {"model_version": _model_version()}
+    if embedding:
+        meta["dim"] = len(embedding)
+        eng = ayonix_engine.active()
+        if eng is not None:
+            meta["calibration"] = eng.calibration(embedding)
+    return meta
+
+
+def _register_engine_scorer(db) -> None:
+    """
+    Score Ayonix templates with the engine's calibrated confidence.
+
+    Registered at startup, before any request can arrive, and resolved per
+    call: there is no window in which a calibrated threshold meets raw
+    cosines, and a request that lands while the engine is still starting
+    waits for it rather than being scored the wrong way.
+    """
+    db.set_scorer(
+        ayonix_engine.DIM,
+        lambda q, G: ayonix_engine.active().score(q, G),
+        lambda q, G: ayonix_engine.active().score_1to1(q, G),
+    )
+
+
+def _reembed_when_ready() -> None:
+    try:
+        if ayonix_engine.active(wait=600) is None:
+            return
+    except EngineUnavailable as e:
+        logger.error(f"[Reembed] not started: {e}")
+        return
+
+    def embed(bgr):
+        faces = _detect(bgr, max_faces=1)
+        return faces[0]["embedding"] if faces and faces[0].get("embedding") else None
+
+    reembed.run(_get_offline_db(), embed, ayonix_engine.ENGINE_ID)
 
 
 def _embedding_stats(embedding: Optional[list]) -> dict:
@@ -151,8 +220,17 @@ async def lifespan(app: FastAPI):
     global _pipeline_task
     logger.info(f"Ayonix Inference Server starting (offline_mode={settings.offline_mode})")
 
+    # Bring the recogniser up first and in the background: the Ayonix engine
+    # takes several seconds to load, and requests that arrive meanwhile wait
+    # for it instead of failing or being answered by the wrong engine.
+    engine_choice = ayonix_engine.start(settings)
+
     if settings.offline_mode:
         db = _get_offline_db()
+        if engine_choice == "ayonix":
+            _register_engine_scorer(db)
+            if settings.ayonix_reembed_on_start:
+                threading.Thread(target=_reembed_when_ready, name="reembed-wait", daemon=True).start()
         from .rtsp_stream import stream_manager
         from .offline_pipeline import run_pipeline
         from . import alerting
@@ -188,6 +266,7 @@ async def lifespan(app: FastAPI):
     if settings.offline_mode:
         from .rtsp_stream import stream_manager
         stream_manager.stop_all()
+    ayonix_engine.stop()
     logger.info("Inference server stopped")
 
 
@@ -218,6 +297,13 @@ app.add_middleware(
 # Added last so it wraps CORS: an unauthenticated caller is refused before any
 # handler runs. Covers WebSockets as well as HTTP — see app/auth.py.
 app.add_middleware(ApiKeyMiddleware)
+
+
+@app.exception_handler(EngineUnavailable)
+async def _engine_unavailable(_request: Request, exc: EngineUnavailable):
+    # The engine was selected but is not running. Say why, as a 503 the caller
+    # can retry, rather than a 500 or an empty "no face" that looks like a miss.
+    return JSONResponse(status_code=503, content={"detail": str(exc), "recognition": ayonix_engine.status()})
 
 
 async def request_logging_middleware(request: Request, call_next):
@@ -273,10 +359,18 @@ async def health():
         "gpu": settings.gpu_enabled,
         "det_threshold": settings.detection_threshold,
         "rec_threshold": settings.recognition_threshold,
+        "recognition": ayonix_engine.status(),
     }
+    if info["recognition"]["state"] == "failed":
+        info["status"] = "error"
+        info["detail"] = info["recognition"].get("error")
+    if reembed.status().get("state") != "idle":
+        info["reembed"] = reembed.status()
     if settings.offline_mode:
         info["models_dir"] = settings.models_dir
         info["db_path"] = settings.db_path
+    elif ayonix_engine.selected() == "ayonix":
+        pass  # the engine above is the model; loading InsightFace here would be wasted work
     else:
         try:
             get_face_app(settings.model_name, settings.gpu_enabled)
@@ -304,7 +398,7 @@ async def detect(
     t0 = time.time()
     data = await image.read()
     img = image_from_bytes(data)
-    faces = _detect(img, max_faces=max_faces, threshold=threshold)
+    faces = await _detect_async(img, max_faces=max_faces, threshold=threshold)
     h, w = img.shape[:2]
 
     for face in faces:
@@ -335,7 +429,7 @@ async def register(
 ):
     data = await image.read()
     img = image_from_bytes(data)
-    faces = _detect(img, max_faces=1)
+    faces = await _detect_async(img, max_faces=1)
 
     if not faces:
         raise HTTPException(400, "No face detected in image")
@@ -370,7 +464,7 @@ async def identify(
 ):
     data = await image.read()
     img = image_from_bytes(data)
-    faces = _detect(img, max_faces=1)
+    faces = await _detect_async(img, max_faces=1)
 
     if not faces:
         raise HTTPException(400, "No face detected")
@@ -404,7 +498,7 @@ async def verify(
 ):
     data = await image.read()
     img = image_from_bytes(data)
-    faces = _detect(img, max_faces=1)
+    faces = await _detect_async(img, max_faces=1)
 
     if not faces:
         raise HTTPException(400, "No face detected")
@@ -438,7 +532,7 @@ async def process_stream(req: StreamBatchRequest):
     for i, frame_b64 in enumerate(req.frames[:10]):
         try:
             img = image_from_base64(frame_b64)
-            faces = _detect(img, max_faces=settings.max_faces)
+            faces = await _detect_async(img, max_faces=settings.max_faces)
 
             for face in faces:
                 if face["embedding"]:
@@ -2153,7 +2247,7 @@ class RegisterEmbeddingRequest(BaseModel):
     tenant_id: str = "default"
     person_id: str
     embedding: list
-    model_version: str = "arcface-v1.0"
+    model_version: Optional[str] = None  # defaults to the active engine's
 
 
 @app.get("/api/persons")
@@ -2199,21 +2293,50 @@ async def extract_embedding_offline(req: EmbeddingRequest):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
     img = image_from_base64(req.image)
-    faces = _detect(img, max_faces=1)
+    faces = await _detect_async(img, max_faces=1)
     if not faces:
         return {"embedding": None, "no_face": True}
     embedding = faces[0].get("embedding")
     if not embedding:
         raise HTTPException(400, "Failed to extract embedding")
-    return {"embedding": embedding, "no_face": False, "confidence": faces[0].get("confidence", 0)}
+    return {"embedding": embedding, "no_face": False, "confidence": faces[0].get("confidence", 0),
+            **_engine_meta(embedding)}
+
+
+@app.post("/extract")
+async def extract(req: EmbeddingRequest):
+    """
+    Embedding of the main face in a base64 image, as JSON.
+
+    This is the route verification-api's "fastapi" provider calls for every
+    embedding and for its warm-up (`POST {INFERENCE_SERVER_URL}/extract` with
+    `{image}`), and forwards to the browser as-is. It did not exist, so that
+    provider failed every extraction with a 404 relayed as a 502.
+    """
+    img = image_from_base64(req.image)
+    faces = await _detect_async(img, max_faces=1)
+    embedding = faces[0].get("embedding") if faces else None
+    if not embedding:
+        return {"embedding": None, "no_face": True, **_engine_meta()}
+    return {"embedding": embedding, "no_face": False, "confidence": faces[0].get("confidence", 0),
+            "bbox": faces[0].get("bbox"), **_engine_meta(embedding)}
 
 
 @app.post("/api/register")
 async def register_embedding_offline(req: RegisterEmbeddingRequest):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
+    if ayonix_engine.selected() == "ayonix" and len(req.embedding) != ayonix_engine.DIM:
+        # Stored, it would never be compared with anything — identify() only
+        # scores templates of the probe's length — so the person would look
+        # enrolled and silently never match. Refuse it instead.
+        raise HTTPException(
+            409,
+            f"embedding has {len(req.embedding)} values but the active engine "
+            f"({ayonix_engine.ENGINE_ID}) produces {ayonix_engine.DIM}; re-extract it with /api/extract-embedding",
+        )
     db = _get_offline_db()
-    result = db.add_embedding(req.tenant_id, req.person_id, req.embedding, req.model_version)
+    result = db.add_embedding(req.tenant_id, req.person_id, req.embedding, req.model_version or _model_version())
     return {"ok": True, **result}
 
 
@@ -2237,9 +2360,13 @@ async def add_enrollment_image(
 ):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
-    from pathlib import Path
-    safe_path = image_path or f"{tenant_id}/{person_id}/{int(time.time() * 1000)}.jpg"
-    target = Path("/data/enrollment") / safe_path.strip("/")
+    # `image_path` is the name the console proposes; only its extension is kept.
+    try:
+        target = enrollment_files.new_image_path(
+            settings.enrollment_dir, tenant_id, person_id, image_path or image.filename or ""
+        )
+    except enrollment_files.UnsafePath as exc:
+        raise HTTPException(400, str(exc))
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(await image.read())
     db = _get_offline_db()
@@ -2254,9 +2381,10 @@ async def get_enrollment_image_file(image_id: str):
         raise HTTPException(404, "Offline-only endpoint")
     db = _get_offline_db()
     matches = [r for r in db.list_enrollment_images("default") if r["id"] == image_id]
-    if not matches:
+    path = enrollment_files.contained(settings.enrollment_dir, matches[0]["image_path"]) if matches else None
+    if path is None or not path.is_file():
         raise HTTPException(404, "Enrollment image not found")
-    return FileResponse(matches[0]["image_path"], media_type="image/jpeg")
+    return FileResponse(path, media_type="image/jpeg")
 
 
 @app.delete("/api/enrollment-images/{image_id}")
@@ -2267,11 +2395,14 @@ async def delete_enrollment_image(image_id: str):
     row = db.delete_enrollment_image(image_id)
     if not row:
         raise HTTPException(404, "Enrollment image not found")
-    try:
-        import os
-        os.remove(row["image_path"])
-    except OSError:
-        pass
+    # A row pointing outside the enrollment folder (written before uploads were
+    # confined) is dropped, but its path is never handed to os.remove.
+    path = enrollment_files.contained(settings.enrollment_dir, row["image_path"])
+    if path is not None:
+        try:
+            path.unlink()
+        except OSError:
+            pass
     return {"ok": True}
 
 
@@ -2357,7 +2488,7 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
               y2 = min(frame_h, int(round((by + bh * (1 + pad)) * frame_h)))
               if x2 - x1 >= 80 and y2 - y1 >= 80:
                   crop = frame[y1:y2, x1:x2]
-                  crop_faces = _detect_uploaded_frame(crop, ":crop")
+                  crop_faces = await asyncio.to_thread(_detect_uploaded_frame, crop, ":crop")
                   for f in crop_faces:
                       if len(f.get("bbox") or []) >= 4:
                           f["bbox"] = [
@@ -2374,7 +2505,7 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
               logger.exception("[identify-frame] crop retry failed")
 
       if not faces:
-          faces = _detect_uploaded_frame(frame)
+          faces = await asyncio.to_thread(_detect_uploaded_frame, frame)
     except Exception as exc:
       logger.exception("[identify-frame] production pipeline failed")
       raise HTTPException(500, {"error": "Recognition service error", "detail": str(exc)})

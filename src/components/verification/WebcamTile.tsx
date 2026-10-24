@@ -12,6 +12,7 @@ import { getSettings } from "@/stores/settingsStore";
 import { CATEGORY_COLORS } from "@/types/verification";
 import type { LiveDetection } from "@/types/verification";
 import type { UnknownRecord } from "@/lib/faceProcessing";
+import { loadWebcam, saveWebcam } from "@/lib/verificationSession";
 
 interface WebcamTileProps {
   tileId: string;
@@ -24,11 +25,31 @@ interface WebcamTileProps {
 }
 
 const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot, onRecognitionUpdate, webcamDetectionsRef, webcamUnknownRecordsRef }: WebcamTileProps) {
+  // Whether the webcam was on last time, and which camera (lib/verificationSession).
+  const [remembered] = useState(loadWebcam);
   const {
     videoRef, active, error, health, permissionStatus, videoReady, fps: streamFps, resolution,
     start, stop, reconnect, captureFrame,
     devices, refreshDevices, activeDeviceId, selectDevice,
-  } = useWebcamStream();
+  } = useWebcamStream({ deviceId: remembered.deviceId });
+
+  // A camera that was on comes back on by itself — after a reload, a new
+  // sign-in or reopening the browser — instead of waiting for Start Webcam.
+  // (Moving between menus never stops it: the page is kept alive.) A failure
+  // shows the usual Retry; nothing loops.
+  useEffect(() => {
+    if (remembered.on) void start();
+    // Once, when the tile first mounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (active) saveWebcam({ on: true, deviceId: activeDeviceId });
+  }, [active, activeDeviceId]);
+  // Only the operator's Stop forgets it; errors and leaving the page do not.
+  const stopByOperator = useCallback(() => {
+    saveWebcam({ on: false, deviceId: activeDeviceId });
+    stop();
+  }, [stop, activeDeviceId]);
   const { facesRef, rawFacesRef, ready: mpReady, error: mpError, inferenceTimeRef, fpsRef, diagnostics, runFaceDetectionOnce } =
     useMediaPipeFaceDetection(videoRef, { enabled: active && videoReady, sourceType: "WEB_CAMERA", selectedDeviceId: activeDeviceId });
   const { recognitionState, detectionsRef: recDetectionsRef, unknownRecordsRef } = useWebcamRecognition(videoRef, facesRef, { enabled: active });
@@ -167,7 +188,10 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
   return (
     <div
       ref={containerRef}
-      className="relative w-full h-full bg-[hsl(0,0%,6%)] rounded overflow-hidden group border border-border/30"
+      // A screen in both themes: `dark` scopes the dark palette to the tile, so
+      // its overlays (drawn over footage) and theme-token text stay legible
+      // when the console around it is light.
+      className="dark relative w-full h-full bg-[hsl(0,0%,6%)] text-foreground rounded overflow-hidden group border border-border/30"
     >
       <video
         ref={videoRef}
@@ -187,7 +211,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
 
       {/* Health / metrics chip */}
       {active && (
-        <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2 py-0.5 rounded bg-black/50 backdrop-blur text-[9px] tracking-wider uppercase text-white/80">
+        <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2 py-0.5 rounded bg-black/50 backdrop-blur text-9 tracking-wider uppercase text-white/80">
           <span
             className={`w-1.5 h-1.5 rounded-full ${
               health === "ok" ? "bg-emerald-400" :
@@ -218,7 +242,12 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
           className="absolute top-11 left-0 right-0 z-20 flex items-center justify-center px-4 py-2.5"
           style={{ background: `linear-gradient(to right, ${matchColor}40, ${matchColor}15, ${matchColor}40)`, borderBottom: `2px solid ${matchColor}60` }}
         >
-          <span className="text-base font-bold tracking-wide drop-shadow-lg" style={{ color: matchColor }}>
+          {/* The name is white: the banner behind it is tinted with the
+              category colour, so a name drawn in that colour too (Guest's
+              grey-green) was barely legible. The colour stays on the banner,
+              its border and this dot. */}
+          <span className="w-2 h-2 rounded-full mr-2 shrink-0" style={{ background: matchColor }} aria-hidden />
+          <span className="text-base font-bold tracking-wide text-white drop-shadow-lg">
             {match.name}
           </span>
           <span className="text-xs text-white/70 ml-3 font-medium">
@@ -233,7 +262,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
       )}
       {active && recognitionState.status === "no_enrolled" && faceCount > 0 && (
         <div className="absolute top-11 left-0 right-0 z-20 flex items-center justify-center px-3 py-2 bg-accent/10 border-b border-accent/20">
-          <span className="text-[11px] text-accent tracking-wide font-medium">Detection only — no enrollments in database</span>
+          <span className="text-11 text-accent tracking-wide font-medium">Detection only — no enrollments in database</span>
         </div>
       )}
 
@@ -243,11 +272,11 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
           <Circle
             className={`w-2 h-2 ${active ? "text-[hsl(var(--success))] fill-[hsl(var(--success))]" : "text-muted-foreground fill-muted-foreground"}`}
           />
-          <span className="text-[11px] text-white/90 font-medium tracking-wide">
+          <span className="text-11 text-white/90 font-medium tracking-wide">
             {activeDeviceLabel}
           </span>
           {mpReady && active && (
-            <span className="text-[9px] text-white/40 tracking-wider uppercase">MP</span>
+            <span className="text-9 text-white/40 tracking-wider uppercase">MP</span>
           )}
         </div>
         <div className="flex items-center gap-1.5">
@@ -255,7 +284,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
             <div className="relative">
               <button
                 onClick={() => setPickerOpen((o) => !o)}
-                className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white/80 text-[9px] tracking-wider uppercase transition-colors"
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white/80 text-9 tracking-wider uppercase transition-colors"
                 title="Switch camera"
               >
                 <Video className="w-3 h-3" strokeWidth={1.5} />
@@ -269,7 +298,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
                   />
                   <div className="absolute right-0 top-full mt-1 z-50 min-w-[200px] max-w-[280px] bg-[hsl(0,0%,8%)] border border-border/40 rounded shadow-xl py-1">
                     <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-border/20">
-                      <span className="text-[9px] text-muted-foreground/60 tracking-widest uppercase">Select Camera</span>
+                      <span className="text-9 text-muted-foreground/60 tracking-widest uppercase">Select Camera</span>
                       <button onClick={handleRefreshDevices} className="text-muted-foreground hover:text-foreground" title="Refresh devices">
                         <RefreshCw className="w-3 h-3" strokeWidth={1.5} />
                       </button>
@@ -283,7 +312,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
                             setPickerOpen(false);
                             if (!isActive) selectDevice(d.deviceId);
                           }}
-                          className={`w-full text-left px-3 py-1.5 text-[11px] truncate transition-colors ${
+                          className={`w-full text-left px-3 py-1.5 text-11 truncate transition-colors ${
                             isActive
                               ? "bg-primary/10 text-primary"
                               : "text-foreground/80 hover:bg-accent/30"
@@ -301,7 +330,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
             </div>
           )}
           {active && (
-            <div className="flex items-center gap-1.5 bg-[hsl(0,60%,45%)]/80 px-2 py-0.5 rounded text-[9px] text-white font-semibold tracking-wider uppercase">
+            <div className="flex items-center gap-1.5 bg-[hsl(0,60%,45%)]/80 px-2 py-0.5 rounded text-9 text-white font-semibold tracking-wider uppercase">
               <div className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
               LIVE
             </div>
@@ -313,22 +342,22 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
       <div className="absolute bottom-0 left-0 right-0 z-20 flex items-center justify-between px-3 py-2 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300">
         <div className="flex items-center gap-2 flex-wrap">
           {faceCount > 0 && (
-            <span className="text-[10px] text-white/70 bg-white/10 px-2 py-0.5 rounded">
+            <span className="text-10 text-white/70 bg-white/10 px-2 py-0.5 rounded">
               {faceCount} face{faceCount !== 1 ? "s" : ""}
             </span>
           )}
           {active && (
-            <span className="text-[10px] text-white/70 bg-white/10 px-2 py-0.5 rounded">
+            <span className="text-10 text-white/70 bg-white/10 px-2 py-0.5 rounded">
               Detection {diagnostics.detectionLoopRunning ? "running" : "idle"}
             </span>
           )}
           {active && (
-            <span className="text-[10px] text-white/70 bg-white/10 px-2 py-0.5 rounded">
+            <span className="text-10 text-white/70 bg-white/10 px-2 py-0.5 rounded">
               Recognition {recognitionState.status}
             </span>
           )}
           {mpError && (
-            <span className="text-[10px] text-destructive/70 bg-destructive/10 px-2 py-0.5 rounded">
+            <span className="text-10 text-destructive/70 bg-destructive/10 px-2 py-0.5 rounded">
               Detection unavailable
             </span>
           )}
@@ -355,7 +384,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
             {active ? <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} /> : <Play className="w-3.5 h-3.5" strokeWidth={1.5} />}
           </button>
           {active && (
-            <button onClick={stop} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Stop webcam">
+            <button onClick={stopByOperator} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Stop webcam">
               <Square className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
           )}
@@ -371,14 +400,14 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
       {/* Always-visible real-time debug HUD */}
       {active && (
         <div className="absolute top-2 right-2 z-30 flex flex-col items-end gap-1 pointer-events-none">
-          <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-black/60 backdrop-blur text-[10px] font-mono text-white/90 border border-white/10">
-            <span className="text-white/50 uppercase tracking-wider text-[8px]">Faces</span>
+          <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-black/60 backdrop-blur text-10 font-mono text-white/90 border border-white/10">
+            <span className="text-white/50 uppercase tracking-wider text-8">Faces</span>
             <span className="font-semibold tabular-nums">{faceCount}</span>
             <span className="text-white/20">·</span>
-            <span className="text-white/50 uppercase tracking-wider text-[8px]">Thr</span>
+            <span className="text-white/50 uppercase tracking-wider text-8">Thr</span>
             <span className="font-semibold tabular-nums">{(recognitionState.threshold ?? 0).toFixed(2)}</span>
             <span className="text-white/20">·</span>
-            <span className="text-white/50 uppercase tracking-wider text-[8px]">Conf</span>
+            <span className="text-white/50 uppercase tracking-wider text-8">Conf</span>
             <span
               className="font-semibold tabular-nums"
               style={{ color: match ? matchColor : "rgba(255,255,255,0.4)" }}
@@ -390,8 +419,8 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
       )}
 
       {debugMode && active && (
-        <div className="absolute left-2 top-16 z-30 w-[280px] max-w-[calc(100%-1rem)] rounded border border-border/40 bg-background/90 p-3 text-[10px] text-muted-foreground shadow-xl backdrop-blur">
-          <div className="mb-2 text-[9px] uppercase tracking-widest text-foreground/70">Webcam Debug</div>
+        <div className="absolute left-2 top-16 z-30 w-[280px] max-w-[calc(100%-1rem)] rounded border border-border/40 bg-background/90 p-3 text-10 text-muted-foreground shadow-xl backdrop-blur">
+          <div className="mb-2 text-9 uppercase tracking-widest text-foreground/70">Webcam Debug</div>
           <div className="grid grid-cols-[110px_1fr] gap-x-2 gap-y-1">
             <span>faceCount</span><span className="tabular-nums">{faceCount}</span>
             <span>threshold</span><span className="tabular-nums">{(recognitionState.threshold ?? 0).toFixed(3)}</span>
@@ -426,11 +455,11 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
           {error ? (
             <>
               <VideoOff className="w-8 h-8 text-destructive/50" strokeWidth={1} />
-              <span className="text-[11px] text-destructive/70 max-w-[200px] text-center">{error}</span>
-              <button onClick={start} className="px-4 py-2 text-[11px] bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity tracking-wider uppercase">
+              <span className="text-11 text-destructive/70 max-w-[200px] text-center">{error}</span>
+              <button onClick={start} className="px-4 py-2 text-11 bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity tracking-wider uppercase">
                 Retry
               </button>
-              <button onClick={handleRefreshDevices} className="text-[10px] text-muted-foreground hover:text-foreground">Refresh Devices</button>
+              <button onClick={handleRefreshDevices} className="text-10 text-muted-foreground hover:text-foreground">Refresh Devices</button>
             </>
           ) : (
             <>
@@ -447,11 +476,11 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
                   ))}
                 </select>
               )}
-              <button onClick={start} className="px-4 py-2 text-[11px] bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity tracking-wider uppercase">
+              <button onClick={start} className="px-4 py-2 text-11 bg-primary text-primary-foreground rounded hover:opacity-90 transition-opacity tracking-wider uppercase">
                 Start Webcam
               </button>
-              <button onClick={handleRefreshDevices} className="text-[10px] text-muted-foreground hover:text-foreground">Refresh Devices</button>
-              <span className="text-[10px] text-muted-foreground/50">Permission: {permissionStatus}</span>
+              <button onClick={handleRefreshDevices} className="text-10 text-muted-foreground hover:text-foreground">Refresh Devices</button>
+              <span className="text-10 text-muted-foreground/50">Permission: {permissionStatus}</span>
             </>
           )}
         </div>
@@ -459,7 +488,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
 
       {active && (
         <button
-          onClick={stop}
+          onClick={stopByOperator}
           className="absolute bottom-2 left-2 z-30 p-1.5 rounded bg-destructive/20 text-destructive hover:bg-destructive/30 transition-colors opacity-0 group-hover:opacity-100"
           title="Stop webcam"
         >

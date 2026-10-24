@@ -48,8 +48,10 @@ from .config import (
     VERSION,
     LOG_FILE,
     CONFIG_DIR,
+    CONFIG_FILE,
 )
 from .cloud_client import CloudClient
+from . import pairing
 from . import onvif_handler, rtsp_handler, camera_registry
 from . import windows_service_manager as wsm
 from .discovery import engine as discovery_engine
@@ -293,16 +295,89 @@ async def lifespan(app: FastAPI):
         )
     if config.is_paired:
         logger.info(f"Paired to tenant: {config.tenant_name} (gateway {config.gateway_id})")
-        await cloud.start_background_loops(handle_command)
-        start_control_loop(config)
-        # Kick off a background auto-discovery loop (every 10 minutes)
-        asyncio.create_task(_auto_discovery_loop())
+        await _start_cloud_session()
     else:
-        logger.info("Not paired yet — waiting for pairing code via tray UI")
+        logger.info("Not paired yet — waiting for a pairing code (web console, tray, or `pair` command)")
+    watcher = asyncio.create_task(_watch_config())
     yield
-    stop_control_loop()
+    watcher.cancel()
+    _stop_cloud_session()
     await cloud.close()
     logger.info("Gateway service stopped")
+
+
+# ── Cloud session ────────────────────────────────────────────
+# Everything that runs only while paired: heartbeat, command polling and camera
+# sync (CloudClient), the relay control socket that carries live-view stream
+# requests, and periodic LAN discovery. Started at boot when already paired,
+# and again whenever pairing changes — through POST /pair, or through the
+# `pair` / `unpair` command line, which rewrites config.json (see _watch_config).
+
+_discovery_task: "asyncio.Task | None" = None
+
+
+async def _start_cloud_session() -> None:
+    global _discovery_task
+    await cloud.start_background_loops(handle_command)
+    start_control_loop(config)
+    if _discovery_task is None or _discovery_task.done():
+        _discovery_task = asyncio.create_task(_auto_discovery_loop())
+
+
+def _stop_cloud_session() -> None:
+    global _discovery_task
+    cloud.stop()
+    stop_control_loop()
+    if _discovery_task is not None:
+        _discovery_task.cancel()
+        _discovery_task = None
+
+
+CONFIG_WATCH_INTERVAL_SEC = 2.0
+
+
+def _config_stamp():
+    try:
+        st = CONFIG_FILE.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+async def _watch_config() -> None:
+    """Follow pairing changes made outside this process.
+
+    The installers pair with `AyonixGatewayService pair` (Windows setup
+    wizard) or `ayonix-gateway pair` (Linux), which redeem the code and write
+    config.json while this service is already running. Without this the
+    service would stay disconnected until restarted.
+    """
+    seen = _config_stamp()
+    while True:
+        await asyncio.sleep(CONFIG_WATCH_INTERVAL_SEC)
+        stamp = _config_stamp()
+        if stamp == seen:
+            continue
+        try:
+            fresh = GatewayConfig.load(strict=True)
+        except Exception as exc:
+            logger.warning(f"config.json changed but could not be read yet ({exc}); retrying")
+            continue
+        seen = stamp
+        if (fresh.gateway_id, fresh.gateway_token) == (config.gateway_id, config.gateway_token):
+            continue
+        # Update the shared object in place: the cloud client, the relay and
+        # the stream handlers all hold this same instance.
+        was_paired = config.is_paired
+        if was_paired:
+            _stop_cloud_session()
+        for field_name in GatewayConfig.__dataclass_fields__:
+            setattr(config, field_name, getattr(fresh, field_name))
+        if config.is_paired:
+            logger.info(f"Paired to tenant: {config.tenant_name} (gateway {config.gateway_id}) — connecting")
+            await _start_cloud_session()
+        elif was_paired:
+            logger.info("Unpaired — disconnected from the cloud")
 
 
 AUTO_DISCOVERY_INTERVAL_SEC = 600  # 10 minutes
@@ -371,6 +446,8 @@ async def _strip_api_prefix(request, call_next):
 
 class PairRequest(BaseModel):
     pairing_code: str
+    # How the gateway is listed in the console; defaults to Gateway-<hostname>.
+    name: str = ""
 
 
 class DiscoverRequest(BaseModel):
@@ -451,22 +528,16 @@ async def pair(req: PairRequest):
     if not api_base:
         raise HTTPException(400, "CLOUD_API_BASE not configured. Set it as an environment variable.")
 
-    config.cloud_api_base = api_base
     try:
-        result = await cloud.pair(req.pairing_code)
-    except Exception as e:
+        result = await asyncio.to_thread(pairing.redeem, api_base, req.pairing_code, req.name)
+    except pairing.PairingError as e:
         raise HTTPException(400, f"Pairing failed: {e}")
 
-    config.gateway_id = result["gateway_id"]
-    config.gateway_token = result["gateway_token"]
-    config.tenant_name = result.get("tenant_name", "Unknown")
-    config.cloud_api_base = result.get("cloud_api_base", api_base)
+    if config.is_paired:
+        _stop_cloud_session()
+    pairing.apply(config, result, api_base)
     config.save()
-
-    # Reinitialize cloud client with new config
-    cloud.config = config
-    await cloud.start_background_loops(handle_command)
-    start_control_loop(config)
+    await _start_cloud_session()
 
     logger.info(f"Paired to tenant: {config.tenant_name}")
     return {"ok": True, "tenant_name": config.tenant_name, "gateway_id": config.gateway_id}
@@ -475,7 +546,7 @@ async def pair(req: PairRequest):
 @app.post("/unpair")
 async def unpair():
     """Unpair from current tenant."""
-    cloud.stop()
+    _stop_cloud_session()
     config.clear()
     logger.info("Unpaired from tenant")
     return {"ok": True}

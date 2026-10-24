@@ -130,6 +130,38 @@ describe("match inspector", () => {
   });
 });
 
+describe("surveillance console", () => {
+  // Verification used to be a fixed dark surface in both themes (and before
+  // that, dark surfaces with theme-token text: near-black on near-black in
+  // the light theme). It follows the app's theme now; only the video tiles
+  // stay dark, because they are screens with overlays drawn over footage.
+  const page = read("src/pages/Verification.tsx");
+  const chrome = [
+    "src/components/verification/VerificationTopBar.tsx",
+    "src/components/verification/CameraSidebar.tsx",
+    "src/components/verification/LiveMatchesPanel.tsx",
+  ];
+
+  it("follows the app theme instead of forcing dark", () => {
+    const root = page.match(/<div className="(fixed inset-0[^"]*)"/)?.[1];
+    expect(root).toBeDefined();
+    expect(root).not.toMatch(/(^|\s)dark(\s|$)/);
+    expect(root).toContain("bg-background");
+  });
+
+  it("draws its panels on theme surfaces, not hardcoded dark ones", () => {
+    for (const file of [...chrome, "src/pages/Verification.tsx"]) {
+      expect(read(file), file).not.toMatch(/bg-\[hsl\(0,0%,\d+%\)\]/);
+    }
+  });
+
+  it("keeps the video tiles dark in both themes", () => {
+    for (const file of ["src/components/verification/WebcamTile.tsx", "src/components/verification/CameraTile.tsx"]) {
+      expect(read(file), file).toMatch(/className="dark relative w-full h-full/);
+    }
+  });
+});
+
 describe("camera gateway console", () => {
   // A separate app with its own palette and no next-themes. It shipped with a
   // single dark token set in :root, no darkMode in its Tailwind config and a

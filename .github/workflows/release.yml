@@ -55,6 +55,24 @@ jobs:
           "AYONIX_BUILD_START_UTC=$Timestamp" | Out-File -FilePath $env:GITHUB_ENV -Append
           "AYONIX_BUILD_COMMIT=$Commit" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # The service bundles gateway/ui/dist (service.spec) and serves it as the
+      # local console on http://127.0.0.1:17610 — where the tray sends people to
+      # pair. Without this step the release shipped a "Web UI bundle was not
+      # found" page instead. node_modules is removed straight away: the
+      # singleton release check scans every source file under gateway/.
+      - name: Build the local web console
+        working-directory: gateway/ui
+        shell: pwsh
+        run: |
+          npm install --no-audit --no-fund --no-package-lock
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Recurse -Force node_modules
+
       - name: Build service exe (PyInstaller)
         working-directory: gateway
         env:
@@ -296,9 +314,73 @@ jobs:
           path: gateway/dist/windows/AyonixCameraGateway-Setup-*.exe
           if-no-files-found: error
 
+  # ── Linux Build (PyInstaller binary + installer tarball) ─
+  # Built on the oldest Ubuntu the package supports: the binary needs a glibc
+  # at least as new as the build machine's (22.04 → runs on 22.04, 24.04,
+  # Debian 12).
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Determine version
+        id: version
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            V="${{ github.event.inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#gateway-v}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Install Python dependencies
+        working-directory: gateway
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller==6.10.0
+
+      - name: Build package
+        working-directory: gateway
+        run: bash packaging/linux/build_tarball.sh "${{ steps.version.outputs.version }}"
+
+      # Install it the way a customer does, on this runner (systemd is running
+      # here), and pair against the stand-in cloud API.
+      - name: Install, pair and remove
+        run: |
+          set -euo pipefail
+          V="${{ steps.version.outputs.version }}"
+          python gateway/tests/fake_cloud.py 18901 "$RUNNER_TEMP/cloud.jsonl" &
+          sleep 2
+          mkdir -p "$RUNNER_TEMP/pkg"
+          tar xzf "gateway/dist/linux/ayonix-camera-gateway-${V}-linux-x86_64.tar.gz" -C "$RUNNER_TEMP/pkg"
+          cd "$RUNNER_TEMP/pkg/ayonix-camera-gateway-${V}-linux-x86_64"
+          sudo ./install.sh --code ABCD-2345 --name "CI gateway" --api http://127.0.0.1:18901/functions/v1/gateway-api
+          for i in $(seq 1 30); do grep -q '"ev": "heartbeat", "auth_ok": true' "$RUNNER_TEMP/cloud.jsonl" && break; sleep 1; done
+          cat "$RUNNER_TEMP/cloud.jsonl"
+          grep -q '"ev": "heartbeat", "auth_ok": true' "$RUNNER_TEMP/cloud.jsonl"
+          sudo ayonix-gateway status
+          sudo /opt/ayonix-gateway/uninstall.sh --purge
+
+      - name: Upload Linux package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-tarball
+          path: |
+            gateway/dist/linux/*.tar.gz
+            gateway/dist/linux/*.tar.gz.sha256
+          if-no-files-found: error
+
   # ── Publish: GitHub Release + SaaS manifest ─────────────
   publish:
-    needs: [build-windows]
+    needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -331,6 +413,13 @@ jobs:
           echo "win_sha=$WIN_SHA" >> "$GITHUB_OUTPUT"
           echo "win_name=$WIN_NAME" >> "$GITHUB_OUTPUT"
           echo "Windows SHA256: $WIN_SHA"
+          LINUX_FILE=$(ls artifacts/linux-tarball/*.tar.gz 2>/dev/null | head -1)
+          if [ -z "$LINUX_FILE" ]; then
+            echo "No Linux package found in artifacts"
+            exit 1
+          fi
+          echo "linux_sha=$(sha256sum "$LINUX_FILE" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "linux_name=$(basename "$LINUX_FILE")" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -340,6 +429,8 @@ jobs:
           generate_release_notes: true
           files: |
             artifacts/windows-exe/*.exe
+            artifacts/linux-tarball/*.tar.gz
+            artifacts/linux-tarball/*.tar.gz.sha256
 
       - name: Upload artifacts to Cloudflare R2
         id: r2
@@ -385,11 +476,19 @@ jobs:
             --content-type "application/octet-stream" \
             --content-disposition "attachment; filename=\"$(basename "$WIN_FILE")\""
 
+          LINUX_FILE=$(ls artifacts/linux-tarball/*.tar.gz 2>/dev/null | head -1)
+          LINUX_KEY="gateway/v${V}/$(basename "$LINUX_FILE")"
+          aws s3 cp "$LINUX_FILE" "s3://${R2_BUCKET}/${LINUX_KEY}" \
+            --endpoint-url "$ENDPOINT" \
+            --content-type "application/gzip" \
+            --content-disposition "attachment; filename=\"$(basename "$LINUX_FILE")\""
           BASE="${R2_PUBLIC_BASE_URL%/}"
           echo "enabled=true" >> "$GITHUB_OUTPUT"
           echo "win_url=${BASE}/${WIN_KEY}" >> "$GITHUB_OUTPUT"
+          echo "linux_url=${BASE}/${LINUX_KEY}" >> "$GITHUB_OUTPUT"
           echo "✅ Uploaded to R2:"
           echo "   ${BASE}/${WIN_KEY}"
+          echo "   ${BASE}/${LINUX_KEY}"
 
       - name: Get asset download URL
         id: urls
@@ -408,6 +507,9 @@ jobs:
           fi
           echo "win_url=$WIN_URL" >> "$GITHUB_OUTPUT"
           echo "Windows URL: $WIN_URL"
+          LINUX_URL=$(echo "$ASSETS" | grep -E '\.tar\.gz ' | head -1 | awk '{print $2}')
+          echo "linux_url=$LINUX_URL" >> "$GITHUB_OUTPUT"
+          echo "Linux URL: $LINUX_URL"
 
       - name: Publish manifest to SaaS
         env:
@@ -424,8 +526,10 @@ jobs:
 
           # Prefer Cloudflare R2 public URLs (no GitHub login required) when available.
           WIN_URL="${{ steps.urls.outputs.win_url }}"
+          LINUX_URL="${{ steps.urls.outputs.linux_url }}"
           if [ "${{ steps.r2.outputs.enabled }}" = "true" ]; then
             WIN_URL="${{ steps.r2.outputs.win_url }}"
+            LINUX_URL="${{ steps.r2.outputs.linux_url }}"
           fi
 
           curl -fSs -X POST "${SAAS_BASE_URL}/functions/v1/gateway-api/gateway-releases" \
@@ -437,8 +541,50 @@ jobs:
             "releaseNotesUrl": "https://github.com/${REPO}/releases/tag/gateway-v${V}",
             "windowsUrl": "${WIN_URL}",
             "windowsSha256": "${{ steps.sha.outputs.win_sha }}",
-            "windowsFilename": "${{ steps.sha.outputs.win_name }}"
+            "windowsFilename": "${{ steps.sha.outputs.win_name }}",
+            "linuxUrl": "${LINUX_URL}",
+            "linuxSha256": "${{ steps.sha.outputs.linux_sha }}",
+            "linuxFilename": "${{ steps.sha.outputs.linux_name }}"
           }
           EOF
 
           echo "✅ Release manifest published to SaaS"
+
+      # What a customer gets is what the console at frs.ayonix.com shows: the
+      # manifest from the Supabase project the console is built against (.env),
+      # and download links that work without a GitHub login. Both have silently
+      # been wrong before (the manifest stayed at 1.0.79 while releases went
+      # elsewhere, and its links returned 404), so check them and report it.
+      - name: Verify what the console offers
+        env:
+          SAAS_BASE_URL: ${{ secrets.SAAS_BASE_URL }}
+        run: |
+          V="${{ steps.version.outputs.version }}"
+          CONSOLE_API="$(sed -n 's/^VITE_SUPABASE_URL="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' .env | head -1)"
+          KEY="$(sed -n 's/^VITE_SUPABASE_PUBLISHABLE_KEY="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' .env | head -1)"
+          problems=0
+          {
+            echo "## Gateway ${V}: what frs.ayonix.com offers"
+            if [ "${SAAS_BASE_URL%/}" != "${CONSOLE_API%/}" ]; then
+              echo "- ⚠️ Published to a different backend than the console reads. Set the SAAS_BASE_URL secret to \`${CONSOLE_API}\` (with the matching GATEWAY_RELEASE_PUBLISH_TOKEN)."
+              problems=1
+            fi
+            MANIFEST="$(curl -fsS -H "apikey: ${KEY}" -H "Authorization: Bearer ${KEY}" "${CONSOLE_API}/functions/v1/gateway-api/gateway-releases/latest" || echo '{}')"
+            LIVE="$(echo "$MANIFEST" | jq -r '.version // "none"')"
+            if [ "$LIVE" = "$V" ]; then echo "- ✅ Console manifest shows ${V}"; else echo "- ⚠️ Console manifest shows ${LIVE}, not ${V}"; problems=1; fi
+            for os in windows linux; do
+              URL="$(echo "$MANIFEST" | jq -r ".artifacts.${os}.url // empty")"
+              CODE=000
+              [ -n "$URL" ] && CODE="$(curl -s -o /dev/null -w '%{http_code}' -I -L "$URL" || true)"
+              if [ -n "$URL" ] && [ "$CODE" = "200" ]; then
+                echo "- ✅ ${os} download works without signing in"
+              else
+                echo "- ⚠️ ${os} download \`${URL:-none}\` returned HTTP ${CODE}. A private repository's release assets need a GitHub login; configure the R2 secrets with a public R2_PUBLIC_BASE_URL."
+                problems=1
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+          if [ "$problems" -ne 0 ]; then
+            echo "::warning::Customers cannot download gateway ${V} from frs.ayonix.com yet; see the run summary."
+          fi

@@ -246,7 +246,7 @@ export default function BulkActionToolbar({ selectedIds, filteredPersons, allFil
                   <div key={r.personId} className="flex items-center gap-2 text-xs py-1">
                     {r.success ? <CheckCircle className="w-3.5 h-3.5 text-success flex-shrink-0" /> : <XCircle className="w-3.5 h-3.5 text-destructive flex-shrink-0" />}
                     <span className="truncate">{r.name}</span>
-                    {r.reason && <span className="text-muted-foreground ml-auto text-[10px] truncate max-w-[200px]">{r.reason}</span>}
+                    {r.reason && <span className="text-muted-foreground ml-auto text-10 truncate max-w-[200px]">{r.reason}</span>}
                   </div>
                 ))}
               </div>

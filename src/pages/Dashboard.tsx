@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { useLicense } from "@/contexts/LicenseContext";
+import { scaledPx } from "@/lib/typography";
 
 interface KPI {
   label: string;
@@ -178,7 +179,7 @@ const Dashboard = () => {
           <div className={`w-3 h-3 rounded-full ${recognitionState === "Running" ? "bg-success animate-pulse" : "bg-muted-foreground"}`} />
           <div>
             <p className="text-sm text-foreground">Recognition: <span className="text-primary">{recognitionState}</span></p>
-            <p className="text-[10px] text-muted-foreground tracking-wide">Threshold: {settings.matchThreshold} · FPS: {settings.recognitionFps}</p>
+            <p className="text-10 text-muted-foreground tracking-wide">Threshold: {settings.matchThreshold} · FPS: {settings.recognitionFps}</p>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -199,7 +200,7 @@ const Dashboard = () => {
             ) : (
               <p className="text-3xl font-display text-foreground">{kpi.value}</p>
             )}
-            <p className="text-[10px] text-muted-foreground mt-2 tracking-wide uppercase">{kpi.sub}</p>
+            <p className="text-10 text-muted-foreground mt-2 tracking-wide uppercase">{kpi.sub}</p>
             <p className="text-xs text-muted-foreground mt-1">{kpi.label}</p>
           </div>
         ))}
@@ -219,9 +220,9 @@ const Dashboard = () => {
                     <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0} />
                   </linearGradient>
                 </defs>
-                <XAxis dataKey="time" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
-                <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }} axisLine={false} tickLine={false} allowDecimals={false} />
-                <Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 4, fontSize: 12 }} />
+                <XAxis dataKey="time" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: scaledPx(10) }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
+                <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: scaledPx(10) }} axisLine={false} tickLine={false} allowDecimals={false} />
+                <Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 4, fontSize: scaledPx(12) }} />
                 <Area type="monotone" dataKey="matches" stroke="hsl(var(--primary))" fill="url(#matchGrad)" strokeWidth={2} />
               </AreaChart>
             </ResponsiveContainer>

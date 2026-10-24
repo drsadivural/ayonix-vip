@@ -128,7 +128,7 @@ export default function LicensePage() {
                 )}
                 {license.payload.features && (
                   <div className="pt-2 border-t border-border/20 space-y-2">
-                    <p className="text-[10px] text-muted-foreground tracking-widest uppercase">Features</p>
+                    <p className="text-10 text-muted-foreground tracking-widest uppercase">Features</p>
                     <div className="flex flex-wrap gap-2">
                       {license.payload.features.maxCameras != null && (
                         <FeaturePill label={`${license.payload.features.maxCameras} cameras`} />
@@ -209,7 +209,7 @@ export default function LicensePage() {
               <Fingerprint className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
               <div>
                 <p className="text-xs text-muted-foreground">Machine ID</p>
-                <p className="text-[11px] text-foreground font-mono truncate max-w-[280px]">
+                <p className="text-11 text-foreground font-mono truncate max-w-[280px]">
                   {license.machineId ? `${license.machineId.slice(0, 16)}...${license.machineId.slice(-8)}` : "Computing..."}
                 </p>
               </div>
@@ -239,7 +239,7 @@ function Row({ label, value, mono, highlight }: { label: string; value: string; 
 
 function FeaturePill({ label }: { label: string }) {
   return (
-    <span className="text-[10px] px-2 py-0.5 rounded bg-primary/10 text-primary tracking-wide">
+    <span className="text-10 px-2 py-0.5 rounded bg-primary/10 text-primary tracking-wide">
       {label}
     </span>
   );

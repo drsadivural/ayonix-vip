@@ -40,6 +40,8 @@ _required_service_submodules = [
     'service.service_creation_guard',
     'service.windows_service_manager',
     'service.tls',
+    'service.pairing',
+    'service.cli',
     'service.main',
 ]
 _missing_service_submodules = sorted(set(_required_service_submodules) - set(_service_submodules))

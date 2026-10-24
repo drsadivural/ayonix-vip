@@ -1,0 +1,142 @@
+"""
+Pairing: exchange a one-time code from the FRS console for gateway credentials.
+
+An admin creates the code in frs.ayonix.com (Settings → Gateways → Generate
+Pairing Code); it works once and expires after 10 minutes. The gateway sends
+it to the cloud API's `POST /gateways/pair` and gets back its gateway id and
+token.
+
+Shared by the local API (`POST /pair`, used by the gateway web console and the
+tray) and the command line (`pair`, used by the Windows setup wizard and the
+Linux installer), so both send the same request and fail the same way.
+"""
+
+import platform
+import re
+from typing import Any, Dict, Optional
+from urllib.parse import urlparse
+
+import httpx
+
+from .config import VERSION
+
+# The console's codes are 8 characters from an unambiguous alphabet. Accept a
+# little more than that so a server-side change of length does not strand
+# installed gateways; the server is the authority on validity.
+_CODE_RE = re.compile(r"^[A-Z0-9]{4,32}$")
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+class PairingError(Exception):
+    """Pairing did not happen. `exit_code` is what the command line returns."""
+
+    exit_code = 1
+    kind = "failed"
+
+
+class PairingRejected(PairingError):
+    """The server refused the code: mistyped, already used, or expired."""
+
+    exit_code = 2
+    kind = "rejected"
+
+
+class PairingUnreachable(PairingError):
+    """The cloud API could not be reached at all."""
+
+    exit_code = 3
+    kind = "unreachable"
+
+
+def normalize_code(code: str) -> str:
+    """Codes are read off a screen: tolerate case, spaces and dashes."""
+    return re.sub(r"[\s-]+", "", code or "").upper()
+
+
+def default_gateway_name() -> str:
+    return f"Gateway-{platform.node()[:20]}"
+
+
+def check_api_base(api_base: str) -> str:
+    """The credentials come back over this URL, so it must be HTTPS.
+
+    Plain HTTP is allowed to a loopback address only (local testing).
+    """
+    api_base = (api_base or "").strip().rstrip("/")
+    parsed = urlparse(api_base)
+    if parsed.scheme == "https" and parsed.netloc:
+        return api_base
+    if parsed.scheme == "http" and (parsed.hostname or "") in _LOOPBACK_HOSTS:
+        return api_base
+    raise PairingError(f"Cloud API URL must start with https:// — got {api_base or '(empty)'}")
+
+
+def redeem(
+    api_base: str,
+    code: str,
+    name: Optional[str] = None,
+    *,
+    timeout: float = 20.0,
+    transport: Optional[httpx.BaseTransport] = None,
+) -> Dict[str, Any]:
+    """Redeem `code` and return the server's credentials.
+
+    Raises PairingRejected, PairingUnreachable or PairingError. Never logs or
+    returns the code anywhere but the request itself.
+    """
+    api_base = check_api_base(api_base)
+    normalized = normalize_code(code)
+    if not _CODE_RE.match(normalized):
+        raise PairingRejected(
+            "That does not look like a pairing code. Copy the code shown in "
+            "frs.ayonix.com → Settings → Gateways."
+        )
+    body = {
+        "code": normalized,
+        "name": (name or "").strip()[:100] or default_gateway_name(),
+        "os": platform.system(),
+        "version": VERSION,
+    }
+    host = urlparse(api_base).netloc
+    try:
+        with httpx.Client(timeout=timeout, transport=transport, follow_redirects=False) as client:
+            resp = client.post(f"{api_base}/gateways/pair", json=body)
+    except httpx.TimeoutException as exc:
+        raise PairingUnreachable(f"{host} did not answer in time ({type(exc).__name__})") from exc
+    except httpx.TransportError as exc:
+        raise PairingUnreachable(f"could not connect to {host} ({type(exc).__name__}: {exc})") from exc
+
+    detail = _error_detail(resp)
+    if resp.status_code in (401, 410):
+        raise PairingRejected(
+            "The server did not accept this pairing code. It may be mistyped, "
+            "already used, or expired (codes are valid for 10 minutes). "
+            f"Generate a new code and try again. ({detail})"
+        )
+    if resp.status_code >= 400:
+        raise PairingError(f"HTTP {resp.status_code} from {host}: {detail}")
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise PairingError(f"{host} answered with something other than JSON") from exc
+    if not isinstance(data, dict) or not data.get("gateway_id") or not data.get("gateway_token"):
+        raise PairingError(f"{host} did not return gateway credentials")
+    return data
+
+
+def apply(config, result: Dict[str, Any], api_base: str) -> None:
+    """Store redeemed credentials on a GatewayConfig (the caller saves it)."""
+    config.gateway_id = result["gateway_id"]
+    config.gateway_token = result["gateway_token"]
+    config.tenant_name = result.get("tenant_name") or "Unknown"
+    config.cloud_api_base = result.get("cloud_api_base") or api_base
+
+
+def _error_detail(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+        if isinstance(body, dict) and body.get("error"):
+            return str(body["error"])[:300]
+    except ValueError:
+        pass
+    return (resp.text or resp.reason_phrase or "").strip()[:300]

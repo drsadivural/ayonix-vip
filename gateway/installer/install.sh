@@ -1,76 +1,157 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────
-# Ayonix Camera Gateway — Ubuntu 24.04 Installer
+# Ayonix Camera Gateway — Linux installer (Ubuntu / Debian, systemd)
+#
+#   sudo ./install.sh [--code CODE] [--name "Gateway name"] [--api URL]
+#
+# Installs the gateway as the `ayonix-gateway` systemd service, then — with
+# --code — pairs it with frs.ayonix.com using a code from Settings → Gateways.
+# Running it again updates the software and keeps the pairing.
+#
+# Works from either:
+#   * the release tarball (ayonix-camera-gateway-<version>-linux-x86_64.tar.gz),
+#     which carries a self-contained binary in bin/ — no Python needed; or
+#   * a checkout of the repository (gateway/installer/install.sh), which runs
+#     the service from source in a private virtualenv.
+#
+# Layout:
+#   /opt/ayonix-gateway            program files
+#   /var/lib/ayonix-gateway        pairing token, API key, camera database (0700)
+#   /usr/local/bin/ayonix-gateway  pair | status | unpair, run as the service account
 # ──────────────────────────────────────────────────────────────
 set -euo pipefail
 
-INSTALL_DIR="/opt/ayonix-gateway"
+APP_DIR="/opt/ayonix-gateway"
+STATE_DIR="/var/lib/ayonix-gateway"
 SERVICE_NAME="ayonix-gateway"
 SERVICE_USER="ayonix-gateway"
-VENV_DIR="$INSTALL_DIR/venv"
+UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+CLI_PATH="/usr/local/bin/ayonix-gateway"
+PORT="${AYONIX_GATEWAY_PORT:-17610}"
+# Where the first installer kept its state; migrated once if found.
+LEGACY_STATE_DIR="/home/${SERVICE_USER}/.ayonix-gateway"
 
-echo "╔══════════════════════════════════════════════════════╗"
-echo "║    Ayonix Camera Gateway — Installer                ║"
-echo "║    Target: Ubuntu 24.04                             ║"
-echo "╚══════════════════════════════════════════════════════╝"
-echo ""
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Check root
-if [ "$EUID" -ne 0 ]; then
-  echo "Please run as root: sudo bash install.sh"
-  exit 1
+CODE=""
+NAME=""
+API=""
+
+usage() {
+  sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --code) CODE="${2:-}"; shift 2 ;;
+    --code=*) CODE="${1#*=}"; shift ;;
+    --name) NAME="${2:-}"; shift 2 ;;
+    --name=*) NAME="${1#*=}"; shift ;;
+    --api) API="${2:-}"; shift 2 ;;
+    --api=*) API="${1#*=}"; shift ;;
+    -h|--help) usage 0 ;;
+    *) echo "Unknown option: $1" >&2; usage 64 ;;
+  esac
+done
+
+say() { printf '→ %s\n' "$*"; }
+die() { printf '✗ %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "Run as root: sudo $0 $*"
+command -v systemctl >/dev/null && [ -d /run/systemd/system ] \
+  || die "systemd is required (this machine is not running it)."
+
+# ── What are we installing from? ─────────────────────────────
+if [ -x "$HERE/bin/AyonixGatewayService" ]; then
+  MODE="binary"
+elif [ -f "$HERE/../service_entry.py" ] && [ -d "$HERE/../service" ]; then
+  MODE="source"
+  SRC_ROOT="$(cd "$HERE/.." && pwd)"
+else
+  die "Run this from the extracted release tarball or from gateway/installer in the repository."
 fi
+VERSION="$(cat "$HERE/VERSION" 2>/dev/null || true)"
+say "Installing Ayonix Camera Gateway ${VERSION:+$VERSION }($MODE)"
 
-# ── 1. System dependencies ──────────────────────────────────
-echo "→ Installing system dependencies..."
-apt-get update -qq
-apt-get install -y -qq python3 python3-venv python3-pip ffmpeg > /dev/null
-
-# ── 2. Create service user ──────────────────────────────────
-if ! id "$SERVICE_USER" &>/dev/null; then
-  echo "→ Creating service user: $SERVICE_USER"
-  useradd --system --no-create-home --shell /usr/sbin/nologin "$SERVICE_USER"
+# ── 1. System packages ───────────────────────────────────────
+need_pkgs=()
+command -v ffmpeg >/dev/null || need_pkgs+=(ffmpeg)
+command -v curl >/dev/null || need_pkgs+=(curl)
+if [ "$MODE" = "source" ]; then
+  command -v python3 >/dev/null || need_pkgs+=(python3)
+  python3 -c 'import venv, ensurepip' 2>/dev/null || need_pkgs+=(python3-venv)
+  # netifaces has no wheels for current Pythons and is compiled on install.
+  python3 -c 'import os, sysconfig; assert os.path.exists(os.path.join(sysconfig.get_paths()["include"], "Python.h"))' \
+    2>/dev/null || need_pkgs+=(python3-dev)
+  command -v gcc >/dev/null || need_pkgs+=(build-essential)
 fi
-
-# ── 3. Install application ─────────────────────────────────
-echo "→ Installing to $INSTALL_DIR..."
-mkdir -p "$INSTALL_DIR"
-
-# Copy gateway service code
-cp -r "$(dirname "$0")/../service" "$INSTALL_DIR/service"
-cp "$(dirname "$0")/../requirements.txt" "$INSTALL_DIR/requirements.txt"
-
-# Create Python venv and install deps
-echo "→ Setting up Python environment..."
-python3 -m venv "$VENV_DIR"
-"$VENV_DIR/bin/pip" install --quiet --upgrade pip
-"$VENV_DIR/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
-
-# ── 4. Build and install Gateway UI ─────────────────────────
-if [ -d "$(dirname "$0")/../ui" ]; then
-  echo "→ Building Gateway Web UI..."
-  if command -v npm &>/dev/null; then
-    cd "$(dirname "$0")/../ui"
-    npm install --silent
-    npm run build
-    mkdir -p "$INSTALL_DIR/ui-dist"
-    cp -r dist/* "$INSTALL_DIR/ui-dist/"
-    cd -
+if [ ${#need_pkgs[@]} -gt 0 ]; then
+  if command -v apt-get >/dev/null; then
+    say "Installing ${need_pkgs[*]}"
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${need_pkgs[@]}" >/dev/null
   else
-    echo "  ⚠ npm not found — skipping UI build. Install Node.js 20+ to build the web UI."
+    die "Please install: ${need_pkgs[*]} (no apt-get on this system)"
   fi
 fi
 
-# ── 5. Create config directory ──────────────────────────────
-CONF_DIR="/home/$SERVICE_USER/.ayonix-gateway"
-mkdir -p "$CONF_DIR"
-chown -R "$SERVICE_USER":"$SERVICE_USER" "$CONF_DIR" 2>/dev/null || true
+# ── 2. Service account and state ─────────────────────────────
+if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+  say "Creating service account $SERVICE_USER"
+  useradd --system --user-group --home-dir "$STATE_DIR" --no-create-home \
+    --shell /usr/sbin/nologin "$SERVICE_USER"
+fi
+install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$STATE_DIR"
+if [ ! -f "$STATE_DIR/config.json" ] && [ -f "$LEGACY_STATE_DIR/config.json" ]; then
+  say "Moving existing pairing from $LEGACY_STATE_DIR"
+  cp -a "$LEGACY_STATE_DIR/." "$STATE_DIR/"
+  chown -R "$SERVICE_USER:$SERVICE_USER" "$STATE_DIR"
+fi
 
-# ── 6. Install systemd service ─────────────────────────────
-echo "→ Installing systemd service..."
-cat > "/etc/systemd/system/${SERVICE_NAME}.service" << EOF
+# ── 3. Program files ─────────────────────────────────────────
+if systemctl is-active --quiet "$SERVICE_NAME"; then
+  say "Stopping the running service for the update"
+  systemctl stop "$SERVICE_NAME"
+fi
+install -d -m 0755 "$APP_DIR"
+
+if [ "$MODE" = "binary" ]; then
+  install -m 0755 "$HERE/bin/AyonixGatewayService" "$APP_DIR/AyonixGatewayService"
+  EXEC="$APP_DIR/AyonixGatewayService"
+  EXTRA_ENV=""
+else
+  say "Installing from source into $APP_DIR/src"
+  rm -rf "$APP_DIR/src"
+  install -d -m 0755 "$APP_DIR/src"
+  cp -r "$SRC_ROOT/service" "$SRC_ROOT/service_entry.py" "$SRC_ROOT/build_info.py" \
+        "$SRC_ROOT/requirements.txt" "$APP_DIR/src/"
+  [ -f "$SRC_ROOT/_build_info_runtime.py" ] && cp "$SRC_ROOT/_build_info_runtime.py" "$APP_DIR/src/"
+  find "$APP_DIR/src" -name '__pycache__' -prune -exec rm -rf {} +
+  if [ ! -x "$APP_DIR/venv/bin/python" ]; then
+    python3 -m venv "$APP_DIR/venv"
+  fi
+  "$APP_DIR/venv/bin/python" -m pip install --quiet --upgrade pip
+  "$APP_DIR/venv/bin/python" -m pip install --quiet -r "$APP_DIR/src/requirements.txt"
+  # The local web console. Optional: without it the service still runs and
+  # pairs from the command line, and shows a short landing page instead.
+  if [ -f "$SRC_ROOT/ui/package.json" ] && command -v npm >/dev/null; then
+    say "Building the local web console"
+    (cd "$SRC_ROOT/ui" && npm install --silent --no-audit --no-fund && npm run build --silent)
+    rm -rf "$APP_DIR/ui" && cp -r "$SRC_ROOT/ui/dist" "$APP_DIR/ui"
+  elif [ ! -d "$APP_DIR/ui" ]; then
+    say "npm not found — skipping the local web console (pairing works from the command line)"
+  fi
+  EXEC="$APP_DIR/venv/bin/python $APP_DIR/src/service_entry.py"
+  EXTRA_ENV="Environment=AYONIX_GATEWAY_UI_DIR=$APP_DIR/ui"
+fi
+chown -R root:root "$APP_DIR"
+
+# ── 4. systemd unit ──────────────────────────────────────────
+say "Writing $UNIT_FILE"
+cat > "$UNIT_FILE" <<EOF
 [Unit]
-Description=Ayonix Camera Gateway Service
+Description=Ayonix Camera Gateway — connects local IP cameras to frs.ayonix.com
 After=network-online.target
 Wants=network-online.target
 
@@ -78,20 +159,27 @@ Wants=network-online.target
 Type=simple
 User=$SERVICE_USER
 Group=$SERVICE_USER
-WorkingDirectory=$INSTALL_DIR
-ExecStart=$VENV_DIR/bin/python -m service.main
+WorkingDirectory=$STATE_DIR
+ExecStart=$EXEC
 Restart=always
 RestartSec=5
-Environment=HOME=/home/$SERVICE_USER
-Environment=PYTHONPATH=$INSTALL_DIR
+Environment=AYONIX_GATEWAY_HOME=$STATE_DIR
+Environment=HOME=$STATE_DIR
+Environment=AYONIX_GATEWAY_PORT=$PORT
+$EXTRA_ENV
 
-# Security hardening
+# Hardening: the gateway only needs its state directory and outbound network.
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=$CONF_DIR $INSTALL_DIR
+ProtectHome=true
+ReadWritePaths=$STATE_DIR
 PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
 
-# Logging
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=$SERVICE_NAME
@@ -100,23 +188,70 @@ SyslogIdentifier=$SERVICE_NAME
 WantedBy=multi-user.target
 EOF
 
-# ── 7. Set permissions ──────────────────────────────────────
-chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
+# ── 5. `ayonix-gateway` command ──────────────────────────────
+# Runs as the service account against the service's state, so a pairing made
+# here is the one the service uses (it picks it up within seconds).
+cat > "$CLI_PATH" <<EOF
+#!/bin/sh
+# Ayonix Camera Gateway command line: pair | status | unpair (see --help).
+if [ "\$(id -u)" -eq 0 ]; then
+  exec runuser -u $SERVICE_USER -- env AYONIX_GATEWAY_HOME=$STATE_DIR HOME=$STATE_DIR AYONIX_GATEWAY_PORT=$PORT $EXEC "\$@"
+elif [ "\$(id -un)" = "$SERVICE_USER" ]; then
+  exec env AYONIX_GATEWAY_HOME=$STATE_DIR AYONIX_GATEWAY_PORT=$PORT $EXEC "\$@"
+fi
+echo "ayonix-gateway: run with sudo (the gateway's state belongs to the $SERVICE_USER account)" >&2
+exit 77
+EOF
+chmod 0755 "$CLI_PATH"
 
-# ── 8. Enable and start ────────────────────────────────────
+# ── 6. Start ─────────────────────────────────────────────────
 systemctl daemon-reload
-systemctl enable "$SERVICE_NAME"
-systemctl start "$SERVICE_NAME"
+systemctl enable --quiet "$SERVICE_NAME"
+systemctl restart "$SERVICE_NAME"
+say "Waiting for the service to start"
+for _ in $(seq 1 60); do
+  curl -fsS -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break
+  sleep 1
+done
+if ! curl -fsS -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
+  journalctl -u "$SERVICE_NAME" -n 40 --no-pager >&2 || true
+  die "The service did not come up on port $PORT. See: journalctl -u $SERVICE_NAME"
+fi
 
-echo ""
-echo "╔══════════════════════════════════════════════════════╗"
-echo "║  ✓ Installation complete!                           ║"
-echo "║                                                     ║"
-echo "║  Service: systemctl status $SERVICE_NAME            ║"
-echo "║  Logs:    journalctl -u $SERVICE_NAME -f            ║"
-echo "║  Web UI:  http://127.0.0.1:17610 (if UI was built) ║"
-echo "║  Config:  $CONF_DIR/config.json                     ║"
-echo "║                                                     ║"
-echo "║  Next: Open the Web UI and enter a pairing code     ║"
-echo "║  from your Ayonix FRS dashboard.                    ║"
-echo "╚══════════════════════════════════════════════════════╝"
+# ── 7. Pair ──────────────────────────────────────────────────
+pair_status=0
+if [ -n "$CODE" ] && "$CLI_PATH" status --json 2>/dev/null | grep -q '"paired": true'; then
+  # An update keeps its pairing; the code is left unused for another gateway.
+  say "Already paired — keeping it (to move this gateway: sudo ayonix-gateway unpair, then pair)"
+elif [ -n "$CODE" ]; then
+  say "Pairing with frs.ayonix.com"
+  pair_args=(pair --code "$CODE")
+  [ -n "$NAME" ] && pair_args+=(--name "$NAME")
+  [ -n "$API" ] && pair_args+=(--api "$API")
+  "$CLI_PATH" "${pair_args[@]}" || pair_status=$?
+fi
+
+echo
+"$CLI_PATH" status || true
+echo
+if ! "$CLI_PATH" status --json 2>/dev/null | grep -q '"paired": true'; then
+  cat <<EOF
+Installed. To connect this gateway to your account:
+  1. In frs.ayonix.com open Settings → Gateways and click "Generate Pairing Code".
+  2. Run:  sudo ayonix-gateway pair --code <CODE> --name "$(hostname)"
+EOF
+else
+  cat <<EOF
+Connected. In frs.ayonix.com → Cameras, use Auto Scan to find the cameras this
+gateway can reach and add them; live view streams through this gateway.
+EOF
+fi
+cat <<EOF
+
+  Service:  systemctl status $SERVICE_NAME
+  Logs:     journalctl -u $SERVICE_NAME -f
+  Remove:   sudo $APP_DIR/uninstall.sh   (add --purge to also delete the pairing and camera list)
+EOF
+
+install -m 0755 "$HERE/uninstall.sh" "$APP_DIR/uninstall.sh" 2>/dev/null || true
+exit "$pair_status"

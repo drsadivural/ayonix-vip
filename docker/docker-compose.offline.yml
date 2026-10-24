@@ -27,8 +27,17 @@ services:
       - DETECTION_THRESHOLD=${DETECTION_THRESHOLD:-0.5}
       - RECOGNITION_THRESHOLD=${RECOGNITION_THRESHOLD:-0.48}
       - MAX_FACES=${MAX_FACES:-20}
+      # Recognition engine. "auto" uses the Ayonix FRS 1:N engine when its
+      # package is unpacked into ./models/ayonix_frs_1n, and the ArcFace
+      # models above otherwise. With the Ayonix engine RECOGNITION_THRESHOLD
+      # is its calibrated confidence: a true match reads >= 0.9, the
+      # runner-up <= 0.5. See OFFLINE_DEPLOYMENT.md "Ayonix FRS engine".
+      - FACE_ENGINE=${FACE_ENGINE:-auto}
+      - AYONIX_PROFILE=${AYONIX_PROFILE:-general}
+      - AYONIX_DEVICE=${AYONIX_DEVICE:-auto}
     volumes:
       - ./models/arcface:/models/arcface:ro
+      - ./models/ayonix_frs_1n:/opt/ayonix_frs_1n:ro
       - ayonix-data:/data
     ports:
       - "8100:8100"

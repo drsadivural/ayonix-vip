@@ -114,7 +114,7 @@ export default function CameraWorkersPanel() {
         ))}
       </div>
       {rows.some((r) => r.last_error) && (
-        <p className="text-[10px] text-amber-400/80">
+        <p className="text-10 text-amber-400/80">
           One or more workers reported errors. Check inference-server logs.
         </p>
       )}

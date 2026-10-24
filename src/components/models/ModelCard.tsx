@@ -100,25 +100,25 @@ const ModelCard = memo(({ model, isActive, isAdmin, index, onActivate, onEdit, o
             <div className="flex items-center gap-2 flex-wrap">
               <p className="text-lg font-display text-foreground">{model.model_name}</p>
               <span className="text-xs font-mono text-muted-foreground">v{model.version}</span>
-              <Badge variant="outline" className="text-[10px] uppercase">
+              <Badge variant="outline" className="text-10 uppercase">
                 {isFace ? "Face" : "LLM"}
               </Badge>
               {isFace && workType && (
-                <Badge variant="secondary" className="text-[10px]">{workType.label}</Badge>
+                <Badge variant="secondary" className="text-10">{workType.label}</Badge>
               )}
               {isLlm && model.provider_type && (
-                <Badge variant="secondary" className="text-[10px]">
+                <Badge variant="secondary" className="text-10">
                   {providerLabels[model.provider_type] || model.provider_type}
                 </Badge>
               )}
-              <span className={`text-[10px] px-2 py-0.5 rounded uppercase tracking-widest ${statusStyles[model.status] || statusStyles.available}`}>
+              <span className={`text-10 px-2 py-0.5 rounded uppercase tracking-widest ${statusStyles[model.status] || statusStyles.available}`}>
                 {model.status}
               </span>
-              <span className={`text-[10px] px-2 py-0.5 rounded uppercase tracking-widest ${validationStyles[model.validation_status] || validationStyles.pending}`}>
+              <span className={`text-10 px-2 py-0.5 rounded uppercase tracking-widest ${validationStyles[model.validation_status] || validationStyles.pending}`}>
                 {model.validation_status}
               </span>
               {isActive && (
-                <span className="text-[10px] px-2 py-0.5 rounded uppercase tracking-widest bg-success/20 text-success flex items-center gap-1">
+                <span className="text-10 px-2 py-0.5 rounded uppercase tracking-widest bg-success/20 text-success flex items-center gap-1">
                   <Check className="w-3 h-3" /> In Use
                 </span>
               )}

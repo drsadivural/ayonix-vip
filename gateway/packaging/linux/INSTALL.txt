@@ -1,0 +1,43 @@
+Ayonix Camera Gateway for Linux
+===============================
+
+Connects the IP cameras on this machine's network to frs.ayonix.com. Install it
+on a machine that can reach the cameras (Ubuntu 22.04 / 24.04 or Debian 12,
+x86_64, systemd). It only makes outbound HTTPS connections; no port needs to be
+opened in the firewall.
+
+1. Get a pairing code
+   In frs.ayonix.com open Settings → Gateways and click "Generate Pairing Code".
+   The code works once and is valid for 10 minutes.
+
+2. Install and pair (one command)
+
+     tar xzf ayonix-camera-gateway-*-linux-x86_64.tar.gz
+     cd ayonix-camera-gateway-*-linux-x86_64
+     sudo ./install.sh --code <CODE> --name "Front office"
+
+   The gateway appears in Settings → Gateways within a few seconds.
+
+3. Add cameras
+   In frs.ayonix.com → Cameras, use Auto Scan to find the cameras this gateway
+   can reach and add them. Live view streams through the gateway.
+
+Without --code the gateway is installed but not connected; pair later with
+
+     sudo ayonix-gateway pair --code <CODE> --name "Front office"
+
+Everyday commands
+
+     sudo ayonix-gateway status        pairing, service and camera state
+     sudo ayonix-gateway unpair        disconnect from the account
+     journalctl -u ayonix-gateway -f   live log
+
+Update: run install.sh from a newer package. The pairing and cameras are kept.
+
+Remove: sudo /opt/ayonix-gateway/uninstall.sh   (--purge also deletes the
+pairing and camera list in /var/lib/ayonix-gateway). Revoke the gateway in
+Settings → Gateways too.
+
+Exit codes of `install.sh` and `ayonix-gateway pair`: 0 done, 2 code rejected
+(mistyped, used or expired — generate a new one), 3 frs.ayonix.com unreachable
+(check the internet connection / proxy).

@@ -1,5 +1,14 @@
 import type { Config } from "tailwindcss";
 
+// Every font size in the app follows --font-scale (src/index.css), so all text
+// can be made larger or smaller in one place without touching spacing: these
+// are rem, scaled, while padding and widths keep Tailwind's unscaled rem.
+const scaled = (px: number) => `calc(${px / 16}rem * var(--font-scale))`;
+// The design's sizes below the regular scale (badges, captions, counters),
+// named by their design size in px. They scale too, and none renders smaller
+// than --font-min.
+const small = (px: number) => `max(var(--font-min), calc(${px}px * var(--font-scale)))`;
+
 export default {
   darkMode: ["class"],
   content: ["./pages/**/*.{ts,tsx}", "./components/**/*.{ts,tsx}", "./app/**/*.{ts,tsx}", "./src/**/*.{ts,tsx}"],
@@ -13,6 +22,26 @@ export default {
       },
     },
     extend: {
+      fontSize: {
+        xs: [scaled(12), { lineHeight: scaled(16) }],
+        sm: [scaled(14), { lineHeight: scaled(20) }],
+        base: [scaled(16), { lineHeight: scaled(24) }],
+        lg: [scaled(18), { lineHeight: scaled(28) }],
+        xl: [scaled(20), { lineHeight: scaled(28) }],
+        "2xl": [scaled(24), { lineHeight: scaled(32) }],
+        "3xl": [scaled(30), { lineHeight: scaled(36) }],
+        "4xl": [scaled(36), { lineHeight: scaled(40) }],
+        "5xl": [scaled(48), { lineHeight: "1" }],
+        "6xl": [scaled(60), { lineHeight: "1" }],
+        "7": small(7),
+        "8": small(8),
+        "9": small(9),
+        "10": small(10),
+        "11": small(11),
+        "13": scaled(13),
+        "22": scaled(22),
+        "26": scaled(26),
+      },
       fontFamily: {
         display: ['"Cormorant Garamond"', 'serif'],
         body: ['"Inter"', 'sans-serif'],

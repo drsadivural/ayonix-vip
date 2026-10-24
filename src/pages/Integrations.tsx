@@ -144,10 +144,10 @@ function ExternalServicesSection() {
                     <Icon className="w-5 h-5 text-muted-foreground" strokeWidth={1.5} />
                     <div>
                       <p className="text-sm text-foreground font-medium">{cfg.title}</p>
-                      <p className="text-[10px] text-muted-foreground">{svcType?.name} · {svcType?.category}</p>
+                      <p className="text-10 text-muted-foreground">{svcType?.name} · {svcType?.category}</p>
                     </div>
                   </div>
-                  <span className={`text-[10px] px-2 py-0.5 rounded ${cfg.status === "active" ? "bg-success/20 text-success" : "bg-muted text-muted-foreground"}`}>
+                  <span className={`text-10 px-2 py-0.5 rounded ${cfg.status === "active" ? "bg-success/20 text-success" : "bg-muted text-muted-foreground"}`}>
                     {cfg.status}
                   </span>
                 </div>
@@ -342,7 +342,7 @@ function WebhooksSection() {
                   <p className="text-sm text-foreground truncate">{wh.title}</p>
                   <p className="text-xs text-muted-foreground font-mono truncate">{wh.url}</p>
                   {wh.event_subscriptions?.length > 0 && (
-                    <p className="text-[10px] text-muted-foreground mt-0.5">{wh.event_subscriptions.length} event(s)</p>
+                    <p className="text-10 text-muted-foreground mt-0.5">{wh.event_subscriptions.length} event(s)</p>
                   )}
                 </div>
               </div>
@@ -388,7 +388,7 @@ function WebhooksSection() {
               <div className="flex flex-wrap gap-2 mt-1">
                 {SYSTEM_EVENTS.map((ev) => (
                   <button key={ev} onClick={() => toggleEvent(ev)}
-                    className={`text-[10px] px-2 py-1 rounded border transition-colors ${events.includes(ev) ? "bg-primary/20 text-primary border-primary/30" : "border-border text-muted-foreground hover:text-foreground"}`}>
+                    className={`text-10 px-2 py-1 rounded border transition-colors ${events.includes(ev) ? "bg-primary/20 text-primary border-primary/30" : "border-border text-muted-foreground hover:text-foreground"}`}>
                     {ev}
                   </button>
                 ))}
@@ -516,7 +516,7 @@ function ToolsSection() {
                           <p className="text-sm text-foreground">{tool.name}</p>
                           <p className="text-xs text-muted-foreground">{tool.description}</p>
                           {tool.requires_service && (
-                            <p className="text-[10px] text-amber-500 mt-0.5">Requires: {tool.requires_service}</p>
+                            <p className="text-10 text-amber-500 mt-0.5">Requires: {tool.requires_service}</p>
                           )}
                         </div>
                       </div>
@@ -671,7 +671,7 @@ function VoiceEngineSection() {
                 </p>
               </div>
             </div>
-            <span className={`text-[10px] px-2 py-0.5 rounded ${config.enabled ? "bg-success/20 text-success" : "bg-muted text-muted-foreground"}`}>
+            <span className={`text-10 px-2 py-0.5 rounded ${config.enabled ? "bg-success/20 text-success" : "bg-muted text-muted-foreground"}`}>
               {config.enabled ? "enabled" : "disabled"}
             </span>
           </div>

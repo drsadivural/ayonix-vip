@@ -109,12 +109,12 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
               onLoad={() => setStreamError(null)}
             />
             <div className="absolute top-2 left-2">
-              <span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">
+              <span className="flex items-center gap-1 text-10 bg-background/80 px-2 py-0.5 rounded text-muted-foreground">
                 <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" /> Live · RTSP
               </span>
             </div>
             {streamError && (
-              <div className="absolute bottom-2 left-2 right-2 text-[10px] text-destructive bg-background/80 rounded px-2 py-1 truncate">
+              <div className="absolute bottom-2 left-2 right-2 text-10 text-destructive bg-background/80 rounded px-2 py-1 truncate">
                 {streamError}
               </div>
             )}
@@ -236,7 +236,7 @@ const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: s
       <CameraThumbnail cam={cam} />
       {cam.status === "ONLINE" && (
         <>
-          <div className="absolute top-2 left-2"><span className="flex items-center gap-1 text-[10px] bg-background/80 px-2 py-0.5 rounded text-muted-foreground">{cam.resolution} · {cam.fps}fps</span></div>
+          <div className="absolute top-2 left-2"><span className="flex items-center gap-1 text-10 bg-background/80 px-2 py-0.5 rounded text-muted-foreground">{cam.resolution} · {cam.fps}fps</span></div>
           <div className="absolute top-2 right-2"><span className="w-2 h-2 rounded-full bg-success block animate-pulse" /></div>
           <div className="absolute inset-0 bg-primary/0 group-hover:bg-primary/5 transition-colors duration-500 flex items-center justify-center">
             <Maximize2 className="w-6 h-6 text-foreground opacity-0 group-hover:opacity-50 transition-opacity duration-300" strokeWidth={1} />
@@ -248,12 +248,12 @@ const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: s
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <span className="text-sm text-foreground">{cam.name}</span>
-          {cam.gateway_id && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-gold border border-primary/20 uppercase tracking-wider">Gateway</span>}
-          {(cam as any).channel_number != null && <span className="text-[9px] px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">CH {(cam as any).channel_number}</span>}
+          {cam.gateway_id && <span className="text-9 px-1.5 py-0.5 rounded bg-primary/10 text-gold border border-primary/20 uppercase tracking-wider">Gateway</span>}
+          {(cam as any).channel_number != null && <span className="text-9 px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">CH {(cam as any).channel_number}</span>}
           {cam.discovered_ip && cam.discovered_ip !== cam.ip && (
             <span
               title={`Discovered on ${cam.discovered_ip} — needs review`}
-              className="flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded bg-warning/10 text-warning border border-warning/30 uppercase tracking-wider">
+              className="flex items-center gap-1 text-9 px-1.5 py-0.5 rounded bg-warning/10 text-warning border border-warning/30 uppercase tracking-wider">
               <AlertTriangle className="w-3 h-3" strokeWidth={2} /> IP Drift
             </span>
           )}
@@ -1132,7 +1132,7 @@ const Cameras = () => {
                   <div>
                     <p className="text-sm text-foreground">{addingDevice.manufacturer} {addingDevice.model}</p>
                     <p className="text-xs text-muted-foreground font-mono">{addingDevice.ip}:{addingDevice.port}</p>
-                    {deviceServiceUrl && <p className="text-[10px] text-success font-mono mt-1">✓ {deviceServiceUrl}</p>}
+                    {deviceServiceUrl && <p className="text-10 text-success font-mono mt-1">✓ {deviceServiceUrl}</p>}
                   </div>
                   <button onClick={() => setAddingDevice(null)}><X className="w-4 h-4 text-muted-foreground" /></button>
                 </div>
@@ -1225,7 +1225,7 @@ const Cameras = () => {
                   <div>
                     <p className="text-sm text-foreground">{r.manufacturer} {r.model}</p>
                     <p className="text-xs text-muted-foreground font-mono">{r.ip}:{r.port}</p>
-                    {r.authRequired && <p className="text-[10px] text-warning mt-1">Auth required</p>}
+                    {r.authRequired && <p className="text-10 text-warning mt-1">Auth required</p>}
                   </div>
                   {isCameraAlreadyAdded(r) ? (
                     <span className="px-3 py-1.5 text-xs text-success border border-success/30 rounded">✓ Added</span>
@@ -1351,7 +1351,7 @@ const Cameras = () => {
                             <div>
                               <p className="text-sm text-foreground">{dev.manufacturer} {dev.model}</p>
                               <p className="text-xs text-muted-foreground font-mono">{dev.ip}:{dev.port}</p>
-                              {dev.authRequired && <p className="text-[10px] text-warning mt-1">Auth required</p>}
+                              {dev.authRequired && <p className="text-10 text-warning mt-1">Auth required</p>}
                             </div>
                             {isCameraAlreadyAdded(dev) ? (
                               <span className="px-3 py-1.5 text-xs text-success border border-success/30 rounded">✓ Added</span>
@@ -1375,7 +1375,7 @@ const Cameras = () => {
                       <div>
                         <p className="text-sm text-foreground font-medium">{addingDevice.manufacturer} {addingDevice.model}</p>
                         <p className="text-xs text-muted-foreground font-mono">{addingDevice.ip}:{addingDevice.port}</p>
-                        {deviceServiceUrl && <p className="text-[10px] text-success font-mono mt-1">✓ {deviceServiceUrl}</p>}
+                        {deviceServiceUrl && <p className="text-10 text-success font-mono mt-1">✓ {deviceServiceUrl}</p>}
                       </div>
                       <button type="button" onClick={() => setAddingDevice(null)} className="text-muted-foreground hover:text-foreground">
                         <X className="w-4 h-4" />
@@ -1410,7 +1410,7 @@ const Cameras = () => {
                           <p>{onvifError}</p>
                         )}
                         {lastApiError && (
-                          <div className="space-y-1 text-[11px]">
+                          <div className="space-y-1 text-11">
                             <p className="font-mono break-all">{lastApiError.method} {lastApiError.status} {lastApiError.url}</p>
                             <p className="font-mono break-all">{lastApiError.body}</p>
                             <button

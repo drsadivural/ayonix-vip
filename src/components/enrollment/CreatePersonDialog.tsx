@@ -647,7 +647,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
               )}
             </div>
             {engineStatus.embeddingDim && (
-              <span className="text-[10px] text-muted-foreground/60">Embedding size: {engineStatus.embeddingDim}</span>
+              <span className="text-10 text-muted-foreground/60">Embedding size: {engineStatus.embeddingDim}</span>
             )}
           </div>
 
@@ -740,7 +740,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
                       className="absolute top-0.5 right-0.5 p-0.5 rounded bg-background/80 opacity-0 group-hover:opacity-100 transition-opacity">
                       <X className="w-3 h-3 text-destructive" />
                     </button>
-                    <span className="absolute bottom-0 left-0 right-0 text-[8px] text-center bg-background/70 text-muted-foreground">{img.source}</span>
+                    <span className="absolute bottom-0 left-0 right-0 text-8 text-center bg-background/70 text-muted-foreground">{img.source}</span>
                   </div>
                 ))}
               </div>

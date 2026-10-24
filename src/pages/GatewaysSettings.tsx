@@ -28,6 +28,24 @@ const OS_META: Record<string, { icon: string; label: string }> = {
   linux: { icon: "🐧", label: "Linux" },
 };
 
+function CommandBlock({ lines, copied, onCopy }: { lines: string[]; copied: string | null; onCopy: (text: string) => void }) {
+  const text = lines.join("\n");
+  return (
+    <div className="relative text-xs text-muted-foreground font-mono bg-background/50 p-4 pr-12 rounded border border-border/20 leading-6">
+      {lines.map((l) => (
+        <p key={l} className="break-all">{l}</p>
+      ))}
+      <button
+        onClick={() => onCopy(text)}
+        className="absolute top-2 right-2 p-2 hover:bg-accent rounded transition-colors"
+        aria-label="Copy commands"
+      >
+        {copied === text ? <Check className="w-4 h-4 text-success" /> : <Copy className="w-4 h-4 text-muted-foreground" />}
+      </button>
+    </div>
+  );
+}
+
 const GatewaysSettings = () => {
   const { t } = useI18n();
   const { currentTenant } = useTenant();
@@ -69,6 +87,13 @@ const GatewaysSettings = () => {
     (c: any) => !c.claimed_at && new Date(c.expires_at) > new Date()
   );
 
+  const pairCode = activeCodes[0]?.code ?? "<CODE>";
+  const exampleName = "Front office";
+  const version = manifest?.version ?? "<version>";
+  const windowsFile = manifest?.artifacts.windows?.filename || `AyonixCameraGateway-Setup-${version}.exe`;
+  const linuxFile = manifest?.artifacts.linux?.filename || `ayonix-camera-gateway-${version}-linux-x86_64.tar.gz`;
+  const linuxDir = linuxFile.replace(/\.tar\.gz$/, "");
+
   const downloadItems = manifest
     ? Object.entries(manifest.artifacts).map(([os, art]) => ({
         os: OS_META[os]?.label || os,
@@ -104,7 +129,7 @@ const GatewaysSettings = () => {
                 </div>
               </div>
               <div className="flex items-center gap-3">
-                {d.sha && <span className="text-[10px] text-muted-foreground font-mono hidden md:block">SHA256: {d.sha}</span>}
+                {d.sha && <span className="text-10 text-muted-foreground font-mono hidden md:block">SHA256: {d.sha}</span>}
                 {d.url ? (
                   <a href={d.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent transition-colors">
                     <Download className="w-3.5 h-3.5" strokeWidth={1.5} />Download
@@ -119,10 +144,10 @@ const GatewaysSettings = () => {
           ))}
           {manifest && (
             <div className="flex items-center gap-3">
-              <p className="text-[10px] text-muted-foreground">Version {manifest.version}</p>
+              <p className="text-10 text-muted-foreground">Version {manifest.version}</p>
               {manifest.releaseNotesUrl && (
                 <a href={manifest.releaseNotesUrl} target="_blank" rel="noopener noreferrer"
-                  className="text-[10px] text-primary hover:underline flex items-center gap-1">
+                  className="text-10 text-primary hover:underline flex items-center gap-1">
                   Release notes <ExternalLink className="w-2.5 h-2.5" />
                 </a>
               )}
@@ -134,22 +159,49 @@ const GatewaysSettings = () => {
         </div>
       </div>
 
-      {/* Ubuntu Install Instructions */}
+      {/* Install + pair, per platform. Commands carry the live pairing code
+          when there is one, so they can be pasted as they are. */}
       <div className="glass-card rounded overflow-hidden opacity-0 animate-fade-in max-w-3xl" style={{ animationDelay: "50ms" }}>
         <div className="px-6 py-5 border-b border-border/30">
-          <p className="text-sm text-foreground">Quick Install — Ubuntu 24.04</p>
+          <p className="text-sm text-foreground">Install and pair</p>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            {activeCodes.length > 0
+              ? "The commands below include your current pairing code."
+              : "Generate a pairing code below; it is filled into these commands."}
+          </p>
         </div>
-        <div className="px-6 py-5 space-y-3">
-          <div className="space-y-2 text-xs text-muted-foreground font-mono bg-background/50 p-4 rounded border border-border/20 leading-6">
-            <p className="text-foreground"># 1. Clone the gateway</p>
-            <p>git clone https://github.com/drsadivural/Ayonix-FRSHUB.git</p>
-            <p>cd Ayonix-FRSHUB/gateway</p>
-            <p className="text-foreground mt-3"># 2. Run installer (requires root)</p>
-            <p>sudo bash installer/install.sh</p>
-            <p className="text-foreground mt-3"># 3. Open the web UI and enter pairing code</p>
-            <p>firefox http://127.0.0.1:17610</p>
+        <div className="px-6 py-5 space-y-5">
+          <div className="space-y-2">
+            <p className="text-sm text-foreground">🪟 Windows 10 / 11, Windows Server 2019+</p>
+            <p className="text-xs text-muted-foreground">
+              Run <span className="font-mono">{windowsFile}</span>. After installing, setup asks for the pairing code on its
+              “Connect to Ayonix FRS” page. For unattended installs:
+            </p>
+            <CommandBlock
+              lines={[`${windowsFile} /VERYSILENT /SUPPRESSMSGBOXES /CODE=${pairCode} /NAME="${exampleName}"`]}
+              copied={copied}
+              onCopy={copyToClipboard}
+            />
           </div>
-          <p className="text-xs text-muted-foreground">The installer sets up a systemd service that auto-starts on boot and restarts on failure.</p>
+          <div className="space-y-2">
+            <p className="text-sm text-foreground">🐧 Linux — Ubuntu 22.04 / 24.04, Debian 12 (x86_64)</p>
+            <CommandBlock
+              lines={[
+                `tar xzf ${linuxFile}`,
+                `cd ${linuxDir}`,
+                `sudo ./install.sh --code ${pairCode} --name "${exampleName}"`,
+              ]}
+              copied={copied}
+              onCopy={copyToClipboard}
+            />
+            <p className="text-xs text-muted-foreground">
+              Installs a systemd service that starts on boot. Already installed? <span className="font-mono">sudo ayonix-gateway pair --code {pairCode}</span>
+            </p>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            The gateway only makes outbound HTTPS connections — no firewall ports to open. Once it appears under Installed
+            Gateways, add its cameras in Cameras → Auto Scan; live view streams through the gateway.
+          </p>
         </div>
       </div>
 
@@ -184,10 +236,9 @@ const GatewaysSettings = () => {
           )}
 
           <div className="space-y-2 text-xs text-muted-foreground">
-            <p>1. Download and install the Gateway app on a machine with camera network access</p>
-            <p>2. Open the Gateway app (system tray / menu bar)</p>
-            <p>3. Enter the pairing code above</p>
-            <p>4. The gateway will appear below once paired</p>
+            <p>1. Download the gateway for Windows or Linux on a machine that can reach your cameras</p>
+            <p>2. Enter the code during setup (Windows) or pass it to install.sh (Linux) — see Install and pair above</p>
+            <p>3. The gateway appears below within seconds; codes work once and expire after 10 minutes</p>
           </div>
         </div>
       </div>
