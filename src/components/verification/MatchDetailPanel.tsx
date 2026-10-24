@@ -13,10 +13,12 @@ interface MatchDetailPanelProps {
 }
 
 const CATEGORY_BADGE: Record<PersonCategory, string> = {
-  VIP: "bg-[rgba(201,168,76,0.15)] text-[#C9A84C]",
-  Employee: "bg-[rgba(74,158,191,0.15)] text-[#4A9EBF]",
-  Guest: "bg-[rgba(122,138,122,0.15)] text-[#7A8A7A]",
-  Blacklist: "bg-[rgba(192,57,43,0.25)] text-[#C0392B]",
+  // Category colours, darkened in the light theme so the text keeps its
+  // contrast on a light card (the dark-tuned gold was ~2.3:1 on white).
+  VIP: "bg-[rgba(201,168,76,0.15)] text-[#8A6D1F] dark:text-[#C9A84C]",
+  Employee: "bg-[rgba(74,158,191,0.15)] text-[#2C6A85] dark:text-[#4A9EBF]",
+  Guest: "bg-[rgba(122,138,122,0.18)] text-[#4C5C4C] dark:text-[#7A8A7A]",
+  Blacklist: "bg-[rgba(192,57,43,0.18)] text-[#A3301F] dark:text-[#C0392B]",
 };
 
 type DetailTab = "history" | "calendar";
@@ -95,49 +97,49 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
       {selectedMatchEvent && (
         <div className="flex-1 overflow-y-auto">
           <div className="px-4 py-3 border-b border-border/20">
-            <span className="text-8 text-muted-foreground/40 tracking-wider uppercase">Match Event Details</span>
+            <span className="text-8 text-muted-foreground/70 tracking-wider uppercase">Match Event Details</span>
           </div>
           <div className="px-4 py-3 space-y-3">
             <div className="space-y-1.5">
               <div className="flex items-center gap-1.5 text-9">
-                <Clock className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
+                <Clock className="w-3 h-3 text-muted-foreground/70" strokeWidth={1.5} />
                 <span className="text-foreground/80">{fmtDate(selectedMatchEvent.created_at)} · {fmtTime(selectedMatchEvent.created_at)}</span>
               </div>
               <div className="flex items-center gap-1.5 text-9">
-                <span className="text-muted-foreground/50">Score:</span>
+                <span className="text-muted-foreground/75">Score:</span>
                 <span className="text-foreground/80 font-medium">{Math.round(selectedMatchEvent.confidence * 100)}%</span>
               </div>
             </div>
 
             <div className="border-t border-border/10 pt-3">
-              <span className="text-8 text-muted-foreground/40 tracking-wider uppercase block mb-2">Camera Info</span>
+              <span className="text-8 text-muted-foreground/70 tracking-wider uppercase block mb-2">Camera Info</span>
               <div className="space-y-1.5">
                 <div className="flex items-center gap-1.5 text-9">
-                  <Camera className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
+                  <Camera className="w-3 h-3 text-muted-foreground/70" strokeWidth={1.5} />
                   <span className="text-foreground/80">{selectedCameraName}</span>
                 </div>
                 {selectedMatchEvent.camera_id && (
                   <div className="flex items-center gap-1.5 text-9">
-                    <span className="text-muted-foreground/50">ID:</span>
+                    <span className="text-muted-foreground/75">ID:</span>
                     <span className="text-foreground/60 font-mono text-8">{selectedMatchEvent.camera_id}</span>
                   </div>
                 )}
                 {selectedCamera && (
                   <>
                     <div className="flex items-center gap-1.5 text-9">
-                      <span className="text-muted-foreground/50">Type:</span>
+                      <span className="text-muted-foreground/75">Type:</span>
                       <span className="text-foreground/80">{selectedCamera.type}</span>
                     </div>
                     {selectedCamera.ip && (
                       <div className="flex items-center gap-1.5 text-9">
-                        <MapPin className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
+                        <MapPin className="w-3 h-3 text-muted-foreground/70" strokeWidth={1.5} />
                         <span className="text-foreground/80">{selectedCamera.ip}</span>
                       </div>
                     )}
                   </>
                 )}
                 {!selectedMatchEvent.camera_id && (
-                  <div className="text-9 text-muted-foreground/50">
+                  <div className="text-9 text-muted-foreground/75">
                     Source: {((selectedMatchEvent.metadata as Record<string, unknown>)?.source as string) ?? "webcam"}
                   </div>
                 )}
@@ -176,15 +178,15 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
               </div>
             </div>
             <div className="flex items-center gap-4 mt-3 text-9">
-              <span className="text-muted-foreground/60">
+              <span className="text-muted-foreground/80">
                 Best score: <span className="text-foreground/80 font-medium">{Math.round(bestScore * 100)}%</span>
               </span>
-              <span className="text-muted-foreground/60">
+              <span className="text-muted-foreground/80">
                 Seen: <span className="text-foreground/80 font-medium">{matchHistory.length}×</span>
               </span>
             </div>
             {personId && (
-              <div className="text-8 text-muted-foreground/30 mt-1 font-mono truncate">{personId}</div>
+              <div className="text-8 text-muted-foreground/70 mt-1 font-mono truncate">{personId}</div>
             )}
           </div>
 
@@ -193,7 +195,7 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
             <button
               onClick={() => { setActiveTab("history"); setSelectedDate(null); }}
               className={`flex-1 py-2 text-9 tracking-wider uppercase text-center transition-colors ${
-                activeTab === "history" ? "text-foreground border-b-2 border-primary" : "text-muted-foreground/50 hover:text-muted-foreground"
+                activeTab === "history" ? "text-foreground border-b-2 border-primary" : "text-muted-foreground/75 hover:text-muted-foreground"
               }`}
             >
               Last Matches
@@ -201,7 +203,7 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
             <button
               onClick={() => setActiveTab("calendar")}
               className={`flex-1 py-2 text-9 tracking-wider uppercase text-center transition-colors ${
-                activeTab === "calendar" ? "text-foreground border-b-2 border-primary" : "text-muted-foreground/50 hover:text-muted-foreground"
+                activeTab === "calendar" ? "text-foreground border-b-2 border-primary" : "text-muted-foreground/75 hover:text-muted-foreground"
               }`}
             >
               <CalendarDays className="w-3 h-3 inline mr-1" strokeWidth={1.5} />
@@ -230,7 +232,7 @@ const MatchDetailPanel = memo(function MatchDetailPanel({
             {selectedDate && (
               <>
                 <div className="px-4 py-2 border-b border-border/10">
-                  <span className="text-9 text-muted-foreground/60">{fmtDate(selectedDate + "T00:00:00Z")} — {dayMatches.length} match(es)</span>
+                  <span className="text-9 text-muted-foreground/80">{fmtDate(selectedDate + "T00:00:00Z")} — {dayMatches.length} match(es)</span>
                 </div>
                 <MatchHistoryList
                   matches={dayMatches}
@@ -262,7 +264,7 @@ function MatchHistoryList({
 }) {
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-20 text-10 text-muted-foreground/40">
+      <div className="flex items-center justify-center h-20 text-10 text-muted-foreground/70">
         Loading match history…
       </div>
     );
@@ -270,7 +272,7 @@ function MatchHistoryList({
 
   if (matches.length === 0) {
     return (
-      <div className="flex items-center justify-center h-20 text-10 text-muted-foreground/40">
+      <div className="flex items-center justify-center h-20 text-10 text-muted-foreground/70">
         No matches yet
       </div>
     );
@@ -295,16 +297,16 @@ function MatchHistoryList({
           >
             <div className="space-y-1">
               <div className="flex items-center gap-1.5 text-9">
-                <Clock className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
+                <Clock className="w-3 h-3 text-muted-foreground/70" strokeWidth={1.5} />
                 <span className="text-muted-foreground/70">{fmtDate(m.created_at)} · {fmtTime(m.created_at)}</span>
               </div>
               <div className="flex items-center gap-1.5 text-9">
-                <Camera className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
+                <Camera className="w-3 h-3 text-muted-foreground/70" strokeWidth={1.5} />
                 <span className="text-muted-foreground/70">{camName}</span>
               </div>
               <div className="flex items-center gap-1.5 text-9">
-                <MapPin className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
-                <span className="text-muted-foreground/50">Score: {Math.round(m.confidence * 100)}%</span>
+                <MapPin className="w-3 h-3 text-muted-foreground/70" strokeWidth={1.5} />
+                <span className="text-muted-foreground/75">Score: {Math.round(m.confidence * 100)}%</span>
               </div>
             </div>
           </button>
@@ -356,7 +358,7 @@ function MatchCalendar({
       </div>
       <div className="grid grid-cols-7 gap-px text-center">
         {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map(d => (
-          <div key={d} className="text-7 text-muted-foreground/40 py-1">{d}</div>
+          <div key={d} className="text-7 text-muted-foreground/70 py-1">{d}</div>
         ))}
         {cells.map((day, i) => {
           if (day === null) return <div key={`e${i}`} />;
@@ -371,7 +373,7 @@ function MatchCalendar({
               className={`py-1 text-9 rounded relative transition-colors ${
                 hasMatches
                   ? "text-foreground font-medium hover:bg-primary/20 cursor-pointer"
-                  : "text-muted-foreground/30 cursor-default"
+                  : "text-muted-foreground/70 cursor-default"
               }`}
             >
               {day}

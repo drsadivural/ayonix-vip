@@ -36,17 +36,19 @@ interface AggregatedMatchRow {
 
 // DetailTarget is imported from MatchInspectorModal
 const CATEGORY_BADGE_CLASSES: Record<PersonCategory, string> = {
-  VIP: "bg-[rgba(201,168,76,0.15)] text-[#C9A84C]",
-  Employee: "bg-[rgba(74,158,191,0.15)] text-[#4A9EBF]",
-  Guest: "bg-[rgba(122,138,122,0.15)] text-[#7A8A7A]",
-  Blacklist: "bg-[rgba(192,57,43,0.25)] text-[#C0392B]",
+  // Category colours, darkened in the light theme so the text keeps its
+  // contrast on a light card (the dark-tuned gold was ~2.3:1 on white).
+  VIP: "bg-[rgba(201,168,76,0.15)] text-[#8A6D1F] dark:text-[#C9A84C]",
+  Employee: "bg-[rgba(74,158,191,0.15)] text-[#2C6A85] dark:text-[#4A9EBF]",
+  Guest: "bg-[rgba(122,138,122,0.18)] text-[#4C5C4C] dark:text-[#7A8A7A]",
+  Blacklist: "bg-[rgba(192,57,43,0.18)] text-[#A3301F] dark:text-[#C0392B]",
 };
 
 const PROVIDER_LABELS: Record<InferenceProvider, { label: string; color: string }> = {
-  huggingface: { label: "HuggingFace", color: "text-yellow-500" },
-  fastapi: { label: "FastAPI", color: "text-blue-400" },
+  huggingface: { label: "HuggingFace", color: "text-yellow-700 dark:text-yellow-500" },
+  fastapi: { label: "FastAPI", color: "text-blue-700 dark:text-blue-400" },
   disabled: { label: "Disabled", color: "text-destructive/70" },
-  checking: { label: "Checking…", color: "text-muted-foreground/50" },
+  checking: { label: "Checking…", color: "text-muted-foreground/75" },
 };
 
 const MAX_RECENT_EVENTS = 20;
@@ -200,7 +202,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
   const isExtraWide = containerWidth >= 700;
 
   return (
-    <div ref={containerRef} className="w-full bg-[hsl(0,0%,6%)] border-l border-border/30 flex flex-col h-full overflow-hidden">
+    <div ref={containerRef} className="w-full bg-card border-l border-border/30 flex flex-col h-full overflow-hidden">
       {/* Header */}
       <div className="px-4 py-3 border-b border-border/20">
         <div className="flex items-center justify-between">
@@ -212,7 +214,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
               <Activity className="w-3 h-3" strokeWidth={1.5} />
               {eventsPerSec}/s
             </span>
-            <span className="text-10 text-muted-foreground/50">
+            <span className="text-10 text-muted-foreground/75">
               {viewMode === "matches" ? aggregatedMatches.length : filteredDetections.length} items
             </span>
           </div>
@@ -222,13 +224,13 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
             {rs?.provider === "disabled" ? (
               <ServerOff className="w-3 h-3 text-destructive/50" strokeWidth={1.5} />
             ) : (
-              <Server className="w-3 h-3 text-muted-foreground/40" strokeWidth={1.5} />
+              <Server className="w-3 h-3 text-muted-foreground/70" strokeWidth={1.5} />
             )}
             <span className={`text-9 ${providerInfo.color}`}>
               Backend: {providerInfo.label}
             </span>
             {rs && "facesProcessed" in rs && (rs as any).facesProcessed > 0 && (
-              <span className="text-9 text-muted-foreground/40 ml-auto">
+              <span className="text-9 text-muted-foreground/70 ml-auto">
                 {(rs as any).facesProcessed} face(s)
               </span>
             )}
@@ -243,7 +245,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
           className={`flex-1 py-2 text-9 tracking-wider uppercase text-center transition-colors ${
             viewMode === "matches"
               ? "text-foreground border-b-2 border-primary"
-              : "text-muted-foreground/50 hover:text-muted-foreground"
+              : "text-muted-foreground/75 hover:text-muted-foreground"
           }`}
         >
           All Matches
@@ -253,7 +255,7 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
           className={`flex-1 py-2 text-9 tracking-wider uppercase text-center transition-colors ${
             viewMode === "events"
               ? "text-foreground border-b-2 border-primary"
-              : "text-muted-foreground/50 hover:text-muted-foreground"
+              : "text-muted-foreground/75 hover:text-muted-foreground"
           }`}
         >
           All Events
@@ -367,13 +369,13 @@ function DisabledBanner() {
         <AlertTriangle className="w-3.5 h-3.5 text-destructive/60 flex-shrink-0 mt-0.5" strokeWidth={1.5} />
         <div className="space-y-1">
           <p className="text-10 text-destructive/80 font-medium">Inference backend not configured</p>
-          <p className="text-9 text-muted-foreground/50 leading-relaxed">
+          <p className="text-9 text-muted-foreground/75 leading-relaxed">
             Add these secrets to enable recognition:
           </p>
           <div className="space-y-0.5">
-            <code className="text-8 text-muted-foreground/60 bg-muted/20 px-1 py-0.5 rounded block">HF_ARCFACE_EMBED_URL</code>
-            <code className="text-8 text-muted-foreground/60 bg-muted/20 px-1 py-0.5 rounded block">HF_API_TOKEN</code>
-            <code className="text-8 text-muted-foreground/40 bg-muted/10 px-1 py-0.5 rounded block">HF_FACE_DETECT_URL (optional)</code>
+            <code className="text-8 text-muted-foreground/80 bg-muted/20 px-1 py-0.5 rounded block">HF_ARCFACE_EMBED_URL</code>
+            <code className="text-8 text-muted-foreground/80 bg-muted/20 px-1 py-0.5 rounded block">HF_API_TOKEN</code>
+            <code className="text-8 text-muted-foreground/70 bg-muted/10 px-1 py-0.5 rounded block">HF_FACE_DETECT_URL (optional)</code>
           </div>
         </div>
       </div>
@@ -401,14 +403,14 @@ function RecognitionStatusCard({ rs }: { rs: RecognitionState }) {
             </div>
           </div>
           <div className="flex items-center gap-3 text-9">
-            <span className="text-muted-foreground/60">Score: <span className="text-foreground/80 font-medium">{(rs.currentMatch.confidence * 100).toFixed(1)}%</span></span>
-            <span className="text-muted-foreground/40">Threshold: {(rs.threshold * 100).toFixed(0)}%</span>
+            <span className="text-muted-foreground/80">Score: <span className="text-foreground/80 font-medium">{(rs.currentMatch.confidence * 100).toFixed(1)}%</span></span>
+            <span className="text-muted-foreground/70">Threshold: {(rs.threshold * 100).toFixed(0)}%</span>
           </div>
         </div>
       ) : (
         <div className="flex items-center gap-2 py-1">
           {rs.status === "recognizing" && <Loader2 className="w-3.5 h-3.5 text-primary/50 animate-spin" />}
-          <span className="text-10 text-muted-foreground/50">
+          <span className="text-10 text-muted-foreground/75">
             {rs.status === "unknown" && "No match — Unknown face"}
             {rs.status === "recognizing" && "Analyzing…"}
             {rs.status === "no_face" && "No face detected"}
@@ -422,11 +424,11 @@ function RecognitionStatusCard({ rs }: { rs: RecognitionState }) {
 
       {rs.topMatches.length > 1 && (
         <div className="mt-2 space-y-1">
-          <span className="text-8 text-muted-foreground/40 tracking-wider uppercase">Top matches</span>
+          <span className="text-8 text-muted-foreground/70 tracking-wider uppercase">Top matches</span>
           {rs.topMatches.slice(0, 5).map((m, i) => (
             <div key={m.personId} className="flex items-center justify-between text-9">
               <span className="text-muted-foreground/70 truncate">{i + 1}. {m.name}</span>
-              <span className="text-muted-foreground/50">{(m.confidence * 100).toFixed(1)}%</span>
+              <span className="text-muted-foreground/75">{(m.confidence * 100).toFixed(1)}%</span>
             </div>
           ))}
         </div>
@@ -441,7 +443,7 @@ function EmptyState({ rs, viewMode }: { rs?: RecognitionState; viewMode: ViewMod
       {rs?.status === "disabled" ? (
         <>
           <ServerOff className="w-8 h-8 text-muted-foreground/15 mb-2" strokeWidth={1} />
-          <p className="text-11 text-muted-foreground/40">Configure backend to see {viewMode === "matches" ? "matches" : "events"}</p>
+          <p className="text-11 text-muted-foreground/70">Configure backend to see {viewMode === "matches" ? "matches" : "events"}</p>
         </>
       ) : rs ? (
         <>
@@ -450,7 +452,7 @@ function EmptyState({ rs, viewMode }: { rs?: RecognitionState; viewMode: ViewMod
           {rs.status === "recognizing" && <Loader2 className="w-6 h-6 text-primary/50 animate-spin mb-2" strokeWidth={1.5} />}
           {rs.status === "error" && <AlertTriangle className="w-8 h-8 text-destructive/30 mb-2" strokeWidth={1} />}
           {(rs.status === "idle" || rs.status === "loading_models" || rs.status === "unknown" || rs.status === "matched") && <Search className="w-8 h-8 text-muted-foreground/15 mb-2" strokeWidth={1} />}
-          <p className="text-11 text-muted-foreground/40 mt-1">
+          <p className="text-11 text-muted-foreground/70 mt-1">
             {rs.status === "no_face" && "No face detected"}
             {rs.status === "no_enrolled" && "No enrolled people"}
             {rs.status === "recognizing" && "Recognizing…"}
@@ -463,8 +465,8 @@ function EmptyState({ rs, viewMode }: { rs?: RecognitionState; viewMode: ViewMod
       ) : (
         <>
           <User className="w-8 h-8 text-muted-foreground/15 mb-2" strokeWidth={1} />
-          <p className="text-11 text-muted-foreground/40">No {viewMode === "matches" ? "matches" : "events"} yet</p>
-          <p className="text-9 text-muted-foreground/25 mt-1">Select cameras to start monitoring</p>
+          <p className="text-11 text-muted-foreground/70">No {viewMode === "matches" ? "matches" : "events"} yet</p>
+          <p className="text-9 text-muted-foreground/70 mt-1">Select cameras to start monitoring</p>
         </>
       )}
     </div>
@@ -544,14 +546,14 @@ function AggregatedMatchRowComponent({
             <span className="text-11 text-primary/80 font-semibold">
               Matches: {row.matchCount}
             </span>
-            <span className="text-11 text-muted-foreground/30">·</span>
-            <span className="text-11 text-muted-foreground/50">
+            <span className="text-11 text-muted-foreground/70">·</span>
+            <span className="text-11 text-muted-foreground/75">
               {Math.round(row.lastSimilarity * 100)}%
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-x-2 mt-0.5">
-            <span className="text-10 text-muted-foreground/50">{row.cameraName}</span>
-            <span className="text-10 text-muted-foreground/30 whitespace-nowrap">{time}</span>
+            <span className="text-10 text-muted-foreground/75">{row.cameraName}</span>
+            <span className="text-10 text-muted-foreground/70 whitespace-nowrap">{time}</span>
           </div>
         </div>
 
@@ -561,7 +563,7 @@ function AggregatedMatchRowComponent({
           className="opacity-0 group-hover:opacity-100 p-1 hover:bg-accent/20 rounded transition-opacity flex-shrink-0"
           title="View details"
         >
-          <Maximize2 className="w-3 h-3 text-muted-foreground/60" strokeWidth={1.5} />
+          <Maximize2 className="w-3 h-3 text-muted-foreground/80" strokeWidth={1.5} />
         </button>
       </div>
     </div>
@@ -630,7 +632,7 @@ function DetectionRow({
                   className="w-full h-full object-cover"
                 />
               ) : (
-                <UserX className="w-4 h-4 text-muted-foreground/30" strokeWidth={1.5} />
+                <UserX className="w-4 h-4 text-muted-foreground/70" strokeWidth={1.5} />
               )}
             </div>
           )}
@@ -647,24 +649,24 @@ function DetectionRow({
               </span>
             )}
             {!isMatch && (
-              <span className="text-7 px-1 py-0.5 rounded tracking-wider uppercase font-semibold bg-muted/20 text-muted-foreground/50">
+              <span className="text-7 px-1 py-0.5 rounded tracking-wider uppercase font-semibold bg-muted/20 text-muted-foreground/75">
                 No match
               </span>
             )}
           </div>
           <div className="flex items-center gap-2 mt-0.5">
-            <span className="text-9 text-muted-foreground/50">{detection.cameraName}</span>
+            <span className="text-9 text-muted-foreground/75">{detection.cameraName}</span>
             {isMatch && (
               <>
-                <span className="text-9 text-muted-foreground/30">·</span>
-                <span className="text-9 text-muted-foreground/40">{Math.round(rec!.confidence * 100)}%</span>
+                <span className="text-9 text-muted-foreground/70">·</span>
+                <span className="text-9 text-muted-foreground/70">{Math.round(rec!.confidence * 100)}%</span>
               </>
             )}
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-9 text-muted-foreground/30">{time}</span>
+            <span className="text-9 text-muted-foreground/70">{time}</span>
             {isUnknown && unknownRecord!.count > 1 && (
-              <span className="text-8 text-muted-foreground/40">
+              <span className="text-8 text-muted-foreground/70">
                 Seen {unknownRecord!.count}×
               </span>
             )}
@@ -677,7 +679,7 @@ function DetectionRow({
           className="opacity-0 group-hover:opacity-100 p-1 hover:bg-accent/20 rounded transition-opacity flex-shrink-0"
           title="View details"
         >
-          <Maximize2 className="w-3 h-3 text-muted-foreground/60" strokeWidth={1.5} />
+          <Maximize2 className="w-3 h-3 text-muted-foreground/80" strokeWidth={1.5} />
         </button>
       </div>
     </div>

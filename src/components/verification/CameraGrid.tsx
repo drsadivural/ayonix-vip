@@ -44,10 +44,10 @@ const CameraGrid = memo(function CameraGrid({
       <div className="flex-1 flex items-center justify-center">
         <div className="text-center space-y-3">
           <div className="w-16 h-16 rounded-full border border-border/50 flex items-center justify-center mx-auto">
-            <span className="text-2xl text-muted-foreground/30">◉</span>
+            <span className="text-2xl text-muted-foreground/70">◉</span>
           </div>
           <p className="text-sm text-muted-foreground">Select cameras from the sidebar</p>
-          <p className="text-xs text-muted-foreground/60">Choose up to 4 camera streams or a webcam</p>
+          <p className="text-xs text-muted-foreground/80">Choose up to 4 camera streams or a webcam</p>
         </div>
       </div>
     );

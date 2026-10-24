@@ -131,14 +131,34 @@ describe("match inspector", () => {
 });
 
 describe("surveillance console", () => {
-  // Verification draws on a fixed dark surface whatever the theme, but its
-  // text used theme tokens, so in the light theme the matched person's name,
-  // the camera list and the title were near-black on near-black.
-  it("scopes the dark palette to its own dark surface", () => {
-    const src = read("src/pages/Verification.tsx");
-    const root = src.match(/<div className="([^"]*bg-\[hsl\(0,0%,5%\)\][^"]*)"/)?.[1];
+  // Verification used to be a fixed dark surface in both themes (and before
+  // that, dark surfaces with theme-token text: near-black on near-black in
+  // the light theme). It follows the app's theme now; only the video tiles
+  // stay dark, because they are screens with overlays drawn over footage.
+  const page = read("src/pages/Verification.tsx");
+  const chrome = [
+    "src/components/verification/VerificationTopBar.tsx",
+    "src/components/verification/CameraSidebar.tsx",
+    "src/components/verification/LiveMatchesPanel.tsx",
+  ];
+
+  it("follows the app theme instead of forcing dark", () => {
+    const root = page.match(/<div className="(fixed inset-0[^"]*)"/)?.[1];
     expect(root).toBeDefined();
-    expect(root).toMatch(/(^|\s)dark(\s|$)/);
+    expect(root).not.toMatch(/(^|\s)dark(\s|$)/);
+    expect(root).toContain("bg-background");
+  });
+
+  it("draws its panels on theme surfaces, not hardcoded dark ones", () => {
+    for (const file of [...chrome, "src/pages/Verification.tsx"]) {
+      expect(read(file), file).not.toMatch(/bg-\[hsl\(0,0%,\d+%\)\]/);
+    }
+  });
+
+  it("keeps the video tiles dark in both themes", () => {
+    for (const file of ["src/components/verification/WebcamTile.tsx", "src/components/verification/CameraTile.tsx"]) {
+      expect(read(file), file).toMatch(/className="dark relative w-full h-full/);
+    }
   });
 });
 

@@ -32,7 +32,7 @@ const VerificationTopBar = memo(function VerificationTopBar({
   }, []);
 
   return (
-    <div className="h-11 bg-[hsl(0,0%,6%)] border-b border-border/20 flex items-center justify-between px-4 flex-shrink-0">
+    <div className="h-11 bg-card border-b border-border/20 flex items-center justify-between px-4 flex-shrink-0">
       {/* Left: Title + zone */}
       <div className="flex items-center gap-4">
         <div className="flex items-center gap-2">
@@ -40,7 +40,7 @@ const VerificationTopBar = memo(function VerificationTopBar({
           <span className="text-13 font-display text-foreground tracking-wider">Surveillance Console</span>
         </div>
         <div className="h-4 w-px bg-border/30" />
-        <span className="text-10 text-muted-foreground/60 tracking-widest uppercase">
+        <span className="text-10 text-muted-foreground/80 tracking-widest uppercase">
           {activeCameraCount} stream{activeCameraCount !== 1 ? "s" : ""} active
         </span>
       </div>
@@ -56,7 +56,7 @@ const VerificationTopBar = memo(function VerificationTopBar({
 
       {/* Right: Time, search, alerts, settings */}
       <div className="flex items-center gap-3">
-        <span className="text-11 text-muted-foreground/50 font-mono tracking-wider tabular-nums">
+        <span className="text-11 text-muted-foreground/75 font-mono tracking-wider tabular-nums">
           {time.toLocaleTimeString("en-US", { hour12: false })}
         </span>
 
@@ -77,14 +77,14 @@ const VerificationTopBar = memo(function VerificationTopBar({
         ) : (
           <button
             onClick={() => setSearchOpen(true)}
-            className="p-1.5 rounded text-muted-foreground/40 hover:text-muted-foreground hover:bg-accent/20 transition-colors"
+            className="p-1.5 rounded text-muted-foreground/70 hover:text-muted-foreground hover:bg-accent/20 transition-colors"
           >
             <Search className="w-3.5 h-3.5" strokeWidth={1.5} />
           </button>
         )}
 
         {/* Alerts */}
-        <button className="relative p-1.5 rounded text-muted-foreground/40 hover:text-muted-foreground hover:bg-accent/20 transition-colors">
+        <button className="relative p-1.5 rounded text-muted-foreground/70 hover:text-muted-foreground hover:bg-accent/20 transition-colors">
           <Bell className="w-3.5 h-3.5" strokeWidth={1.5} />
           {alertCount > 0 && (
             <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 bg-destructive rounded-full flex items-center justify-center text-7 text-white font-bold">
@@ -96,7 +96,7 @@ const VerificationTopBar = memo(function VerificationTopBar({
         {/* Settings */}
         <button
           onClick={onSettings}
-          className="p-1.5 rounded text-muted-foreground/40 hover:text-muted-foreground hover:bg-accent/20 transition-colors"
+          className="p-1.5 rounded text-muted-foreground/70 hover:text-muted-foreground hover:bg-accent/20 transition-colors"
         >
           <Settings2 className="w-3.5 h-3.5" strokeWidth={1.5} />
         </button>

@@ -167,7 +167,10 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
   return (
     <div
       ref={containerRef}
-      className="relative w-full h-full bg-[hsl(0,0%,6%)] rounded overflow-hidden group border border-border/30"
+      // A screen in both themes: `dark` scopes the dark palette to the tile, so
+      // its overlays (drawn over footage) and theme-token text stay legible
+      // when the console around it is light.
+      className="dark relative w-full h-full bg-[hsl(0,0%,6%)] text-foreground rounded overflow-hidden group border border-border/30"
     >
       <video
         ref={videoRef}
