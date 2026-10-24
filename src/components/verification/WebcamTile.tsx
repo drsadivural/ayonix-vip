@@ -12,6 +12,7 @@ import { getSettings } from "@/stores/settingsStore";
 import { CATEGORY_COLORS } from "@/types/verification";
 import type { LiveDetection } from "@/types/verification";
 import type { UnknownRecord } from "@/lib/faceProcessing";
+import { loadWebcam, saveWebcam } from "@/lib/verificationSession";
 
 interface WebcamTileProps {
   tileId: string;
@@ -24,11 +25,31 @@ interface WebcamTileProps {
 }
 
 const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot, onRecognitionUpdate, webcamDetectionsRef, webcamUnknownRecordsRef }: WebcamTileProps) {
+  // Whether the webcam was on last time, and which camera (lib/verificationSession).
+  const [remembered] = useState(loadWebcam);
   const {
     videoRef, active, error, health, permissionStatus, videoReady, fps: streamFps, resolution,
     start, stop, reconnect, captureFrame,
     devices, refreshDevices, activeDeviceId, selectDevice,
-  } = useWebcamStream();
+  } = useWebcamStream({ deviceId: remembered.deviceId });
+
+  // A camera that was on comes back on by itself — after a reload, a new
+  // sign-in or reopening the browser — instead of waiting for Start Webcam.
+  // (Moving between menus never stops it: the page is kept alive.) A failure
+  // shows the usual Retry; nothing loops.
+  useEffect(() => {
+    if (remembered.on) void start();
+    // Once, when the tile first mounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (active) saveWebcam({ on: true, deviceId: activeDeviceId });
+  }, [active, activeDeviceId]);
+  // Only the operator's Stop forgets it; errors and leaving the page do not.
+  const stopByOperator = useCallback(() => {
+    saveWebcam({ on: false, deviceId: activeDeviceId });
+    stop();
+  }, [stop, activeDeviceId]);
   const { facesRef, rawFacesRef, ready: mpReady, error: mpError, inferenceTimeRef, fpsRef, diagnostics, runFaceDetectionOnce } =
     useMediaPipeFaceDetection(videoRef, { enabled: active && videoReady, sourceType: "WEB_CAMERA", selectedDeviceId: activeDeviceId });
   const { recognitionState, detectionsRef: recDetectionsRef, unknownRecordsRef } = useWebcamRecognition(videoRef, facesRef, { enabled: active });
@@ -363,7 +384,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
             {active ? <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} /> : <Play className="w-3.5 h-3.5" strokeWidth={1.5} />}
           </button>
           {active && (
-            <button onClick={stop} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Stop webcam">
+            <button onClick={stopByOperator} className="p-1.5 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white" title="Stop webcam">
               <Square className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
           )}
@@ -467,7 +488,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
 
       {active && (
         <button
-          onClick={stop}
+          onClick={stopByOperator}
           className="absolute bottom-2 left-2 z-30 p-1.5 rounded bg-destructive/20 text-destructive hover:bg-destructive/30 transition-colors opacity-0 group-hover:opacity-100"
           title="Stop webcam"
         >

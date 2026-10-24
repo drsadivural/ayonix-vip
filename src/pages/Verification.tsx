@@ -13,6 +13,7 @@ import VerificationTopBar from "@/components/verification/VerificationTopBar";
 import CameraSidebar from "@/components/verification/CameraSidebar";
 import CameraGrid from "@/components/verification/CameraGrid";
 import LiveMatchesPanel from "@/components/verification/LiveMatchesPanel";
+import { loadOpenCameras, saveOpenCameras } from "@/lib/verificationSession";
 import { toast } from "sonner";
 import {
   ResizablePanelGroup,
@@ -24,7 +25,9 @@ const LAYOUT_STORAGE_KEY = "verification-panel-layout";
 const DEFAULT_LAYOUT = [65, 35]; // camera 65%, live feed 35%
 
 const Verification = () => {
-  const [selectedCameraIds, setSelectedCameraIds] = useState<string[]>([]);
+  // The tiles that were open last time come back open (lib/verificationSession).
+  const [selectedCameraIds, setSelectedCameraIds] = useState<string[]>(loadOpenCameras);
+  useEffect(() => saveOpenCameras(selectedCameraIds), [selectedCameraIds]);
   const [gridPreset, setGridPreset] = useState<GridPreset>("1x1");
   const [categoryFilter, setCategoryFilter] = useState<PersonCategory | null>(null);
   const [alertCount, setAlertCount] = useState(0);
@@ -48,7 +51,17 @@ const Verification = () => {
     localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(sizes));
   }, []);
 
-  const { data: dbCameras = [], isLoading: camerasLoading } = useCameras();
+  const { data: dbCameras = [], isLoading: camerasLoading, isSuccess: camerasLoaded } = useCameras();
+
+  // Drop remembered tiles for cameras that have since been removed.
+  useEffect(() => {
+    if (!camerasLoaded) return;
+    const known = new Set(dbCameras.map((c) => c.id));
+    setSelectedCameraIds((prev) => {
+      const next = prev.filter((id) => id === "webcam" || known.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [camerasLoaded, dbCameras]);
   const { currentTenant } = useTenant();
 
   // Warm the recognition backend the moment Verification opens, not when the
