@@ -20,8 +20,8 @@
        size class, and the sizes charts and canvas overlays set from script
        (lib/typography.ts) — is its design size times --font-scale. Spacing is
        not scaled. Nothing renders below --font-min. Same in both themes. */
-    --font-scale: 1.15;
-    --font-min: 11px;
+    --font-scale: 1.2;
+    --font-min: 12px;
 
     --background: 40 20% 98%;
     --foreground: 0 0% 12%;
