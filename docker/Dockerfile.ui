@@ -26,7 +26,7 @@ COPY --from=build /app/dist /usr/share/nginx/html
 # SPA routing + HTTPS (self-signed). Webcam getUserMedia requires a secure
 # context, so we serve TLS by default and redirect plain HTTP to HTTPS.
 #
-# Written as a template rather than a finished config: the official nginx
+# Written as templates rather than a finished config: the official nginx
 # entrypoint runs envsubst over /etc/nginx/templates at boot, which is how the
 # inference server's API key reaches the proxy_set_header below. The key is
 # added here rather than in the browser so the offline UI stays credential-free
@@ -34,14 +34,57 @@ COPY --from=build /app/dist /usr/share/nginx/html
 #
 # NGINX_ENVSUBST_FILTER restricts substitution to AYONIX_* so nginx's own
 # runtime variables ($host, $uri, $request_uri, $http_upgrade) survive intact.
+#
+# The defaults below are the LAN stack (docker-compose.offline.yml), unchanged.
+# A server on the public internet (deploy/tencent) overrides them:
+#   AYONIX_UPSTREAM    where /api/ and /ws/ go. The LAN stack runs the server
+#                      on the host network; a public one keeps it on the
+#                      compose network, unpublished.
+#   AYONIX_HTTPS_PORT  where plain HTTP is redirected to.
+#   AYONIX_AUTH_REALM  "off", or the sign-in prompt for the whole console. The
+#                      offline build has no login of its own, so anything
+#                      reachable from the internet must set this and mount
+#                      /etc/nginx/auth/htpasswd.
 ENV NGINX_ENVSUBST_FILTER="^AYONIX_"
-ENV AYONIX_API_KEY=""
+ENV AYONIX_API_KEY="" \
+    AYONIX_UPSTREAM="host.docker.internal:8100" \
+    AYONIX_HTTPS_PORT="8443" \
+    AYONIX_AUTH_REALM="off"
 
-RUN mkdir -p /etc/nginx/certs /etc/nginx/templates \
- && cat > /etc/nginx/templates/default.conf.template <<'EOF'
+# The console and its API proxy, shared by the TLS server and the internal
+# plain-HTTP one. Rendered to conf.d/*.inc, which nginx.conf does not include
+# on its own; the servers below include it.
+RUN mkdir -p /etc/nginx/certs /etc/nginx/templates /etc/nginx/auth \
+ && cat > /etc/nginx/templates/ayonix-app.inc.template <<'EOF'
+    root /usr/share/nginx/html;
+    index index.html;
+
+    auth_basic "${AYONIX_AUTH_REALM}";
+    auth_basic_user_file /etc/nginx/auth/htpasswd;
+
+    location / { try_files $uri $uri/ /index.html; }
+
+    location /api/ {
+        proxy_pass http://${AYONIX_UPSTREAM};
+        proxy_set_header Host $host;
+        proxy_set_header X-Ayonix-Token "${AYONIX_API_KEY}";
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 300s;
+    }
+
+    location /ws/ {
+        proxy_pass http://${AYONIX_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header X-Ayonix-Token "${AYONIX_API_KEY}";
+        proxy_read_timeout 86400s;
+    }
+EOF
+RUN cat > /etc/nginx/templates/default.conf.template <<'EOF'
 server {
     listen 80;
-    return 301 https://$host:8443$request_uri;
+    return 301 https://$host:${AYONIX_HTTPS_PORT}$request_uri;
 }
 
 server {
@@ -51,27 +94,14 @@ server {
     ssl_certificate_key /etc/nginx/certs/ayonix.key;
     ssl_protocols TLSv1.2 TLSv1.3;
 
-    root /usr/share/nginx/html;
-    index index.html;
+    include /etc/nginx/conf.d/ayonix-app.inc;
+}
 
-    location / { try_files $uri $uri/ /index.html; }
-
-    location /api/ {
-        proxy_pass http://host.docker.internal:8100;
-        proxy_set_header Host $host;
-        proxy_set_header X-Ayonix-Token "${AYONIX_API_KEY}";
-        proxy_connect_timeout 5s;
-        proxy_read_timeout 300s;
-    }
-
-    location /ws/ {
-        proxy_pass http://host.docker.internal:8100;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header X-Ayonix-Token "${AYONIX_API_KEY}";
-        proxy_read_timeout 86400s;
-    }
+# Plain HTTP for a TLS-terminating proxy in front of this one (deploy/tencent
+# puts Caddy here when the server has a domain). No compose file publishes it.
+server {
+    listen 8080;
+    include /etc/nginx/conf.d/ayonix-app.inc;
 }
 EOF
 

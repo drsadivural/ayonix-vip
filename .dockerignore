@@ -1,0 +1,23 @@
+# Build context for docker/Dockerfile.offline and docker/Dockerfile.ui, both
+# built from the repository root. Dockerfile.ui copies the whole tree, so
+# anything not listed here lands in the image: a host node_modules would
+# replace the one `npm install` just built for the image's platform.
+#
+# The tracked .env stays in: it holds the publishable VITE_ values the
+# console's build reads. The untracked .env.local files are where secrets go,
+# and Vite would bake them into the bundle.
+.git
+node_modules
+**/node_modules
+dist
+logs
+**/__pycache__
+**/.pytest_cache
+**/.venv
+gateway/build
+gateway/dist
+docker/models
+docker/.env
+.env.local
+.env.*.local
+deploy

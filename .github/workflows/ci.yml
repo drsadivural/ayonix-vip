@@ -186,3 +186,24 @@ jobs:
           echo "$body"
           echo "$body" | python3 -c 'import sys, json; r = json.load(sys.stdin)["recognition"]; assert r["engine"] == "arcface" and r["state"] == "disabled", r'
           docker logs srv | tail -20
+
+  tencent-deploy:
+    name: Tencent Cloud deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell scripts
+        run: shellcheck deploy/tencent/*.sh
+
+      # Nothing else exercises deploy/tencent before a real deploy. The test
+      # renders the server's compose file from docker-compose.offline.yml, so a
+      # change there that would publish the inference server, or drop the
+      # console's sign-in, fails here rather than on a public IP.
+      - name: Build docker/Dockerfile.ui
+        run: |
+          docker build -f docker/Dockerfile.ui -t ayonix-ui:ci \
+            --build-arg VITE_OFFLINE_MODE=true --build-arg VITE_API_BASE= .
+
+      - name: Compose file and console sign-in
+        run: deploy/tencent/test.sh ayonix-ui:ci

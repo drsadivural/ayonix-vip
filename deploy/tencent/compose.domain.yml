@@ -1,0 +1,43 @@
+# ─────────────────────────────────────────────────────────────
+# With a domain: Caddy takes 80/443 and gets a Let's Encrypt certificate for
+# it (and renews it), so browsers trust the console and the webcam works
+# without a certificate warning. The console's nginx stops publishing
+# anything and Caddy reaches it on its internal plain-HTTP port; the sign-in
+# is still nginx's.
+#
+# Layered after compose.tencent.yml. The domain's DNS A record must point at
+# the server before the first deploy, or the certificate cannot be issued.
+# ─────────────────────────────────────────────────────────────
+
+services:
+  ayonix-ui:
+    ports: !reset []
+
+  caddy:
+    image: ${AYONIX_CADDY_IMAGE:?run deploy.sh, which sets AYONIX_CADDY_IMAGE}
+    container_name: ayonix-caddy
+    restart: unless-stopped
+    pull_policy: never
+    environment:
+      - AYONIX_DOMAIN=${AYONIX_DOMAIN:?run deploy.sh with a domain, which sets AYONIX_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    depends_on:
+      - ayonix-ui
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  # The certificate and the ACME account. Losing it means asking Let's
+  # Encrypt again, which rate-limits repeated requests for the same domain.
+  caddy-data:
+  caddy-config:

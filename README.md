@@ -64,6 +64,9 @@ This project is built with:
 
 Simply open (https://github.com/drsadivural/Ayonix-FRSHUB.git) and click on Share -> Publish.
 
+To run the whole system (FRS engine, server and console) on a Tencent Cloud
+server instead, see [deploy/tencent/README.md](deploy/tencent/README.md).
+
 ## Can I connect a custom domain to my Lovable project?
 
 Yes, you can!

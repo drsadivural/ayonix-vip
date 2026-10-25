@@ -1,0 +1,8 @@
+# The console's domain, from AYONIX_DOMAIN. Caddy gets and renews its
+# certificate and redirects HTTP to HTTPS.
+{$AYONIX_DOMAIN} {
+	reverse_proxy ayonix-ui:8080 {
+		# Camera previews are MJPEG streams: pass every frame on as it comes.
+		flush_interval -1
+	}
+}
