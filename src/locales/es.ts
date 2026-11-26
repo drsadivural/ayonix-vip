@@ -38,6 +38,7 @@ const es: Record<string, string> = {
   "auth.email": "Correo electrónico", "auth.password": "Contraseña", "auth.forgotPassword": "¿Olvidó su contraseña?",
   "auth.resetPassword": "Restablecer contraseña", "auth.verifyEmail": "Verifique su correo electrónico",
   "auth.invalidCredentials": "Correo o contraseña no válidos.", "auth.accountLocked": "Cuenta bloqueada.",
+  "auth.serviceUnreachable": "No se puede conectar con el servicio de inicio de sesión, así que su correo y contraseña no se comprobaron. Inténtelo de nuevo en un minuto; si sigue ocurriendo, el servicio no está disponible.",
   "auth.fullName": "Nombre completo", "auth.companyName": "Nombre de la empresa", "auth.createAccount": "Crear cuenta",
   "auth.alreadyHaveAccount": "¿Ya tiene una cuenta?", "auth.dontHaveAccount": "¿No tiene cuenta?",
   "auth.existingTenant": "Inquilino existente encontrado. Use su usuario y contraseña.",

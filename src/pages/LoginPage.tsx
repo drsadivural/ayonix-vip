@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { supabase } from "@/integrations/supabase/client";
+import { isServiceUnreachable } from "@/lib/authErrors";
 
 export default function LoginPage() {
   const { login, signup, session, loading } = useAuth();
@@ -40,11 +41,11 @@ export default function LoginPage() {
         return;
       }
       const res = await signup(email, password, fullName, companyName.trim());
-      if (res.error) setError(res.error);
+      if (res.error) setError(res.unreachable ? t("auth.serviceUnreachable") : res.error);
       else setInfo(t("auth.checkEmail"));
     } else {
       const res = await login(email, password);
-      if (res.error) setError(res.error);
+      if (res.error) setError(res.unreachable ? t("auth.serviceUnreachable") : res.error);
     }
     setBusy(false);
   };
@@ -61,7 +62,7 @@ export default function LoginPage() {
       });
 
       if (fnErr) {
-        setError(fnErr.message || "Failed to start trial");
+        setError(isServiceUnreachable(fnErr) ? t("auth.serviceUnreachable") : fnErr.message || "Failed to start trial");
         setBusy(false);
         return;
       }
@@ -83,7 +84,7 @@ export default function LoginPage() {
         sessionStorage.setItem("ayonix_trial_token", data.session.access_token);
       }
     } catch (err: any) {
-      setError(err.message || "Failed to start trial");
+      setError(isServiceUnreachable(err) ? t("auth.serviceUnreachable") : err.message || "Failed to start trial");
     }
     setBusy(false);
   };

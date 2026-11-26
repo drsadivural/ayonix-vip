@@ -101,6 +101,7 @@ const en: Record<string, string> = {
   "auth.verifyEmail": "Verify your email address",
   "auth.invalidCredentials": "Invalid email or password.",
   "auth.accountLocked": "Account is locked.",
+  "auth.serviceUnreachable": "Can't reach the sign-in service, so your email and password were not checked. Try again in a minute; if it keeps happening, the service is down.",
   "auth.fullName": "Full Name",
   "auth.companyName": "Company Name",
   "auth.createAccount": "Create Account",
