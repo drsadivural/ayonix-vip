@@ -9,6 +9,7 @@
  */
 
 import { supabase } from "@/integrations/supabase/client";
+import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 
 export const isOfflineMode = import.meta.env.VITE_OFFLINE_MODE === "true";
 
@@ -19,7 +20,7 @@ export const isOfflineMode = import.meta.env.VITE_OFFLINE_MODE === "true";
  */
 export const API_BASE = isOfflineMode
   ? (import.meta.env.VITE_API_BASE ?? "")
-  : `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
+  : functionUrl("verification-api");
 
 /**
  * Default headers for API calls.
@@ -31,7 +32,7 @@ export async function getApiHeaders(): Promise<Record<string, string>> {
     "Content-Type": "application/json",
   };
   if (!isOfflineMode) {
-    headers["apikey"] = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+    headers["apikey"] = SUPABASE_ANON_KEY;
     const { data: { session } } = await supabase.auth.getSession();
     if (session?.access_token) {
       headers["Authorization"] = `Bearer ${session.access_token}`;

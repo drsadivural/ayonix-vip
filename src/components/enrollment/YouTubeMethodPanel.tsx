@@ -15,6 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { getOrCreateImageDetector } from "@/lib/preloader";
 import type { EnrollmentFace } from "./CreatePersonDialog";
 import FaceTileGrid, { type FaceTileItem } from "./FaceTileGrid";
+import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 
 const getDetector = () => getOrCreateImageDetector(0.3);
 
@@ -42,8 +43,8 @@ interface BackendError {
   video_id?: string;
 }
 
-const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
-const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const FUNC_URL = functionUrl("verification-api");
+const ANON_KEY = SUPABASE_ANON_KEY;
 
 /** Simple perceptual hash: downsample face to 8x8, compare luminance */
 function computeFaceHash(canvas: HTMLCanvasElement): string {

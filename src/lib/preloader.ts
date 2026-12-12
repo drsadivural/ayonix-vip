@@ -6,11 +6,12 @@
 import { FaceDetector, FaceLandmarker, FilesetResolver } from "@mediapipe/tasks-vision";
 import { supabase } from "@/integrations/supabase/client";
 import { isOfflineMode, API_BASE, getApiHeaders } from "@/lib/offlineMode";
+import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 
 const FUNC_URL = isOfflineMode
   ? `${API_BASE}/api`
-  : `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
-const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+  : functionUrl("verification-api");
+const ANON_KEY = SUPABASE_ANON_KEY;
 
 // ─── MediaPipe Detector Singletons ───
 

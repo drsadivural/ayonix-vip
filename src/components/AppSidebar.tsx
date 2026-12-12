@@ -13,6 +13,7 @@ import {
   Database, ClipboardCheck, Users, Menu, Bell, Eye,
 } from "lucide-react";
 import type { Permission } from "@/contexts/AuthContext";
+import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 
 interface NavItem {
   titleKey: string;
@@ -75,7 +76,7 @@ export function AppSidebar() {
       // Use sendBeacon for reliable delivery on page close
       const token = sessionStorage.getItem("ayonix_trial_token");
       if (token) {
-        const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/trial-cleanup`;
+        const url = functionUrl("trial-cleanup");
         const body = JSON.stringify({ action: "mark_expired" });
         const blob = new Blob([body], { type: "application/json" });
         // sendBeacon doesn't support custom headers well, so use fetch with keepalive
@@ -84,7 +85,7 @@ export function AppSidebar() {
           headers: {
             "Content-Type": "application/json",
             "Authorization": `Bearer ${token}`,
-            "apikey": import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+            "apikey": SUPABASE_ANON_KEY,
           },
           body,
           keepalive: true,

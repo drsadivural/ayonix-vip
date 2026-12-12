@@ -6,9 +6,10 @@ import { resolveEnrollmentImageUrl } from "@/lib/enrollmentImages";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { safeUUID } from "@/lib/uuid";
 import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
+import { SUPABASE_ANON_KEY, SUPABASE_URL, functionUrl } from "@/lib/backend";
 
-const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
-const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const FUNC_URL = functionUrl("verification-api");
+const ANON_KEY = SUPABASE_ANON_KEY;
 
 const activeTenantId = (tenantId: string) => isOfflineMode ? "default" : tenantId;
 const parseTags = (tags: unknown): string[] => {
@@ -262,7 +263,7 @@ export function useDeleteEnrollmentImage() {
         await supabase.storage.from("enrollment-images").remove([storagePath]);
       } else if (storagePath) {
         // Legacy: extract path from full URL
-        const bucketBase = `${import.meta.env.VITE_SUPABASE_URL}/storage/v1/object/public/enrollment-images/`;
+        const bucketBase = `${SUPABASE_URL}/storage/v1/object/public/enrollment-images/`;
         const extracted = storagePath.replace(bucketBase, "");
         if (extracted !== storagePath) {
           await supabase.storage.from("enrollment-images").remove([extracted]);

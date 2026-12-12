@@ -1,0 +1,357 @@
+# ─────────────────────────────────────────────────────────────
+# Ayonix FRS on one server: the console, its own database and the FRS engine.
+#
+# This is frs.ayonix.com's whole backend, self-hosted: the same open-source
+# Supabase services the hosted project ran on (PostgreSQL, sign-in, the
+# database API, file storage, realtime and the edge functions), the console
+# itself, and the Ayonix FRS engine the recognition functions call. Nothing
+# here depends on supabase.com or Lovable.
+#
+# deploy.sh copies this file to the server and starts it; server.sh fills
+# .env (every secret is generated there and never leaves the server).
+#
+#   web        Caddy: HTTPS, the console's files, and the Supabase APIs on the
+#              same address, so the console needs no separate API domain
+#   db         PostgreSQL with Supabase's extensions and roles
+#   auth       sign-in (GoTrue)
+#   rest       the database API (PostgREST)
+#   realtime   live updates (Event History)
+#   storage    enrollment photos
+#   functions  the edge functions in supabase/functions
+#   meta, studio
+#              Supabase Studio, to browse and manage the database. Not
+#              public: reach it through an SSH tunnel (see README.md)
+#   ayonix-server
+#              the Ayonix FRS engine, reached only by the functions
+#
+# The Supabase images are the versions upstream's self-hosting compose pins
+# (supabase/NOTICE.md); they are pulled from GitHub's registry, not Docker Hub.
+# ─────────────────────────────────────────────────────────────
+
+name: ayonix-frs
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+
+  web:
+    image: ayonix-frs/web:${AYONIX_TAG:?run deploy.sh, which sets AYONIX_TAG}
+    container_name: ayonix-web
+    restart: unless-stopped
+    environment:
+      # The address the console is served on: a domain (Let's Encrypt
+      # certificate) or the server's IP (a self-signed one).
+      AYONIX_SITE: ${AYONIX_SITE:?set by server.sh}
+      AYONIX_TLS: ${AYONIX_TLS:-acme}
+      ANON_KEY: ${ANON_KEY:?set by server.sh}
+      SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?set by server.sh}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - auth
+      - rest
+      - storage
+      - functions
+    logging: *logging
+
+  db:
+    image: ghcr.io/supabase/postgres:17.6.1.136
+    container_name: ayonix-db
+    restart: unless-stopped
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf", "-c", "log_min_messages=fatal"]
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      PGPORT: 5432
+      POSTGRES_PORT: 5432
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set by server.sh}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set by server.sh}
+      PGDATABASE: postgres
+      POSTGRES_DB: postgres
+      JWT_EXP: ${JWT_EXPIRY:-3600}
+    volumes:
+      - ./supabase/db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro
+      - ./supabase/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro
+      - ./supabase/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
+      - ./supabase/db/jwt.sql:/docker-entrypoint-initdb.d/init-scripts/99-jwt.sql:ro
+      # The database itself. Back this up (README.md).
+      - db-data:/var/lib/postgresql/data
+      - db-config:/etc/postgresql-custom
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  auth:
+    image: ghcr.io/supabase/gotrue:v2.199.0
+    container_name: ayonix-auth
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: ${PUBLIC_URL:?set by server.sh}/auth/v1
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      GOTRUE_DB_MAX_POOL_SIZE: 10
+      GOTRUE_DB_MAX_IDLE_POOL_SIZE: 10
+      GOTRUE_SITE_URL: ${PUBLIC_URL}
+      GOTRUE_URI_ALLOW_LIST: ${PUBLIC_URL}/**
+      GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP:-false}
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: ${JWT_EXPIRY:-3600}
+      GOTRUE_JWT_SECRET: ${JWT_SECRET:?set by server.sh}
+      GOTRUE_JWT_ISSUER: ${PUBLIC_URL}/auth/v1
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
+      # Without a mail server, accounts are confirmed on sign-up. Set the
+      # SMTP_* values in .env and ENABLE_EMAIL_AUTOCONFIRM=false to send
+      # confirmation and password-reset emails instead.
+      GOTRUE_MAILER_AUTOCONFIRM: ${ENABLE_EMAIL_AUTOCONFIRM:-true}
+      GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-}
+      GOTRUE_SMTP_HOST: ${SMTP_HOST:-}
+      GOTRUE_SMTP_PORT: ${SMTP_PORT:-587}
+      GOTRUE_SMTP_USER: ${SMTP_USER:-}
+      GOTRUE_SMTP_PASS: ${SMTP_PASS:-}
+      GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-Ayonix FRS}
+      GOTRUE_MAILER_URLPATHS_INVITE: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: /auth/v1/verify
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9999/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+  rest:
+    image: ghcr.io/supabase/postgrest:v14.18
+    container_name: ayonix-rest
+    restart: unless-stopped
+    command: ["postgrest"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/postgres
+      PGRST_DB_SCHEMAS: public,graphql_public
+      PGRST_DB_MAX_ROWS: 1000
+      PGRST_DB_EXTRA_SEARCH_PATH: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_ADMIN_SERVER_PORT: 3001
+      PGRST_ADMIN_SERVER_HOST: localhost
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_APP_SETTINGS_JWT_EXP: ${JWT_EXPIRY:-3600}
+    healthcheck:
+      test: ["CMD", "postgrest", "--ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+  realtime:
+    image: ghcr.io/supabase/realtime:v2.177.1
+    # Realtime finds its tenant from the host name it is called by; the
+    # gateway (web) sends this one.
+    container_name: realtime-dev.supabase-realtime
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/docker-entrypoint.sh"]
+    command: ["/app/bin/server"]
+    environment:
+      PORT: 4000
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: supabase_admin
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: postgres
+      DB_AFTER_CONNECT_QUERY: "SET search_path TO _realtime"
+      DB_ENC_KEY: ${REALTIME_DB_ENC_KEY:?set by server.sh}
+      API_JWT_SECRET: ${JWT_SECRET}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?set by server.sh}
+      METRICS_JWT_SECRET: ${JWT_SECRET}
+      ERL_AFLAGS: -proto_dist inet_tcp
+      GEN_RPC_SOCKET_IP: 127.0.0.1
+      CLUSTER_STRATEGIES: ""
+      RLIMIT_NOFILE: "10000"
+      APP_NAME: realtime
+      SEED_SELF_HOST: "true"
+      RUN_JANITOR: "true"
+      DISABLE_HEALTHCHECK_LOGGING: "true"
+    volumes:
+      - ./supabase/realtime/docker-entrypoint.sh:/docker-entrypoint.sh:ro
+    logging: *logging
+
+  storage:
+    image: ghcr.io/supabase/storage-api:v1.98.7
+    container_name: ayonix-storage
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ANON_KEY: ${ANON_KEY}
+      SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      AUTH_JWT_SECRET: ${JWT_SECRET}
+      DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      STORAGE_PUBLIC_URL: ${PUBLIC_URL}
+      REQUEST_ALLOW_X_FORWARDED_PATH: "true"
+      FILE_SIZE_LIMIT: 52428800
+      UPLOAD_SIGNED_URL_EXPIRATION_TIME: 7200
+      STORAGE_BACKEND: file
+      GLOBAL_S3_BUCKET: stub
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      TENANT_ID: stub
+      REGION: stub
+      # The console shows photos as they were stored; nothing resizes them.
+      ENABLE_IMAGE_TRANSFORMATION: "false"
+    volumes:
+      # The enrollment photos. Back this up with the database.
+      - storage-data:/var/lib/storage
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://storage:5000/status"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *logging
+
+  functions:
+    image: ghcr.io/supabase/edge-runtime:v1.79.2
+    container_name: ayonix-functions
+    restart: unless-stopped
+    mem_limit: ${FUNCTIONS_MEMORY_LIMIT:-2g}
+    command: ["start", "--user-worker-request-idle-timeout", "150000", "--event-worker", "/home/deno/functions/main/events", "--main-service", "/home/deno/functions/main"]
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+      SUPABASE_URL: http://web:8000
+      SUPABASE_PUBLIC_URL: ${PUBLIC_URL}
+      SUPABASE_ANON_KEY: ${ANON_KEY}
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      SUPABASE_DB_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
+      VERIFY_JWT: "true"
+      FUNCTIONS_SKIP_JWT: ${FUNCTIONS_SKIP_JWT:-}
+      # Recognition: verification-api sends faces to the Ayonix FRS engine.
+      INFERENCE_SERVER_URL: http://ayonix-server:8100
+      INFERENCE_SERVER_TOKEN: ${AYONIX_API_KEY:?set by server.sh}
+      # Optional services, from .env when you use them.
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_WHATSAPP_FROM: ${TWILIO_WHATSAPP_FROM:-}
+      META_WHATSAPP_TOKEN: ${META_WHATSAPP_TOKEN:-}
+      META_WHATSAPP_PHONE_ID: ${META_WHATSAPP_PHONE_ID:-}
+      GATEWAY_RELEASE_PUBLISH_TOKEN: ${GATEWAY_RELEASE_PUBLISH_TOKEN:-}
+    volumes:
+      - ./functions:/home/deno/functions:ro
+      - deno-cache:/root/.cache/deno
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/127.0.0.1/9000'"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+  meta:
+    image: ghcr.io/supabase/postgres-meta:v0.100.1
+    container_name: ayonix-meta
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PG_META_PORT: 8080
+      PG_META_DB_HOST: db
+      PG_META_DB_PORT: 5432
+      PG_META_DB_NAME: postgres
+      PG_META_DB_USER: postgres
+      PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      CRYPTO_KEY: ${PG_META_CRYPTO_KEY:?set by server.sh}
+    logging: *logging
+
+  studio:
+    image: ghcr.io/supabase/studio:2026.11.30-sha-2135b29
+    container_name: ayonix-studio
+    restart: unless-stopped
+    init: true
+    environment:
+      HOSTNAME: "0.0.0.0"
+      STUDIO_PG_META_URL: http://meta:8080
+      POSTGRES_PORT: 5432
+      POSTGRES_HOST: db
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_USER_READ_WRITE: postgres
+      PG_META_CRYPTO_KEY: ${PG_META_CRYPTO_KEY}
+      PGRST_DB_SCHEMAS: public,graphql_public
+      DEFAULT_ORGANIZATION_NAME: Ayonix
+      DEFAULT_PROJECT_NAME: Ayonix FRS
+      SUPABASE_URL: http://web:8000
+      SUPABASE_PUBLIC_URL: ${PUBLIC_URL}
+      SUPABASE_ANON_KEY: ${ANON_KEY}
+      SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      AUTH_JWT_SECRET: ${JWT_SECRET}
+      ENABLED_FEATURES_LOGS_ALL: "false"
+    # Only on the server's own loopback: open it through an SSH tunnel.
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - meta
+    logging: *logging
+
+  ayonix-server:
+    image: ayonix-frs/server:${AYONIX_TAG}
+    container_name: ayonix-server
+    restart: unless-stopped
+    environment:
+      AYONIX_API_KEY: ${AYONIX_API_KEY}
+      # The engine as a service: verification-api asks it for face templates;
+      # people and matches live in the database above.
+      OFFLINE_MODE: "true"
+      GPU_ENABLED: "false"
+      MODELS_DIR: /models/arcface
+      DB_PATH: /data/ayonix.db
+      FACE_ENGINE: ${FACE_ENGINE:-auto}
+      AYONIX_PROFILE: ${AYONIX_PROFILE:-general}
+      AYONIX_DEVICE: ${AYONIX_DEVICE:-auto}
+    volumes:
+      - ./models/arcface:/models/arcface:ro
+      - ./models/ayonix_frs_1n:/opt/ayonix_frs_1n:ro
+      - ayonix-data:/data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import json, sys, urllib.request; r = json.load(urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=5))['recognition']; sys.exit(0 if r.get('state') == 'ready' else 1)"]
+      interval: 15s
+      timeout: 10s
+      start_period: 120s
+      retries: 3
+    logging: *logging
+
+volumes:
+  db-data:
+  db-config:
+  storage-data:
+  deno-cache:
+  caddy-data:
+  caddy-config:
+  ayonix-data:

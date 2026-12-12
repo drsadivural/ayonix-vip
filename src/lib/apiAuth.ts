@@ -6,8 +6,9 @@
  * UI can prompt the user to sign in again.
  */
 import { supabase } from "@/integrations/supabase/client";
+import { SUPABASE_ANON_KEY } from "@/lib/backend";
 
-const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string;
+const ANON_KEY = SUPABASE_ANON_KEY;
 
 export class AuthSessionError extends Error {
   constructor(message = "Your session has expired. Please sign in again.") {

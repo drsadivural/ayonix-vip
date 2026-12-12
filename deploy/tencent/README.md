@@ -1,155 +1,285 @@
-# Ayonix FRS on Tencent Cloud
+# Ayonix FRS on your own server
 
-One Tencent Cloud server runs the whole system: the Ayonix FRS 1:N engine,
-the inference server with its gallery, and the console. The
-**Deploy to Tencent Cloud** workflow (`.github/workflows/deploy-tencent.yml`)
-builds it from this repository and installs it over SSH. Every later run
-updates it the same way.
+One Linux server runs the whole system:
 
-It's the self-contained stack from `docker/OFFLINE_DEPLOYMENT.md`. It doesn't
-use Supabase or Cloudflare at all, so it keeps working where those are slow or
-blocked (mainland China). frs.ayonix.com is unaffected and keeps running as
-before.
+- the console (frs.ayonix.com);
+- its own database, sign-in, file storage, realtime updates and edge functions,
+  which are the open-source Supabase services the hosted project used to run on;
+- the Ayonix FRS 1:N engine.
+
+It doesn't depend on supabase.com, Lovable or any other hosted service. The
+scripts are written for Tencent Cloud, but any Ubuntu server works.
 
 ```
-browser ──HTTPS──▶ Caddy (with a domain: Let's Encrypt) ─┐
-                   or the console's own nginx (no domain) ┤
-                                                          ▼
-                       nginx: sign-in, then /api and /ws with the API key
-                                                          │  compose network only
-                                                          ▼
-                       ayonix-server :8100 ── engine (models/ayonix_frs_1n)
-                                           └─ gallery (volume ayonix-frs_ayonix-data)
+browser / edge apps ──HTTPS──▶ web (Caddy): the console, and the APIs on the same address
+                                 ├─ /auth/v1       auth       sign-in (GoTrue)
+                                 ├─ /rest/v1       rest       database API (PostgREST)
+                                 ├─ /storage/v1    storage    enrollment photos
+                                 ├─ /realtime/v1   realtime   live updates
+                                 └─ /functions/v1  functions  edge functions ──▶ ayonix-server (engine)
+                               db (PostgreSQL) under all of them
+Studio (database admin): on the server's loopback only, through an SSH tunnel
 ```
 
-## 1. Create the server
+Only ports 80 and 443 are public. The database, the engine and the internal
+services aren't published, and every deploy checks from the outside that
+they stay closed.
+
+**The old data is gone.** The hosted Supabase project the console used before
+no longer exists, so its users, people and photos can't be copied over. This
+server starts empty. The deploy creates an administrator account. Everyone
+else signs up again, or the administrator adds them in **User Management**.
+Edge apps (the Windows and Linux camera gateways) pair again with a new code
+from **Settings → Gateways**.
+
+## 1. The server
 
 **Lighthouse** (轻量应用服务器) or **CVM**:
 
 | | |
 |---|---|
-| Image | **Ubuntu Server 24.04 LTS** |
-| Size | 4 vCPU / 8 GB RAM or more; 60 GB disk |
-| Login | **SSH key pair**. Create one in the console (SSH keys / 密钥), bind it to the server, and keep the downloaded private key. |
+| Image | **Ubuntu Server 24.04 LTS** (22.04 also works) |
+| Size | 4 vCPU / 8 GB RAM at least; 8 vCPU / 16 GB for many cameras. 80 GB disk. |
+| Login | An **SSH key pair**, or a password, for the `ubuntu` user |
 
-The engine runs on CPU at about 1.1 s per face, so more cores give faster
-matches. This deploy doesn't set up a GPU.
+The engine runs on CPU. More cores give faster matches.
 
-**Region and ICP filing.** In a mainland China region (Guangzhou, Shanghai,
-Beijing…), a domain served from the server needs an **ICP filing (备案)**
-before ports 80/443 will serve it. Hong Kong, Singapore, Tokyo and other
-regions outside the mainland need no filing.
+**Region.** Choose a region outside mainland China: Hong Kong, Singapore or
+Tokyo.
+
+- **Software downloads.** The server downloads Supabase's images from
+  `ghcr.io`, and the edge functions download their libraries from `esm.sh`
+  and `jsr.io` the first time they start. Those can be slow or blocked from the
+  mainland.
+- **ICP filing.** A mainland region needs an ICP filing (备案) before a
+  domain is served on 80/443.
 
 ## 2. Open the firewall
 
-Use the Lighthouse **firewall** (防火墙), or the CVM **security group**:
+In the Lighthouse **firewall** (防火墙) or the CVM **security group**:
 
 | Port | Why |
 |---|---|
-| TCP 22 | The deploy logs in over SSH. GitHub's runners have no fixed address, so this has to be open; key-only login keeps it safe. |
-| TCP 80 | HTTP, which redirects to HTTPS. Let's Encrypt also checks the domain over it. |
-| TCP 443 | The console. |
-| UDP 443 | Optional: HTTP/3, with a domain. |
+| TCP 22 | SSH, for you and for the deploy |
+| TCP 80 | HTTP. It redirects to HTTPS, and Let's Encrypt checks the domain over it. |
+| TCP 443 | The console and its APIs |
+| UDP 443 | Optional: HTTP/3 |
 
-Open nothing else. The inference server's port 8100 isn't published at all,
-and each deploy checks that it stays closed to the internet.
+Open nothing else.
 
-## 3. A domain (recommended)
+## 3. Point the domain at it
+
+Add (or change) the **A record** for `frs.ayonix.com` to the server's public
+IP, **before** deploying. Caddy gets a Let's Encrypt certificate for it and
+renews it by itself.
+
+If ayonix.com's DNS is on Cloudflare, set the record to **DNS only** (grey
+cloud). That way Let's Encrypt reaches the server directly.
+
+Pointing frs.ayonix.com here moves the site to this server. The edge apps
+connect to `https://frs.ayonix.com/functions/v1/gateway-api` by default, so
+they find it there too.
 
 Without a domain, the console is `https://<server IP>` on a self-signed
-certificate: the browser warns once, and Verification's webcam works after you
-accept. With one, it's `https://<domain>` on a Let's Encrypt certificate that
-renews itself.
+certificate. The browser warns once, and Verification's webcam works after you
+accept. The edge apps won't pair with a self-signed server, so use a domain
+for them.
 
-Add an **A record** for the domain (e.g. `frs-cn.ayonix.com`) pointing at the
-server's public IP **before** deploying. If ayonix.com's DNS is on Cloudflare,
-set the record to **DNS only** (grey cloud), so Let's Encrypt reaches the
-server directly.
+## 4. Deploy
 
-## 4. Add the secrets
+### On the server itself (simplest)
 
-In GitHub, go to **Settings → Secrets and variables → Actions**.
+Log in to the server (`ssh ubuntu@<IP>`, or Lighthouse's web terminal) and run:
+
+```bash
+sudo apt-get update && sudo apt-get install -y git docker.io docker-compose-v2 rsync
+git clone https://github.com/drsadivural/Ayonix-FRSHUB.git && cd Ayonix-FRSHUB
+git checkout <branch or tag to deploy>
+
+sudo FRS_ADMIN_EMAIL=you@ayonix.com \
+     AYONIX_FRS_PACKAGE_URL='<link to ayonix_frs_1n-<ver>.tar.gz>' \
+     deploy/tencent/deploy.sh --local --domain frs.ayonix.com
+```
+
+The repository is private: for `git clone`, sign in with a GitHub token or a
+deploy key. `AYONIX_FRS_PACKAGE_URL` is the engine package. A Google Drive
+link shared as "Anyone with the link" works. It's needed only the first time.
+To update later, run `git pull` and the same `deploy.sh` command (without the
+package URL).
+
+### From another machine, over SSH
+
+From a Linux or macOS machine (or WSL) with Docker, ssh and rsync, that can
+log in to the server with a key:
+
+```bash
+TENCENT_HOST=<server IP> FRS_ADMIN_EMAIL=you@ayonix.com \
+AYONIX_FRS_PACKAGE_URL='<engine package link>' \
+deploy/tencent/deploy.sh --domain frs.ayonix.com
+```
+
+The images are built on that machine and copied over. Later deploys send only
+the layers that changed.
+
+### From GitHub Actions
+
+**Actions → Deploy to Tencent Cloud → Run workflow** does the same as the SSH
+deploy. Set these up first in **Settings → Secrets and variables → Actions**:
 
 | Secret | Value |
 |---|---|
 | `TENCENT_HOST` | The server's public IP |
-| `TENCENT_SSH_KEY` | The private key file from step 1, whole |
-| `TENCENT_SSH_HOST_KEY` | Recommended: the output of `ssh-keyscan -t ed25519 <IP>`, run once from your own machine |
-| `AYONIX_FRS_PACKAGE_URL` | The engine package `ayonix_frs_1n-<ver>.tar.gz`. A Google Drive link shared as "Anyone with the link" works. Only read when the server has no engine yet. |
-| `FRS_CONSOLE_PASSWORD` | Optional: the console's password. If unset, the server makes one. |
+| `TENCENT_SSH_KEY` | The private key of the server's SSH key pair, whole |
+| `TENCENT_SSH_HOST_KEY` | Recommended: the output of `ssh-keyscan -t ed25519 <IP>` |
+| `AYONIX_FRS_PACKAGE_URL` | The engine package link (first deploy, or with **update_engine**) |
+| `FRS_ADMIN_PASSWORD` | Optional: the administrator's password. Without it the server makes one. |
 
 | Variable (optional) | Default |
 |---|---|
-| `TENCENT_DOMAIN` | none: the IP with a self-signed certificate |
-| `TENCENT_SSH_USER` | `ubuntu` |
-| `TENCENT_SSH_PORT` | `22` |
-| `FRS_CONSOLE_USER` | `admin` |
+| `TENCENT_DOMAIN` | none: the IP, with a self-signed certificate |
+| `FRS_ADMIN_EMAIL` | `admin@ayonix.local` |
+| `FRS_COMPANY` | `Ayonix` |
+| `TENCENT_SSH_USER` / `TENCENT_SSH_PORT` | `ubuntu` / `22` |
 
-## 5. Deploy
+### What a deploy does
 
-Go to **Actions → Deploy to Tencent Cloud → Run workflow**. The first run
-takes 15–30 minutes, mostly uploading the engine (1.6 GB) and the images. Later
-runs send only what changed.
+1. **Installs Docker** if it's missing, from Ubuntu's own packages.
+2. **Generates every secret** in `/opt/ayonix-frs/.env` on the first deploy:
+   the database password, the JWT secret, the API keys signed with it, and the
+   engine's key. They never leave the server, and later deploys keep them.
+3. **Installs the engine package** and verifies every file against its
+   `SHA256SUMS`. This happens only the first time, or with `--update-engine`.
+4. **Gets the images.** The console and engine images are built from this
+   repository. The server pulls the Supabase images from `ghcr.io` itself; if
+   it can't, the deploy sends them along.
+5. **Starts the database and applies the migrations** in
+   `supabase/migrations`. Each runs once, in its own transaction, and is
+   recorded where the Supabase CLI records them.
+6. **Starts the rest**, then creates the **administrator**: a confirmed
+   account with its own organisation and platform-administrator rights (every
+   organisation, no licence needed).
+7. **Checks it works**, the way a browser would:
+   - the console loads over HTTPS;
+   - the database API refuses requests without a key;
+   - the administrator signs in;
+   - the recognition function gets an answer from the engine.
 
-The run:
+   It then checks the same from outside the server, and that no internal port
+   answers. A deploy that fails a check says so, and the previous version's
+   images stay on the server.
 
-1. Installs Docker on the server if it's missing, using Ubuntu's packages from
-   the server's own apt mirror (on Tencent Cloud, `mirrors.tencentyun.com`).
-   The server never needs Docker Hub, npm or PyPI: the images are built on
-   GitHub and copied over.
-2. Makes the server's API key and the console login. Both stay on the server.
-3. Downloads the engine package, verifies every file against its
-   `SHA256SUMS`, and installs it. This only happens the first time, or when
-   you tick **update_engine**.
-4. Starts the stack. Then it waits until the engine reports `ready`, and checks
-   that the console asks for the sign-in and answers once signed in, from the
-   server and from the internet.
+## 5. Sign in
 
-The run's summary shows the console's address. To sign in, use `admin` and the
-`FRS_CONSOLE_PASSWORD` secret. If you didn't set that secret, run this to see
-the password the server made:
+The administrator signs in at https://frs.ayonix.com with `FRS_ADMIN_EMAIL`
+and its password. If you didn't give `FRS_ADMIN_PASSWORD`, the server made
+one. To see it:
 
 ```bash
-ssh ubuntu@<IP> sudo ayonix-frs login
+sudo ayonix-frs login
 ```
 
-You can also deploy from your own machine, if it has Docker, ssh and rsync:
+To change the administrator's password, put a new one in the second line of
+`/opt/ayonix-frs/admin-login` and run `sudo ayonix-frs admin --force`. Or
+redeploy with `FRS_ADMIN_PASSWORD`.
 
-```bash
-TENCENT_HOST=<IP> AYONIX_FRS_PACKAGE_URL=<url> deploy/tencent/deploy.sh --domain frs-cn.ayonix.com
+**Sign-up** is open, as before: a company signs up and gets its own
+organisation. Without a mail server, accounts are confirmed as soon as they
+sign up, and password-reset emails can't be sent. To send confirmation and
+reset emails, set your SMTP server in `/opt/ayonix-frs/.env`:
+
 ```
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USER=...
+SMTP_PASS=...
+SMTP_ADMIN_EMAIL=noreply@ayonix.com
+ENABLE_EMAIL_AUTOCONFIRM=false
+```
+
+To close sign-up, set `DISABLE_SIGNUP=true`; the administrator still adds
+users. Then apply: `cd /opt/ayonix-frs && sudo docker compose up -d`.
+
+Other optional settings go in the same file, the same way: `STRIPE_SECRET_KEY`
+and `STRIPE_WEBHOOK_SECRET` (billing), `RESEND_API_KEY` (alert emails), the
+`TWILIO_*` and `META_WHATSAPP_*` keys (alert messages), and `AYONIX_PROFILE`
+/ `AYONIX_DEVICE` for the engine (see `docker/OFFLINE_DEPLOYMENT.md`).
+Match thresholds are set in the console.
 
 ## Running it
 
-On the server:
-
 ```bash
-sudo ayonix-frs status      # what's running, the deployed version, the engine's state
-sudo ayonix-frs logs        # follow the logs (or: logs ayonix-server)
-sudo ayonix-frs login       # the console's username and password
-sudo ayonix-frs rollback    # back to the previous deploy, if the new one misbehaves
+sudo ayonix-frs status            # what's running, the version, the engine, users
+sudo ayonix-frs logs [service]    # follow the logs: web, db, auth, functions, ayonix-server, ...
+sudo ayonix-frs login             # the administrator's email and password
+sudo ayonix-frs backup            # dump the database and photos to /opt/ayonix-frs/backups
+sudo ayonix-frs restore <dir> --yes
+sudo ayonix-frs rollback          # the previous deploy's images
 ```
 
-Everything lives in `/opt/ayonix-frs`. To change thresholds or the profile,
-edit `.env` there (`RECOGNITION_THRESHOLD`, `AYONIX_PROFILE`…; see
-`docker/OFFLINE_DEPLOYMENT.md`), then redeploy. Deploys keep `.env`.
+`rollback` goes back to the previous images only. The database keeps the
+schema the newer migrations gave it, and migrations only add, so the previous
+console still runs on it.
 
-**Back up** the gallery: it's the Docker volume `ayonix-frs_ayonix-data`,
-which holds the database and the enrolment photos. Either use Tencent's disk
-snapshots, or copy the volume out:
+**Database admin.** Supabase Studio runs on the server's loopback. Open a
+tunnel from your machine, then browse to http://localhost:3000:
 
 ```bash
-sudo docker run --rm -v ayonix-frs_ayonix-data:/data -v "$PWD":/out ubuntu:24.04 \
-  tar -czf /out/ayonix-data-$(date +%F).tar.gz -C /data .
+ssh -L 3000:127.0.0.1:3000 ubuntu@<server IP>
 ```
+
+Studio has no sign-in of its own. The tunnel is the lock, so never open port
+3000 in the firewall.
+
+## Backups
+
+The database and the photos are now yours to keep safe. Do both of these:
+
+- **Snapshots.** Turn on automatic snapshots of the server's disk:
+  Lighthouse → **Snapshots** (快照), or CVM → **scheduled snapshots**
+  (定期快照). A snapshot restores the whole server in one step.
+- **`sudo ayonix-frs backup`.** This writes one folder with the whole database
+  (`pg_dump`, one consistent snapshot) and the stored photos. Run it daily,
+  for example from cron:
+
+  ```bash
+  echo '17 3 * * * root /usr/local/bin/ayonix-frs backup >/dev/null' | sudo tee /etc/cron.d/ayonix-frs-backup
+  ```
+
+  Copy the folders off the server (to COS, for example) and keep them private:
+  they hold everyone's data and sign-ins. Delete old ones from
+  `/opt/ayonix-frs/backups`.
+
+**Restore** a backup folder onto a server running the same version:
+
+```bash
+sudo ayonix-frs restore /opt/ayonix-frs/backups/<folder> --yes
+```
+
+It replaces the data: users, people, photos, settings. It runs in one
+transaction, so if anything fails nothing changes. It then sets the
+administrator's password back to the current one. On a new server, deploy the
+version the backup came from first (it's written in the folder's `version`
+file), then restore.
 
 ## Cameras
 
-The server reaches cameras over RTSP like the on-premise stack does. In the
-cloud, that means each camera's RTSP address has to be reachable from the
-server: a public address, port forwarding, or a VPN into the site. ONVIF
-discovery only works on a LAN, so it finds nothing here. Verification with
-the browser's webcam needs nothing extra.
+Cameras connect through the edge apps:
+
+1. In the console, open **Settings → Gateways** and generate a pairing code.
+2. Enter the code in the Windows or Linux app.
+3. The app finds the site's cameras and streams them to the server.
+
+An app installed before this move must be paired again with a new code. Its
+old pairing lived in the old database.
+
+The browser's webcam in Verification needs nothing extra.
+
+## Updating Supabase
+
+The Supabase services are pinned to the versions upstream's self-hosting setup
+used on the date in `supabase/NOTICE.md`. To move to newer ones, compare the
+files listed there with upstream's `docker/` directory at a newer commit. Then
+update the image tags in `compose.yml` together, and deploy.
 
 ## License
 
@@ -159,4 +289,6 @@ The engine's recognition weights (`cvlface_vit_kprpe_fastrpe.onnx`,
 only**. Putting them on a public server doesn't change that. A commercial
 deployment needs those weights commercially licensed or replaced; see the
 package's `LICENSE_NOTICE.md`. The package is never stored in this
-repository: the deploy downloads it from your URL and copies it to the server.
+repository: the deploy downloads it from your link.
+
+The vendored Supabase files under `supabase/` are Apache 2.0 (`supabase/LICENSE`).

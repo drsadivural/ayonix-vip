@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getAuthHeaders } from "@/lib/apiAuth";
+import { functionUrl } from "@/lib/backend";
 
-const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/watchlist-api`;
+const FUNC_URL = functionUrl("watchlist-api");
 
 export type ChannelType = "email" | "http" | "whatsapp";
 

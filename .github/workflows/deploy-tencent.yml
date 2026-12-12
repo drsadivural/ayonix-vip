@@ -1,10 +1,12 @@
 name: Deploy to Tencent Cloud
 
-# Puts the whole Ayonix FRS stack (the FRS engine, the inference server and
-# the console) on one Tencent Cloud server: Lighthouse or CVM, Ubuntu 24.04.
-# The work is deploy/tencent/deploy.sh; this builds the images with a layer
-# cache, so a redeploy sends the server only what changed, and hands it the
-# secrets. deploy/tencent/README.md walks through creating the server.
+# Puts the whole Ayonix FRS stack on one Tencent Cloud server (Lighthouse or
+# CVM, Ubuntu 24.04): the console, its own database, sign-in, storage and
+# edge functions (self-hosted Supabase), and the FRS engine. The work is
+# deploy/tencent/deploy.sh; this builds the images with a layer cache, so a
+# redeploy sends the server only what changed. deploy/tencent/README.md walks
+# through creating the server; it can also be deployed from the server itself
+# (deploy.sh --local), without this workflow.
 #
 # Manual only, like deploy.yml: a deploy is a decision, not a side effect of
 # merging.
@@ -24,8 +26,9 @@ name: Deploy to Tencent Cloud
 #                           only while the server has no engine (the first
 #                           deploy) or when "update_engine" is ticked. A
 #                           Google Drive "Anyone with the link" URL works.
-#   FRS_CONSOLE_PASSWORD    Optional: the console's sign-in password. Without
-#                           it the server makes one; see the run summary.
+#   FRS_ADMIN_PASSWORD      Optional: the console administrator's password,
+#                           8 characters or more. Without it the server makes
+#                           one; the run summary says where to read it.
 #
 # Repository variables (same page, Variables tab), all optional:
 #
@@ -35,7 +38,9 @@ name: Deploy to Tencent Cloud
 #                           it for one run.
 #   TENCENT_SSH_USER        Default ubuntu (Tencent's Ubuntu images).
 #   TENCENT_SSH_PORT        Default 22.
-#   FRS_CONSOLE_USER        Default admin.
+#   FRS_ADMIN_EMAIL         The administrator's email (sign-in name).
+#                           Default admin@ayonix.local.
+#   FRS_COMPANY             The administrator's organisation. Default Ayonix.
 
 on:
   workflow_dispatch:
@@ -71,7 +76,8 @@ jobs:
       TENCENT_HOST: ${{ secrets.TENCENT_HOST }}
       TENCENT_SSH_USER: ${{ vars.TENCENT_SSH_USER || 'ubuntu' }}
       TENCENT_SSH_PORT: ${{ vars.TENCENT_SSH_PORT || '22' }}
-      FRS_CONSOLE_USER: ${{ vars.FRS_CONSOLE_USER || 'admin' }}
+      FRS_ADMIN_EMAIL: ${{ vars.FRS_ADMIN_EMAIL }}
+      FRS_COMPANY: ${{ vars.FRS_COMPANY }}
       AYONIX_DOMAIN: ${{ inputs.domain || vars.TENCENT_DOMAIN }}
     steps:
       - uses: actions/checkout@v4
@@ -146,19 +152,16 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: docker/Dockerfile.ui
-          build-args: |
-            VITE_OFFLINE_MODE=true
-            VITE_API_BASE=
-          tags: ayonix-frs/ui:${{ steps.tag.outputs.tag }}
+          file: deploy/tencent/web.Dockerfile
+          tags: ayonix-frs/web:${{ steps.tag.outputs.tag }}
           load: true
-          cache-from: type=gha,scope=tencent-ui
-          cache-to: type=gha,scope=tencent-ui,mode=max
+          cache-from: type=gha,scope=tencent-web
+          cache-to: type=gha,scope=tencent-web,mode=max
 
       - name: Deploy
         env:
           AYONIX_FRS_PACKAGE_URL: ${{ secrets.AYONIX_FRS_PACKAGE_URL }}
-          FRS_CONSOLE_PASSWORD: ${{ secrets.FRS_CONSOLE_PASSWORD }}
+          FRS_ADMIN_PASSWORD: ${{ secrets.FRS_ADMIN_PASSWORD }}
         run: |
           args=(--skip-build --tag "${{ steps.tag.outputs.tag }}")
           [ "${{ inputs.update_engine }}" = true ] && args+=(--update-engine)

@@ -14,6 +14,7 @@ import IpChangeBanner from "@/components/cameras/IpChangeBanner";
 import EditCameraDialog from "@/components/cameras/EditCameraDialog";
 import { RelayPlayer } from "@/components/cameras/RelayPlayer";
 import WebcamTile from "@/components/verification/WebcamTile";
+import { functionUrl } from "@/lib/backend";
 
 interface DiscoveredDevice {
   ip: string;
@@ -799,7 +800,7 @@ const Cameras = () => {
           command_type: "ONVIF_STREAM_URI",
           params: { xaddr: addingDevice.xaddr, username: onvifCreds.username, password: onvifCreds.password, profileToken: selectedProfile },
         });
-        const commandUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/gateway-api/commands/${cmd.id}`;
+        const commandUrl = `${functionUrl("gateway-api")}/commands/${cmd.id}`;
         timeout = setTimeout(() => {
           cleanup();
           _setStreamUriTimeoutError(commandUrl);

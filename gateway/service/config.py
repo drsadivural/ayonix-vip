@@ -65,9 +65,18 @@ POLL_INTERVAL_SEC = 2
 HEARTBEAT_INTERVAL_SEC = 30
 VERSION = APP_VERSION
 
-# Default cloud API base — points to FRSHUB Lovable Cloud edge function.
-# Can be overridden via CLOUD_API_BASE env var or stored config.
-DEFAULT_CLOUD_API_BASE = "https://uixndefeaygcalhomppw.supabase.co/functions/v1/gateway-api"
+# The console's gateway-api edge function. frs.ayonix.com serves the console
+# and its API on one address (deploy/tencent). Can be overridden via the
+# CLOUD_API_BASE env var, `ayonix-gateway pair --api`, or stored config.
+DEFAULT_CLOUD_API_BASE = "https://frs.ayonix.com/functions/v1/gateway-api"
+
+# Where gateways pointed while the backend was a hosted Supabase project
+# (Lovable Cloud) that no longer exists. A saved config still naming it reads
+# as the default above, so pairing again with a code from the new server
+# reaches it.
+LEGACY_CLOUD_API_BASES = frozenset({
+    "https://uixndefeaygcalhomppw.supabase.co/functions/v1/gateway-api",
+})
 
 # Cloudflare relay edge Worker base URL (no trailing slash, no path).
 # Override via AYONIX_RELAY_WORKER_URL env var or stored config.
@@ -157,7 +166,7 @@ class GatewayConfig:
                 # was null before cloud relay rollout).
                 if not inst.relay_worker_url:
                     inst.relay_worker_url = DEFAULT_RELAY_WORKER_URL
-                if not inst.cloud_api_base:
+                if not inst.cloud_api_base or inst.cloud_api_base.rstrip("/") in LEGACY_CLOUD_API_BASES:
                     inst.cloud_api_base = DEFAULT_CLOUD_API_BASE
                 return inst
             except Exception:

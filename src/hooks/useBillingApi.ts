@@ -1,18 +1,18 @@
 import { supabase } from "@/integrations/supabase/client";
+import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 
 async function invokeBilling(action: string, params: Record<string, unknown> = {}) {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) throw new Error("Not authenticated");
 
-  const projectId = import.meta.env.VITE_SUPABASE_PROJECT_ID;
   const resp = await fetch(
-    `https://${projectId}.supabase.co/functions/v1/billing-api`,
+    functionUrl("billing-api"),
     {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${session.access_token}`,
-        apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+        apikey: SUPABASE_ANON_KEY,
       },
       body: JSON.stringify({ action, ...params }),
     }

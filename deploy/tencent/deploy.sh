@@ -1,54 +1,59 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────
-# Deploy Ayonix FRS (engine, server and console) to a Tencent Cloud server.
+# Deploy Ayonix FRS to one Linux server (a Tencent Cloud Lighthouse or CVM
+# instance, or any Ubuntu machine): the console, its own database, sign-in,
+# file storage and edge functions (self-hosted Supabase), and the FRS engine.
 #
-#   TENCENT_HOST=203.0.113.10 deploy/tencent/deploy.sh [--domain frs.example.com]
+#   From a machine with Docker that can SSH to the server:
+#     TENCENT_HOST=203.0.113.10 deploy/tencent/deploy.sh --domain frs.example.com
 #
-# Runs from a checkout with Docker, ssh, rsync and curl: the deploy-tencent
-# workflow, or your own machine. The server needs only SSH as a user with
-# passwordless sudo (`ubuntu` on Tencent's Ubuntu images); Docker is
-# installed on it the first time.
+#   On the server itself, from a checkout of this repository:
+#     sudo deploy/tencent/deploy.sh --local --domain frs.example.com
 #
-# Images are built here and copied over, rather than pulled or built on the
-# server, so the server never has to reach Docker Hub, npm or PyPI, all of
-# which can be slow or blocked from mainland China. They travel as the layers
-# of `docker save`, through rsync, so a redeploy sends only the layers that
-# changed (usually the app's own code, a few MB).
+# The server needs Ubuntu (22.04 or 24.04), 4 CPUs and 8 GB of memory or
+# more, 40 GB free disk, TCP 80 and 443 open, and a user with passwordless
+# sudo (`ubuntu` on Tencent's images). Docker is installed on it the first
+# time. Every secret is generated on the server and stays there.
 #
 # Options:
 #   --domain NAME     serve https://NAME with a Let's Encrypt certificate. Its
-#                     DNS A record must already point at the server. Without
-#                     a domain the console is https://<server IP> with a
+#                     DNS A record must point at the server first. Without a
+#                     domain the console is https://<server IP> on a
 #                     self-signed certificate (the browser warns once).
+#   --local           deploy to this machine, as root, instead of over SSH
 #   --update-engine   reinstall the engine package even if the server has it
 #   --tag TAG         image tag (default: the commit, -dirty if modified)
-#   --skip-build      use ayonix-frs/{server,ui}:TAG already built here
+#   --skip-build      use ayonix-frs/{server,web}:TAG already built here
 #
 # Environment:
-#   TENCENT_HOST            the server's public IP or name (required)
+#   TENCENT_HOST            the server's public IP or name (required, except
+#                           with --local)
 #   TENCENT_SSH_USER        default ubuntu
 #   TENCENT_SSH_PORT        default 22
 #   AYONIX_FRS_PACKAGE_URL  where to download ayonix_frs_1n-<ver>.tar.gz;
 #                           needed only while the server lacks the engine.
 #                           A Google Drive share link works.
-#   FRS_CONSOLE_USER        the console's sign-in name (default admin)
-#   FRS_CONSOLE_PASSWORD    its password; if unset the server makes one, and
-#                           `sudo ayonix-frs login` on the server shows it
+#   FRS_ADMIN_EMAIL         the console administrator's email (default
+#                           admin@ayonix.local)
+#   FRS_ADMIN_PASSWORD      its password, 8 characters or more; if unset the
+#                           server makes one: `sudo ayonix-frs login` shows it
+#   FRS_COMPANY             the administrator's organisation (default Ayonix)
 # ──────────────────────────────────────────────────────────────
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 REMOTE_ROOT=/opt/ayonix-frs
-CADDY_IMAGE=caddy:2.10-alpine
 
 DOMAIN="${AYONIX_DOMAIN:-}"
+LOCAL=""
 UPDATE_ENGINE=""
 TAG=""
 SKIP_BUILD=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --domain) DOMAIN="${2:-}"; shift 2;;
+    --local) LOCAL=1; shift;;
     --update-engine) UPDATE_ENGINE=1; shift;;
     --tag) TAG="${2:?--tag needs a value}"; shift 2;;
     --skip-build) SKIP_BUILD=1; shift;;
@@ -60,27 +65,56 @@ done
 step() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-HOST="${TENCENT_HOST:?set TENCENT_HOST to the public IP or name of the server}"
-SSH_USER="${TENCENT_SSH_USER:-ubuntu}"
-SSH_PORT="${TENCENT_SSH_PORT:-22}"
-CONSOLE_USER="${FRS_CONSOLE_USER:-admin}"
-DEST="$SSH_USER@$HOST"
-
 if [ -n "$DOMAIN" ]; then
   DOMAIN="$(printf '%s' "$DOMAIN" | tr '[:upper:]' '[:lower:]')"
   [[ "$DOMAIN" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] \
     || die "--domain wants a host name like frs.example.com, not '$DOMAIN'"
 fi
 
-for tool in docker ssh rsync curl tar; do
+for tool in docker curl tar awk rsync; do
   command -v "$tool" >/dev/null || die "$tool is needed here"
 done
 
-SSH=(ssh -p "$SSH_PORT" -o BatchMode=yes -o ServerAliveInterval=30 -o ConnectTimeout=20)
-RSYNC=(rsync -rlt --partial-dir=.rsync-partial --rsync-path="sudo rsync" -e "${SSH[*]}")
-remote() { "${SSH[@]}" "$DEST" "$@"; }
+HOST="${TENCENT_HOST:-}"
+if [ -n "$LOCAL" ]; then
+  [ "$(id -u)" -eq 0 ] || die "--local runs as root: sudo $0 --local ..."
+  if [ -z "$DOMAIN" ] && [ -z "$HOST" ]; then
+    # Tencent Cloud's metadata service knows the public address; the
+    # machine's own interfaces only have the private one.
+    HOST="$(curl -sf --max-time 3 http://metadata.tencentyun.com/latest/meta-data/public-ipv4 || true)"
+    [ -n "$HOST" ] || die "give --domain, or the server's public IP as TENCENT_HOST"
+  fi
+  DEST="this machine"
+  # Run a shell command line as root, here.
+  as_root() { bash -c "$1"; }
+else
+  command -v ssh >/dev/null || die "ssh is needed here"
+  [ -n "$HOST" ] || die "set TENCENT_HOST to the public IP or name of the server (or run this on the server with --local)"
+  SSH_USER="${TENCENT_SSH_USER:-ubuntu}"
+  SSH_PORT="${TENCENT_SSH_PORT:-22}"
+  DEST="$SSH_USER@$HOST"
+  SSH=(ssh -p "$SSH_PORT" -o BatchMode=yes -o ServerAliveInterval=30 -o ConnectTimeout=20)
+  as_root() { "${SSH[@]}" "$DEST" sudo -n bash -c "$(printf '%q' "$1")"; }
+fi
+SITE="${DOMAIN:-$HOST}"
+TLS=acme
+[ -n "$DOMAIN" ] || TLS=internal
+
 # server.sh as root. Its stdin is ours, so callers choose what it reads.
-on_server() { remote sudo -n bash "$REMOTE_ROOT/bin/server.sh" "$@"; }
+on_server() { as_root "bash $REMOTE_ROOT/bin/server.sh $(printf '%q ' "$@")"; }
+
+# Copy a local directory's contents to one on the server, deleting what is
+# no longer there. rsync sends only what changed.
+sync_dir() {
+  local from="$1" to="$2"
+  shift 2
+  if [ -n "$LOCAL" ]; then
+    mkdir -p "$to"
+    rsync -rlt --delete "$@" "$from/" "$to/"
+  else
+    rsync -rlt --delete --partial-dir=.rsync-partial --rsync-path="sudo rsync" -e "${SSH[*]}" "$@" "$from/" "$DEST:$to/"
+  fi
+}
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -92,48 +126,57 @@ fi
 
 # ── 1. The server answers, and can sudo ─────────────────────
 step "Connecting to $DEST"
-remote true </dev/null \
-  || die "could not log in to $DEST on port $SSH_PORT with the SSH key"
-remote 'sudo -n true' </dev/null \
-  || die "$SSH_USER cannot sudo without a password on $HOST. Use a user that can (on Tencent's Ubuntu images, ubuntu)."
+if [ -z "$LOCAL" ]; then
+  "${SSH[@]}" "$DEST" true </dev/null \
+    || die "could not log in to $DEST on port $SSH_PORT with the SSH key"
+  "${SSH[@]}" "$DEST" 'sudo -n true' </dev/null \
+    || die "$SSH_USER cannot sudo without a password on $HOST. Use a user that can (on Tencent's Ubuntu images, ubuntu)."
+fi
 # shellcheck disable=SC2016  # expands on the server
-remote '. /etc/os-release && echo "$PRETTY_NAME, $(nproc) CPUs, $(free -g | awk "/Mem:/{print \$2}") GB RAM, $(df -h --output=avail / | tail -1 | tr -d " ") free"' </dev/null
+as_root '. /etc/os-release && echo "$PRETTY_NAME, $(nproc) CPUs, $(free -g | awk "/Mem:/{print \$2}") GB RAM, $(df -h --output=avail / | tail -1 | tr -d " ") free"' </dev/null
 
 # ── 2. Build ────────────────────────────────────────────────
+IMAGES=("ayonix-frs/server:$TAG" "ayonix-frs/web:$TAG")
 if [ -z "$SKIP_BUILD" ]; then
-  step "Building ayonix-frs/server:$TAG and ayonix-frs/ui:$TAG"
+  step "Building ${IMAGES[*]}"
   docker build -f "$REPO/docker/Dockerfile.offline" -t "ayonix-frs/server:$TAG" "$REPO"
-  docker build -f "$REPO/docker/Dockerfile.ui" -t "ayonix-frs/ui:$TAG" \
-    --build-arg VITE_OFFLINE_MODE=true --build-arg VITE_API_BASE= "$REPO"
+  docker build -f "$HERE/web.Dockerfile" -t "ayonix-frs/web:$TAG" "$REPO"
 fi
-IMAGES=("ayonix-frs/server:$TAG" "ayonix-frs/ui:$TAG")
 for image in "${IMAGES[@]}"; do
   docker image inspect "$image" >/dev/null 2>&1 || die "$image is not built here"
 done
-if [ -n "$DOMAIN" ]; then
-  docker image inspect "$CADDY_IMAGE" >/dev/null 2>&1 || docker pull -q "$CADDY_IMAGE"
-  IMAGES+=("$CADDY_IMAGE")
-fi
 
-# ── 3. The server's compose file ────────────────────────────
-# Rendered here so the server runs one plain file, whatever Compose version it
-# has. ${...} stay as written, for the server's .env to fill in.
-step "Rendering compose.yml"
-mkdir -p "$WORK/stage/bin"
-compose_files=(-f "$REPO/docker/docker-compose.offline.yml" -f "$HERE/compose.tencent.yml")
-[ -n "$DOMAIN" ] && compose_files+=(-f "$HERE/compose.domain.yml")
-(cd "$REPO/docker" && docker compose -p ayonix-frs "${compose_files[@]}" config --no-interpolate --no-path-resolution) \
-  > "$WORK/stage/compose.yml"
+# ── 3. What the server runs ─────────────────────────────────
+step "Staging the configuration, functions and migrations"
+mkdir -p "$WORK/stage/bin" "$WORK/functions" "$WORK/migrations"
+cp "$HERE/compose.yml" "$WORK/stage/compose.yml"
 cp "$HERE/server.sh" "$WORK/stage/bin/server.sh"
-cp "$HERE/Caddyfile" "$WORK/stage/Caddyfile"
-cp "$REPO/docker/.env.offline" "$WORK/stage/env.defaults"
+cp -R "$HERE/supabase" "$WORK/supabase"
+rm -rf "$WORK/supabase/functions"
+# The directory the functions runtime serves: Supabase's router (main) and
+# this repository's functions beside it.
+cp -R "$HERE/supabase/functions/." "$WORK/functions/"
+cp -R "$REPO/supabase/functions/." "$WORK/functions/"
+cp "$REPO"/supabase/migrations/*.sql "$WORK/migrations/"
+# verify_jwt = false in config.toml: these check their callers themselves
+# (API keys, webhook signatures), as on the hosted platform.
+SKIP_JWT="$(awk '/^\[functions\./{n=$0; sub(/^\[functions\./,"",n); sub(/\].*/,"",n); next} /^\[/{n=""} n!="" && /^[[:space:]]*verify_jwt[[:space:]]*=[[:space:]]*false/{print n}' \
+  "$REPO/supabase/config.toml" | sort | paste -sd, -)"
+echo "$(find "$WORK/functions" -mindepth 1 -maxdepth 1 -type d ! -name _shared ! -name main | wc -l) functions, $(find "$WORK/migrations" -name '*.sql' | wc -l) migrations"
 
 # ── 4. Prepare the server ───────────────────────────────────
-# tar over ssh rather than rsync: a fresh server may not have rsync until
-# prepare installs it.
+# tar rather than rsync for this first part: a fresh server may not have
+# rsync until prepare installs it.
 step "Preparing the server"
-tar -C "$WORK/stage" -cf - compose.yml Caddyfile env.defaults bin | remote "sudo -n mkdir -p $REMOTE_ROOT && sudo -n tar -xf - -C $REMOTE_ROOT --no-same-owner"
-printf '%s\n' "${FRS_CONSOLE_PASSWORD:-}" | on_server prepare "$CONSOLE_USER"
+tar -C "$WORK/stage" -cf - compose.yml bin \
+  | as_root "mkdir -p $REMOTE_ROOT && tar -xf - -C $REMOTE_ROOT --no-same-owner && chmod 755 $REMOTE_ROOT/bin/server.sh"
+prepare=(prepare)
+[ -n "${FRS_ADMIN_EMAIL:-}" ] && prepare+=(--admin-email "$FRS_ADMIN_EMAIL")
+[ -n "${FRS_COMPANY:-}" ] && prepare+=(--company "$FRS_COMPANY")
+printf '%s\n' "${FRS_ADMIN_PASSWORD:-}" | on_server "${prepare[@]}"
+sync_dir "$WORK/supabase" "$REMOTE_ROOT/supabase"
+sync_dir "$WORK/functions" "$REMOTE_ROOT/functions"
+sync_dir "$WORK/migrations" "$REMOTE_ROOT/migrations"
 
 # ── 5. The engine package ───────────────────────────────────
 engine="$(on_server engine-status </dev/null)"
@@ -150,73 +193,101 @@ if [ "$engine" != ok ] || [ -n "$UPDATE_ENGINE" ]; then
     url="https://drive.usercontent.google.com/download?id=${BASH_REMATCH[2]}&export=download&confirm=t"
   fi
   step "Downloading the engine package"
-  curl -fsSL --retry 3 --retry-delay 5 -o "$WORK/engine.tar.gz" "$url"
-  gzip -t "$WORK/engine.tar.gz" 2>/dev/null \
-    || die "AYONIX_FRS_PACKAGE_URL did not return a .tar.gz ($(file -b "$WORK/engine.tar.gz" 2>/dev/null | cut -c1-60)). For Drive, the file must be shared as 'Anyone with the link'."
-  step "Uploading the engine package ($(du -h "$WORK/engine.tar.gz" | cut -f1))"
-  "${RSYNC[@]}" --info=progress2 "$WORK/engine.tar.gz" "$DEST:$REMOTE_ROOT/incoming/engine.tar.gz"
+  mkdir -p "$WORK/incoming"
+  curl -fsSL --retry 3 --retry-delay 5 -o "$WORK/incoming/engine.tar.gz" "$url"
+  gzip -t "$WORK/incoming/engine.tar.gz" 2>/dev/null \
+    || die "AYONIX_FRS_PACKAGE_URL did not return a .tar.gz ($(file -b "$WORK/incoming/engine.tar.gz" 2>/dev/null | cut -c1-60)). For Drive, the file must be shared as 'Anyone with the link'."
+  step "Uploading the engine package ($(du -h "$WORK/incoming/engine.tar.gz" | cut -f1))"
+  sync_dir "$WORK/incoming" "$REMOTE_ROOT/incoming" --info=progress2
+  rm -f "$WORK/incoming/engine.tar.gz"
   on_server install-engine "$REMOTE_ROOT/incoming/engine.tar.gz" </dev/null
-  rm -f "$WORK/engine.tar.gz"
   RECREATE=1
 else
   echo "engine package: already installed"
 fi
 
-# ── 6. Ship the images ──────────────────────────────────────
-# docker save writes each layer as a file named by its digest. Unpacked and
-# rsynced against the previous deploy's copy, only new layers cross the wire;
-# --delete drops the ones no image uses any more.
-step "Shipping ${IMAGES[*]}"
-mkdir -p "$WORK/images"
-docker save "${IMAGES[@]}" | tar -xf - -C "$WORK/images"
-echo "$(du -sh "$WORK/images" | cut -f1) of layers; sending what the server does not have"
-"${RSYNC[@]}" --checksum --delete -z --info=stats1 "$WORK/images/" "$DEST:$REMOTE_ROOT/images/"
-rm -rf "$WORK/images"
+# ── 6. The images ───────────────────────────────────────────
+# The Supabase images come from their public registry (ghcr.io); the server
+# pulls them itself if it can, and otherwise they travel with ours.
+step "Supabase images"
+if ! on_server pull </dev/null; then
+  echo "the server could not pull them; sending them from here"
+  while read -r image; do
+    docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image"
+    IMAGES+=("$image")
+  done < <(sed -n 's/^ *image: *\([^ ]*\).*/\1/p' "$HERE/compose.yml" | grep -v '^ayonix-frs/' | sort -u)
+fi
+if [ -n "$LOCAL" ]; then
+  echo "images: built on this machine"
+else
+  # docker save writes each layer as a file named by its digest. Unpacked and
+  # rsynced against the previous deploy's copy, only new layers cross the
+  # wire; --delete drops the ones no image uses any more.
+  step "Shipping ${IMAGES[*]}"
+  mkdir -p "$WORK/images"
+  docker save "${IMAGES[@]}" | tar -xf - -C "$WORK/images"
+  echo "$(du -sh "$WORK/images" | cut -f1) of layers; sending what the server does not have"
+  sync_dir "$WORK/images" "$REMOTE_ROOT/images" --checksum -z --info=stats1
+  rm -rf "$WORK/images"
+fi
 
 # ── 7. Start it ─────────────────────────────────────────────
 step "Starting $TAG"
-activate=(activate "$TAG")
-[ -n "$DOMAIN" ] && activate+=(--domain "$DOMAIN" --caddy-image "$CADDY_IMAGE")
+activate=(activate "$TAG" --site "$SITE" --tls "$TLS" --skip-jwt "$SKIP_JWT")
 [ -n "$RECREATE" ] && activate+=(--recreate)
 on_server "${activate[@]}" </dev/null
 
 # ── 8. From the outside ─────────────────────────────────────
-step "Checking from outside the server"
-if [ -n "$DOMAIN" ]; then URL="https://$DOMAIN"; TLS=(); else URL="https://$HOST"; TLS=(-k); fi
-code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${TLS[@]}" "$URL/" || true)"
-case "$code" in
-  401) echo "$URL asks for the sign-in";;
-  000) die "$URL did not answer. Open TCP 80 and 443 in the server's firewall (Lighthouse) or security group (CVM)${DOMAIN:+, and check the A record for $DOMAIN points at $HOST}.";;
-  *) die "$URL answered HTTP $code without a password; expected 401";;
-esac
-if curl -s -o /dev/null --max-time 5 "http://$HOST:8100/health"; then
-  die "port 8100 answers from the internet. Nothing in this deploy publishes it; find what does, and close it in the security group."
+URL="https://$SITE"
+CURL_TLS=()
+[ "$TLS" = internal ] && CURL_TLS=(-k)
+if [ -z "$LOCAL" ]; then
+  step "Checking from outside the server"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${CURL_TLS[@]}" "$URL/" || true)"
+  case "$code" in
+    200) echo "$URL answers";;
+    000) die "$URL did not answer. Open TCP 80 and 443 in the server's firewall (Lighthouse) or security group (CVM)${DOMAIN:+, and check the A record for $DOMAIN points at $HOST}.";;
+    *) die "$URL answered HTTP $code; expected 200";;
+  esac
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${CURL_TLS[@]}" "$URL/rest/v1/" || true)"
+  [ "$code" = 401 ] || die "$URL/rest/v1/ answered HTTP $code without an API key; expected 401"
+  echo "the database API asks for its key"
+  # Nothing here publishes these; a firewall rule or another program might.
+  for port in 3000 4000 5000 5432 8000 8100 9000 9999; do
+    if timeout 5 bash -c "</dev/tcp/$HOST/$port" 2>/dev/null; then
+      die "port $port answers from the internet. This deploy does not publish it; find what does, and close it in the firewall / security group."
+    fi
+  done
+  echo "the database, the engine and the internal services are closed to the internet"
 fi
-echo "port 8100 is closed to the internet"
 
 # Says where the password is, never what it is.
-if [ -n "${FRS_CONSOLE_PASSWORD:-}" ]; then
-  where="the FRS_CONSOLE_PASSWORD secret"
+if [ -n "${FRS_ADMIN_PASSWORD:-}" ]; then
+  where="the FRS_ADMIN_PASSWORD you gave"
+elif [ -n "$LOCAL" ]; then
+  where="the password from: sudo ayonix-frs login"
 else
   where="the password from: ssh $DEST sudo ayonix-frs login"
 fi
+email="$(as_root "sed -n 1p $REMOTE_ROOT/admin-login" </dev/null)"
 cat <<EOF
 
-Deployed $TAG to $HOST.
+Deployed $TAG to $DEST.
 
   Console:  $URL
-  Sign in:  $CONSOLE_USER, with $where
+  Sign in:  $email, with $where
 EOF
+[ "$TLS" = internal ] && echo "  (self-signed certificate: the browser warns once. Deploy with --domain for a trusted one.)"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
-    echo "### Ayonix FRS deployed to Tencent Cloud"
+    echo "### Ayonix FRS deployed"
     echo
     echo "| | |"
     echo "|---|---|"
     echo "| Console | $URL |"
     echo "| Version | \`$TAG\` |"
-    echo "| Sign in | \`$CONSOLE_USER\`, with $where |"
-    if [ -z "$DOMAIN" ]; then
+    echo "| Sign in | \`$email\`, with $where |"
+    if [ "$TLS" = internal ]; then
       echo "| Certificate | self-signed: the browser warns once. Deploy with a domain for a trusted one. |"
     fi
   } >> "$GITHUB_STEP_SUMMARY"

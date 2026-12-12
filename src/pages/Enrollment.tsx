@@ -15,6 +15,7 @@ import BatchEnrollDialog from "@/components/enrollment/BatchEnrollDialog";
 import CreatePersonDialog from "@/components/enrollment/CreatePersonDialog";
 import BulkActionToolbar from "@/components/enrollment/BulkActionToolbar";
 import AddToWatchlistButton from "@/components/watchlist/AddToWatchlistButton";
+import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 
 const tagStyles: Record<string, string> = {
   VIP: "bg-primary/20 text-primary",
@@ -30,8 +31,8 @@ const tagIcons: Record<string, React.ElementType> = {
   Visitor: Eye,
 };
 
-const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
-const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const FUNC_URL = functionUrl("verification-api");
+const ANON_KEY = SUPABASE_ANON_KEY;
 
 const Enrollment = () => {
   const { t } = useI18n();

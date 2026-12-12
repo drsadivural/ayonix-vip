@@ -22,9 +22,10 @@ import ImageMethodPanel from "./ImageMethodPanel";
 import CameraMethodPanel from "./CameraMethodPanel";
 import YouTubeMethodPanel from "./YouTubeMethodPanel";
 import { cosineSimilarity } from "@/lib/faceProcessing";
+import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 
-const FUNC_URL = isOfflineMode ? `${API_BASE}/api` : `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
-const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const FUNC_URL = isOfflineMode ? `${API_BASE}/api` : functionUrl("verification-api");
+const ANON_KEY = SUPABASE_ANON_KEY;
 const SAME_PERSON_THRESHOLD = 0.65;
 
 const apiHeaders = async () => isOfflineMode ? { "Content-Type": "application/json" } : getAuthHeaders();
