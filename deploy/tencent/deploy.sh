@@ -21,6 +21,11 @@
 #                     domain the console is https://<server IP> on a
 #                     self-signed certificate (the browser warns once).
 #   --local           deploy to this machine, as root, instead of over SSH
+#   --behind-proxy PORT
+#                     the server already runs a web server on 80/443 (Caddy,
+#                     nginx) for other sites: the console listens on
+#                     127.0.0.1:PORT instead, and that web server forwards
+#                     --domain to it (the deploy prints the lines to add)
 #   --update-engine   reinstall the engine package even if the server has it
 #   --tag TAG         image tag (default: the commit, -dirty if modified)
 #   --skip-build      use ayonix-frs/{server,web}:TAG already built here
@@ -47,6 +52,7 @@ REMOTE_ROOT=/opt/ayonix-frs
 
 DOMAIN="${AYONIX_DOMAIN:-}"
 LOCAL=""
+PROXY_PORT=""
 UPDATE_ENGINE=""
 TAG=""
 SKIP_BUILD=""
@@ -54,6 +60,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --domain) DOMAIN="${2:-}"; shift 2;;
     --local) LOCAL=1; shift;;
+    --behind-proxy) PROXY_PORT="${2:?--behind-proxy needs the local port, e.g. 8780}"; shift 2;;
     --update-engine) UPDATE_ENGINE=1; shift;;
     --tag) TAG="${2:?--tag needs a value}"; shift 2;;
     --skip-build) SKIP_BUILD=1; shift;;
@@ -99,6 +106,11 @@ fi
 SITE="${DOMAIN:-$HOST}"
 TLS=acme
 [ -n "$DOMAIN" ] || TLS=internal
+if [ -n "$PROXY_PORT" ]; then
+  [ -n "$DOMAIN" ] || die "--behind-proxy needs --domain: the name the front web server forwards"
+  [[ "$PROXY_PORT" =~ ^[0-9]+$ ]] || die "--behind-proxy wants a port number, not '$PROXY_PORT'"
+  TLS=proxy
+fi
 
 # server.sh as root. Its stdin is ours, so callers choose what it reads.
 on_server() { as_root "bash $REMOTE_ROOT/bin/server.sh $(printf '%q ' "$@")"; }
@@ -234,6 +246,7 @@ fi
 # ── 7. Start it ─────────────────────────────────────────────
 step "Starting $TAG"
 activate=(activate "$TAG" --site "$SITE" --tls "$TLS" --skip-jwt "$SKIP_JWT")
+[ -n "$PROXY_PORT" ] && activate+=(--port "$PROXY_PORT")
 [ -n "$RECREATE" ] && activate+=(--recreate)
 on_server "${activate[@]}" </dev/null
 
@@ -241,19 +254,48 @@ on_server "${activate[@]}" </dev/null
 URL="https://$SITE"
 CURL_TLS=()
 [ "$TLS" = internal ] && CURL_TLS=(-k)
+if [ "$TLS" = proxy ]; then
+  step "Your web server forwards $DOMAIN to the console"
+  cat <<EOF
+The console listens on 127.0.0.1:$PROXY_PORT, unencrypted; your web server
+keeps the certificate. If it is not set up yet, add:
+
+  Caddy:
+    $DOMAIN {
+        reverse_proxy 127.0.0.1:$PROXY_PORT
+    }
+
+  nginx (in the server block for $DOMAIN, with its certificate):
+    client_max_body_size 50m;
+    location / {
+        proxy_pass http://127.0.0.1:$PROXY_PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 1h;
+    }
+EOF
+fi
+# Not ours to fail on: behind a proxy, whether the site answers yet depends
+# on that proxy and the domain's DNS.
+outside_failed() { if [ "$TLS" = proxy ]; then echo "warning: $*"; else die "$*"; fi; }
 if [ -z "$LOCAL" ]; then
   step "Checking from outside the server"
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${CURL_TLS[@]}" "$URL/" || true)"
   case "$code" in
     200) echo "$URL answers";;
-    000) die "$URL did not answer. Open TCP 80 and 443 in the server's firewall (Lighthouse) or security group (CVM)${DOMAIN:+, and check the A record for $DOMAIN points at $HOST}.";;
-    *) die "$URL answered HTTP $code; expected 200";;
+    000) outside_failed "$URL did not answer. Open TCP 80 and 443 in the server's firewall (Lighthouse) or security group (CVM)${DOMAIN:+, and check the A record for $DOMAIN points at $HOST}.";;
+    *) outside_failed "$URL answered HTTP $code; expected 200";;
   esac
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${CURL_TLS[@]}" "$URL/rest/v1/" || true)"
-  [ "$code" = 401 ] || die "$URL/rest/v1/ answered HTTP $code without an API key; expected 401"
-  echo "the database API asks for its key"
+  if [ "$code" = 401 ]; then echo "the database API asks for its key"
+  else outside_failed "$URL/rest/v1/ answered HTTP $code without an API key; expected 401"
+  fi
   # Nothing here publishes these; a firewall rule or another program might.
-  for port in 3000 4000 5000 5432 8000 8100 9000 9999; do
+  for port in 3000 4000 5000 5432 8000 8100 9000 9999 ${PROXY_PORT:+$PROXY_PORT}; do
     if timeout 5 bash -c "</dev/tcp/$HOST/$port" 2>/dev/null; then
       die "port $port answers from the internet. This deploy does not publish it; find what does, and close it in the firewall / security group."
     fi

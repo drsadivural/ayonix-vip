@@ -24,7 +24,12 @@
 #   install-engine <tarball>      unpack and verify the Ayonix FRS package
 #   pull                          fetch the Supabase images from their
 #                                 registry; fails if the server cannot
-#   activate <tag> --site S [--tls acme|internal] [--skip-jwt a,b] [--recreate]
+#   activate <tag> --site S [--tls acme|internal|proxy] [--port N]
+#            [--skip-jwt a,b] [--recreate]
+#                                 --tls proxy: another web server on this
+#                                 machine already has 80/443; the console
+#                                 listens on 127.0.0.1:N (default 8780) for
+#                                 it to forward the site to
 #                                 load the shipped images, bring the database
 #                                 up to date, start everything, make the
 #                                 administrator, and check it all answers
@@ -255,7 +260,6 @@ prune_images() {
   for ref in $(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep '^ayonix-frs/' || true); do
     case "${ref##*:}" in "$keep_a"|"$keep_b") ;; *) docker image rm "$ref" >/dev/null 2>&1 || true;; esac
   done
-  docker image prune -f >/dev/null 2>&1 || true
 }
 
 # ── health ───────────────────────────────────────────────────
@@ -387,11 +391,17 @@ check_console() {
   local site tls url anon code body token deadline=$((SECONDS + 180))
   local -a curl_tls
   site="$(get_env AYONIX_SITE)"; tls="$(get_env AYONIX_TLS)"; anon="$(get_env ANON_KEY)"
-  url="https://$site"
-  # To this machine, whatever the address resolves to from here (for an IP,
-  # the public one may not loop back), still asking for the site by name.
-  curl_tls=(--noproxy "*" --connect-to "$site:443:127.0.0.1:443")
-  [ "$tls" = internal ] && curl_tls+=(-k)
+  if [ "$tls" = proxy ]; then
+    # Behind another web server: the console as that server reaches it.
+    url="http://$site"
+    curl_tls=(--noproxy "*" --connect-to "$site:80:127.0.0.1:$(get_env AYONIX_HTTP_PORT)")
+  else
+    url="https://$site"
+    # To this machine, whatever the address resolves to from here (for an
+    # IP, the public one may not loop back), still asking for the site by name.
+    curl_tls=(--noproxy "*" --connect-to "$site:443:127.0.0.1:443")
+    [ "$tls" = internal ] && curl_tls+=(-k)
+  fi
   while :; do
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${curl_tls[@]}" "$url/" || true)"
     [ "$code" = 200 ] && break
@@ -426,12 +436,13 @@ check_console() {
 
 # ── activate ─────────────────────────────────────────────────
 cmd_activate() {
-  local tag="$1" site="" tls="" skip_jwt="" recreate="" previous
+  local tag="$1" site="" tls="" port="" skip_jwt="" recreate="" previous
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --site) site="$2"; shift 2;;
       --tls) tls="$2"; shift 2;;
+      --port) port="$2"; shift 2;;
       --skip-jwt) skip_jwt="$2"; shift 2;;
       --recreate) recreate=1; shift;;
       *) die "activate: unknown option $1";;
@@ -441,7 +452,12 @@ cmd_activate() {
   [ -n "$site" ] || die "activate: --site (the domain or the server's IP) is needed the first time"
   [ -n "$tls" ] || tls="$(get_env AYONIX_TLS)"
   [ -n "$tls" ] || tls=acme
-  case "$tls" in acme|internal) ;; *) die "--tls is acme or internal";; esac
+  case "$tls" in acme|internal|proxy) ;; *) die "--tls is acme, internal or proxy";; esac
+  if [ "$tls" = proxy ]; then
+    [ -n "$port" ] || port="$(get_env AYONIX_HTTP_PORT)"
+    [ -n "$port" ] || port=8780
+    if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1024 ] || [ "$port" -gt 65534 ]; then die "--port wants a free port number from 1024 up"; fi
+  fi
   [ "$(cmd_engine_status)" = ok ] || die "the Ayonix FRS engine is not installed: run deploy.sh with its package URL"
 
   load_images "$tag"
@@ -450,6 +466,15 @@ cmd_activate() {
   set_env AYONIX_SITE "$site"
   set_env AYONIX_TLS "$tls"
   set_env PUBLIC_URL "https://$site"
+  if [ "$tls" = proxy ]; then
+    set_env AYONIX_LISTEN ":80"
+    set_env AYONIX_BIND 127.0.0.1
+    set_env AYONIX_HTTP_PORT "$port"
+    set_env AYONIX_HTTPS_PORT "$((port + 1))"
+    set_env AYONIX_TRUSTED_PROXIES private_ranges
+  else
+    for key in AYONIX_LISTEN AYONIX_BIND AYONIX_HTTP_PORT AYONIX_HTTPS_PORT AYONIX_TRUSTED_PROXIES; do set_env "$key" ""; done
+  fi
   [ -n "$skip_jwt" ] && set_env FUNCTIONS_SKIP_JWT "$skip_jwt"
   local -a up=(up -d --remove-orphans)
   [ -n "$recreate" ] && up+=(--force-recreate)
@@ -466,7 +491,7 @@ cmd_activate() {
   # The functions are files on disk, read when the runtime starts.
   [ -n "$recreate" ] || compose restart functions >/dev/null
   say "waiting for the engine to load"
-  if ! wait_healthy 480 ayonix-server ayonix-functions ayonix-web realtime-dev.supabase-realtime \
+  if ! wait_healthy 480 ayonix-server ayonix-functions ayonix-web ayonix-realtime \
        || ! cmd_admin || ! check_console; then
     say "engine: $(health_json)"
     [ -n "$previous" ] && [ "$previous" != "$tag" ] && say "the previous deploy ($previous) is still on disk: sudo ayonix-frs rollback"
@@ -564,7 +589,7 @@ cmd_restore() {
 
 cmd_status() {
   say "deployed: $(get_env AYONIX_TAG)  previous: $(get_env AYONIX_PREVIOUS_TAG)"
-  say "address: https://$(get_env AYONIX_SITE)  engine package: $(cmd_engine_status)"
+  say "address: https://$(get_env AYONIX_SITE)$([ "$(get_env AYONIX_TLS)" = proxy ] && printf ' (through this machine'"'"'s web server, to 127.0.0.1:%s)' "$(get_env AYONIX_HTTP_PORT)")  engine package: $(cmd_engine_status)"
   compose ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
   say "engine: $(health_json)"
   say "database: $(psql_db -tAc 'select count(*) from supabase_migrations.schema_migrations' 2>/dev/null || echo '?') migrations, $(psql_db -tAc 'select count(*) from auth.users' 2>/dev/null || echo '?') users"

@@ -107,6 +107,36 @@ link shared as "Anyone with the link" works. It's needed only the first time.
 To update later, run `git pull` and the same `deploy.sh` command (without the
 package URL).
 
+### On a server that already runs a web server
+
+If the server already serves other sites on 80/443 (Caddy, nginx), the
+console can't take those ports. Deploy it behind that web server instead:
+
+```bash
+sudo deploy/tencent/deploy.sh --local --domain frs.ayonix.com --behind-proxy 8780
+```
+
+The console then listens only on `127.0.0.1:8780`. Your web server keeps the
+certificate and forwards the domain to that port. With Caddy, that's a
+separate file:
+
+```
+# /etc/caddy/ayonix-frs.caddy
+frs.ayonix.com {
+	reverse_proxy 127.0.0.1:8780
+}
+```
+
+Add `import /etc/caddy/ayonix-frs.caddy` to `/etc/caddy/Caddyfile`, then run
+`sudo caddy validate --config /etc/caddy/Caddyfile` and
+`sudo systemctl reload caddy`. The deploy also prints an nginx equivalent.
+Don't block the camera in that site's headers (for example, a
+`Permissions-Policy: camera=()`): Verification needs it.
+
+The stack's own names don't collide with another self-hosted Supabase on the
+same machine: its project is `ayonix-frs`, and its containers are
+`ayonix-*`.
+
 ### From another machine, over SSH
 
 From a Linux or macOS machine (or WSL) with Docker, ssh and rsync, that can
