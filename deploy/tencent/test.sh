@@ -23,6 +23,21 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WEB_IMAGE="${1:-}"
 
+# Everything this script makes, and how it is removed again. server.sh runs as
+# root, so what it makes under ROOT_TMP is root's to remove.
+NET="frs-test-$$"
+STUB="$NET-stub"
+WEB="$NET-web"
+BEHIND="$NET-behind"
+ROOT_TMP="$(mktemp -d)"
+as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@"; fi; }
+cleanup() {
+  docker rm -f "$STUB" "$WEB" "$BEHIND" >/dev/null 2>&1 || true
+  docker network rm "$NET" >/dev/null 2>&1 || true
+  as_root rm -rf "$ROOT_TMP" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
 # ── 1. compose.yml ─────────────────────────────────────────
 # render MODE [KEY=VALUE...]: the compose file as server.sh's .env makes it.
 render() {
@@ -66,15 +81,124 @@ print("compose.yml (" + mode + "): the console on " + ", ".join(ports("web")) + 
 render direct
 render proxy AYONIX_LISTEN=:80 AYONIX_BIND=127.0.0.1 AYONIX_HTTP_PORT=8780 AYONIX_HTTPS_PORT=8781 AYONIX_TRUSTED_PROXIES=private_ranges
 
+# ── 1b. The engine's healthcheck ───────────────────────────
+# The command compose.yml gives ayonix-server, run against a stand-in for the
+# engine's /health. What /health says depends on the engine: Ayonix is "ready"
+# only once it has booted; ArcFace says ok from the first second, models or
+# not, so the check also wants the model files. A healthcheck that waited for
+# "ready" with ArcFace selected would mark a working server unhealthy forever.
+env -i PATH="$PATH" HOME="${HOME:-/tmp}" \
+  AYONIX_TAG=t AYONIX_SITE=frs.example.com PUBLIC_URL=https://frs.example.com \
+  POSTGRES_PASSWORD=p JWT_SECRET=j ANON_KEY=a SERVICE_ROLE_KEY=s SECRET_KEY_BASE=k \
+  REALTIME_DB_ENC_KEY=r PG_META_CRYPTO_KEY=m AYONIX_API_KEY=x \
+  docker compose -p ayonix-frs --project-directory "$HERE" -f "$HERE/compose.yml" config --format json \
+| python3 -c '
+import http.server, json, os, subprocess, sys, tempfile, threading
+
+test = json.load(sys.stdin)["services"]["ayonix-server"]["healthcheck"]["test"]
+assert test[:2] == ["CMD", "python3"] and test[2] == "-c", test
+
+state = {}
+class Health(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps(state["payload"]).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Health)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+port = server.server_address[1]
+assert "127.0.0.1:8100" in test[3], "the healthcheck no longer asks the engine on :8100"
+code = test[3].replace("127.0.0.1:8100", "127.0.0.1:%d" % port)
+
+folder = tempfile.mkdtemp()
+def models(*names):
+    for f in os.listdir(folder):
+        os.remove(os.path.join(folder, f))
+    for n in names:
+        open(os.path.join(folder, n), "wb").close()
+def healthy(payload):
+    state["payload"] = payload
+    r = subprocess.run([sys.executable, "-c", code], env={**os.environ, "MODELS_DIR": folder}, capture_output=True, timeout=30)
+    return r.returncode == 0
+
+both = ("det_10g.onnx", "w600k_r50.onnx")
+ayonix = lambda s: {"status": "ok" if s != "failed" else "error", "recognition": {"engine": "ayonix", "state": s}}
+arcface = {"status": "ok", "recognition": {"engine": "arcface", "state": "disabled"}}
+cases = [
+    ("Ayonix, ready",                      both, ayonix("ready"),    True),
+    ("Ayonix, still starting",             both, ayonix("starting"), False),
+    ("Ayonix, failed to start",            both, ayonix("failed"),   False),
+    ("Ayonix, ready, no ArcFace models",   (),   ayonix("ready"),    True),
+    ("ArcFace, models there",              both, arcface,            True),
+    ("ArcFace, an optional model as well", both + ("2d106det.onnx",), arcface, True),
+    ("ArcFace, no models yet",             (),   arcface,            False),
+    ("ArcFace, the recogniser missing",    ("det_10g.onnx",), arcface, False),
+    ("ArcFace, the detector missing",      ("w600k_r50.onnx",), arcface, False),
+    ("ArcFace, server reports an error",   both, {**arcface, "status": "error"}, False),
+]
+for what, files, payload, want in cases:
+    models(*files)
+    assert healthy(payload) == want, "healthcheck: %s: expected %s" % (what, "healthy" if want else "unhealthy")
+server.shutdown()
+server.server_close()
+assert not healthy(payload), "healthcheck: an engine that does not answer must be unhealthy"
+print("healthcheck: %d engine states judged correctly (Ayonix and ArcFace)" % (len(cases) + 1))
+'
+
+# ── 1c. server.sh: the ArcFace models ──────────────────────
+# What install-arcface does with an archive that is not the pinned pack. (The
+# real pack is 290 MB and licensed for non-commercial use: it is checked by a
+# real deploy, not here.) server.sh needs root; it touches only AYONIX_ROOT.
+if as_root true 2>/dev/null; then
+  as_root mkdir -p "$ROOT_TMP/srv/models/arcface"
+  python3 - "$ROOT_TMP" <<'PY'
+import sys, zipfile
+d = sys.argv[1]
+def pack(name, members):
+    with zipfile.ZipFile(f"{d}/{name}", "w") as z:
+        for member, data in members.items():
+            z.writestr(member, data)
+# Files with the right names and the wrong contents.
+pack("wrong.zip", {"det_10g.onnx": b"not the detector", "w600k_r50.onnx": b"not the recogniser"})
+# Only the optional model: the two it needs are not there.
+pack("partial.zip", {"2d106det.onnx": b"x"})
+# Names that try to leave the folder: the install writes to names of its own.
+pack("hostile.zip", {"../../det_10g.onnx": b"x", f"{d}/abs/w600k_r50.onnx": b"x", "a/../../2d106det.onnx": b"x"})
+open(f"{d}/notazip.zip", "wb").write(b"this is not a zip file")
+PY
+  arc() { as_root env AYONIX_ROOT="$ROOT_TMP/srv" bash "$HERE/server.sh" "$@"; }
+  snapshot() { find "$ROOT_TMP/srv" -type f | sort | xargs -r sha256sum; }
+  [ "$(arc arcface-status)" = missing ] || { echo "FAIL: arcface-status on an empty folder: $(arc arcface-status)"; exit 1; }
+  before="$(snapshot)"
+  refuses() {  # refuses ARCHIVE WORDS-THE-REFUSAL-SAYS
+    local out
+    if out="$(arc install-arcface --from "$ROOT_TMP/$1.zip" 2>&1)"; then echo "FAIL: install-arcface accepted $1.zip"; exit 1; fi
+    case "$out" in *"$2"*"Nothing was changed"*|*"Nothing was changed"*"$2"*) ;; *) echo "FAIL: install-arcface on $1.zip said: $out"; exit 1;; esac
+    [ "$(snapshot)" = "$before" ] || { echo "FAIL: install-arcface on $1.zip left files behind:"; snapshot; exit 1; }
+  }
+  refuses wrong "is not the file this deploy expects"
+  refuses partial "is not in"
+  refuses hostile "is not the file this deploy expects"
+  refuses notazip "could not read the models"
+  if [ -e "$ROOT_TMP/abs" ] || [ -e "$ROOT_TMP/srv/det_10g.onnx" ] || [ -e "$ROOT_TMP/srv/models/2d106det.onnx" ]; then
+    echo "FAIL: a path inside an archive was written to"; exit 1
+  fi
+  [ "$(arc arcface-status)" = missing ] || { echo "FAIL: arcface-status after refusals: $(arc arcface-status)"; exit 1; }
+  # A model that is there but is not the pinned file is reported, not trusted.
+  echo "something else" | as_root tee "$ROOT_TMP/srv/models/arcface/det_10g.onnx" >/dev/null
+  [ "$(arc arcface-status)" = changed ] || { echo "FAIL: arcface-status on a different det_10g.onnx: $(arc arcface-status)"; exit 1; }
+  echo "ok: install-arcface refuses a wrong, partial, hostile or unreadable archive and changes nothing; arcface-status tells missing from changed"
+else
+  echo "skipped: server.sh needs root (or passwordless sudo) to be exercised"
+fi
+
 [ -n "$WEB_IMAGE" ] || exit 0
 
 # ── 2. The gateway ─────────────────────────────────────────
-NET="frs-test-$$"
-STUB="$NET-stub"
-WEB="$NET-web"
-BEHIND="$NET-behind"
-cleanup() { docker rm -f "$STUB" "$WEB" "$BEHIND" >/dev/null 2>&1 || true; docker network rm "$NET" >/dev/null 2>&1 || true; }
-trap cleanup EXIT
 docker network create "$NET" >/dev/null
 
 # One Caddy answering as every service: it echoes the port it was reached on,

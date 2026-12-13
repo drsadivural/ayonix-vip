@@ -17,18 +17,31 @@
 #   sudo ayonix-frs test-isolation
 #                                 sign up throwaway companies and try to cross
 #                                 from one to another; removes them again
+#   sudo ayonix-frs use-engine ayonix|arcface
+#                                 switch the face recogniser. ArcFace runs on
+#                                 any server (its models are fetched and
+#                                 verified for you); Ayonix needs its package
+#                                 and an x86-64 server. People enrolled under
+#                                 one engine are not matched by the other.
+#                                 AYONIX_HEALTH_WAIT=SECONDS sets how long it
+#                                 waits for the engine (default 480).
+#   sudo ayonix-frs install-arcface [--from buffalo_l.zip|FOLDER]
+#                                 get the ArcFace models (downloaded, unless
+#                                 given), checked against pinned SHA-256s
 #
 # The steps deploy.sh drives:
 #   prepare [--admin-email E] [--company C]
 #                                 Docker, the layout, and every secret in
 #                                 .env. Reads an optional administrator
 #                                 password on stdin. Safe on every deploy.
-#   engine-status                 ok | missing | changed
+#   engine                        ayonix | arcface: what this server runs
+#   engine-status                 ok | missing | changed (the Ayonix package)
+#   arcface-status                ok | missing | changed (the ArcFace models)
 #   install-engine <tarball>      unpack and verify the Ayonix FRS package
 #   pull                          fetch the Supabase images from their
 #                                 registry; fails if the server cannot
 #   activate <tag> --site S [--tls acme|internal|proxy] [--port N]
-#            [--skip-jwt a,b] [--recreate]
+#            [--engine ayonix|arcface] [--skip-jwt a,b] [--recreate]
 #                                 --tls proxy: another web server on this
 #                                 machine already has 80/443; the console
 #                                 listens on 127.0.0.1:N (default 8780) for
@@ -46,7 +59,8 @@
 #                                    schema, shipped by deploy.sh
 #   .env                             the secrets and settings; deploys keep it
 #   admin-login                      the administrator's email and password
-#   models/ayonix_frs_1n/            the engine package
+#   models/ayonix_frs_1n/            the Ayonix engine package
+#   models/arcface/                  the ArcFace models
 #   images/                          the shipped images (docker save)
 #   incoming/ backups/
 # The data lives in Docker volumes: ayonix-frs_db-data (the database),
@@ -57,6 +71,10 @@ set -euo pipefail
 ROOT="${AYONIX_ROOT:-/opt/ayonix-frs}"
 PROJECT=ayonix-frs
 ENGINE="$ROOT/models/ayonix_frs_1n"
+ARCFACE="$ROOT/models/arcface"
+# How long use-engine waits for the engine to come up before it goes back to
+# the one it had. The Ayonix engine takes about two minutes on a slow disk.
+HEALTH_WAIT="${AYONIX_HEALTH_WAIT:-480}"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -125,6 +143,7 @@ install_packages() {
   command -v rsync >/dev/null || missing+=(rsync)
   command -v curl >/dev/null || missing+=(curl)
   command -v openssl >/dev/null || missing+=(openssl)
+  command -v python3 >/dev/null || missing+=(python3)
   if ! command -v docker >/dev/null; then
     # Ubuntu's own packages, from the apt mirror the image is already set up
     # with: on Tencent Cloud that is mirrors.tencentyun.com, inside the
@@ -259,6 +278,145 @@ cmd_install_engine() {
   engine_fingerprint > "$ENGINE/.verified"
   rm -f "$tarball"
   say "engine installed: $(du -sh "$ENGINE" | cut -f1)"
+}
+
+# ── the ArcFace models ───────────────────────────────────────
+# The other engine: InsightFace's det_10g (the face detector) and w600k_r50
+# (the ArcFace recogniser), ONNX models that run on x86-64 and ARM alike.
+# They are not in this repository. They come from the buffalo_l pack, the
+# upstream project's own release; each file's SHA-256 is pinned below, so a
+# download that changed or broke is refused instead of installed.
+# Licence: research / non-commercial use only (the README says more).
+ARCFACE_URL="https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip"
+ARCFACE_REQUIRED="det_10g.onnx w600k_r50.onnx"
+ARCFACE_OPTIONAL="2d106det.onnx"   # loaded when present; the pipeline does not need it
+
+arcface_sha256() {
+  case "$1" in
+    det_10g.onnx) echo 5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91;;
+    w600k_r50.onnx) echo 4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43;;
+    2d106det.onnx) echo f001b856447c413801ef5c42091ed0cd516fcd21f2d6b79635b1e733a7109dbf;;
+    *) return 1;;
+  esac
+}
+
+# ok | missing | changed. A file that is there but is not the pinned one is
+# `changed`, whatever else is missing.
+cmd_arcface_status() {
+  local f
+  for f in $ARCFACE_REQUIRED $ARCFACE_OPTIONAL; do
+    [ -f "$ARCFACE/$f" ] || continue
+    [ "$(sha256sum "$ARCFACE/$f" | cut -d' ' -f1)" = "$(arcface_sha256 "$f")" ] || { say changed; return 0; }
+  done
+  for f in $ARCFACE_REQUIRED; do
+    [ -f "$ARCFACE/$f" ] || { say missing; return 0; }
+  done
+  say ok
+}
+
+# Takes only the named files out of a zip, to fixed names in one folder: no
+# path the archive gives is used, and nothing past a size limit is read.
+UNZIP_PY='
+import sys, zipfile
+src, dest, wanted = sys.argv[1], sys.argv[2], sys.argv[3:]
+LIMIT = 400 * 1024 * 1024
+with zipfile.ZipFile(src) as z:
+    members = {i.filename.rsplit("/", 1)[-1]: i for i in z.infolist() if not i.is_dir()}
+    found = 0
+    for name in wanted:
+        info = members.get(name)
+        if info is None:
+            continue
+        found += 1
+        if info.file_size > LIMIT:
+            sys.exit("%s is %d bytes: too big for a model" % (name, info.file_size))
+        done = 0
+        with z.open(info) as r, open(dest + "/" + name, "wb") as w:
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                done += len(chunk)
+                if done > LIMIT:
+                    sys.exit("%s is bigger than the archive says: stopping" % name)
+                w.write(chunk)
+    if not found:
+        sys.exit("none of " + ", ".join(wanted) + " is in the archive")
+'
+
+# install-arcface [--from buffalo_l.zip|FOLDER]: downloads the pack, or takes
+# it from a file or folder (for a server that cannot reach GitHub), checks
+# every file against its pin, and only then puts them in place.
+cmd_install_arcface() {
+  local from="" stage="$ROOT/models/.arcface.new" zip f want got
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --from) from="${2:-}"; [ -n "$from" ] || die "install-arcface: --from needs a .zip file or a folder"; shift 2;;
+      *) die "install-arcface: unknown option $1";;
+    esac
+  done
+  command -v python3 >/dev/null || die "python3 is needed to unpack the models: apt-get install python3"
+  rm -rf "$stage"
+  mkdir -p "$stage"
+  if [ -d "$from" ]; then
+    for f in $ARCFACE_REQUIRED $ARCFACE_OPTIONAL; do
+      if [ -f "$from/$f" ]; then cp "$from/$f" "$stage/$f"; fi
+    done
+  else
+    zip="$from"
+    if [ -z "$zip" ]; then
+      zip="$stage/buffalo_l.zip"
+      say "downloading the ArcFace models (about 290 MB) from $ARCFACE_URL"
+      curl -fsSL --retry 3 --retry-delay 5 --connect-timeout 20 --max-time 1800 -o "$zip" "$ARCFACE_URL" \
+        || { rm -rf "$stage"; die "could not download $ARCFACE_URL. Download buffalo_l.zip on a machine that can, copy it here, and run: sudo ayonix-frs install-arcface --from <the file>. Nothing was changed."; }
+    fi
+    [ -f "$zip" ] || { rm -rf "$stage"; die "no such file: $zip"; }
+    say "unpacking the models from $(basename "$zip")"
+    # shellcheck disable=SC2086  # one argument per model
+    python3 -I -c "$UNZIP_PY" "$zip" "$stage" $ARCFACE_REQUIRED $ARCFACE_OPTIONAL \
+      || { rm -rf "$stage"; die "could not read the models from $zip: is it buffalo_l.zip? Nothing was changed."; }
+    rm -f "$stage/buffalo_l.zip"
+  fi
+  say "verifying each model against its pinned SHA-256"
+  for f in $ARCFACE_REQUIRED $ARCFACE_OPTIONAL; do
+    if [ ! -f "$stage/$f" ]; then
+      case " $ARCFACE_REQUIRED " in *" $f "*) rm -rf "$stage"; die "$f is not in ${from:-the download}. Nothing was changed.";; esac
+      continue
+    fi
+    want="$(arcface_sha256 "$f")"
+    got="$(sha256sum "$stage/$f" | cut -d' ' -f1)"
+    [ "$got" = "$want" ] || { rm -rf "$stage"; die "$f is not the file this deploy expects (SHA-256 $got, expected $want). Nothing was changed."; }
+  done
+  # Replaced one by one, inside the folder the engine container already has
+  # mounted, so a running engine sees them without being recreated.
+  mkdir -p "$ARCFACE"
+  for f in $ARCFACE_REQUIRED $ARCFACE_OPTIONAL; do
+    [ -f "$stage/$f" ] || continue
+    chmod 644 "$stage/$f"
+    mv -f "$stage/$f" "$ARCFACE/$f"
+  done
+  rm -rf "$stage"
+  # A pack uploaded by deploy.sh is ours to clear away; one given from elsewhere is not.
+  case "$from" in "$ROOT"/incoming/*) [ ! -f "$from" ] || rm -f "$from";; esac
+  say "ArcFace models installed: $(du -sh "$ARCFACE" | cut -f1) in $ARCFACE"
+}
+
+# The engine this server recognises with. A server deployed before there were
+# two has none in .env, and ran the Ayonix one.
+engine_name() { local e; e="$(get_env FACE_ENGINE)"; echo "${e:-ayonix}"; }
+
+# Stops unless ENGINE's files are installed and can run on this server.
+require_engine() {
+  case "$1" in
+    ayonix)
+      [ "$(cmd_engine_status)" = ok ] \
+        || die "the Ayonix FRS engine is not installed: run deploy.sh with its package URL, or use ArcFace for now: deploy.sh --engine arcface"
+      engine_arch_check "$ENGINE" "the installed engine package";;
+    arcface)
+      [ "$(cmd_arcface_status)" = ok ] \
+        || die "the ArcFace models are not installed: sudo ayonix-frs install-arcface (or deploy.sh --engine arcface)";;
+    *) die "the engine is ayonix or arcface, not '$1'";;
+  esac
 }
 
 # ── images ───────────────────────────────────────────────────
@@ -475,20 +633,66 @@ check_console() {
   esac
 }
 
+# ── switching engines ────────────────────────────────────────
+# People enrolled under one engine hold templates the other cannot compare
+# (ArcFace: 512 numbers, Ayonix: 1536), so after a switch they are not matched
+# until they are enrolled again. Their photos stay.
+people_on_other_engine() {
+  local dim=512
+  [ "$1" = ayonix ] && dim=1536
+  psql_db -tAc "select count(distinct person_id) from public.face_embeddings where coalesce(array_length(embedding, 1), 0) <> $dim" 2>/dev/null </dev/null || echo "?"
+}
+
+# use-engine ayonix|arcface: restarts the engine on the other recogniser, and
+# checks the console can still extract a face template with it. If it can't,
+# the setting goes back to what it was.
+cmd_use_engine() {
+  local want="${1:-}" current was other
+  case "$want" in ayonix|arcface) ;; *) die "use-engine ayonix | arcface";; esac
+  [ -n "$(get_env AYONIX_TAG)" ] || die "nothing is deployed yet: run deploy.sh first"
+  current="$(engine_name)"
+  was="$(container_state ayonix-server)"
+  if [ "$want" = "$current" ] && [ "$was" = healthy ]; then
+    say "already recognising with $want"
+    return 0
+  fi
+  if [ "$want" = arcface ] && [ "$(cmd_arcface_status)" != ok ]; then cmd_install_arcface; fi
+  require_engine "$want"
+  set_env FACE_ENGINE "$want"
+  say "restarting the engine with $want"
+  compose up -d --no-deps --force-recreate ayonix-server >/dev/null
+  if ! { wait_healthy "$HEALTH_WAIT" ayonix-server && check_console; }; then
+    say "$want did not come up: the setting goes back to $current"
+    set_env FACE_ENGINE "$current"
+    compose up -d --no-deps --force-recreate ayonix-server >/dev/null
+    # Only worth waiting for if it was working before.
+    if [ "$was" = healthy ]; then wait_healthy "$HEALTH_WAIT" ayonix-server >/dev/null || true; fi
+    return 1
+  fi
+  say "recognising with $want"
+  other="$(people_on_other_engine "$want")"
+  if [[ "$other" =~ ^[0-9]+$ ]] && [ "$other" -gt 0 ]; then
+    say "$other people were enrolled with the other engine. This one can't read their templates, so they are not matched until they are enrolled again; their photos are kept."
+  fi
+  if [ "$want" = arcface ]; then say "The ArcFace models are licensed for research / non-commercial use only."; fi
+}
+
 # ── activate ─────────────────────────────────────────────────
 cmd_activate() {
-  local tag="$1" site="" tls="" port="" skip_jwt="" recreate="" previous
+  local tag="$1" site="" tls="" port="" engine="" skip_jwt="" recreate="" previous
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --site) site="$2"; shift 2;;
       --tls) tls="$2"; shift 2;;
       --port) port="$2"; shift 2;;
+      --engine) engine="$2"; shift 2;;
       --skip-jwt) skip_jwt="$2"; shift 2;;
       --recreate) recreate=1; shift;;
       *) die "activate: unknown option $1";;
     esac
   done
+  [ -n "$engine" ] || engine="$(engine_name)"
   [ -n "$site" ] || site="$(get_env AYONIX_SITE)"
   [ -n "$site" ] || die "activate: --site (the domain or the server's IP) is needed the first time"
   [ -n "$tls" ] || tls="$(get_env AYONIX_TLS)"
@@ -499,14 +703,14 @@ cmd_activate() {
     [ -n "$port" ] || port=8780
     if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1024 ] || [ "$port" -gt 65534 ]; then die "--port wants a free port number from 1024 up"; fi
   fi
-  [ "$(cmd_engine_status)" = ok ] || die "the Ayonix FRS engine is not installed: run deploy.sh with its package URL"
-  engine_arch_check "$ENGINE" "the installed engine package"
+  require_engine "$engine"
 
   load_images "$tag"
   previous="$(get_env AYONIX_TAG)"
   set_env AYONIX_TAG "$tag"
   set_env AYONIX_SITE "$site"
   set_env AYONIX_TLS "$tls"
+  set_env FACE_ENGINE "$engine"
   set_env PUBLIC_URL "https://$site"
   if [ "$tls" = proxy ]; then
     set_env AYONIX_LISTEN ":80"
@@ -646,7 +850,8 @@ cmd_test_isolation() {
 
 cmd_status() {
   say "deployed: $(get_env AYONIX_TAG)  previous: $(get_env AYONIX_PREVIOUS_TAG)"
-  say "address: https://$(get_env AYONIX_SITE)$([ "$(get_env AYONIX_TLS)" = proxy ] && printf ' (through this machine'"'"'s web server, to 127.0.0.1:%s)' "$(get_env AYONIX_HTTP_PORT)")  engine package: $(cmd_engine_status)"
+  say "address: https://$(get_env AYONIX_SITE)$([ "$(get_env AYONIX_TLS)" = proxy ] && printf ' (through this machine'"'"'s web server, to 127.0.0.1:%s)' "$(get_env AYONIX_HTTP_PORT)")"
+  say "recognition: $(engine_name)  (Ayonix package: $(cmd_engine_status), ArcFace models: $(cmd_arcface_status))"
   compose ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
   say "engine: $(health_json)"
   say "database: $(psql_db -tAc 'select count(*) from supabase_migrations.schema_migrations' 2>/dev/null || echo '?') migrations, $(psql_db -tAc 'select count(*) from auth.users' 2>/dev/null || echo '?') users"
@@ -654,8 +859,12 @@ cmd_status() {
 
 case "${1:-}" in
   prepare) shift; cmd_prepare "$@";;
+  engine) engine_name;;
   engine-status) cmd_engine_status;;
+  arcface-status) cmd_arcface_status;;
   install-engine) cmd_install_engine "${2:?install-engine <tarball>}";;
+  install-arcface) shift; cmd_install_arcface "$@";;
+  use-engine) shift; cmd_use_engine "$@";;
   pull) cmd_pull;;
   activate) [ -n "${2:-}" ] || die "activate <tag>"; shift; cmd_activate "$@";;
   migrate) cmd_migrate;;

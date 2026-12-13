@@ -26,7 +26,14 @@
 #                     nginx) for other sites: the console listens on
 #                     127.0.0.1:PORT instead, and that web server forwards
 #                     --domain to it (the deploy prints the lines to add)
-#   --update-engine   reinstall the engine package even if the server has it
+#   --engine NAME     the face recogniser: ayonix (the Ayonix FRS package;
+#                     x86-64 servers only) or arcface (InsightFace's models,
+#                     fetched and verified for you; any server, ARM too).
+#                     Default: what the server already runs, else ayonix.
+#                     People enrolled under one engine are not matched by the
+#                     other: they must be enrolled again after a switch.
+#   --update-engine   reinstall the Ayonix engine package even if the server
+#                     has it
 #   --tag TAG         image tag (default: the commit, -dirty if modified)
 #   --skip-build      use ayonix-frs/{server,web}:TAG already built here
 #
@@ -38,6 +45,9 @@
 #   AYONIX_FRS_PACKAGE_URL  where to download ayonix_frs_1n-<ver>.tar.gz;
 #                           needed only while the server lacks the engine.
 #                           A Google Drive share link works.
+#   AYONIX_ARCFACE_FILE     with --engine arcface: a buffalo_l.zip on this
+#                           machine, to upload. Only for a server that can't
+#                           download it from GitHub itself.
 #   FRS_ADMIN_EMAIL         the console administrator's email (default
 #                           admin@ayonix.local)
 #   FRS_ADMIN_PASSWORD      its password, 8 characters or more; if unset the
@@ -53,6 +63,7 @@ REMOTE_ROOT=/opt/ayonix-frs
 DOMAIN="${AYONIX_DOMAIN:-}"
 LOCAL=""
 PROXY_PORT=""
+ENGINE_CHOICE=""
 UPDATE_ENGINE=""
 TAG=""
 SKIP_BUILD=""
@@ -61,6 +72,7 @@ while [ $# -gt 0 ]; do
     --domain) DOMAIN="${2:-}"; shift 2;;
     --local) LOCAL=1; shift;;
     --behind-proxy) PROXY_PORT="${2:?--behind-proxy needs the local port, e.g. 8780}"; shift 2;;
+    --engine) ENGINE_CHOICE="${2:?--engine is ayonix or arcface}"; shift 2;;
     --update-engine) UPDATE_ENGINE=1; shift;;
     --tag) TAG="${2:?--tag needs a value}"; shift 2;;
     --skip-build) SKIP_BUILD=1; shift;;
@@ -71,6 +83,8 @@ done
 
 step() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+case "$ENGINE_CHOICE" in ""|ayonix|arcface) ;; *) die "--engine is ayonix or arcface, not '$ENGINE_CHOICE'";; esac
 
 if [ -n "$DOMAIN" ]; then
   DOMAIN="$(printf '%s' "$DOMAIN" | tr '[:upper:]' '[:lower:]')"
@@ -190,15 +204,36 @@ sync_dir "$WORK/supabase" "$REMOTE_ROOT/supabase"
 sync_dir "$WORK/functions" "$REMOTE_ROOT/functions"
 sync_dir "$WORK/migrations" "$REMOTE_ROOT/migrations"
 
-# ── 5. The engine package ───────────────────────────────────
+# ── 5. The engine ───────────────────────────────────────────
+# The recogniser this server runs: the one asked for, else the one it has.
+FACE_ENGINE="${ENGINE_CHOICE:-$(on_server engine </dev/null)}"
+echo "recognition engine: $FACE_ENGINE"
 engine="$(on_server engine-status </dev/null)"
 RECREATE=""
-if [ "$engine" != ok ] || [ -n "$UPDATE_ENGINE" ]; then
+if [ "$FACE_ENGINE" = arcface ]; then
+  # Models, not a package: they go into a folder the engine container already
+  # has mounted, and the engine is recreated anyway when its engine setting
+  # changes, so nothing else restarts.
+  if [ "$(on_server arcface-status </dev/null)" = ok ]; then
+    echo "ArcFace models: already installed"
+  elif [ -n "${AYONIX_ARCFACE_FILE:-}" ]; then
+    [ -f "$AYONIX_ARCFACE_FILE" ] || die "AYONIX_ARCFACE_FILE: no such file: $AYONIX_ARCFACE_FILE"
+    step "Uploading the ArcFace models ($(du -h "$AYONIX_ARCFACE_FILE" | cut -f1))"
+    mkdir -p "$WORK/incoming"
+    cp "$AYONIX_ARCFACE_FILE" "$WORK/incoming/buffalo_l.zip"
+    sync_dir "$WORK/incoming" "$REMOTE_ROOT/incoming" --info=progress2
+    rm -f "$WORK/incoming/buffalo_l.zip"
+    on_server install-arcface --from "$REMOTE_ROOT/incoming/buffalo_l.zip" </dev/null
+  else
+    step "Installing the ArcFace models (the server downloads them from GitHub and checks them)"
+    on_server install-arcface </dev/null
+  fi
+elif [ "$engine" != ok ] || [ -n "$UPDATE_ENGINE" ]; then
   url="${AYONIX_FRS_PACKAGE_URL:-}"
   if [ -z "$url" ] && [ "$engine" = ok ]; then
     die "--update-engine needs AYONIX_FRS_PACKAGE_URL: where to download the new package"
   fi
-  [ -n "$url" ] || die "the server has no usable Ayonix FRS engine ($engine). Set AYONIX_FRS_PACKAGE_URL to the package (ayonix_frs_1n-<ver>.tar.gz), or copy it to the server yourself and run: sudo ayonix-frs install-engine <file>"
+  [ -n "$url" ] || die "the server has no usable Ayonix FRS engine ($engine). Set AYONIX_FRS_PACKAGE_URL to the package (ayonix_frs_1n-<ver>.tar.gz), or copy it to the server yourself and run: sudo ayonix-frs install-engine <file>. Or run on ArcFace for now: --engine arcface"
   # A Drive share link opens a web page; this is the file behind it. confirm=t
   # skips the "can't scan this file for viruses" page large files get.
   if [[ "$url" =~ drive\.google\.com/(file/d/|open\?id=|uc\?.*id=)([A-Za-z0-9_-]+) ]]; then
@@ -245,7 +280,7 @@ fi
 
 # ── 7. Start it ─────────────────────────────────────────────
 step "Starting $TAG"
-activate=(activate "$TAG" --site "$SITE" --tls "$TLS" --skip-jwt "$SKIP_JWT")
+activate=(activate "$TAG" --site "$SITE" --tls "$TLS" --engine "$FACE_ENGINE" --skip-jwt "$SKIP_JWT")
 [ -n "$PROXY_PORT" ] && activate+=(--port "$PROXY_PORT")
 [ -n "$RECREATE" ] && activate+=(--recreate)
 on_server "${activate[@]}" </dev/null
@@ -318,8 +353,10 @@ Deployed $TAG to $DEST.
 
   Console:  $URL
   Sign in:  $email, with $where
+  Engine:   $FACE_ENGINE
 EOF
 [ "$TLS" = internal ] && echo "  (self-signed certificate: the browser warns once. Deploy with --domain for a trusted one.)"
+[ "$FACE_ENGINE" = arcface ] && echo "  (ArcFace's models are licensed for research / non-commercial use only. To use the Ayonix engine once you have its package for this server: sudo ayonix-frs install-engine <package>, then sudo ayonix-frs use-engine ayonix. People enrolled meanwhile must be enrolled again.)"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
     echo "### Ayonix FRS deployed"

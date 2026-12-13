@@ -79,11 +79,14 @@ cp ~/.insightface/models/buffalo_l/det_10g.onnx ./
 cp ~/.insightface/models/buffalo_l/2d106det.onnx ./
 cp ~/.insightface/models/buffalo_l/w600k_r50.onnx ./
 
-# Option B: Direct download
-wget https://huggingface.co/deepinsight/insightface/resolve/main/models/buffalo_l/det_10g.onnx
-wget https://huggingface.co/deepinsight/insightface/resolve/main/models/buffalo_l/2d106det.onnx
-wget https://huggingface.co/deepinsight/insightface/resolve/main/models/buffalo_l/w600k_r50.onnx
+# Option B: Direct download, from the InsightFace project's release (~290 MB).
+# (The Hugging Face links this guide used to give no longer work.)
+wget https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip
+unzip -j buffalo_l.zip det_10g.onnx 2d106det.onnx w600k_r50.onnx
 ```
+
+The SHA-256 of each of the three files is pinned in `deploy/tencent/server.sh`
+(`arcface_sha256`), which downloads and checks them for the server deploy.
 
 ### 2. Install & Start
 

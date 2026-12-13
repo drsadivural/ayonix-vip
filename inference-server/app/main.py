@@ -32,6 +32,7 @@ from .face_engine import (
     image_from_base64,
     get_face_app,
     get_last_inference_debug,
+    preload_offline_models,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -92,6 +93,17 @@ def _engine_meta(embedding: Optional[list] = None) -> dict:
         if eng is not None:
             meta["calibration"] = eng.calibration(embedding)
     return meta
+
+
+def _warm_arcface() -> None:
+    """Load the ArcFace models in the background (see lifespan). A failure is
+    logged and the first request that needs them reports it."""
+    t0 = time.time()
+    try:
+        preload_offline_models(settings.models_dir, settings.gpu_enabled)
+        logger.info("[Engine] ArcFace models loaded in %.1fs", time.time() - t0)
+    except Exception as e:
+        logger.error("[Engine] ArcFace models did not load from %s: %s", settings.models_dir, e)
 
 
 def _register_engine_scorer(db) -> None:
@@ -224,6 +236,10 @@ async def lifespan(app: FastAPI):
     # takes several seconds to load, and requests that arrive meanwhile wait
     # for it instead of failing or being answered by the wrong engine.
     engine_choice = ayonix_engine.start(settings)
+    if engine_choice == "arcface" and settings.offline_mode:
+        # The ArcFace models load on first use, which would make the first
+        # face a camera shows wait for them. Load them now instead.
+        threading.Thread(target=_warm_arcface, name="arcface-warmup", daemon=True).start()
 
     if settings.offline_mode:
         db = _get_offline_db()

@@ -5,7 +5,8 @@ One Linux server runs the whole system:
 - the console (frs.ayonix.com);
 - its own database, sign-in, file storage, realtime updates and edge functions,
   which are the open-source Supabase services the hosted project used to run on;
-- the Ayonix FRS 1:N engine.
+- the face recogniser: the Ayonix FRS 1:N engine, or ArcFace (InsightFace's models;
+  see [Recognition engine](#recognition-engine)).
 
 It doesn't depend on supabase.com, Lovable or any other hosted service. The
 scripts are written for Tencent Cloud, but any Ubuntu server works.
@@ -40,7 +41,7 @@ from **Settings → Gateways**.
 |---|---|
 | Image | **Ubuntu Server 24.04 LTS** (22.04 also works) |
 | Size | 4 vCPU / 8 GB RAM at least; 8 vCPU / 16 GB for many cameras. 80 GB disk. |
-| CPU | **x86-64** (Intel or AMD), with AVX2. **Not ARM**: the engine package is built for x86-64 only. On an ARM server (on AWS, the Graviton types, whose names have a "g": m6g, c7g, r6g) it can't run, and emulating it takes about 10 minutes per image. The deploy checks this when it installs the package and stops before changing anything. |
+| CPU | **x86-64** (Intel or AMD), with AVX2, for the Ayonix engine: its package is built for x86-64 only. On an ARM server (on AWS, the Graviton types, whose names have a "g": m6g, c7g, r6g) it can't run, and emulating it takes about 10 minutes per image. The deploy checks this when it installs the package and stops before changing anything. **An ARM server works with the ArcFace engine** (`--engine arcface`). |
 | Login | An **SSH key pair**, or a password, for the `ubuntu` user |
 
 The engine runs on CPU. More cores give faster matches.
@@ -178,8 +179,10 @@ deploy. Set these up first in **Settings → Secrets and variables → Actions**
 2. **Generates every secret** in `/opt/ayonix-frs/.env` on the first deploy:
    the database password, the JWT secret, the API keys signed with it, and the
    engine's key. They never leave the server, and later deploys keep them.
-3. **Installs the engine package** and verifies every file against its
-   `SHA256SUMS`. This happens only the first time, or with `--update-engine`.
+3. **Installs the engine.** The Ayonix package is verified file by file
+   against its `SHA256SUMS`; this happens only the first time, or with
+   `--update-engine`. With `--engine arcface` the server downloads the two
+   ArcFace models itself and checks each against a pinned SHA-256.
 4. **Gets the images.** The console and engine images are built from this
    repository. The server pulls the Supabase images from `ghcr.io` itself; if
    it can't, the deploy sends them along.
@@ -247,6 +250,7 @@ sudo ayonix-frs login             # the administrator's email and password
 sudo ayonix-frs backup            # dump the database and photos to /opt/ayonix-frs/backups
 sudo ayonix-frs restore <dir> --yes
 sudo ayonix-frs rollback          # the previous deploy's images
+sudo ayonix-frs use-engine arcface|ayonix   # switch the face recogniser
 ```
 
 `rollback` goes back to the previous images only. The database keeps the
@@ -262,6 +266,59 @@ ssh -L 3000:127.0.0.1:3000 ubuntu@<server IP>
 
 Studio has no sign-in of its own. The tunnel is the lock, so never open port
 3000 in the firewall.
+
+## Recognition engine
+
+Two recognisers can run behind the same console:
+
+| | Ayonix FRS 1:N | ArcFace |
+|---|---|---|
+| Server | x86-64 only, for now | x86-64 and ARM |
+| Comes from | the package you download (about 1.9 GB) | InsightFace's `buffalo_l` models (about 290 MB), fetched and verified by the deploy |
+| Template | 1536 numbers | 512 numbers |
+| Match score | calibrated confidence | cosine similarity |
+
+Choose one when you deploy, or switch later:
+
+```bash
+# deploy with ArcFace (the server downloads the models and checks them)
+sudo deploy/tencent/deploy.sh --local --domain frs.example.com --engine arcface
+
+# switch a running server. It restarts the engine, checks the console can
+# still extract a face template, and goes back by itself if it can't.
+sudo ayonix-frs use-engine arcface
+sudo ayonix-frs use-engine ayonix
+```
+
+A deploy without `--engine` keeps whatever the server runs, and a new server
+runs Ayonix. `sudo ayonix-frs status` says which, and whether each one's files
+are installed.
+
+**ArcFace on an ARM server, until the Ayonix package is built for ARM.** Deploy
+with `--engine arcface`. When you have the ARM build of the package, install it
+and switch:
+
+```bash
+sudo ayonix-frs install-engine <the package>
+sudo ayonix-frs use-engine ayonix
+```
+
+**People are enrolled per engine.** A template from one engine can't be
+compared with one from the other, so after a switch the people enrolled under
+the old engine are not matched until they are enrolled again. Nothing is
+deleted (their photos stay, and their old templates are ignored), and
+`use-engine` tells you how many people this affects. Enrol them again from
+**Enrollment**, or switch back. Check the **Match Threshold** in Settings too:
+with ArcFace it is a cosine similarity (0.48 by default).
+
+**ArcFace models.** `install-arcface` fetches `buffalo_l.zip` from the
+InsightFace project's GitHub release, takes `det_10g.onnx` and `w600k_r50.onnx`
+(and the optional `2d106det.onnx`) out of it, and installs them only if each
+matches the SHA-256 this repository pins. On a server that can't reach GitHub,
+download the zip elsewhere and give it: `sudo ayonix-frs install-arcface --from
+buffalo_l.zip`, or `AYONIX_ARCFACE_FILE=buffalo_l.zip deploy.sh ...` from your
+machine. The models are loaded when the engine starts, so the first face a
+camera shows is matched at once.
 
 ## Backups
 
@@ -352,5 +409,12 @@ only**. Putting them on a public server doesn't change that. A commercial
 deployment needs those weights commercially licensed or replaced; see the
 package's `LICENSE_NOTICE.md`. The package is never stored in this
 repository: the deploy downloads it from your link.
+
+**ArcFace has the same restriction.** InsightFace's models (`det_10g.onnx`,
+`w600k_r50.onnx`, `2d106det.onnx`) are released for non-commercial research
+use only. Running ArcFace on a public server for a business doesn't change
+that: it is a stopgap for testing and for a server the Ayonix package can't
+run on yet, not a licence. The models are never stored in this repository: the
+server downloads them.
 
 The vendored Supabase files under `supabase/` are Apache 2.0 (`supabase/LICENSE`).
