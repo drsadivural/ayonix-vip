@@ -47,12 +47,19 @@ services:
       # certificate) or the server's IP (a self-signed one).
       AYONIX_SITE: ${AYONIX_SITE:?set by server.sh}
       AYONIX_TLS: ${AYONIX_TLS:-acme}
+      # What Caddy listens for: the site itself, or ":80" behind another web
+      # server on this machine (server.sh activate --tls proxy), which then
+      # also trusts that server's X-Forwarded-* headers.
+      AYONIX_LISTEN: ${AYONIX_LISTEN:-${AYONIX_SITE}}
+      AYONIX_TRUSTED_PROXIES: ${AYONIX_TRUSTED_PROXIES:-127.0.0.1/32}
       ANON_KEY: ${ANON_KEY:?set by server.sh}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?set by server.sh}
+    # 80/443 on every address (IPv4 and IPv6); behind another web server,
+    # a loopback port.
     ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+      - "${AYONIX_BIND:+${AYONIX_BIND}:}${AYONIX_HTTP_PORT:-80}:80"
+      - "${AYONIX_BIND:+${AYONIX_BIND}:}${AYONIX_HTTPS_PORT:-443}:443"
+      - "${AYONIX_BIND:+${AYONIX_BIND}:}${AYONIX_HTTPS_PORT:-443}:443/udp"
     volumes:
       - caddy-data:/data
       - caddy-config:/config
@@ -167,9 +174,9 @@ services:
 
   realtime:
     image: ghcr.io/supabase/realtime:v2.177.1
-    # Realtime finds its tenant from the host name it is called by; the
-    # gateway (web) sends this one.
-    container_name: realtime-dev.supabase-realtime
+    # Realtime finds its tenant from the host name it is called by, which
+    # the gateway (web) sets; the container's own name is free.
+    container_name: ayonix-realtime
     restart: unless-stopped
     depends_on:
       db:
@@ -315,7 +322,7 @@ services:
       ENABLED_FEATURES_LOGS_ALL: "false"
     # Only on the server's own loopback: open it through an SSH tunnel.
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${AYONIX_STUDIO_PORT:-3000}:3000"
     depends_on:
       - meta
     logging: *logging

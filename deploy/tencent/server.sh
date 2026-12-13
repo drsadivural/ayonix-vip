@@ -14,6 +14,9 @@
 #   sudo ayonix-frs restore <dir> --yes
 #                                 put a backup's data back (same version)
 #   sudo ayonix-frs rollback      go back to the previous deploy's images
+#   sudo ayonix-frs test-isolation
+#                                 sign up throwaway companies and try to cross
+#                                 from one to another; removes them again
 #
 # The steps deploy.sh drives:
 #   prepare [--admin-email E] [--company C]
@@ -24,7 +27,12 @@
 #   install-engine <tarball>      unpack and verify the Ayonix FRS package
 #   pull                          fetch the Supabase images from their
 #                                 registry; fails if the server cannot
-#   activate <tag> --site S [--tls acme|internal] [--skip-jwt a,b] [--recreate]
+#   activate <tag> --site S [--tls acme|internal|proxy] [--port N]
+#            [--skip-jwt a,b] [--recreate]
+#                                 --tls proxy: another web server on this
+#                                 machine already has 80/443; the console
+#                                 listens on 127.0.0.1:N (default 8780) for
+#                                 it to forward the site to
 #                                 load the shipped images, bring the database
 #                                 up to date, start everything, make the
 #                                 administrator, and check it all answers
@@ -195,6 +203,43 @@ cmd_engine_status() {
   fi
 }
 
+# The engine's native code is built for one CPU architecture. A package for
+# another one installs without complaint and then fails inside the container
+# ("embed_server exited during init"), and running it through x86 emulation on
+# ARM takes about 10 minutes for one image. So say so before anything changes.
+host_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64) echo x86-64;;
+    aarch64|arm64) echo aarch64;;
+    *) uname -m;;
+  esac
+}
+
+# The architecture a package's binary is built for: the ELF header's
+# e_machine field (2 bytes at offset 18) is 0x3e for x86-64, 0xb7 for aarch64.
+elf_arch() {
+  case "$(od -An -tx1 -j18 -N2 "$1" 2>/dev/null | tr -d ' \n')" in
+    3e00) echo x86-64;;
+    b700) echo aarch64;;
+    *) echo unknown;;
+  esac
+}
+
+# engine_arch_check DIR WHAT: stops unless DIR's engine can run on this host.
+engine_arch_check() {
+  local pkg host advice
+  pkg="$(elf_arch "$1/bin/embed_server")"
+  host="$(host_arch)"
+  # Not a binary this knows: leave it to the engine's own start-up.
+  if [ "$pkg" = unknown ] || [ "$pkg" = "$host" ]; then return 0; fi
+  if [ "$pkg" = x86-64 ]; then
+    advice="Use an x86-64 (Intel/AMD) server: on AWS not the Graviton types, which have a 'g' in the name (m6g, c7g, r6g), but m6i, c6i, c6a or similar"
+  else
+    advice="Use an ARM (aarch64) server: on AWS, the Graviton types (m6g, c7g, r6g)"
+  fi
+  die "$2 is built for $pkg, and this server is $host, so it can't run here (emulating it takes about 10 minutes per image). $advice. Or get a build of the package for $host from Ayonix. Nothing was changed."
+}
+
 cmd_install_engine() {
   local tarball="$1" stage="$ROOT/models/.ayonix_frs_1n.new" old="$ROOT/models/.ayonix_frs_1n.old"
   [ -f "$tarball" ] || die "no such file: $tarball"
@@ -207,6 +252,7 @@ cmd_install_engine() {
   say "verifying every file against SHA256SUMS"
   (cd "$stage/ayonix_frs_1n" && sha256sum -c --quiet SHA256SUMS) \
     || { rm -rf "$stage"; die "the package failed its own checksums; nothing was changed"; }
+  (engine_arch_check "$stage/ayonix_frs_1n" "the package ($(basename "$tarball"))") || { rm -rf "$stage"; exit 1; }
   [ -d "$ENGINE" ] && mv "$ENGINE" "$old"
   mv "$stage/ayonix_frs_1n" "$ENGINE"
   rm -rf "$stage" "$old"
@@ -255,7 +301,6 @@ prune_images() {
   for ref in $(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep '^ayonix-frs/' || true); do
     case "${ref##*:}" in "$keep_a"|"$keep_b") ;; *) docker image rm "$ref" >/dev/null 2>&1 || true;; esac
   done
-  docker image prune -f >/dev/null 2>&1 || true
 }
 
 # ── health ───────────────────────────────────────────────────
@@ -387,11 +432,17 @@ check_console() {
   local site tls url anon code body token deadline=$((SECONDS + 180))
   local -a curl_tls
   site="$(get_env AYONIX_SITE)"; tls="$(get_env AYONIX_TLS)"; anon="$(get_env ANON_KEY)"
-  url="https://$site"
-  # To this machine, whatever the address resolves to from here (for an IP,
-  # the public one may not loop back), still asking for the site by name.
-  curl_tls=(--noproxy "*" --connect-to "$site:443:127.0.0.1:443")
-  [ "$tls" = internal ] && curl_tls+=(-k)
+  if [ "$tls" = proxy ]; then
+    # Behind another web server: the console as that server reaches it.
+    url="http://$site"
+    curl_tls=(--noproxy "*" --connect-to "$site:80:127.0.0.1:$(get_env AYONIX_HTTP_PORT)")
+  else
+    url="https://$site"
+    # To this machine, whatever the address resolves to from here (for an
+    # IP, the public one may not loop back), still asking for the site by name.
+    curl_tls=(--noproxy "*" --connect-to "$site:443:127.0.0.1:443")
+    [ "$tls" = internal ] && curl_tls+=(-k)
+  fi
   while :; do
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${curl_tls[@]}" "$url/" || true)"
     [ "$code" = 200 ] && break
@@ -426,12 +477,13 @@ check_console() {
 
 # ── activate ─────────────────────────────────────────────────
 cmd_activate() {
-  local tag="$1" site="" tls="" skip_jwt="" recreate="" previous
+  local tag="$1" site="" tls="" port="" skip_jwt="" recreate="" previous
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --site) site="$2"; shift 2;;
       --tls) tls="$2"; shift 2;;
+      --port) port="$2"; shift 2;;
       --skip-jwt) skip_jwt="$2"; shift 2;;
       --recreate) recreate=1; shift;;
       *) die "activate: unknown option $1";;
@@ -441,8 +493,14 @@ cmd_activate() {
   [ -n "$site" ] || die "activate: --site (the domain or the server's IP) is needed the first time"
   [ -n "$tls" ] || tls="$(get_env AYONIX_TLS)"
   [ -n "$tls" ] || tls=acme
-  case "$tls" in acme|internal) ;; *) die "--tls is acme or internal";; esac
+  case "$tls" in acme|internal|proxy) ;; *) die "--tls is acme, internal or proxy";; esac
+  if [ "$tls" = proxy ]; then
+    [ -n "$port" ] || port="$(get_env AYONIX_HTTP_PORT)"
+    [ -n "$port" ] || port=8780
+    if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1024 ] || [ "$port" -gt 65534 ]; then die "--port wants a free port number from 1024 up"; fi
+  fi
   [ "$(cmd_engine_status)" = ok ] || die "the Ayonix FRS engine is not installed: run deploy.sh with its package URL"
+  engine_arch_check "$ENGINE" "the installed engine package"
 
   load_images "$tag"
   previous="$(get_env AYONIX_TAG)"
@@ -450,6 +508,15 @@ cmd_activate() {
   set_env AYONIX_SITE "$site"
   set_env AYONIX_TLS "$tls"
   set_env PUBLIC_URL "https://$site"
+  if [ "$tls" = proxy ]; then
+    set_env AYONIX_LISTEN ":80"
+    set_env AYONIX_BIND 127.0.0.1
+    set_env AYONIX_HTTP_PORT "$port"
+    set_env AYONIX_HTTPS_PORT "$((port + 1))"
+    set_env AYONIX_TRUSTED_PROXIES private_ranges
+  else
+    for key in AYONIX_LISTEN AYONIX_BIND AYONIX_HTTP_PORT AYONIX_HTTPS_PORT AYONIX_TRUSTED_PROXIES; do set_env "$key" ""; done
+  fi
   [ -n "$skip_jwt" ] && set_env FUNCTIONS_SKIP_JWT "$skip_jwt"
   local -a up=(up -d --remove-orphans)
   [ -n "$recreate" ] && up+=(--force-recreate)
@@ -466,7 +533,7 @@ cmd_activate() {
   # The functions are files on disk, read when the runtime starts.
   [ -n "$recreate" ] || compose restart functions >/dev/null
   say "waiting for the engine to load"
-  if ! wait_healthy 480 ayonix-server ayonix-functions ayonix-web realtime-dev.supabase-realtime \
+  if ! wait_healthy 480 ayonix-server ayonix-functions ayonix-web ayonix-realtime \
        || ! cmd_admin || ! check_console; then
     say "engine: $(health_json)"
     [ -n "$previous" ] && [ "$previous" != "$tag" ] && say "the previous deploy ($previous) is still on disk: sudo ayonix-frs rollback"
@@ -562,9 +629,24 @@ cmd_restore() {
   say "restored $dir"
 }
 
+# deploy/tencent/test-isolation.py against this server's own console. It signs
+# up throwaway companies through the public API and tries to read, change and
+# delete each other's people, photos and profiles; see the script.
+cmd_test_isolation() {
+  local base
+  command -v python3 >/dev/null || die "python3 is needed for this"
+  [ -f "$ROOT/bin/test-isolation.py" ] || die "no $ROOT/bin/test-isolation.py: run deploy.sh"
+  if [ "$(get_env AYONIX_TLS)" = proxy ]; then base="http://127.0.0.1:$(get_env AYONIX_HTTP_PORT)"
+  else base="https://127.0.0.1"
+  fi
+  say "checking tenant isolation through $base (throwaway companies, removed afterwards)"
+  # The address is this machine's own, so name the site it serves in the Host header.
+  python3 "$ROOT/bin/test-isolation.py" --base "$base" --host "$(get_env AYONIX_SITE)" --insecure --env-file "$ROOT/.env" "$@"
+}
+
 cmd_status() {
   say "deployed: $(get_env AYONIX_TAG)  previous: $(get_env AYONIX_PREVIOUS_TAG)"
-  say "address: https://$(get_env AYONIX_SITE)  engine package: $(cmd_engine_status)"
+  say "address: https://$(get_env AYONIX_SITE)$([ "$(get_env AYONIX_TLS)" = proxy ] && printf ' (through this machine'"'"'s web server, to 127.0.0.1:%s)' "$(get_env AYONIX_HTTP_PORT)")  engine package: $(cmd_engine_status)"
   compose ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
   say "engine: $(health_json)"
   say "database: $(psql_db -tAc 'select count(*) from supabase_migrations.schema_migrations' 2>/dev/null || echo '?') migrations, $(psql_db -tAc 'select count(*) from auth.users' 2>/dev/null || echo '?') users"
@@ -580,6 +662,7 @@ case "${1:-}" in
   admin) shift; cmd_admin "$@";;
   rollback) cmd_rollback;;
   backup) cmd_backup;;
+  test-isolation) shift; cmd_test_isolation "$@";;
   restore) shift; cmd_restore "$@";;
   status) cmd_status;;
   logs) shift; compose logs -f --tail 100 "$@";;

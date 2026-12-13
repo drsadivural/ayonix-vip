@@ -40,6 +40,7 @@ from **Settings → Gateways**.
 |---|---|
 | Image | **Ubuntu Server 24.04 LTS** (22.04 also works) |
 | Size | 4 vCPU / 8 GB RAM at least; 8 vCPU / 16 GB for many cameras. 80 GB disk. |
+| CPU | **x86-64** (Intel or AMD), with AVX2. **Not ARM**: the engine package is built for x86-64 only. On an ARM server (on AWS, the Graviton types, whose names have a "g": m6g, c7g, r6g) it can't run, and emulating it takes about 10 minutes per image. The deploy checks this when it installs the package and stops before changing anything. |
 | Login | An **SSH key pair**, or a password, for the `ubuntu` user |
 
 The engine runs on CPU. More cores give faster matches.
@@ -106,6 +107,36 @@ deploy key. `AYONIX_FRS_PACKAGE_URL` is the engine package. A Google Drive
 link shared as "Anyone with the link" works. It's needed only the first time.
 To update later, run `git pull` and the same `deploy.sh` command (without the
 package URL).
+
+### On a server that already runs a web server
+
+If the server already serves other sites on 80/443 (Caddy, nginx), the
+console can't take those ports. Deploy it behind that web server instead:
+
+```bash
+sudo deploy/tencent/deploy.sh --local --domain frs.ayonix.com --behind-proxy 8780
+```
+
+The console then listens only on `127.0.0.1:8780`. Your web server keeps the
+certificate and forwards the domain to that port. With Caddy, that's a
+separate file:
+
+```
+# /etc/caddy/ayonix-frs.caddy
+frs.ayonix.com {
+	reverse_proxy 127.0.0.1:8780
+}
+```
+
+Add `import /etc/caddy/ayonix-frs.caddy` to `/etc/caddy/Caddyfile`, then run
+`sudo caddy validate --config /etc/caddy/Caddyfile` and
+`sudo systemctl reload caddy`. The deploy also prints an nginx equivalent.
+Don't block the camera in that site's headers (for example, a
+`Permissions-Policy: camera=()`): Verification needs it.
+
+The stack's own names don't collide with another self-hosted Supabase on the
+same machine: its project is `ayonix-frs`, and its containers are
+`ayonix-*`.
 
 ### From another machine, over SSH
 
@@ -183,7 +214,9 @@ To change the administrator's password, put a new one in the second line of
 redeploy with `FRS_ADMIN_PASSWORD`.
 
 **Sign-up** is open, as before: a company signs up and gets its own
-organisation. Without a mail server, accounts are confirmed as soon as they
+organisation. A company name that is already registered is refused: people
+join an existing company only when its administrator adds them (User
+Management). Without a mail server, accounts are confirmed as soon as they
 sign up, and password-reset emails can't be sent. To send confirmation and
 reset emails, set your SMTP server in `/opt/ayonix-frs/.env`:
 
@@ -260,6 +293,35 @@ transaction, so if anything fails nothing changes. It then sets the
 administrator's password back to the current one. On a new server, deploy the
 version the backup came from first (it's written in the folder's `version`
 file), then restore.
+
+## Tenant isolation
+
+Each company sees only its own people, photos and settings. The database
+enforces it, with row-level security, storage policies, and guards on the
+sign-up and profile tables; `supabase/migrations/20261213100000_tenant_isolation.sql`
+explains what each one stops. To check it on a running server:
+
+```bash
+sudo ayonix-frs test-isolation
+```
+
+It signs up two throwaway companies through the public API, as a visitor
+would, and tries to cross from one to the other: sign-up naming an existing
+company, editing your own profile into a platform admin, reading, planting and
+deleting each other's photos, face search. It also checks that the legitimate
+paths still work (a company's own users, `create-user`, a platform admin).
+Everything it creates is removed again. It takes about a minute: run it after
+every deploy, and before opening a new server to the internet. (Sign-ups and
+sign-ins are limited to 30 per 5 minutes from one address; if it says the
+limit was reached, wait five minutes.)
+
+A platform admin sees every company, and nothing in the console or the API can
+make one: only the service role can, through `sudo ayonix-frs admin` and the
+edge functions. To see who has it:
+
+```bash
+sudo docker exec ayonix-db psql -U postgres -c "select email, tenant_id from public.profiles where is_platform_admin"
+```
 
 ## Cameras
 

@@ -6,8 +6,10 @@
 # project's API key on the routes that need one, and reach Realtime under the
 # host name it uses to find its tenant.
 #
-# Environment (compose.yml): AYONIX_SITE, ANON_KEY, SERVICE_ROLE_KEY, and
-# AYONIX_TLS ("acme" for a domain, "internal" for an IP address).
+# Environment (compose.yml): AYONIX_SITE, ANON_KEY, SERVICE_ROLE_KEY,
+# AYONIX_TLS ("acme" for a domain, "internal" for an IP address, "proxy"
+# behind another web server), AYONIX_LISTEN (the site, or ":80" behind a
+# proxy) and AYONIX_TRUSTED_PROXIES.
 {
 	# A browser sends no server name when the address is an IP; answer it
 	# with the site's certificate all the same.
@@ -15,6 +17,11 @@
 	# The self-signed authority lives in this container; there is no system
 	# trust store here to add it to.
 	skip_install_trust
+	# Behind another web server on this machine, its X-Forwarded-Proto
+	# (https) and client address pass through; nobody else's do.
+	servers {
+		trusted_proxies static {$AYONIX_TRUSTED_PROXIES:127.0.0.1/32}
+	}
 }
 
 (api_key_required) {
@@ -112,7 +119,10 @@
 	tls internal
 }
 
-{$AYONIX_SITE} {
+(tls-proxy) {
+}
+
+{$AYONIX_LISTEN} {
 	import tls-{$AYONIX_TLS:acme}
 	encode zstd gzip
 	route {
