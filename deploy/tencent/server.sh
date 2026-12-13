@@ -14,6 +14,9 @@
 #   sudo ayonix-frs restore <dir> --yes
 #                                 put a backup's data back (same version)
 #   sudo ayonix-frs rollback      go back to the previous deploy's images
+#   sudo ayonix-frs test-isolation
+#                                 sign up throwaway companies and try to cross
+#                                 from one to another; removes them again
 #
 # The steps deploy.sh drives:
 #   prepare [--admin-email E] [--company C]
@@ -626,6 +629,21 @@ cmd_restore() {
   say "restored $dir"
 }
 
+# deploy/tencent/test-isolation.py against this server's own console. It signs
+# up throwaway companies through the public API and tries to read, change and
+# delete each other's people, photos and profiles; see the script.
+cmd_test_isolation() {
+  local base
+  command -v python3 >/dev/null || die "python3 is needed for this"
+  [ -f "$ROOT/bin/test-isolation.py" ] || die "no $ROOT/bin/test-isolation.py: run deploy.sh"
+  if [ "$(get_env AYONIX_TLS)" = proxy ]; then base="http://127.0.0.1:$(get_env AYONIX_HTTP_PORT)"
+  else base="https://127.0.0.1"
+  fi
+  say "checking tenant isolation through $base (throwaway companies, removed afterwards)"
+  # The address is this machine's own, so name the site it serves in the Host header.
+  python3 "$ROOT/bin/test-isolation.py" --base "$base" --host "$(get_env AYONIX_SITE)" --insecure --env-file "$ROOT/.env" "$@"
+}
+
 cmd_status() {
   say "deployed: $(get_env AYONIX_TAG)  previous: $(get_env AYONIX_PREVIOUS_TAG)"
   say "address: https://$(get_env AYONIX_SITE)$([ "$(get_env AYONIX_TLS)" = proxy ] && printf ' (through this machine'"'"'s web server, to 127.0.0.1:%s)' "$(get_env AYONIX_HTTP_PORT)")  engine package: $(cmd_engine_status)"
@@ -644,6 +662,7 @@ case "${1:-}" in
   admin) shift; cmd_admin "$@";;
   rollback) cmd_rollback;;
   backup) cmd_backup;;
+  test-isolation) shift; cmd_test_isolation "$@";;
   restore) shift; cmd_restore "$@";;
   status) cmd_status;;
   logs) shift; compose logs -f --tail 100 "$@";;

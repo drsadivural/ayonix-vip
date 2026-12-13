@@ -162,7 +162,7 @@ done
 step "Staging the configuration, functions and migrations"
 mkdir -p "$WORK/stage/bin" "$WORK/functions" "$WORK/migrations"
 cp "$HERE/compose.yml" "$WORK/stage/compose.yml"
-cp "$HERE/server.sh" "$WORK/stage/bin/server.sh"
+cp "$HERE/server.sh" "$HERE/test-isolation.py" "$WORK/stage/bin/"
 cp -R "$HERE/supabase" "$WORK/supabase"
 rm -rf "$WORK/supabase/functions"
 # The directory the functions runtime serves: Supabase's router (main) and
@@ -181,7 +181,7 @@ echo "$(find "$WORK/functions" -mindepth 1 -maxdepth 1 -type d ! -name _shared !
 # rsync until prepare installs it.
 step "Preparing the server"
 tar -C "$WORK/stage" -cf - compose.yml bin \
-  | as_root "mkdir -p $REMOTE_ROOT && tar -xf - -C $REMOTE_ROOT --no-same-owner && chmod 755 $REMOTE_ROOT/bin/server.sh"
+  | as_root "mkdir -p $REMOTE_ROOT && tar -xf - -C $REMOTE_ROOT --no-same-owner && chmod 755 $REMOTE_ROOT/bin/server.sh $REMOTE_ROOT/bin/test-isolation.py"
 prepare=(prepare)
 [ -n "${FRS_ADMIN_EMAIL:-}" ] && prepare+=(--admin-email "$FRS_ADMIN_EMAIL")
 [ -n "${FRS_COMPANY:-}" ] && prepare+=(--company "$FRS_COMPANY")

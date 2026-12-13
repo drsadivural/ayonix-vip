@@ -214,7 +214,9 @@ To change the administrator's password, put a new one in the second line of
 redeploy with `FRS_ADMIN_PASSWORD`.
 
 **Sign-up** is open, as before: a company signs up and gets its own
-organisation. Without a mail server, accounts are confirmed as soon as they
+organisation. A company name that is already registered is refused: people
+join an existing company only when its administrator adds them (User
+Management). Without a mail server, accounts are confirmed as soon as they
 sign up, and password-reset emails can't be sent. To send confirmation and
 reset emails, set your SMTP server in `/opt/ayonix-frs/.env`:
 
@@ -291,6 +293,35 @@ transaction, so if anything fails nothing changes. It then sets the
 administrator's password back to the current one. On a new server, deploy the
 version the backup came from first (it's written in the folder's `version`
 file), then restore.
+
+## Tenant isolation
+
+Each company sees only its own people, photos and settings. The database
+enforces it, with row-level security, storage policies, and guards on the
+sign-up and profile tables; `supabase/migrations/20261213100000_tenant_isolation.sql`
+explains what each one stops. To check it on a running server:
+
+```bash
+sudo ayonix-frs test-isolation
+```
+
+It signs up two throwaway companies through the public API, as a visitor
+would, and tries to cross from one to the other: sign-up naming an existing
+company, editing your own profile into a platform admin, reading, planting and
+deleting each other's photos, face search. It also checks that the legitimate
+paths still work (a company's own users, `create-user`, a platform admin).
+Everything it creates is removed again. It takes about a minute: run it after
+every deploy, and before opening a new server to the internet. (Sign-ups and
+sign-ins are limited to 30 per 5 minutes from one address; if it says the
+limit was reached, wait five minutes.)
+
+A platform admin sees every company, and nothing in the console or the API can
+make one: only the service role can, through `sudo ayonix-frs admin` and the
+edge functions. To see who has it:
+
+```bash
+sudo docker exec ayonix-db psql -U postgres -c "select email, tenant_id from public.profiles where is_platform_admin"
+```
 
 ## Cameras
 

@@ -6,6 +6,8 @@ const corsHeaders = {
     "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
+const ROLES = ["admin", "operator", "viewer"];
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -60,35 +62,60 @@ Deno.serve(async (req) => {
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
+    if (role !== undefined && role !== null && !ROLES.includes(role)) {
+      return new Response(
+        JSON.stringify({ error: `role must be one of: ${ROLES.join(", ")}` }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
 
-    // Create user via admin API — assigns to caller's tenant automatically
+    // Create the user via the admin API. Nothing about a company goes in the
+    // metadata: it is what a person signing up themselves controls, so the
+    // sign-up trigger (handle_new_user) never takes a tenant from it. The
+    // company and role are assigned below, here, with the service role.
     const { data, error } = await sb.auth.admin.createUser({
       email,
       password,
       email_confirm: true,
-      user_metadata: {
-        full_name,
-        tenant_id: callerProfile?.tenant_id || "",
-      },
+      user_metadata: { full_name },
     });
 
-    if (error) {
-      return new Response(JSON.stringify({ error: error.message }), {
+    if (error || !data.user) {
+      return new Response(JSON.stringify({ error: error?.message ?? "Could not create the user" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    // Update role if not default viewer
-    if (role && role !== "viewer" && data.user) {
-      await sb
+    // The new user joins the caller's company. If either step fails, undo
+    // the user rather than leave one with no company, or the wrong role.
+    const undo = async (message: string) => {
+      await sb.auth.admin.deleteUser(data.user!.id);
+      return new Response(JSON.stringify({ error: message }), {
+        status: 500,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    };
+
+    if (callerProfile?.tenant_id) {
+      const { error: tenantError } = await sb
+        .from("profiles")
+        .update({ tenant_id: callerProfile.tenant_id })
+        .eq("id", data.user.id);
+      if (tenantError) return await undo(`Could not add the user to your company: ${tenantError.message}`);
+    }
+
+    // The default role is viewer.
+    if (role && role !== "viewer") {
+      const { error: roleError } = await sb
         .from("user_roles")
         .update({ role })
         .eq("user_id", data.user.id);
+      if (roleError) return await undo(`Could not set the user's role: ${roleError.message}`);
     }
 
     return new Response(
-      JSON.stringify({ ok: true, user_id: data.user?.id }),
+      JSON.stringify({ ok: true, user_id: data.user.id }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   } catch (err: any) {
