@@ -186,3 +186,22 @@ jobs:
           echo "$body"
           echo "$body" | python3 -c 'import sys, json; r = json.load(sys.stdin)["recognition"]; assert r["engine"] == "arcface" and r["state"] == "disabled", r'
           docker logs srv | tail -20
+
+  tencent-deploy:
+    name: Self-hosted deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell scripts
+        run: shellcheck deploy/tencent/*.sh deploy/tencent/supabase/realtime/*.sh
+
+      # Nothing else exercises deploy/tencent before a real deploy: the
+      # compose file's exposure (only the console public), and the gateway
+      # in front of the self-hosted Supabase services (API keys, prefixes,
+      # the console's runtime settings).
+      - name: Build the console image
+        run: docker build -f deploy/tencent/web.Dockerfile -t ayonix-frs/web:ci .
+
+      - name: Compose file and gateway
+        run: deploy/tencent/test.sh ayonix-frs/web:ci

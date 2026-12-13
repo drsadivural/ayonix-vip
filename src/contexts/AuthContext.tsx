@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { isServiceUnreachable } from "@/lib/authErrors";
 import type { Session } from "@supabase/supabase-js";
 
 export type AppRole = "admin" | "operator" | "viewer";
@@ -53,8 +54,9 @@ interface AuthContextValue {
   session: Session | null;
   currentRole: AppRole;
   loading: boolean;
-  login: (email: string, password: string) => Promise<{ error?: string }>;
-  signup: (email: string, password: string, fullName: string, companyName: string) => Promise<{ error?: string }>;
+  /** `unreachable`: the sign-in service never answered, so the credentials were not checked. */
+  login: (email: string, password: string) => Promise<{ error?: string; unreachable?: boolean }>;
+  signup: (email: string, password: string, fullName: string, companyName: string) => Promise<{ error?: string; unreachable?: boolean }>;
   logout: () => Promise<void>;
   hasPermission: (p: Permission) => boolean;
   isPlatformAdmin: boolean;
@@ -169,7 +171,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) return { error: error.message };
+    if (error) return { error: error.message, unreachable: isServiceUnreachable(error) };
     return {};
   }, []);
 
@@ -180,7 +182,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         "check_tenant_name_available",
         { p_company_name: companyName }
       );
-      if (rpcError) return { error: rpcError.message };
+      if (rpcError) return { error: rpcError.message, unreachable: isServiceUnreachable(rpcError) };
       if (available === false) {
         return { error: "Existing tenant found. Use your username and password." };
       }
@@ -197,7 +199,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         },
       },
     });
-    if (error) return { error: error.message };
+    if (error) return { error: error.message, unreachable: isServiceUnreachable(error) };
     return {};
   }, []);
 

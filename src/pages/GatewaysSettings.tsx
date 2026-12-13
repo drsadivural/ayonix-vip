@@ -3,8 +3,9 @@ import { Download, Copy, Check, Loader2, Wifi, WifiOff, MoreHorizontal, RefreshC
 import { useGateways, useGeneratePairingCode, usePairingCodes, useRenameGateway, useRevokeGateway, type Gateway } from "@/hooks/useGateways";
 import { useI18n } from "@/contexts/I18nContext";
 import { useTenant } from "@/contexts/TenantContext";
+import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 
-const API_BASE = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/gateway-api`;
+const API_BASE = functionUrl("gateway-api");
 
 interface ReleaseArtifact {
   url: string;
@@ -65,8 +66,8 @@ const GatewaysSettings = () => {
   useEffect(() => {
     fetch(`${API_BASE}/gateway-releases/latest`, {
       headers: {
-        apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-        Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
       },
     })
       .then(r => r.json())

@@ -39,6 +39,7 @@ const ru: Record<string, string> = {
   "auth.email": "Электронная почта", "auth.password": "Пароль", "auth.forgotPassword": "Забыли пароль?",
   "auth.resetPassword": "Сбросить пароль", "auth.verifyEmail": "Подтвердите вашу почту",
   "auth.invalidCredentials": "Неверный адрес или пароль.", "auth.accountLocked": "Аккаунт заблокирован.",
+  "auth.serviceUnreachable": "Не удаётся связаться со службой входа, поэтому адрес и пароль не проверялись. Повторите попытку через минуту; если это повторяется, служба недоступна.",
   "auth.fullName": "Полное имя", "auth.companyName": "Название компании", "auth.createAccount": "Создать аккаунт",
   "auth.alreadyHaveAccount": "Уже есть аккаунт?", "auth.dontHaveAccount": "Нет аккаунта?",
   "auth.existingTenant": "Найден существующий арендатор. Используйте логин и пароль.",

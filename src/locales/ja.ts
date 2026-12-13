@@ -101,6 +101,7 @@ const ja: Record<string, string> = {
   "auth.verifyEmail": "メールアドレスを確認してください",
   "auth.invalidCredentials": "メールまたはパスワードが無効です。",
   "auth.accountLocked": "アカウントがロックされています。",
+  "auth.serviceUnreachable": "サインインサービスに接続できないため、メールアドレスとパスワードは確認されていません。少し待ってからもう一度お試しください。続く場合はサービスが停止しています。",
   "auth.fullName": "氏名",
   "auth.companyName": "会社名",
   "auth.createAccount": "アカウントを作成",

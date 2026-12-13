@@ -2,7 +2,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { startPreload } from "@/lib/preloader";
 
@@ -13,6 +13,8 @@ import { TenantProvider } from "@/contexts/TenantContext";
 import { I18nProvider } from "@/contexts/I18nContext";
 import { LicenseProvider } from "@/contexts/LicenseContext";
 import { ProtectedRoute, LicensedShell } from "@/components/RouteGuards";
+import { PageErrorBoundary } from "@/components/AppErrorBoundary";
+import { lazyPage } from "@/lib/lazyPage";
 import { ThemeProvider } from "next-themes";
 import LoginPage from "./pages/LoginPage";
 import NotFound from "./pages/NotFound";
@@ -22,28 +24,30 @@ import NotFound from "./pages/NotFound";
 // one chunk that had to download before the login form could paint.
 // LoginPage and NotFound stay eager — the first is the cold entry point for
 // an unauthenticated visitor, and a lazy chunk there is a wasted round trip.
-const Dashboard        = lazy(() => import("./pages/Dashboard"));
-const Cameras          = lazy(() => import("./pages/Cameras"));
-const Enrollment       = lazy(() => import("./pages/Enrollment"));
-const EventHistory     = lazy(() => import("./pages/EventHistory"));
-const Integrations     = lazy(() => import("./pages/Integrations"));
-const SettingsPage     = lazy(() => import("./pages/SettingsPage"));
-const GatewaysSettings = lazy(() => import("./pages/GatewaysSettings"));
-const AlertsSettings   = lazy(() => import("./pages/AlertsSettings"));
-const Onboarding       = lazy(() => import("./pages/Onboarding"));
-const PipelineSettings = lazy(() => import("./pages/PipelineSettings"));
-const ModelManagement  = lazy(() => import("./pages/ModelManagement"));
-const Evaluation       = lazy(() => import("./pages/Evaluation"));
-const IndexManagement  = lazy(() => import("./pages/IndexManagement"));
-const PipelineAudit    = lazy(() => import("./pages/PipelineAudit"));
-const AdminTenants     = lazy(() => import("./pages/admin/AdminTenants"));
-const PlatformHealth   = lazy(() => import("./pages/admin/PlatformHealth"));
-const AdminAuditLogs   = lazy(() => import("./pages/admin/AdminAuditLogs"));
-const SystemDesign     = lazy(() => import("./pages/admin/SystemDesign"));
-const MenuVisibility   = lazy(() => import("./pages/admin/MenuVisibility"));
-const UserManagement   = lazy(() => import("./pages/UserManagement"));
-const LicensePage      = lazy(() => import("./pages/LicensePage"));
-const WatchlistPage    = lazy(() => import("./pages/Watchlist"));
+// lazyPage() rather than lazy(): a tab left open across a deploy reloads
+// itself for the new build instead of going blank (see lib/lazyPage).
+const Dashboard        = lazyPage(() => import("./pages/Dashboard"));
+const Cameras          = lazyPage(() => import("./pages/Cameras"));
+const Enrollment       = lazyPage(() => import("./pages/Enrollment"));
+const EventHistory     = lazyPage(() => import("./pages/EventHistory"));
+const Integrations     = lazyPage(() => import("./pages/Integrations"));
+const SettingsPage     = lazyPage(() => import("./pages/SettingsPage"));
+const GatewaysSettings = lazyPage(() => import("./pages/GatewaysSettings"));
+const AlertsSettings   = lazyPage(() => import("./pages/AlertsSettings"));
+const Onboarding       = lazyPage(() => import("./pages/Onboarding"));
+const PipelineSettings = lazyPage(() => import("./pages/PipelineSettings"));
+const ModelManagement  = lazyPage(() => import("./pages/ModelManagement"));
+const Evaluation       = lazyPage(() => import("./pages/Evaluation"));
+const IndexManagement  = lazyPage(() => import("./pages/IndexManagement"));
+const PipelineAudit    = lazyPage(() => import("./pages/PipelineAudit"));
+const AdminTenants     = lazyPage(() => import("./pages/admin/AdminTenants"));
+const PlatformHealth   = lazyPage(() => import("./pages/admin/PlatformHealth"));
+const AdminAuditLogs   = lazyPage(() => import("./pages/admin/AdminAuditLogs"));
+const SystemDesign     = lazyPage(() => import("./pages/admin/SystemDesign"));
+const MenuVisibility   = lazyPage(() => import("./pages/admin/MenuVisibility"));
+const UserManagement   = lazyPage(() => import("./pages/UserManagement"));
+const LicensePage      = lazyPage(() => import("./pages/LicensePage"));
+const WatchlistPage    = lazyPage(() => import("./pages/Watchlist"));
 
 const RouteFallback = () => (
   <div className="min-h-screen bg-background" aria-label="Loading" role="status" />
@@ -68,6 +72,7 @@ const App = () => (
           <BrowserRouter>
             {/* Outer boundary for routes that render outside AppLayout
                 (e.g. /onboarding); guarded routes suspend inside the layout. */}
+            <PageErrorBoundary>
             <Suspense fallback={<RouteFallback />}>
             <Routes>
               <Route path="/login" element={<LoginPage />} />
@@ -104,6 +109,7 @@ const App = () => (
               </Route>
             </Routes>
             </Suspense>
+            </PageErrorBoundary>
           </BrowserRouter>
           </LicenseProvider>
         </TenantProvider>

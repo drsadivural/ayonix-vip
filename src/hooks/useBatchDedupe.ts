@@ -11,8 +11,9 @@
 import { supabase } from "@/integrations/supabase/client";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { safeUUID } from "@/lib/uuid";
+import { functionUrl } from "@/lib/backend";
 
-const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
+const FUNC_URL = functionUrl("verification-api");
 
 export type BatchItemStatus =
   | "pending"

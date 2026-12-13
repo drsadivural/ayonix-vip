@@ -2,9 +2,10 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
+import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 
-const API_BASE = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/gateway-api`;
-const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+const API_BASE = functionUrl("gateway-api");
+const ANON_KEY = SUPABASE_ANON_KEY;
 
 async function getHeaders() {
   const base: Record<string, string> = {

@@ -1,0 +1,131 @@
+# Caddy in front of everything (compose.yml, service `web`): HTTPS, the
+# console's files, and the Supabase APIs on the same address.
+#
+# The API routes do what Supabase's own gateway does in its self-hosting
+# setup (Envoy, supabase/NOTICE.md): strip each service's prefix, ask for the
+# project's API key on the routes that need one, and reach Realtime under the
+# host name it uses to find its tenant.
+#
+# Environment (compose.yml): AYONIX_SITE, ANON_KEY, SERVICE_ROLE_KEY, and
+# AYONIX_TLS ("acme" for a domain, "internal" for an IP address).
+{
+	# A browser sends no server name when the address is an IP; answer it
+	# with the site's certificate all the same.
+	default_sni {$AYONIX_SITE}
+	# The self-signed authority lives in this container; there is no system
+	# trust store here to add it to.
+	skip_install_trust
+}
+
+(api_key_required) {
+	# The key comes as a header, or in the query for websockets.
+	@no_valid_key {
+		not header apikey {$ANON_KEY}
+		not header apikey {$SERVICE_ROLE_KEY}
+		not query apikey={$ANON_KEY}
+		not query apikey={$SERVICE_ROLE_KEY}
+	}
+	respond @no_valid_key `{"message":"Invalid API key"}` 401
+	# A key and no user token: act as the key's role, as the gateway does.
+	@key_without_token {
+		header apikey *
+		not header Authorization *
+	}
+	request_header @key_without_token Authorization "Bearer {http.request.header.apikey}"
+}
+
+# In order: the first that matches answers.
+(supabase_api) {
+	# Sign-in links from emails and redirects carry no API key.
+	@auth_open path /auth/v1/verify* /auth/v1/callback* /auth/v1/authorize* /auth/v1/.well-known/* /auth/v1/sso/saml/*
+	handle @auth_open {
+		uri strip_prefix /auth/v1
+		reverse_proxy auth:9999 {
+			header_up X-Forwarded-Prefix /auth/v1
+		}
+	}
+	handle_path /auth/v1/* {
+		import api_key_required
+		reverse_proxy auth:9999 {
+			header_up X-Forwarded-Prefix /auth/v1
+		}
+	}
+	handle_path /rest/v1/* {
+		import api_key_required
+		reverse_proxy rest:3000
+	}
+	# Storage and the functions check tokens themselves.
+	handle_path /storage/v1/* {
+		reverse_proxy storage:5000 {
+			header_up X-Forwarded-Prefix /storage/v1
+		}
+	}
+	handle_path /functions/v1/* {
+		reverse_proxy functions:9000 {
+			flush_interval -1
+		}
+	}
+	handle_path /realtime/v1/api/* {
+		import api_key_required
+		rewrite * /api{path}
+		reverse_proxy realtime:4000 {
+			header_up Host realtime-dev.supabase-realtime
+		}
+	}
+	handle_path /realtime/v1/* {
+		import api_key_required
+		rewrite * /socket{path}
+		reverse_proxy realtime:4000 {
+			header_up Host realtime-dev.supabase-realtime
+		}
+	}
+}
+
+(console) {
+	# This server's settings for the console: the API on the same address,
+	# and this server's public key. The build's public/env.js is the default.
+	handle /env.js {
+		header Content-Type "text/javascript; charset=utf-8"
+		header Cache-Control "no-store"
+		respond `window.__AYONIX_ENV__ = {"supabaseUrl": "same-origin", "supabaseAnonKey": "{$ANON_KEY}"};` 200
+	}
+	# Hashed file names: cache them for good, and answer a missing one with a
+	# 404 rather than the page, so a tab left open across a deploy fails to
+	# load the old script cleanly (and reloads itself, see src/lib/lazyPage.ts).
+	handle /assets/* {
+		root * /srv
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+	handle {
+		root * /srv
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+(tls-acme) {
+}
+
+(tls-internal) {
+	tls internal
+}
+
+{$AYONIX_SITE} {
+	import tls-{$AYONIX_TLS:acme}
+	encode zstd gzip
+	route {
+		import supabase_api
+		import console
+	}
+}
+
+# The same APIs, unencrypted, for the services inside the compose network
+# (the functions and Studio use http://web:8000). Not published.
+:8000 {
+	route {
+		import supabase_api
+		respond 404
+	}
+}

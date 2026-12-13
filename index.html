@@ -58,6 +58,10 @@
 
   <body>
     <div id="root"></div>
+    <!-- Runtime settings (src/lib/backend.ts): a self-hosted server serves its
+         own, naming its API and key. Classic and synchronous, so it has run
+         before the app module reads them. -->
+    <script src="/env.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

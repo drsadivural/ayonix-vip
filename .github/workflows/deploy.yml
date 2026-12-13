@@ -27,7 +27,8 @@ name: Deploy
 #   * Database migrations. `supabase db push` applies irreversible schema
 #     changes; that belongs in a reviewed, separate run, not a checkbox here.
 #   * The camera gateway installer. That is release.yml, on a gateway-v* tag.
-#   * The on-premise Docker stack. It runs on the operator's own hardware.
+#   * The on-premise Docker stack. It runs on the operator's own hardware,
+#     or on a Tencent Cloud server through deploy-tencent.yml.
 
 on:
   workflow_dispatch:

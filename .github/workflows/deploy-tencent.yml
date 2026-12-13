@@ -1,0 +1,168 @@
+name: Deploy to Tencent Cloud
+
+# Puts the whole Ayonix FRS stack on one Tencent Cloud server (Lighthouse or
+# CVM, Ubuntu 24.04): the console, its own database, sign-in, storage and
+# edge functions (self-hosted Supabase), and the FRS engine. The work is
+# deploy/tencent/deploy.sh; this builds the images with a layer cache, so a
+# redeploy sends the server only what changed. deploy/tencent/README.md walks
+# through creating the server; it can also be deployed from the server itself
+# (deploy.sh --local), without this workflow.
+#
+# Manual only, like deploy.yml: a deploy is a decision, not a side effect of
+# merging.
+#
+# Repository secrets (Settings → Secrets and variables → Actions):
+#
+#   TENCENT_HOST            The server's public IP (or a name that resolves
+#                           to it).
+#   TENCENT_SSH_KEY         The private key of the SSH key pair bound to the
+#                           server (Tencent Cloud console → SSH keys). The
+#                           whole file, BEGIN and END lines included.
+#   TENCENT_SSH_HOST_KEY    Optional, recommended: the server's host key, the
+#                           output of `ssh-keyscan -t ed25519 <host>` run once
+#                           from a machine you trust. Without it each run
+#                           trusts whichever key answers, and says so.
+#   AYONIX_FRS_PACKAGE_URL  Where to download ayonix_frs_1n-<ver>.tar.gz. Read
+#                           only while the server has no engine (the first
+#                           deploy) or when "update_engine" is ticked. A
+#                           Google Drive "Anyone with the link" URL works.
+#   FRS_ADMIN_PASSWORD      Optional: the console administrator's password,
+#                           8 characters or more. Without it the server makes
+#                           one; the run summary says where to read it.
+#
+# Repository variables (same page, Variables tab), all optional:
+#
+#   TENCENT_DOMAIN          The console's domain, e.g. frs-cn.ayonix.com, for
+#                           a Let's Encrypt certificate. Its A record must
+#                           point at the server. The "domain" input overrides
+#                           it for one run.
+#   TENCENT_SSH_USER        Default ubuntu (Tencent's Ubuntu images).
+#   TENCENT_SSH_PORT        Default 22.
+#   FRS_ADMIN_EMAIL         The administrator's email (sign-in name).
+#                           Default admin@ayonix.local.
+#   FRS_COMPANY             The administrator's organisation. Default Ayonix.
+
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: >-
+          Domain for the console (its A record must point at the server).
+          Empty uses the TENCENT_DOMAIN variable; with neither, the console is
+          https://<server IP> on a self-signed certificate.
+        required: false
+        default: ""
+      update_engine:
+        description: Reinstall the FRS engine package from AYONIX_FRS_PACKAGE_URL
+        type: boolean
+        default: false
+
+# One deploy at a time; queue rather than cancel, since stopping one halfway
+# leaves the server between versions.
+concurrency:
+  group: deploy-tencent
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Tencent Cloud server
+    runs-on: ubuntu-24.04
+    environment: tencent
+    timeout-minutes: 90
+    env:
+      TENCENT_HOST: ${{ secrets.TENCENT_HOST }}
+      TENCENT_SSH_USER: ${{ vars.TENCENT_SSH_USER || 'ubuntu' }}
+      TENCENT_SSH_PORT: ${{ vars.TENCENT_SSH_PORT || '22' }}
+      FRS_ADMIN_EMAIL: ${{ vars.FRS_ADMIN_EMAIL }}
+      FRS_COMPANY: ${{ vars.FRS_COMPANY }}
+      AYONIX_DOMAIN: ${{ inputs.domain || vars.TENCENT_DOMAIN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the secrets are present
+        env:
+          TENCENT_SSH_KEY: ${{ secrets.TENCENT_SSH_KEY }}
+        run: |
+          missing=""
+          [ -z "$TENCENT_HOST" ] && missing="$missing TENCENT_HOST"
+          [ -z "$TENCENT_SSH_KEY" ] && missing="$missing TENCENT_SSH_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing secret(s):$missing. Add them under Settings →" \
+                 "Secrets and variables → Actions; deploy/tencent/README.md" \
+                 "says where each comes from."
+            exit 1
+          fi
+
+      - name: Set up SSH
+        env:
+          TENCENT_SSH_KEY: ${{ secrets.TENCENT_SSH_KEY }}
+          TENCENT_SSH_HOST_KEY: ${{ secrets.TENCENT_SSH_HOST_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          # Keys pasted into the secrets page can pick up Windows line endings,
+          # which ssh refuses as "invalid format".
+          printf '%s\n' "$TENCENT_SSH_KEY" | tr -d '\r' > ~/.ssh/tencent
+          chmod 600 ~/.ssh/tencent
+          ssh-keygen -y -f ~/.ssh/tencent >/dev/null \
+            || { echo "::error::TENCENT_SSH_KEY is not a private key ssh can read (it must not have a passphrase)."; exit 1; }
+          [ "$TENCENT_SSH_PORT" = 22 ] && known="$TENCENT_HOST" || known="[$TENCENT_HOST]:$TENCENT_SSH_PORT"
+          if [ -n "$TENCENT_SSH_HOST_KEY" ]; then
+            # Accept "host type key" lines from ssh-keyscan, or a bare "type key".
+            printf '%s\n' "$TENCENT_SSH_HOST_KEY" | tr -d '\r' | while read -r a b c; do
+              [ -z "$a" ] && continue
+              case "$a" in ssh-*|ecdsa-*) echo "$known $a $b";; *) echo "$known $b $c";; esac
+            done > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "$TENCENT_SSH_PORT" -T 20 "$TENCENT_HOST" 2>/dev/null > ~/.ssh/known_hosts || true
+            [ -s ~/.ssh/known_hosts ] \
+              || { echo "::error::Nothing answered SSH on $TENCENT_HOST:$TENCENT_SSH_PORT. Open TCP $TENCENT_SSH_PORT in the server's firewall / security group."; exit 1; }
+            echo "::warning::TENCENT_SSH_HOST_KEY is not set, so this run trusted whatever key $TENCENT_HOST presented. Pin it: add the output of \`ssh-keyscan -t ed25519 $TENCENT_HOST\` as that secret."
+            ssh-keygen -lf ~/.ssh/known_hosts
+          fi
+          cat > ~/.ssh/config <<EOF
+          Host $TENCENT_HOST
+            IdentityFile ~/.ssh/tencent
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          EOF
+
+      - name: Image tag
+        id: tag
+        run: echo "tag=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      # The cache is what makes a redeploy small: an unchanged layer comes out
+      # of it byte for byte, keeps its digest, and deploy.sh's rsync skips it.
+      - name: Build the server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.offline
+          tags: ayonix-frs/server:${{ steps.tag.outputs.tag }}
+          load: true
+          cache-from: type=gha,scope=tencent-server
+          cache-to: type=gha,scope=tencent-server,mode=max
+
+      - name: Build the console image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/tencent/web.Dockerfile
+          tags: ayonix-frs/web:${{ steps.tag.outputs.tag }}
+          load: true
+          cache-from: type=gha,scope=tencent-web
+          cache-to: type=gha,scope=tencent-web,mode=max
+
+      - name: Deploy
+        env:
+          AYONIX_FRS_PACKAGE_URL: ${{ secrets.AYONIX_FRS_PACKAGE_URL }}
+          FRS_ADMIN_PASSWORD: ${{ secrets.FRS_ADMIN_PASSWORD }}
+        run: |
+          args=(--skip-build --tag "${{ steps.tag.outputs.tag }}")
+          [ "${{ inputs.update_engine }}" = true ] && args+=(--update-engine)
+          deploy/tencent/deploy.sh "${args[@]}"

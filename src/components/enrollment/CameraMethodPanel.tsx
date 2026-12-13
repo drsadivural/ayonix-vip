@@ -15,8 +15,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { toast } from "sonner";
+import { functionUrl } from "@/lib/backend";
 
-const FUNC_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/verification-api`;
+const FUNC_URL = functionUrl("verification-api");
 
 interface DuplicateWarning { faceId: string; personId: string; name: string; score: number; }
 

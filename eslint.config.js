@@ -5,7 +5,9 @@ import reactRefresh from "eslint-plugin-react-refresh";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["dist"] },
+  // deploy/tencent/supabase: Supabase's own files, vendored unchanged but for
+  // one (its NOTICE.md); kept as upstream wrote them.
+  { ignores: ["dist", "deploy/tencent/supabase"] },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     files: ["**/*.{ts,tsx}"],

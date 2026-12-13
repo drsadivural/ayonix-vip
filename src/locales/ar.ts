@@ -101,6 +101,7 @@ const ar: Record<string, string> = {
   "auth.verifyEmail": "تحقق من بريدك الإلكتروني",
   "auth.invalidCredentials": "بريد إلكتروني أو كلمة مرور غير صالحة.",
   "auth.accountLocked": "الحساب مقفل.",
+  "auth.serviceUnreachable": "تعذّر الوصول إلى خدمة تسجيل الدخول، لذلك لم يتم التحقق من بريدك الإلكتروني وكلمة المرور. حاول مرة أخرى بعد دقيقة؛ وإذا استمر ذلك فالخدمة متوقفة.",
   "auth.fullName": "الاسم الكامل",
   "auth.companyName": "اسم الشركة",
   "auth.createAccount": "إنشاء حساب",

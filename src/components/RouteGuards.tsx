@@ -1,10 +1,12 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLicense } from "@/contexts/LicenseContext";
 import { AppLayout } from "@/components/AppLayout";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isOfflineMode } from "@/lib/offlineMode";
+import { lazyPage } from "@/lib/lazyPage";
+import { PageErrorBoundary } from "@/components/AppErrorBoundary";
 
 export const GuardFallback = () => (
   <div className="min-h-screen bg-background flex items-center justify-center">
@@ -63,7 +65,9 @@ export const PageFallback = () => (
 // put while a route chunk downloads — only the content area swaps.
 const MainLayout = ({ children }: { children: React.ReactNode }) => (
   <AppLayout>
-    <Suspense fallback={<PageFallback />}>{children}</Suspense>
+    <PageErrorBoundary>
+      <Suspense fallback={<PageFallback />}>{children}</Suspense>
+    </PageErrorBoundary>
   </AppLayout>
 );
 
@@ -86,7 +90,7 @@ export const LicensedRoute = ({ children }: { children: React.ReactNode }) => (
   </RequireAuth>
 );
 
-const Verification = lazy(() => import("@/pages/Verification"));
+const Verification = lazyPage(() => import("@/pages/Verification"));
 
 /** The one route whose page survives navigating away from it. */
 export const KEPT_ALIVE_PATH = "/verification";
@@ -122,15 +126,19 @@ export function LicensedShell() {
         <AppLayout>
           {(opened || onVerification) && (
             <div hidden={!onVerification} data-keep-alive="verification">
-              <Suspense fallback={<PageFallback />}>
-                <Verification />
-              </Suspense>
+              <PageErrorBoundary>
+                <Suspense fallback={<PageFallback />}>
+                  <Verification />
+                </Suspense>
+              </PageErrorBoundary>
             </div>
           )}
           {!onVerification && (
-            <Suspense fallback={<PageFallback />}>
-              <Outlet />
-            </Suspense>
+            <PageErrorBoundary>
+              <Suspense fallback={<PageFallback />}>
+                <Outlet />
+              </Suspense>
+            </PageErrorBoundary>
           )}
         </AppLayout>
       </RequireLicense>

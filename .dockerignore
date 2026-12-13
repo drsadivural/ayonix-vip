@@ -1,0 +1,24 @@
+# Build context for the images built from the repository root:
+# docker/Dockerfile.offline, docker/Dockerfile.ui and deploy/tencent/
+# web.Dockerfile. The console's Dockerfiles copy the whole tree, so anything
+# not listed here lands in the build: a host node_modules would replace the
+# one `npm ci` just built for the image's platform.
+#
+# The tracked .env stays in: it holds the publishable VITE_ values the
+# console's build reads (a self-hosted server overrides them at runtime, see
+# src/lib/backend.ts). The untracked .env.local files are where secrets go,
+# and Vite would bake them into the bundle.
+.git
+node_modules
+**/node_modules
+dist
+logs
+**/__pycache__
+**/.pytest_cache
+**/.venv
+gateway/build
+gateway/dist
+docker/models
+docker/.env
+.env.local
+.env.*.local
