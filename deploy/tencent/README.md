@@ -40,6 +40,7 @@ from **Settings → Gateways**.
 |---|---|
 | Image | **Ubuntu Server 24.04 LTS** (22.04 also works) |
 | Size | 4 vCPU / 8 GB RAM at least; 8 vCPU / 16 GB for many cameras. 80 GB disk. |
+| CPU | **x86-64** (Intel or AMD), with AVX2. **Not ARM**: the engine package is built for x86-64 only. On an ARM server (on AWS, the Graviton types, whose names have a "g": m6g, c7g, r6g) it can't run, and emulating it takes about 10 minutes per image. The deploy checks this when it installs the package and stops before changing anything. |
 | Login | An **SSH key pair**, or a password, for the `ubuntu` user |
 
 The engine runs on CPU. More cores give faster matches.

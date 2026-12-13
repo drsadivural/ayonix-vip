@@ -200,6 +200,43 @@ cmd_engine_status() {
   fi
 }
 
+# The engine's native code is built for one CPU architecture. A package for
+# another one installs without complaint and then fails inside the container
+# ("embed_server exited during init"), and running it through x86 emulation on
+# ARM takes about 10 minutes for one image. So say so before anything changes.
+host_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64) echo x86-64;;
+    aarch64|arm64) echo aarch64;;
+    *) uname -m;;
+  esac
+}
+
+# The architecture a package's binary is built for: the ELF header's
+# e_machine field (2 bytes at offset 18) is 0x3e for x86-64, 0xb7 for aarch64.
+elf_arch() {
+  case "$(od -An -tx1 -j18 -N2 "$1" 2>/dev/null | tr -d ' \n')" in
+    3e00) echo x86-64;;
+    b700) echo aarch64;;
+    *) echo unknown;;
+  esac
+}
+
+# engine_arch_check DIR WHAT: stops unless DIR's engine can run on this host.
+engine_arch_check() {
+  local pkg host advice
+  pkg="$(elf_arch "$1/bin/embed_server")"
+  host="$(host_arch)"
+  # Not a binary this knows: leave it to the engine's own start-up.
+  if [ "$pkg" = unknown ] || [ "$pkg" = "$host" ]; then return 0; fi
+  if [ "$pkg" = x86-64 ]; then
+    advice="Use an x86-64 (Intel/AMD) server: on AWS not the Graviton types, which have a 'g' in the name (m6g, c7g, r6g), but m6i, c6i, c6a or similar"
+  else
+    advice="Use an ARM (aarch64) server: on AWS, the Graviton types (m6g, c7g, r6g)"
+  fi
+  die "$2 is built for $pkg, and this server is $host, so it can't run here (emulating it takes about 10 minutes per image). $advice. Or get a build of the package for $host from Ayonix. Nothing was changed."
+}
+
 cmd_install_engine() {
   local tarball="$1" stage="$ROOT/models/.ayonix_frs_1n.new" old="$ROOT/models/.ayonix_frs_1n.old"
   [ -f "$tarball" ] || die "no such file: $tarball"
@@ -212,6 +249,7 @@ cmd_install_engine() {
   say "verifying every file against SHA256SUMS"
   (cd "$stage/ayonix_frs_1n" && sha256sum -c --quiet SHA256SUMS) \
     || { rm -rf "$stage"; die "the package failed its own checksums; nothing was changed"; }
+  (engine_arch_check "$stage/ayonix_frs_1n" "the package ($(basename "$tarball"))") || { rm -rf "$stage"; exit 1; }
   [ -d "$ENGINE" ] && mv "$ENGINE" "$old"
   mv "$stage/ayonix_frs_1n" "$ENGINE"
   rm -rf "$stage" "$old"
@@ -459,6 +497,7 @@ cmd_activate() {
     if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1024 ] || [ "$port" -gt 65534 ]; then die "--port wants a free port number from 1024 up"; fi
   fi
   [ "$(cmd_engine_status)" = ok ] || die "the Ayonix FRS engine is not installed: run deploy.sh with its package URL"
+  engine_arch_check "$ENGINE" "the installed engine package"
 
   load_images "$tag"
   previous="$(get_env AYONIX_TAG)"
