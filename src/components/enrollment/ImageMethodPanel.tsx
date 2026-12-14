@@ -158,6 +158,8 @@ interface DiagnosticInfo {
 
 interface Props {
   onAddFaces: (faces: EnrollmentFace[]) => void;
+  /** Photos to look for faces in as soon as the panel opens (a batch photo enrolled by hand). */
+  initialFiles?: File[];
 }
 
 // ─── Self-test image: a simple inline 64x64 PNG with a generic face shape ───
@@ -197,7 +199,7 @@ function generateSelfTestCanvas(): HTMLCanvasElement {
   return c;
 }
 
-export default function ImageMethodPanel({ onAddFaces }: Props) {
+export default function ImageMethodPanel({ onAddFaces, initialFiles }: Props) {
   const [detecting, setDetecting] = useState(false);
   const [detectedFaces, setDetectedFaces] = useState<DetectedFace[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -251,7 +253,7 @@ export default function ImageMethodPanel({ onAddFaces }: Props) {
     return { detections: [], thresholdUsed: thresholds[thresholds.length - 1], inferenceTimeMs: 0 };
   }, []);
 
-  const handleFiles = useCallback(async (files: FileList | null) => {
+  const handleFiles = useCallback(async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;
 
     const ds = _detectorState();
@@ -347,6 +349,14 @@ export default function ImageMethodPanel({ onAddFaces }: Props) {
       setDetecting(false);
     }
   }, [runDetection, error]);
+
+  // A photo handed in (from a batch report): look for its faces straight away, once.
+  const handedInRef = useRef<File[] | null>(null);
+  useEffect(() => {
+    if (!initialFiles?.length || handedInRef.current === initialFiles) return;
+    handedInRef.current = initialFiles;
+    void handleFiles(initialFiles);
+  }, [initialFiles, handleFiles]);
 
   // Draw debug overlay
   useEffect(() => {
