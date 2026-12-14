@@ -102,7 +102,14 @@ def preprocess_frame(image: np.ndarray, source: str = "unknown", enhance: bool =
             gamma = float(np.clip(np.log(0.58) / np.log(max(mean_luma / 255.0, 0.08)), 0.65, 1.55))
             lut = np.array([np.clip(((i / 255.0) ** gamma) * 255.0, 0, 255) for i in range(256)], dtype=np.uint8)
             frame = cv2.LUT(frame, lut)
-            frame = cv2.fastNlMeansDenoisingColored(frame, None, 3, 3, 7, 21)
+            # A light blur, so CLAHE does not amplify sensor noise. This was
+            # fastNlMeansDenoisingColored, which took 260 ms on a webcam frame
+            # (x86) and 400-600 ms on the ARM server, about half of every live
+            # match, and most frames from an indoor webcam are dark enough to
+            # take this branch. Measured against galleries enrolled with it,
+            # the blur leaves matching where it was: same person 0.766-0.779
+            # vs 0.770-0.776, a different person -0.02 to -0.04 either way.
+            frame = cv2.GaussianBlur(frame, (3, 3), 0)
             frame = _enhance_rtsp_frame(frame)
 
     frame = np.ascontiguousarray(frame)
@@ -216,6 +223,12 @@ def _load_offline_sessions(models_dir: str, gpu: bool):
 
     logger.info(f"Offline ONNX models loaded from {models_dir}")
     return _offline_sessions
+
+
+def detection_size_for(h: int, w: int) -> int:
+    """The detector input that holds an h x w image without enlarging it:
+    its longer side rounded up to a multiple of 32, at least 160."""
+    return max(160, -(-max(h, w) // 32) * 32)
 
 
 def _resolve_fd_input_size(det_session, fallback: int = 640) -> tuple[int, int]:
@@ -556,6 +569,12 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     except Exception:
         det_size = default_det
     det_size = max(160, min(640, det_size))
+    # Never enlarge the image to detect in it. det_10g accepts any multiple of
+    # 32, and a 350-pixel face crop (what the console's webcam loop sends)
+    # scaled up to 640 gives the detector four times the pixels and no more
+    # detail: 67 ms instead of 17 ms here, 0.3-0.5 s instead of 0.1 s on the
+    # ARM server. Frames and photos 640 pixels or larger are detected as before.
+    det_size = min(det_size, detection_size_for(h, w))
 
     model_h, model_w = _resolve_fd_input_size(det_session, fallback=det_size)
     input_size = (model_h, model_w)
@@ -699,20 +718,28 @@ def detect_faces(image: np.ndarray, max_faces: int = 20, threshold: float = 0.5,
     return results
 
 
+class ImageDecodeError(ValueError):
+    """The bytes are not an image OpenCV can read: the caller's file, not a fault here."""
+
+
 def image_from_bytes(data: bytes) -> np.ndarray:
     """Decode image bytes to numpy array (BGR)."""
     arr = np.frombuffer(data, np.uint8)
-    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR) if arr.size else None
     if img is None:
-        raise ValueError("Failed to decode image")
+        raise ImageDecodeError("The file could not be read as an image (not a JPEG, PNG, WebP or BMP, or it is damaged).")
     return img
 
 
 def image_from_base64(b64: str) -> np.ndarray:
     """Decode base64 image to numpy array."""
     import base64
+    import binascii
 
     if "," in b64:
         b64 = b64.split(",", 1)[1]
-    data = base64.b64decode(b64)
+    try:
+        data = base64.b64decode(b64)
+    except (binascii.Error, ValueError) as e:
+        raise ImageDecodeError(f"The image data is not valid base64: {e}") from e
     return image_from_bytes(data)

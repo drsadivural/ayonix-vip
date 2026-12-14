@@ -33,6 +33,7 @@ from .face_engine import (
     get_face_app,
     get_last_inference_debug,
     preload_offline_models,
+    ImageDecodeError,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -313,6 +314,13 @@ app.add_middleware(
 # Added last so it wraps CORS: an unauthenticated caller is refused before any
 # handler runs. Covers WebSockets as well as HTTP — see app/auth.py.
 app.add_middleware(ApiKeyMiddleware)
+
+
+@app.exception_handler(ImageDecodeError)
+async def _image_decode_error(request: Request, exc: ImageDecodeError):
+    # The caller sent something that is not an image: a 400 that says so,
+    # not a 500 that reads as the engine failing.
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
 @app.exception_handler(EngineUnavailable)

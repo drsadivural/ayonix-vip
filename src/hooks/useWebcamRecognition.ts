@@ -16,12 +16,11 @@ import { getAuthHeadersOrPublic } from "@/lib/apiAuth";
 import {
   alignFaceCrop,
   normalizeLighting,
-  estimateHeadPose,
   EmbeddingStabilizer,
   UnknownCache,
   type UnknownRecord,
 } from "@/lib/faceProcessing";
-import { warmupRecognitionPipeline } from "@/lib/preloader";
+import { holdBrowserModelWarmup, warmupRecognitionPipeline } from "@/lib/preloader";
 import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 
@@ -37,16 +36,37 @@ let cachedAuthHeaders: Record<string, string> | null = null;
 let headersCacheTime = 0;
 const HEADERS_TTL = 30_000; // 30 seconds
 
+/**
+ * The signed-in user's headers, kept for 30 s.
+ *
+ * Only a signed-in user's headers are kept. This module is loaded early (the
+ * Verification page is prefetched while the login page is still showing), and
+ * it used to keep whatever it got then — headers without a user — for 30 s:
+ * every match request in the first half-minute after signing in was refused
+ * (401) and nothing was recognised until the cache ran out.
+ */
 async function getAuthHeaders(): Promise<Record<string, string>> {
   const now = Date.now();
   if (cachedAuthHeaders && now - headersCacheTime < HEADERS_TTL) {
     return cachedAuthHeaders;
   }
   const headers = await getAuthHeadersOrPublic();
-  cachedAuthHeaders = headers;
-  headersCacheTime = now;
+  if (headers.Authorization) {
+    cachedAuthHeaders = headers;
+    headersCacheTime = now;
+  } else {
+    cachedAuthHeaders = null;
+  }
   return headers;
 }
+
+/** Forget the cached headers: the session changed, or the server refused them. */
+export function forgetAuthHeaders(): void {
+  cachedAuthHeaders = null;
+}
+
+// Signing in or out, and token refreshes, take effect on the next request.
+supabase.auth.onAuthStateChange?.(() => forgetAuthHeaders());
 
 /** Prime the auth cache at import time so first recognition tick is instant */
 getAuthHeaders().catch(() => {});
@@ -190,62 +210,89 @@ function tagToCategory(tags: string[] | null): PersonCategory {
   return "Guest";
 }
 
+/** The crop's side, in face sizes: the face fills about 45% of it. */
+export const CROP_FACE_SCALE = 2.2;
+/** The face's size in the crop sent to the engine, in pixels. Larger faces are scaled down to it; smaller ones are not enlarged. */
+export const CROP_FACE_PX = 160;
+
+export interface CropBox { x: number; y: number; side: number; outSide: number }
+
 /**
- * Crop face from video, apply alignment and light normalization.
- * Returns { raw, processed } data URLs.
+ * Where to crop a face from a frame: a square CROP_FACE_SCALE times the face's
+ * size around its centre, kept inside the frame, and the size to draw it at.
+ *
+ * The crop used to be four face-widths wide and at least 320 pixels, which on
+ * a webcam frame is the whole frame: the engine then scaled it up to 640x640
+ * to look for the face again. This is about a quarter of the pixels to send,
+ * encode and search, and it matches the gallery as well (measured: 0.749-0.767
+ * against the enrolment photo, vs 0.757 for the whole frame). The engine
+ * aligns the face on the landmarks its own detector finds, so the margin only
+ * has to keep the whole head in view.
  */
-function cropAndProcessFace(
+export function faceCropBox(frameW: number, frameH: number, bbox: { x: number; y: number; w: number; h: number }): CropBox | null {
+  if (!frameW || !frameH) return null;
+  const faceSize = Math.max(bbox.w * frameW, bbox.h * frameH);
+  if (!(faceSize > 0)) return null;
+  const side = Math.min(Math.round(faceSize * CROP_FACE_SCALE), frameW, frameH);
+  const cx = (bbox.x + bbox.w / 2) * frameW;
+  const cy = (bbox.y + bbox.h / 2) * frameH;
+  const x = Math.round(Math.min(Math.max(cx - side / 2, 0), frameW - side));
+  const y = Math.round(Math.min(Math.max(cy - side / 2, 0), frameH - side));
+  const outSide = Math.max(1, Math.round(side * Math.min(1, CROP_FACE_PX / faceSize)));
+  return { x, y, side, outSide };
+}
+
+/**
+ * The face crop the engine gets, and, only if it is needed, the aligned and
+ * light-normalised version tried when the engine finds no face in the first.
+ */
+function cropFace(
   video: HTMLVideoElement,
   face: DetectedFace,
-): { raw: string | null; processed: string | null } {
+): { raw: string; processed: () => string | null } | null {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
-  if (!vw || !vh) return { raw: null, processed: null };
+  const box = faceCropBox(vw, vh, face.bbox);
+  if (!box) return null;
 
-  // Generous padding so the offline detector re-detects the face with the
-  // same proportions as enrolled photos (face occupies ~30–40% of the crop,
-  // not ~60%). Tight crops produce a different bbox geometry → the offline
-  // pipeline's bbox-derived 5-point alignment yields a different embedding
-  // and the gallery never matches, regardless of threshold.
-  const pad = 1.5;
-  const x = Math.max(0, (face.bbox.x - pad * face.bbox.w)) * vw;
-  const y = Math.max(0, (face.bbox.y - pad * face.bbox.h)) * vh;
-  const w = Math.min(vw - x, face.bbox.w * (1 + 2 * pad) * vw);
-  const h = Math.min(vh - y, face.bbox.h * (1 + 2 * pad) * vh);
+  const canvas = document.createElement("canvas");
+  canvas.width = box.outSide;
+  canvas.height = box.outSide;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(video, box.x, box.y, box.side, box.side, 0, 0, box.outSide, box.outSide);
 
-  // Preserve aspect ratio when upscaling — otherwise small crops get
-  // stretched non-uniformly to 160×160 and the embedding is geometrically
-  // distorted vs the gallery.
-  const minDim = 320;
-  let cw = Math.round(w);
-  let ch = Math.round(h);
-  if (cw < minDim || ch < minDim) {
-    const scale = minDim / Math.min(cw, ch);
-    cw = Math.round(cw * scale);
-    ch = Math.round(ch * scale);
-  }
-
-  const rawCanvas = document.createElement("canvas");
-  rawCanvas.width = cw;
-  rawCanvas.height = ch;
-  const rawCtx = rawCanvas.getContext("2d");
-  if (!rawCtx) return { raw: null, processed: null };
-  rawCtx.drawImage(video, Math.round(x), Math.round(y), Math.round(w), Math.round(h), 0, 0, cw, ch);
-
-  const rawDataUrl = rawCanvas.toDataURL("image/jpeg", 0.92);
-
+  const k = box.outSide / box.side;
   const lm = face.landmarks;
-  const leftEyePx = { x: (lm.leftEye.x * vw - x) * (rawCanvas.width / w), y: (lm.leftEye.y * vh - y) * (rawCanvas.height / h) };
-  const rightEyePx = { x: (lm.rightEye.x * vw - x) * (rawCanvas.width / w), y: (lm.rightEye.y * vh - y) * (rawCanvas.height / h) };
+  const toCrop = (p: { x: number; y: number }) => ({ x: (p.x * vw - box.x) * k, y: (p.y * vh - box.y) * k });
 
-  const pose = estimateHeadPose(lm.leftEye, lm.rightEye, lm.noseTip, lm.mouthLeft, lm.mouthRight);
-  console.log(`[Recognition] Pose: yaw=${pose.yaw.toFixed(1)}° pitch=${pose.pitch.toFixed(1)}° roll=${pose.roll.toFixed(1)}°`);
+  return {
+    raw: canvas.toDataURL("image/jpeg", 0.85),
+    processed: () => {
+      let aligned = alignFaceCrop(canvas, toCrop(lm.leftEye), toCrop(lm.rightEye), 160);
+      aligned = normalizeLighting(aligned, 0.8);
+      return aligned.toDataURL("image/jpeg", 0.92);
+    },
+  };
+}
 
-  let processedCanvas = alignFaceCrop(rawCanvas, leftEyePx, rightEyePx, 160);
-  processedCanvas = normalizeLighting(processedCanvas, 0.8);
-
-  const processedDataUrl = processedCanvas.toDataURL("image/jpeg", 0.92);
-  return { raw: rawDataUrl, processed: processedDataUrl };
+/**
+ * The whole frame, at most 640 pixels across, for the engine to find faces
+ * in itself: used for the first frames after the camera starts, before the
+ * browser's own face detector has reported anything.
+ */
+function captureFrameForEngine(video: HTMLVideoElement): { image: string; width: number; height: number } | null {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh || video.readyState < 2) return null;
+  const k = Math.min(1, 640 / Math.max(vw, vh));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(vw * k);
+  canvas.height = Math.round(vh * k);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  return { image: canvas.toDataURL("image/jpeg", 0.85), width: canvas.width, height: canvas.height };
 }
 
 function captureUnmirroredFrame(video: HTMLVideoElement): string | null {
@@ -308,6 +355,21 @@ const EVENT_COOLDOWN_MS = 5000; // 5 seconds between events for same person/trac
  * tighter poll changes is how quickly the *first* face reaches the matcher.
  */
 export const FACE_POLL_MS = 50;
+
+/**
+ * The longest the browser's face models wait to be warmed up while the camera's
+ * first frame is with the engine (see holdBrowserModelWarmup). It only bites
+ * when the engine is slow to answer; normally the first answer ends the wait.
+ */
+export const FIRST_ANSWER_HOLD_MS = 4000;
+
+/**
+ * For this long after the camera starts, and until the browser's own face
+ * detector reports a face, the engine looks for faces in the whole frame. That
+ * detector can take a second or two to load on a fresh page; the first match
+ * should not wait for it.
+ */
+export const FIRST_FRAMES_MS = 5000;
 
 function canEmitEvent(key: string): boolean {
   const last = eventCooldowns.get(key);
@@ -391,6 +453,22 @@ export function useWebcamRecognition(
   const providerRef = useRef<InferenceProvider>(getCachedProvider().ready ? getCachedProvider().provider : "huggingface");
   const providerMsgRef = useRef<string>(getCachedProvider().message || "");
   const unknownRecordsRef = useRef<UnknownRecord[]>([]);
+  // When the current camera session's first frame arrived, and whether the
+  // browser's face detector has reported a face since (see FIRST_FRAMES_MS).
+  const firstFramesUntilRef = useRef<number | null>(null);
+  const browserDetectorSeenRef = useRef(false);
+  // Ends this view's hold on the browser-model warm-up (see holdBrowserModelWarmup).
+  const releaseWarmupRef = useRef<(() => void) | null>(null);
+  const releaseWarmup = useCallback((afterPaint: boolean) => {
+    const release = releaseWarmupRef.current;
+    if (!release) return;
+    releaseWarmupRef.current = null;
+    // After the answer's setState, React renders in a task of its own and the
+    // browser paints after that. Priming released straight away would run
+    // first and hold the name off the screen, so it waits a moment longer.
+    if (afterPaint) setTimeout(release, 50);
+    else release();
+  }, []);
 
   // Sync with preloaded cache; if not ready yet, do a quick background fetch
   useEffect(() => {
@@ -471,10 +549,12 @@ export function useWebcamRecognition(
    * Returns the LiveDetection created (or null).
    */
   const processSingleFace = useCallback(async (
-    face: DetectedFace,
+    givenFace: DetectedFace | null,
     video: HTMLVideoElement,
   ): Promise<{ detection: LiveDetection | null; match: RecognitionMatch | null; diagnostics?: WebcamVerificationDiagnostics; debugImages?: RecognitionState["debugImages"] }> => {
     if (isOfflineMode) {
+      if (!givenFace) return { detection: null, match: null };
+      const face = givenFace;
       const frameImage = captureUnmirroredFrame(video);
       if (!frameImage) return { detection: null, match: null };
 
@@ -574,22 +654,22 @@ export function useWebcamRecognition(
       return { detection: null, match: null, diagnostics, debugImages: data.debugImages };
     }
 
-    const { raw: rawImage, processed: processedImage } = cropAndProcessFace(video, face);
-    if (!rawImage || !processedImage) return { detection: null, match: null };
-    // Build a clean identity thumbnail (head + shoulders) for UI display.
-    // The raw embedding crop above is intentionally tight for ArcFace; the
-    // UI thumbnail must look like a proper profile photo, not a face crop.
-    const identityThumb =
-      generateIdentityThumbnail(video, face.bbox)?.dataUrl || rawImage;
+    // With a face from the browser's detector, the engine gets a crop of it.
+    // Without one (the first frames, before that detector has reported), it
+    // gets the whole frame and finds the face itself.
+    const crop = givenFace ? cropFace(video, givenFace) : null;
+    const wholeFrame = givenFace ? null : captureFrameForEngine(video);
+    const rawImage = crop?.raw ?? wholeFrame?.image;
+    if (!rawImage) return { detection: null, match: null };
 
-    const trackId = face.trackId;
+    const trackId = givenFace?.trackId ?? "first-frames";
 
-    // Extract embedding — send RAW crop first (with generous padding).
-    // If raw crop fails (no face detected under occlusion/angle), retry with processed crop.
+    // Extract embedding — send the face crop first. If the engine finds no
+    // face in it (occlusion, angle), retry with the aligned, light-normalised crop.
     let embedding: number[] | null = null;
     let usedFallback = false;
 
-    const tryExtractEmbedding = async (imageData: string): Promise<{ embedding: number[] | null; noFace: boolean; calibration?: Calibration }> => {
+    const tryExtractEmbedding = async (imageData: string): Promise<{ embedding: number[] | null; noFace: boolean; calibration?: Calibration; bbox?: number[]; confidence?: number }> => {
       const authHeaders = await getAuthHeaders();
       const res = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
@@ -599,6 +679,7 @@ export function useWebcamRecognition(
 
       if (!res.ok) {
         const errText = await res.text();
+        if (res.status === 401) forgetAuthHeaders();
         console.warn(`[Recognition] Embedding extraction failed for track ${trackId}:`, errText);
         if (res.status === 503) {
           providerRef.current = "disabled";
@@ -611,19 +692,26 @@ export function useWebcamRecognition(
       if (!data.embedding || !Array.isArray(data.embedding)) {
         return { embedding: null, noFace: !!data.no_face };
       }
-      return { embedding: data.embedding, noFace: false, calibration: isCalibration(data.calibration) ? data.calibration : undefined };
+      return {
+        embedding: data.embedding,
+        noFace: false,
+        calibration: isCalibration(data.calibration) ? data.calibration : undefined,
+        bbox: Array.isArray(data.bbox) ? data.bbox : undefined,
+        confidence: typeof data.confidence === "number" ? data.confidence : undefined,
+      };
     };
 
-    // Attempt 1: raw crop (best for normal conditions)
+    // Attempt 1: the face crop (best for normal conditions), or the whole frame
     const attempt1 = await tryExtractEmbedding(rawImage);
     let calibration: Calibration | undefined;
     if (attempt1.embedding) {
       embedding = attempt1.embedding;
       calibration = attempt1.calibration;
-    } else if (attempt1.noFace && processedImage) {
+    } else if (attempt1.noFace && crop) {
       // Attempt 2: aligned + normalized crop (better for occlusion, angle, expressions)
       console.log(`[Recognition] Raw crop no-face for track ${trackId}, retrying with processed crop`);
-      const attempt2 = await tryExtractEmbedding(processedImage);
+      const processedImage = crop.processed();
+      const attempt2 = processedImage ? await tryExtractEmbedding(processedImage) : { embedding: null, noFace: true };
       if (attempt2.embedding) {
         embedding = attempt2.embedding;
         calibration = attempt2.calibration;
@@ -640,6 +728,15 @@ export function useWebcamRecognition(
     if (usedFallback) {
       console.log(`[Recognition] Using fallback embedding for track ${trackId}`);
     }
+
+    // The face: the browser detector's, or the one the engine found in the whole frame.
+    const face: DetectedFace = givenFace
+      ?? faceFromIdentifyFramePayload({ bbox: attempt1.bbox, confidence: attempt1.confidence }, null,
+        wholeFrame!.width, wholeFrame!.height, trackId);
+    // A clean identity thumbnail (head and shoulders) for the UI; the crop
+    // sent to the engine is tight, and does not look like a profile photo.
+    const identityThumb =
+      generateIdentityThumbnail(video, face.bbox)?.dataUrl || rawImage;
 
     // Multi-frame embedding stabilisation is for engines that report a raw
     // cosine. A calibrated engine's numbers describe this exact probe:
@@ -658,10 +755,14 @@ export function useWebcamRecognition(
     const identRes = await fetch(`${FUNC_URL}/identify`, {
       method: "POST",
       headers: identHeaders,
-      body: JSON.stringify({ tenant_id: tenantId, embedding, threshold: matcherThreshold, limit: 3 }),
+      // log: false — this loop records events itself: a match once per person
+      // (cooldown, with a photo), an unknown face once. The function would
+      // otherwise write a row for every frame.
+      body: JSON.stringify({ tenant_id: tenantId, embedding, threshold: matcherThreshold, limit: 3, log: false }),
     });
 
     if (!identRes.ok) {
+      if (identRes.status === 401) forgetAuthHeaders();
       console.warn(`[Recognition] Identify API error for track ${trackId}`);
       return { detection: null, match: null };
     }
@@ -740,6 +841,24 @@ export function useWebcamRecognition(
           detectedFaceThumbnail: identityThumb,
         };
         detectionsRef.current = [det, ...detectionsRef.current].slice(0, 100);
+        // One event per unknown face (the cache merges repeat sightings for
+        // 10 minutes), as the dashboard's "unknown today" counts them.
+        if (!isOfflineMode && canEmitEvent(`unknown_${unkRecord.key}`)) {
+          supabase
+            .from("verification_logs")
+            .insert({
+              tenant_id: tenantId,
+              person_id: null,
+              camera_id: null,
+              confidence: 0,
+              matched: false,
+              mode: "identify",
+              metadata: { camera_name: "Local Webcam", source: "webcam", track_id: trackId },
+            })
+            .then(({ error: logErr }) => {
+              if (logErr) console.warn("[Recognition] Failed to persist unknown event:", logErr.message);
+            });
+        }
       } else {
         const existingIdx = detectionsRef.current.findIndex((d) => d.id === `unknown_${unkRecord.key}`);
         if (existingIdx >= 0) {
@@ -766,8 +885,23 @@ export function useWebcamRecognition(
 
     const faces = facesRef.current;
     const video = videoRef.current;
+    const live = !!video && video.readyState >= 2;
+    if (!live) {
+      firstFramesUntilRef.current = null;
+      browserDetectorSeenRef.current = false;
+      releaseWarmup(false);
+    } else if (firstFramesUntilRef.current === null) {
+      firstFramesUntilRef.current = now + FIRST_FRAMES_MS;
+      if (!faces.length) releaseWarmupRef.current = holdBrowserModelWarmup(FIRST_ANSWER_HOLD_MS);
+    }
+    if (faces.length) {
+      browserDetectorSeenRef.current = true;
+      releaseWarmup(false); // the browser models are working already
+    }
+    const engineFindsFaces = live && !faces.length && !browserDetectorSeenRef.current
+      && firstFramesUntilRef.current !== null && now < firstFramesUntilRef.current;
 
-    if (!faces.length || !video || video.readyState < 2) {
+    if ((!faces.length && !engineFindsFaces) || !video || !live) {
       setState((s) => (s.status !== "no_face" && s.status !== "disabled" && s.status !== "no_enrolled" ? { ...s, status: s.enrolledCount === 0 ? "no_enrolled" : "no_face", currentMatch: null, topMatches: [], facesProcessed: 0 } : s));
       return;
     }
@@ -785,10 +919,10 @@ export function useWebcamRecognition(
 
     try {
       // Process every emitted face, sorted by area (largest first) only for stable UI ordering.
-      const sortedFaces = [...faces]
-        .sort((a, b) => (b.bbox.w * b.bbox.h) - (a.bbox.w * a.bbox.h));
-
-      console.log(`[Recognition] Processing ${sortedFaces.length} face(s) this tick`);
+      // `null`: no face from the browser yet, the engine looks in the whole frame.
+      const sortedFaces: (DetectedFace | null)[] = engineFindsFaces
+        ? [null]
+        : [...faces].sort((a, b) => (b.bbox.w * b.bbox.h) - (a.bbox.w * a.bbox.h));
 
       // Process every face, but do it sequentially so CPU-only offline installs
       // don't run several ONNX detection/recognition passes at the same time.
@@ -897,8 +1031,11 @@ export function useWebcamRecognition(
       setState((s) => ({ ...s, status: "error", error: e instanceof Error ? e.message : "Recognition failed" }));
     } finally {
       busyRef.current = false;
+      // The first answer is in (a match, unknown or an error): the browser
+      // models can warm up now.
+      releaseWarmup(true);
     }
-  }, [enabled, tenantId, facesRef, videoRef, threshold, intervalMs, processSingleFace]);
+  }, [enabled, tenantId, facesRef, videoRef, threshold, intervalMs, processSingleFace, releaseWarmup]);
 
   // Recognition loop.
   //
@@ -922,8 +1059,11 @@ export function useWebcamRecognition(
     if (!enabled) return;
     recognize();
     const iv = setInterval(recognize, Math.min(intervalMs, FACE_POLL_MS));
-    return () => clearInterval(iv);
-  }, [enabled, recognize, intervalMs]);
+    return () => {
+      clearInterval(iv);
+      releaseWarmup(false);
+    };
+  }, [enabled, recognize, intervalMs, releaseWarmup]);
 
   return { recognitionState: state, detectionsRef, unknownRecordsRef };
 }

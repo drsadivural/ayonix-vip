@@ -95,3 +95,14 @@ def test_an_unavailable_engine_is_a_503_with_the_reason(client, monkeypatch):
     image = "data:image/png;base64," + base64.b64encode(png.tobytes()).decode()
     r = client.post("/api/extract-embedding", json={"image": image})
     assert r.status_code == 503 and "no ayonix_frs_1n package" in r.json()["detail"]
+
+
+def test_a_file_that_is_not_an_image_is_a_400_that_says_so(client):
+    # It was an unhandled ValueError: a 500, which batch enrolment reported as
+    # the engine failing rather than the file being unreadable.
+    import base64
+    import os
+    for image in ("data:image/jpeg;base64," + base64.b64encode(os.urandom(4000)).decode(), "data:image/jpeg;base64,%%%not-base64%%%"):
+        r = client.post("/extract", json={"image": image})
+        assert r.status_code == 400, r.text
+        assert "image" in r.json()["detail"]
