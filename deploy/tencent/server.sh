@@ -51,11 +51,16 @@
 #   pull                          fetch the Supabase images from their
 #                                 registry; fails if the server cannot
 #   activate <tag> --site S [--tls acme|internal|proxy] [--port N]
+#            [--https-port N] [--http-port N] [--studio-port N]
 #            [--engine ayonix|arcface] [--skip-jwt a,b] [--recreate]
 #                                 --tls proxy: another web server on this
 #                                 machine already has 80/443; the console
 #                                 listens on 127.0.0.1:N (default 8780) for
-#                                 it to forward the site to
+#                                 it to forward the site to.
+#                                 --https-port / --http-port: serve an IP
+#                                 address on other ports than 443 / 80 when
+#                                 something that cannot forward holds them
+#                                 (IIS). Kept by later deploys until changed
 #                                 load the shipped images, bring the database
 #                                 up to date, start everything, make the
 #                                 administrator, and check it all answers
@@ -597,7 +602,7 @@ BLANK_JPEG='/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB
 # recognition function. With a domain this uses its real certificate, so it
 # also proves the certificate was issued.
 check_console() {
-  local site tls url anon code body token deadline=$((SECONDS + 180))
+  local site tls url port anon code body token deadline=$((SECONDS + 180))
   local -a curl_tls
   site="$(get_env AYONIX_SITE)"; tls="$(get_env AYONIX_TLS)"; anon="$(get_env ANON_KEY)"
   if [ "$tls" = proxy ]; then
@@ -605,10 +610,13 @@ check_console() {
     url="http://$site"
     curl_tls=(--noproxy "*" --connect-to "$site:80:127.0.0.1:$(get_env AYONIX_HTTP_PORT)")
   else
-    url="https://$site"
+    url="$(get_env PUBLIC_URL)"
+    [ -n "$url" ] || url="https://$site"
+    port="$(get_env AYONIX_HTTPS_PORT)"
+    [ -n "$port" ] || port=443
     # To this machine, whatever the address resolves to from here (for an
     # IP, the public one may not loop back), still asking for the site by name.
-    curl_tls=(--noproxy "*" --connect-to "$site:443:127.0.0.1:443")
+    curl_tls=(--noproxy "*" --connect-to "$site:$port:127.0.0.1:$port")
     [ "$tls" = internal ] && curl_tls+=(-k)
   fi
   while :; do
@@ -688,14 +696,20 @@ cmd_use_engine() {
 }
 
 # ── activate ─────────────────────────────────────────────────
+valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
+
 cmd_activate() {
-  local tag="$1" site="" tls="" port="" engine="" skip_jwt="" recreate="" previous
+  local tag="$1" site="" tls="" port="" https_port="" http_port="" studio_port="" engine="" skip_jwt="" recreate=""
+  local previous previous_tls public_url
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --site) site="$2"; shift 2;;
       --tls) tls="$2"; shift 2;;
       --port) port="$2"; shift 2;;
+      --https-port) https_port="$2"; shift 2;;
+      --http-port) http_port="$2"; shift 2;;
+      --studio-port) studio_port="$2"; shift 2;;
       --engine) engine="$2"; shift 2;;
       --skip-jwt) skip_jwt="$2"; shift 2;;
       --recreate) recreate=1; shift;;
@@ -705,14 +719,32 @@ cmd_activate() {
   [ -n "$engine" ] || engine="$(engine_name)"
   [ -n "$site" ] || site="$(get_env AYONIX_SITE)"
   [ -n "$site" ] || die "activate: --site (the domain or the server's IP) is needed the first time"
-  [ -n "$tls" ] || tls="$(get_env AYONIX_TLS)"
+  previous_tls="$(get_env AYONIX_TLS)"
+  [ -n "$tls" ] || tls="$previous_tls"
   [ -n "$tls" ] || tls=acme
   case "$tls" in acme|internal|proxy) ;; *) die "--tls is acme, internal or proxy";; esac
   if [ "$tls" = proxy ]; then
-    [ -n "$port" ] || port="$(get_env AYONIX_HTTP_PORT)"
+    [ -z "$https_port$http_port" ] \
+      || die "--https-port and --http-port serve the console directly; behind another web server (--tls proxy) it has neither"
+    if [ -z "$port" ] && [ "$previous_tls" = proxy ]; then port="$(get_env AYONIX_HTTP_PORT)"; fi
     [ -n "$port" ] || port=8780
     if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1024 ] || [ "$port" -gt 65534 ]; then die "--port wants a free port number from 1024 up"; fi
+  else
+    # Ports chosen once stay chosen: a later deploy need not repeat them.
+    if [ "$previous_tls" != proxy ]; then
+      [ -n "$https_port" ] || https_port="$(get_env AYONIX_HTTPS_PORT)"
+      [ -n "$http_port" ] || http_port="$(get_env AYONIX_HTTP_PORT)"
+    fi
+    [ -n "$https_port" ] || https_port=443
+    [ -n "$http_port" ] || http_port=80
+    valid_port "$https_port" || die "--https-port wants a port number, not '$https_port'"
+    valid_port "$http_port" || die "--http-port wants a port number, not '$http_port'"
+    [ "$https_port" != "$http_port" ] || die "HTTPS and HTTP cannot share port $https_port"
+    if [ "$tls" = acme ] && { [ "$https_port" != 443 ] || [ "$http_port" != 80 ]; }; then
+      die "a domain's certificate needs ports 80 and 443, and this server is set to $https_port and $http_port (--https-port 443 --http-port 80 moves it back). On other ports, serve the IP address (--tls internal), or put the domain behind the web server that has them (--tls proxy)"
+    fi
   fi
+  [ -z "$studio_port" ] || valid_port "$studio_port" || die "--studio-port wants a port number, not '$studio_port'"
   require_engine "$engine"
 
   load_images "$tag"
@@ -721,7 +753,7 @@ cmd_activate() {
   set_env AYONIX_SITE "$site"
   set_env AYONIX_TLS "$tls"
   set_env FACE_ENGINE "$engine"
-  set_env PUBLIC_URL "https://$site"
+  public_url="https://$site"
   if [ "$tls" = proxy ]; then
     set_env AYONIX_LISTEN ":80"
     set_env AYONIX_BIND 127.0.0.1
@@ -729,7 +761,23 @@ cmd_activate() {
     set_env AYONIX_HTTPS_PORT "$((port + 1))"
     set_env AYONIX_TRUSTED_PROXIES private_ranges
   else
-    for key in AYONIX_LISTEN AYONIX_BIND AYONIX_HTTP_PORT AYONIX_HTTPS_PORT AYONIX_TRUSTED_PROXIES; do set_env "$key" ""; done
+    if [ "$https_port" = 443 ]; then
+      set_env AYONIX_LISTEN ""
+      set_env AYONIX_HTTPS_PORT ""
+    else
+      # Caddy listens for the site on that port (so its redirect from plain
+      # HTTP names it), and Docker publishes the same port.
+      public_url="https://$site:$https_port"
+      set_env AYONIX_LISTEN "$site:$https_port"
+      set_env AYONIX_HTTPS_PORT "$https_port"
+    fi
+    if [ "$http_port" = 80 ]; then set_env AYONIX_HTTP_PORT ""; else set_env AYONIX_HTTP_PORT "$http_port"; fi
+    set_env AYONIX_BIND ""
+    set_env AYONIX_TRUSTED_PROXIES ""
+  fi
+  set_env PUBLIC_URL "$public_url"
+  if [ -n "$studio_port" ]; then
+    if [ "$studio_port" = 3000 ]; then set_env AYONIX_STUDIO_PORT ""; else set_env AYONIX_STUDIO_PORT "$studio_port"; fi
   fi
   [ -n "$skip_jwt" ] && set_env FUNCTIONS_SKIP_JWT "$skip_jwt"
   local -a up=(up -d --remove-orphans)
@@ -742,7 +790,7 @@ cmd_activate() {
   # the migrations refer to them, so they run after.
   cmd_migrate
 
-  say "starting $tag on https://$site"
+  say "starting $tag on $public_url"
   compose "${up[@]}"
   # The functions are files on disk, read when the runtime starts.
   [ -n "$recreate" ] || compose restart functions >/dev/null
@@ -1177,11 +1225,13 @@ PY
 # up throwaway companies through the public API and tries to read, change and
 # delete each other's people, photos and profiles; see the script.
 cmd_test_isolation() {
-  local base
+  local base port
   command -v python3 >/dev/null || die "python3 is needed for this"
   [ -f "$ROOT/bin/test-isolation.py" ] || die "no $ROOT/bin/test-isolation.py: run deploy.sh"
   if [ "$(get_env AYONIX_TLS)" = proxy ]; then base="http://127.0.0.1:$(get_env AYONIX_HTTP_PORT)"
-  else base="https://127.0.0.1"
+  else
+    port="$(get_env AYONIX_HTTPS_PORT)"
+    base="https://127.0.0.1${port:+:$port}"
   fi
   say "checking tenant isolation through $base (throwaway companies, removed afterwards)"
   # The address is this machine's own, so name the site it serves in the Host header.
@@ -1190,7 +1240,7 @@ cmd_test_isolation() {
 
 cmd_status() {
   say "deployed: $(get_env AYONIX_TAG)  previous: $(get_env AYONIX_PREVIOUS_TAG)"
-  say "address: https://$(get_env AYONIX_SITE)$([ "$(get_env AYONIX_TLS)" = proxy ] && printf ' (through this machine'"'"'s web server, to 127.0.0.1:%s)' "$(get_env AYONIX_HTTP_PORT)")"
+  say "address: $(get_env PUBLIC_URL)$([ "$(get_env AYONIX_TLS)" = proxy ] && printf ' (through this machine'"'"'s web server, to 127.0.0.1:%s)' "$(get_env AYONIX_HTTP_PORT)")"
   say "recognition: $(engine_name)  (Ayonix package: $(cmd_engine_status), ArcFace models: $(cmd_arcface_status))"
   compose ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
   say "engine: $(health_json)"
@@ -1219,7 +1269,7 @@ case "${1:-}" in
   logs) shift; compose logs -f --tail 100 "$@";;
   login)
     [ -f "$ROOT/admin-login" ] || die "no administrator yet: run a deploy"
-    say "console:  https://$(get_env AYONIX_SITE)"
+    say "console:  $(get_env PUBLIC_URL)"
     say "email:    $(admin_email)"
     say "password: $(admin_password)";;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 64;;

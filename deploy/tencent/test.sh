@@ -29,10 +29,11 @@ NET="frs-test-$$"
 STUB="$NET-stub"
 WEB="$NET-web"
 BEHIND="$NET-behind"
+PORTED="$NET-ported"
 ROOT_TMP="$(mktemp -d)"
 as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@"; fi; }
 cleanup() {
-  docker rm -f "$STUB" "$WEB" "$BEHIND" >/dev/null 2>&1 || true
+  docker rm -f "$STUB" "$WEB" "$BEHIND" "$PORTED" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   as_root rm -rf "$ROOT_TMP" >/dev/null 2>&1 || true
 }
@@ -62,16 +63,29 @@ for name, svc in c.items():
     if name not in ("web", "studio"):
         assert ports(name) == [], f"{name} publishes {ports(name)}"
 
+listen = c["web"]["environment"]["AYONIX_LISTEN"]
+public = "https://frs.example.com"
+studio = "3000"
 if mode == "proxy":
     assert ports("web") == ["127.0.0.1:8780/tcp", "127.0.0.1:8781/tcp", "127.0.0.1:8781/udp"], ports("web")
-    assert c["web"]["environment"]["AYONIX_LISTEN"] == ":80", c["web"]["environment"]["AYONIX_LISTEN"]
+    assert listen == ":80", listen
+elif mode == "ports":
+    # 443 and 80 taken (IIS): the console on 9443, plain HTTP on 9080.
+    public, studio = "https://frs.example.com:9443", "3330"
+    assert ports("web") == ["*:9080/tcp", "*:9443/tcp", "*:9443/udp"], ports("web")
+    assert listen == "frs.example.com:9443", listen
 else:
     assert ports("web") == ["*:443/tcp", "*:443/udp", "*:80/tcp"], ports("web")
-    assert c["web"]["environment"]["AYONIX_LISTEN"] == "frs.example.com", c["web"]["environment"]["AYONIX_LISTEN"]
-assert ports("studio") == ["127.0.0.1:3000/tcp"], "Studio must stay on the loopback: %s" % ports("studio")
+    assert listen == "frs.example.com", listen
+if mode != "proxy":
+    # Caddy listens for the site on the published HTTPS port itself: that is
+    # what makes its redirect from plain HTTP name the port.
+    https = [p for p in c["web"]["ports"] if p["target"] != 80]
+    assert all(str(p["published"]) == str(p["target"]) for p in https), "HTTPS is published on another port than Caddy listens on: %s" % https
+assert ports("studio") == ["127.0.0.1:%s/tcp" % studio], "Studio must stay on the loopback: %s" % ports("studio")
 assert c["functions"]["environment"]["VERIFY_JWT"] == "true", "the functions would skip the JWT check"
 assert c["functions"]["environment"]["INFERENCE_SERVER_URL"] == "http://ayonix-server:8100"
-assert c["auth"]["environment"]["API_EXTERNAL_URL"] == "https://frs.example.com/auth/v1"
+assert c["auth"]["environment"]["API_EXTERNAL_URL"] == public + "/auth/v1", c["auth"]["environment"]["API_EXTERNAL_URL"]
 assert c["realtime"]["container_name"] != "realtime-dev.supabase-realtime", "upstream Supabase stacks use that name: two on one machine would collide"
 data = {v["source"] for v in c["db"]["volumes"] if v["type"] == "volume"}
 assert "db-data" in data, "the database is not on a named volume"
@@ -80,6 +94,7 @@ print("compose.yml (" + mode + "): the console on " + ", ".join(ports("web")) + 
 }
 render direct
 render proxy AYONIX_LISTEN=:80 AYONIX_BIND=127.0.0.1 AYONIX_HTTP_PORT=8780 AYONIX_HTTPS_PORT=8781 AYONIX_TRUSTED_PROXIES=private_ranges
+render ports AYONIX_LISTEN=frs.example.com:9443 AYONIX_HTTPS_PORT=9443 AYONIX_HTTP_PORT=9080 AYONIX_STUDIO_PORT=3330 PUBLIC_URL=https://frs.example.com:9443
 
 # ── 1b. The engine's healthcheck ───────────────────────────
 # The command compose.yml gives ayonix-server, run against a stand-in for the
@@ -221,6 +236,11 @@ docker run -d --name "$WEB" --network "$NET" -p 127.0.0.1:28443:443 \
 docker run -d --name "$BEHIND" --network "$NET" -p 127.0.0.1:28780:80 \
   -e AYONIX_SITE=frs.test -e AYONIX_LISTEN=:80 -e AYONIX_TLS=proxy -e AYONIX_TRUSTED_PROXIES=private_ranges \
   -e ANON_KEY="$ANON" -e SERVICE_ROLE_KEY="$SERVICE" "$WEB_IMAGE" >/dev/null
+# And on ports of its own, as activate --https-port 28943 --http-port 28980
+# sets it up: Caddy on the same port inside as outside.
+docker run -d --name "$PORTED" --network "$NET" -p 127.0.0.1:28943:28943 -p 127.0.0.1:28980:80 \
+  -e AYONIX_SITE=frs.test -e AYONIX_LISTEN=frs.test:28943 -e AYONIX_TLS=internal \
+  -e ANON_KEY="$ANON" -e SERVICE_ROLE_KEY="$SERVICE" "$WEB_IMAGE" >/dev/null
 
 B=https://frs.test:28443
 CURL=(curl -sk --noproxy "*" --max-time 5 --resolve frs.test:28443:127.0.0.1)
@@ -269,3 +289,16 @@ expect "behind a proxy: the console, over plain HTTP" 200 '<div id="root">' --re
 expect "behind a proxy: the key check still holds" 401 'Invalid API key' --resolve frs.test:28780:127.0.0.1 "$P/rest/v1/persons"
 expect "behind a proxy: its https reaches the services" 200 "port=5000 path=/bucket auth= host=frs.test prefix=/storage/v1 proto=https" \
   --resolve frs.test:28780:127.0.0.1 -H 'X-Forwarded-Proto: https' "$P/storage/v1/bucket"
+
+# On ports of its own: HTTPS where it was asked to be, and plain HTTP sending
+# the browser there, port included (Caddy names the port it listens on).
+Q=https://frs.test:28943
+for _ in $(seq 1 30); do [ "$("${CURL[@]}" -o /dev/null -w '%{http_code}' --resolve frs.test:28943:127.0.0.1 "$Q/" || true)" = 200 ] && break; sleep 1; done
+expect "on its own port: the console" 200 '<div id="root">' --resolve frs.test:28943:127.0.0.1 "$Q/"
+expect "on its own port: the key check still holds" 401 'Invalid API key' --resolve frs.test:28943:127.0.0.1 "$Q/rest/v1/persons"
+expect "on its own port: the services behind it" 200 "port=3000 path=/persons auth=Bearer $ANON" --resolve frs.test:28943:127.0.0.1 -H "apikey: $ANON" "$Q/rest/v1/persons"
+where="$("${CURL[@]}" -o /dev/null -w '%{http_code} %{redirect_url}' --resolve frs.test:28980:127.0.0.1 http://frs.test:28980/people || true)"
+case "$where" in
+  "30"[178]" https://frs.test:28943/people") echo "ok: on its own port: plain HTTP redirects to $Q";;
+  *) fail "on its own port: plain HTTP answered '$where', expected a redirect to $Q/people";;
+esac
