@@ -76,14 +76,14 @@ vi.mock("@tanstack/react-query", () => ({ useQueryClient: () => ({ invalidateQue
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import {
-  batchReportCsv, describeResult, inCategory, moveBatchPhoto, runBatchWithDedupe, summarize,
+  DUPLICATE_THRESHOLD, batchReportCsv, describeResult, inCategory, moveBatchPhoto, runBatchWithDedupe, summarize,
   type BatchItemResult,
 } from "@/hooks/useBatchDedupe";
 import BatchReport from "@/components/enrollment/BatchReport";
 import { getBatchReport, setBatchReport } from "@/lib/batchReportStore";
 
 // ── the engine and the functions ────────────────────────────
-type Plan = { face?: boolean; engineDown?: boolean; matchName?: string };
+type Plan = { face?: boolean; engineDown?: boolean; matchName?: string; embedding?: number[] };
 const identifyBodies: Record<string, unknown>[] = [];
 const extractBodies: Record<string, unknown>[] = [];
 function stubFunctions(plans: Record<string, Plan>) {
@@ -99,7 +99,7 @@ function stubFunctions(plans: Record<string, Plan>) {
       current = Object.keys(plans).find((name) => String(body.image).split(",")[1] === btoa(name)) ?? "";
       const p = plans[current] ?? {};
       if (p.engineDown) return reply(502, { error: "engine down" });
-      return reply(200, p.face === false ? { no_face: true, embedding: null } : { embedding: [0.6, 0.8], model_version: "arcface-v1.0" });
+      return reply(200, p.face === false ? { no_face: true, embedding: null } : { embedding: p.embedding ?? [0.6, 0.8], model_version: "arcface-v1.0" });
     }
     if (path === "/identify") {
       identifyBodies.push(body);
@@ -186,6 +186,26 @@ describe("the batch pipeline's record of each photo", () => {
     expect(out.results.map((r) => r.status)).toEqual(["new_enrollment_created", "new_enrollment_created"]);
     expect(out.results.every((r) => r.embeddingId)).toBe(true);
     expect(identifyBodies).toHaveLength(0);
+  });
+
+  it("keeps identical twins apart and still merges a real duplicate", async () => {
+    // The scores from the 1,067-photo batch: twins at 0.636 against each other
+    // (and 0.606), one person under two spellings at 0.674 (and 0.679).
+    const at = (cos: number, i: number) => { const v = [0, 0, 0, 0]; v[i] = cos; v[i + 1] = Math.sqrt(1 - cos * cos); return v; };
+    stubFunctions({
+      benji: { embedding: [1, 0, 0, 0] }, joel: { embedding: at(0.636, 0) },
+      sakshi: { embedding: [0, 0, 1, 0] }, sakshi2: { embedding: at(0.674, 2) },
+    });
+    const files = [["benji", "Benji Madden"], ["joel", "Joel Madden"], ["sakshi", "Sakshi Choudary"], ["sakshi2", "Sakshi Choudhary"]]
+      .map(([content, personName]) => ({ file: photo(content), personName }));
+    const out = await runBatchWithDedupe({ files, tenantId: "t1", tag: "Employee", threshold: DUPLICATE_THRESHOLD, dedupe: true, onProgress: () => {}, stopRef: { current: false } });
+    const by = Object.fromEntries(out.results.map((r) => [r.personName, r]));
+    expect(DUPLICATE_THRESHOLD).toBe(0.65);
+    expect(by["Joel Madden"].status).toBe("new_enrollment_created");
+    expect(by["Sakshi Choudhary"]).toMatchObject({ status: "merged_to_existing", matchedPersonName: "Sakshi Choudary" });
+    expect(by["Sakshi Choudhary"].similarity).toBeCloseTo(0.674, 3);
+    // The search in the gallery is asked for the same threshold.
+    expect(identifyBodies.every((b) => b.threshold === DUPLICATE_THRESHOLD)).toBe(true);
   });
 
   it("lists the photos a stopped batch never reached", async () => {

@@ -81,6 +81,18 @@ export interface BatchDedupeProgress {
   summary?: BatchSummary;
 }
 
+/**
+ * Cosine at or above which the batch's duplicate check treats two faces as
+ * the same person and adds the photo to them instead of enrolling someone new.
+ *
+ * 0.65, up from 0.6. In a 1,067-photo batch two pairs of identical twins
+ * scored 0.606 and 0.636 against each other and were merged into one person
+ * each, while the two real duplicates (one person under two spellings of the
+ * name) scored 0.674 and 0.679. A missed duplicate leaves two entries for one
+ * person; a wrong merge makes one person recognised as another.
+ */
+export const DUPLICATE_THRESHOLD = 0.65;
+
 export interface BatchOptions {
   tenantId: string;
   tag: string;
