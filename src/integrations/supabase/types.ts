@@ -696,6 +696,7 @@ export type Database = {
         Row: {
           created_at: string
           embedding: number[] | null
+          enrollment_image_id: string | null
           id: string
           model_version: string | null
           person_id: string
@@ -704,6 +705,7 @@ export type Database = {
         Insert: {
           created_at?: string
           embedding?: number[] | null
+          enrollment_image_id?: string | null
           id?: string
           model_version?: string | null
           person_id: string
@@ -712,12 +714,20 @@ export type Database = {
         Update: {
           created_at?: string
           embedding?: number[] | null
+          enrollment_image_id?: string | null
           id?: string
           model_version?: string | null
           person_id?: string
           tenant_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "face_embeddings_enrollment_image_fkey"
+            columns: ["enrollment_image_id", "person_id"]
+            isOneToOne: false
+            referencedRelation: "enrollment_images"
+            referencedColumns: ["id", "person_id"]
+          },
           {
             foreignKeyName: "face_embeddings_person_id_fkey"
             columns: ["person_id"]

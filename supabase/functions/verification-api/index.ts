@@ -14,6 +14,7 @@ const HF_FACE_DETECT_URL = Deno.env.get("HF_FACE_DETECT_URL");
 const HF_ARCFACE_EMBED_URL = Deno.env.get("HF_ARCFACE_EMBED_URL");
 const HF_API_TOKEN = Deno.env.get("HF_API_TOKEN");
 const INFERENCE_SERVER_URL = Deno.env.get("INFERENCE_SERVER_URL");
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // The inference server authenticates every route (see inference-server/app/auth.py).
 // Set this to the same value as its AYONIX_API_KEY.
 const INFERENCE_SERVER_TOKEN = Deno.env.get("INFERENCE_SERVER_TOKEN");
@@ -410,7 +411,11 @@ Deno.serve(async (req) => {
         return err("No inference backend configured. Add AZURE_INFERENCE_URL (Azure), CF_ARCFACE_EMBED_URL + CF_API_TOKEN (Cloudflare), or HF_ARCFACE_EMBED_URL + HF_API_TOKEN (Hugging Face).", 503);
       }
 
-      const { image } = await req.json();
+      // closeup_retry: an enrolment photo; if no face is found, the engine
+      // looks again with a margin added (a face that fills the photo and runs
+      // off its edges is often missed). The live view leaves it off: the retry
+      // costs a second detection pass on every frame without a face.
+      const { image, closeup_retry } = await req.json();
       if (!image) return err("image (base64 JPEG) required");
 
       if (provider === "azure") {
@@ -565,7 +570,7 @@ Deno.serve(async (req) => {
         const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
           method: "POST",
           headers: inferenceHeaders(),
-          body: JSON.stringify({ image }),
+          body: JSON.stringify({ image, closeup_retry: closeup_retry === true }),
         });
         if (!res.ok) {
           const text = await res.text();
@@ -588,7 +593,7 @@ Deno.serve(async (req) => {
     // POST /register - Register embedding for a person
     // ========================
     if (path === "/register" && method === "POST") {
-      const { tenant_id, person_id, embedding, model_version } = await req.json();
+      const { tenant_id, person_id, embedding, model_version, enrollment_image_id } = await req.json();
       if (!tenant_id || !person_id || !embedding) {
         return err("tenant_id, person_id, embedding required");
       }
@@ -596,6 +601,23 @@ Deno.serve(async (req) => {
       if (tenantErr) return tenantErr;
       if (!Array.isArray(embedding) || embedding.length < 64) {
         return err("embedding must be a float array of at least 64 dimensions");
+      }
+      // The enrolment photo this template was made from, if one was stored.
+      // Linked, the template is deleted with the photo, so removing a photo
+      // stops the person being recognised from that face.
+      if (enrollment_image_id != null) {
+        if (typeof enrollment_image_id !== "string" || !UUID_RE.test(enrollment_image_id)) {
+          return err("enrollment_image_id must be the id of an enrolment photo");
+        }
+        const { data: photo, error: photoErr } = await sb
+          .from("enrollment_images")
+          .select("id")
+          .eq("id", enrollment_image_id)
+          .eq("tenant_id", tenant_id)
+          .eq("person_id", person_id)
+          .maybeSingle();
+        if (photoErr) return err(photoErr.message, 500);
+        if (!photo) return err("enrollment_image_id is not a photo of this person");
       }
 
       const { data, error } = await sb
@@ -605,6 +627,7 @@ Deno.serve(async (req) => {
           person_id,
           embedding,
           model_version: model_version || "arcface-v1.0",
+          enrollment_image_id: enrollment_image_id ?? null,
         })
         .select()
         .single();

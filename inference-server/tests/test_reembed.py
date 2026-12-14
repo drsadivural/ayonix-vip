@@ -49,7 +49,7 @@ class TestPending:
         a = person(db, "A", photo="/data/a.jpg")
         person(db, "B")                                   # template, no photo
         photos, no_photo = reembed.pending(db, NEW)
-        assert [(p, path) for _, p, path in photos] == [(a, "/data/a.jpg")]
+        assert [(p, path) for _, p, path, _ in photos] == [(a, "/data/a.jpg")]
         assert no_photo == 1
 
     def test_someone_already_on_the_new_engine_is_left_alone(self, db):
@@ -68,6 +68,22 @@ class TestRun:
         versions = [r[0] for r in conn.execute("SELECT model_version FROM face_embeddings WHERE person_id=?", (a,))]
         conn.close()
         assert sorted(versions) == ["arcface-v1.0", NEW, NEW]   # the old template is kept
+
+    def test_each_new_template_is_linked_to_its_photo_and_goes_with_it(self, db):
+        a = person(db, "A", photo="/data/a1.jpg")
+        second = db.add_enrollment_image(T, a, "/data/a2.jpg")["id"]
+        reembed.run(db, fake_embed, NEW, read_image=read)
+        conn = db._connect()
+        links = sorted(r[0] for r in conn.execute(
+            "SELECT enrollment_image_id FROM face_embeddings WHERE person_id=? AND model_version=?", (a, NEW)))
+        photos = sorted(r[0] for r in conn.execute("SELECT id FROM enrollment_images WHERE person_id=?", (a,)))
+        conn.close()
+        assert links == photos
+        assert db.delete_enrollment_image(second)["templates_removed"] == 1
+        conn = db._connect()
+        left = conn.execute("SELECT COUNT(*) FROM face_embeddings WHERE person_id=? AND model_version=?", (a, NEW)).fetchone()[0]
+        conn.close()
+        assert left == 1
 
     def test_the_upgraded_person_matches_a_new_engine_probe(self, db):
         a = person(db, "A", photo="/data/a.jpg")

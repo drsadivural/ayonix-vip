@@ -12,7 +12,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { ImageIcon, Camera, Youtube, Loader2, X, AlertCircle, CheckCircle, Trash2, ShieldCheck, ShieldAlert, Cpu, Info } from "lucide-react";
 import { toast } from "sonner";
-import { useCreatePerson, useUploadEnrollmentImage, useUpdatePerson, usePersonImages, useDeleteEnrollmentImage } from "@/hooks/useEnrollment";
+import { useCreatePerson, uploadEnrollmentPhoto, useUpdatePerson, usePersonImages, useDeleteEnrollmentImage } from "@/hooks/useEnrollment";
+import { storeFacesAsPhotos } from "@/lib/enrolFaces";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTenant } from "@/contexts/TenantContext";
 import { supabase } from "@/integrations/supabase/client";
@@ -80,7 +81,6 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
   const queryClient = useQueryClient();
   const createPerson = useCreatePerson();
   const updatePerson = useUpdatePerson();
-  const uploadImage = useUploadEnrollmentImage();
   const deleteEnrollmentImage = useDeleteEnrollmentImage();
   const isEditMode = !!editPerson?.id;
 
@@ -291,7 +291,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
       const res = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
         headers: await apiHeaders(),
-        body: JSON.stringify({ image: base64 }),
+        body: JSON.stringify({ image: base64, closeup_retry: true }),
       });
 
       const elapsed = performance.now() - t0;
@@ -310,7 +310,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
         const retryRes = await fetch(`${FUNC_URL}/extract-embedding`, {
           method: "POST",
           headers: await apiHeaders(),
-          body: JSON.stringify({ image: origBase64 }),
+          body: JSON.stringify({ image: origBase64, closeup_retry: true }),
         });
         const retryElapsed = performance.now() - t0;
         if (retryRes.ok) {
@@ -515,27 +515,30 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
         createdPersonId = person.id;
       }
 
-      // 6. Upload best thumbnail image
-      const thumbFile = new File([bestFace.blob], `thumb-${Date.now()}.jpg`, { type: "image/jpeg" });
-      await uploadImage.mutateAsync({ personId, file: thumbFile });
-
-      // 7. Register embeddings
-      for (const face of validFaces) {
-        const regRes = await fetch(`${FUNC_URL}/register`, {
-          method: "POST",
-          headers: await apiHeaders(),
-          body: JSON.stringify({
-            tenant_id: isOfflineMode ? "default" : tenantId,
-            person_id: personId,
-            embedding: face.embedding,
-            model_version: "arcface-v1.0",
-          }),
-        });
-        if (!regRes.ok) {
-          const errText = await regRes.text();
-          throw new Error(`Embedding registration failed: ${errText}`);
-        }
-      }
+      // 6. Store each face as a photo, its template linked to it (see storeFacesAsPhotos).
+      await storeFacesAsPhotos(
+        validFaces,
+        bestFace,
+        (file) => uploadEnrollmentPhoto(tenantId, personId, file),
+        async (face, photoId) => {
+          const regRes = await fetch(`${FUNC_URL}/register`, {
+            method: "POST",
+            headers: await apiHeaders(),
+            body: JSON.stringify({
+              tenant_id: isOfflineMode ? "default" : tenantId,
+              person_id: personId,
+              embedding: face.embedding,
+              model_version: "arcface-v1.0",
+              enrollment_image_id: photoId,
+            }),
+          });
+          if (!regRes.ok) {
+            const errText = await regRes.text();
+            throw new Error(`Embedding registration failed: ${errText}`);
+          }
+        },
+      );
+      queryClient.invalidateQueries({ queryKey: ["enrollment-images", tenantId, personId] });
 
       // 8. Verify round-trip: read back the embedding from DB
       if (!isOfflineMode) {
@@ -582,7 +585,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
     } finally {
       setEnrolling(false);
     }
-  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, updatePerson, uploadImage, extractEmbeddings, extractionError, isEditMode, editPerson, queryClient, rollbackCreatedPerson, onEnrolled]);
+  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, updatePerson, extractEmbeddings, extractionError, isEditMode, editPerson, queryClient, rollbackCreatedPerson, onEnrolled]);
 
   // Handle edit-mode profile-only save (no new faces)
   const handleSaveProfile = useCallback(async () => {
@@ -743,12 +746,17 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
           {isEditMode && existingImages.length > 0 && (
             <div className="space-y-2 border border-border rounded p-4">
               <p className="text-xs tracking-widest uppercase text-muted-foreground">Existing Enrollment Media ({existingImages.length})</p>
+              <p className="text-xs text-muted-foreground">
+                Removing a photo also removes the face template made from it, so this person is no longer recognised from that face.
+              </p>
               <div className="flex flex-wrap gap-2">
-                {existingImages.map(img => (
+                {existingImages.map((img, i) => (
                   <div key={img.id} className="relative group w-20 h-20 rounded overflow-hidden border border-border/30">
                     <img src={img.image_url} alt="" className="w-full h-full object-cover" />
                     <button onClick={() => deleteEnrollmentImage.mutate({ id: img.id, personId: editPerson!.id, imageUrl: img.image_url })}
-                      className="absolute top-0.5 right-0.5 p-0.5 rounded bg-background/80 opacity-0 group-hover:opacity-100 transition-opacity">
+                      aria-label={`Remove photo ${i + 1} and its face template`}
+                      title="Remove this photo and its face template"
+                      className="absolute top-0.5 right-0.5 p-0.5 rounded bg-background/80 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity">
                       <X className="w-3 h-3 text-destructive" />
                     </button>
                     <span className="absolute bottom-0 left-0 right-0 text-8 text-center bg-background/70 text-muted-foreground">{img.source}</span>

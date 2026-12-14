@@ -4,6 +4,7 @@ import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { functionUrl } from "@/lib/backend";
+import { resolveEnrollmentImageUrl } from "@/lib/enrollmentImages";
 
 const FUNC_URL = functionUrl("verification-api");
 
@@ -103,73 +104,8 @@ export function useBulkResync() {
 
       for (const person of persons) {
         try {
-          // Get first enrollment image
-          const { data: images } = await supabase
-            .from("enrollment_images")
-            .select("image_url")
-            .eq("person_id", person.id)
-            .eq("tenant_id", tenantId)
-            .order("created_at", { ascending: true })
-            .limit(1);
-
-          if (!images || images.length === 0) {
-            progress.results.push({ personId: person.id, name: person.display_name, success: false, reason: "No enrollment image" });
-            progress.done++;
-            onProgress({ ...progress });
-            continue;
-          }
-
-          // Fetch and extract embedding
-          const imgRes = await fetch(images[0].image_url);
-          const blob = await imgRes.blob();
-          const base64 = await new Promise<string>((resolve) => {
-            const reader = new FileReader();
-            reader.onloadend = () => resolve(reader.result as string);
-            reader.readAsDataURL(blob);
-          });
-
-          const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
-            method: "POST",
-            headers: await getAuthHeaders(),
-            body: JSON.stringify({ image: base64 }),
-          });
-
-          if (!embedRes.ok) throw new Error(`Backend error ${embedRes.status}`);
-          const embedData = await embedRes.json();
-
-          if (!embedData.embedding || embedData.no_face) {
-            progress.results.push({ personId: person.id, name: person.display_name, success: false, reason: "No face detected in stored image" });
-            progress.done++;
-            onProgress({ ...progress });
-            continue;
-          }
-
-          // Validate
-          const emb = embedData.embedding as number[];
-          const hasInvalid = emb.some((v: number) => !isFinite(v));
-          const norm = Math.sqrt(emb.reduce((s: number, v: number) => s + v * v, 0));
-
-          if (hasInvalid || norm === 0) {
-            progress.results.push({ personId: person.id, name: person.display_name, success: false, reason: `Invalid embedding (norm=${norm.toFixed(3)})` });
-          } else {
-            // Delete old embeddings and re-register
-            await supabase.from("face_embeddings").delete().eq("person_id", person.id).eq("tenant_id", tenantId);
-            
-            const regRes = await fetch(`${FUNC_URL}/register`, {
-              method: "POST",
-              headers: await getAuthHeaders(),
-              body: JSON.stringify({
-                tenant_id: tenantId,
-                person_id: person.id,
-                embedding: emb,
-                model_version: "arcface-v1.0",
-              }),
-            });
-            if (!regRes.ok) throw new Error("Registration failed");
-
-            await supabase.from("persons").update({ status: "enrolled", updated_at: new Date().toISOString() }).eq("id", person.id).eq("tenant_id", tenantId);
-            progress.results.push({ personId: person.id, name: person.display_name, success: true });
-          }
+          const result = await resyncPerson(tenantId, person);
+          progress.results.push({ personId: person.id, name: person.display_name, ...result });
         } catch (err: any) {
           progress.results.push({ personId: person.id, name: person.display_name, success: false, reason: err.message });
         }
@@ -182,4 +118,89 @@ export function useBulkResync() {
       qc.invalidateQueries({ queryKey: ["persons", tenantId] });
     },
   });
+}
+
+async function dataUrlOf(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error ?? new Error("could not read the photo"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Rebuild a person's face templates from their stored photos: one template
+ * per photo, linked to it (so removing the photo removes it). The person's
+ * old templates are deleted only once the new ones are saved; if no photo
+ * gives a face, the old ones stay.
+ *
+ * This used to embed only the first photo, delete every template the person
+ * had and save that one, so someone enrolled from several photos was left
+ * with one. And it fetched the photo by its storage path, which is not a URL.
+ */
+export async function resyncPerson(
+  tenantId: string,
+  person: { id: string; display_name: string },
+): Promise<{ success: boolean; reason?: string }> {
+  const { data: photos, error } = await supabase
+    .from("enrollment_images")
+    .select("id, image_url")
+    .eq("person_id", person.id)
+    .eq("tenant_id", tenantId)
+    .order("created_at", { ascending: true });
+  if (error) throw error;
+  if (!photos || photos.length === 0) return { success: false, reason: "No enrollment image" };
+
+  const { data: old } = await supabase
+    .from("face_embeddings")
+    .select("id")
+    .eq("person_id", person.id)
+    .eq("tenant_id", tenantId);
+
+  let made = 0;
+  for (const photo of photos) {
+    const url = await resolveEnrollmentImageUrl(photo.image_url);
+    if (!url) continue;
+    const imgRes = await fetch(url);
+    if (!imgRes.ok) continue;
+    const image = await dataUrlOf(await imgRes.blob());
+
+    const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
+      method: "POST",
+      headers: await getAuthHeaders(),
+      body: JSON.stringify({ image, closeup_retry: true }),
+    });
+    if (!embedRes.ok) throw new Error(`Backend error ${embedRes.status}`);
+    const embedData = await embedRes.json();
+    const emb = embedData.embedding as number[] | null;
+    if (!Array.isArray(emb) || embedData.no_face) continue;
+    const norm = Math.sqrt(emb.reduce((sum, v) => sum + v * v, 0));
+    if (emb.some((v) => !isFinite(v)) || norm === 0) continue;
+
+    const regRes = await fetch(`${FUNC_URL}/register`, {
+      method: "POST",
+      headers: await getAuthHeaders(),
+      body: JSON.stringify({
+        tenant_id: tenantId,
+        person_id: person.id,
+        embedding: emb,
+        model_version: typeof embedData.model_version === "string" ? embedData.model_version : "arcface-v1.0",
+        enrollment_image_id: photo.id,
+      }),
+    });
+    if (!regRes.ok) throw new Error("Registration failed");
+    made++;
+  }
+  if (made === 0) {
+    return { success: false, reason: photos.length === 1 ? "No face detected in the stored photo" : "No face detected in any stored photo" };
+  }
+
+  const oldIds = (old ?? []).map((r: { id: string }) => r.id);
+  if (oldIds.length) await supabase.from("face_embeddings").delete().in("id", oldIds).eq("tenant_id", tenantId);
+  await supabase.from("persons").update({ status: "enrolled", updated_at: new Date().toISOString() }).eq("id", person.id).eq("tenant_id", tenantId);
+  const faceless = photos.length - made;
+  return faceless > 0
+    ? { success: true, reason: `${faceless} of ${photos.length} photos had no face` }
+    : { success: true };
 }

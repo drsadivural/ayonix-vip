@@ -85,6 +85,7 @@ import { getBatchReport, setBatchReport } from "@/lib/batchReportStore";
 // ── the engine and the functions ────────────────────────────
 type Plan = { face?: boolean; engineDown?: boolean; matchName?: string };
 const identifyBodies: Record<string, unknown>[] = [];
+const extractBodies: Record<string, unknown>[] = [];
 function stubFunctions(plans: Record<string, Plan>) {
   let current = "";
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -93,6 +94,7 @@ function stubFunctions(plans: Record<string, Plan>) {
     const plan = plans[current] ?? {};
     const reply = (status: number, json: unknown) => new Response(JSON.stringify(json), { status });
     if (path === "/extract-embedding") {
+      extractBodies.push(body);
       // The photo is known by its content, which is its name.
       current = Object.keys(plans).find((name) => String(body.image).split(",")[1] === btoa(name)) ?? "";
       const p = plans[current] ?? {};
@@ -120,6 +122,7 @@ beforeEach(() => {
   db.tables = { persons: [{ id: "gallery-1", tenant_id: "t1", display_name: "Kim Lee" }] };
   db.ops = [];
   identifyBodies.length = 0;
+  extractBodies.length = 0;
   setBatchReport(null);
 });
 afterEach(() => {
@@ -160,6 +163,15 @@ describe("the batch pipeline's record of each photo", () => {
     expect(by.Broken.error).toBe("engine down");
 
     expect(out.summary).toMatchObject({ totalInput: 5, totalFacesDetected: 3, totalNewEnrollments: 1, totalMerged: 2, totalSkipped: 1, totalFailed: 1 });
+    // Each template is linked to the photo it was made from, so removing the
+    // photo later removes it too.
+    for (const r of [by.Ana, by["Ana Again"], by.Kim]) {
+      const template = db.tables.face_embeddings.find((t) => t.id === r.embeddingId);
+      expect(template?.enrollment_image_id).toBe(r.imageRowId);
+    }
+    // An enrolment photo that is a tight close-up is looked at again with a margin.
+    expect(extractBodies.length).toBe(5);
+    expect(extractBodies.every((b) => b.closeup_retry === true)).toBe(true);
     // A duplicate check is not a sighting: no event per photo.
     expect(identifyBodies.length).toBeGreaterThan(0);
     expect(identifyBodies.every((b) => b.log === false)).toBe(true);
@@ -191,14 +203,24 @@ describe("the batch pipeline's record of each photo", () => {
 });
 
 describe("moving a photo to another person", () => {
-  it("copies the template and the photo record before deleting the originals", async () => {
-    db.tables.face_embeddings = [{ id: "e1", tenant_id: "t1", person_id: "kim", embedding: [0.6, 0.8], model_version: "arcface-v1.0" }];
+  it("copies the photo record, then the template linked to the copy, before deleting the originals", async () => {
+    db.tables.face_embeddings = [{ id: "e1", tenant_id: "t1", person_id: "kim", embedding: [0.6, 0.8], model_version: "arcface-v1.0", enrollment_image_id: "i1" }];
     db.tables.enrollment_images = [{ id: "i1", tenant_id: "t1", person_id: "kim", image_url: "t1/kim/a.jpg", source: "UPLOAD", quality_score: 80, camera_id: null }];
     const item: BatchItemResult = { index: 0, fileName: "a.jpg", personName: "Ana", status: "merged_to_existing", personId: "kim", embeddingId: "e1", imageRowId: "i1" };
     const moved = await moveBatchPhoto("t1", item, "ana");
-    expect(db.ops).toEqual(["insert face_embeddings", "insert enrollment_images", "delete face_embeddings", "delete enrollment_images"]);
-    expect(db.tables.face_embeddings).toEqual([expect.objectContaining({ id: moved.embeddingId, person_id: "ana", embedding: [0.6, 0.8] })]);
+    expect(db.ops).toEqual(["insert enrollment_images", "insert face_embeddings", "delete enrollment_images", "delete face_embeddings"]);
+    expect(db.tables.face_embeddings).toEqual([expect.objectContaining({
+      id: moved.embeddingId, person_id: "ana", embedding: [0.6, 0.8], enrollment_image_id: moved.imageRowId,
+    })]);
     expect(db.tables.enrollment_images).toEqual([expect.objectContaining({ id: moved.imageRowId, person_id: "ana", image_url: "t1/kim/a.jpg" })]);
+  });
+
+  it("leaves no copy of the photo behind when its template cannot be moved", async () => {
+    db.tables.face_embeddings = [];
+    db.tables.enrollment_images = [{ id: "i1", tenant_id: "t1", person_id: "kim", image_url: "t1/kim/a.jpg", source: "UPLOAD", quality_score: 80, camera_id: null }];
+    const item: BatchItemResult = { index: 0, fileName: "a.jpg", personName: "Ana", status: "merged_to_existing", personId: "kim", embeddingId: "gone", imageRowId: "i1" };
+    await expect(moveBatchPhoto("t1", item, "ana")).rejects.toThrow(/could not be moved/);
+    expect(db.tables.enrollment_images).toEqual([expect.objectContaining({ id: "i1", person_id: "kim" })]);
   });
 
   it("refuses a photo whose rows are not known, rather than guessing", async () => {

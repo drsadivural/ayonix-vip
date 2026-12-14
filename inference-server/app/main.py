@@ -28,6 +28,7 @@ from .config import settings
 from .face_engine import (
     detect_faces,
     detect_faces_offline,
+    detect_with_closeup_retry,
     image_from_bytes,
     image_from_base64,
     get_face_app,
@@ -73,6 +74,21 @@ async def _detect_async(image, max_faces=20, threshold=None):
     unnoticed; the Ayonix engine takes ~1 s per face on CPU.
     """
     return await asyncio.to_thread(_detect, image, max_faces, threshold)
+
+
+def _detect_enrolment_photo(image):
+    """
+    The main face of an enrolment photo. A close-up whose face runs off the
+    photo's edges is looked at again with a margin (detect_with_closeup_retry).
+    """
+    return detect_with_closeup_retry(lambda im: _detect(im, max_faces=1), image)
+
+
+async def _detect_one_async(image, closeup_retry: bool = False):
+    """The main face, on a worker thread; with the close-up retry if asked."""
+    if closeup_retry:
+        return await asyncio.to_thread(_detect_enrolment_photo, image)
+    return await _detect_async(image, max_faces=1)
 
 
 def _model_version() -> str:
@@ -132,7 +148,7 @@ def _reembed_when_ready() -> None:
         return
 
     def embed(bgr):
-        faces = _detect(bgr, max_faces=1)
+        faces = _detect_enrolment_photo(bgr)
         return faces[0]["embedding"] if faces and faces[0].get("embedding") else None
 
     reembed.run(_get_offline_db(), embed, ayonix_engine.ENGINE_ID)
@@ -453,7 +469,7 @@ async def register(
 ):
     data = await image.read()
     img = image_from_bytes(data)
-    faces = await _detect_async(img, max_faces=1)
+    faces = await _detect_one_async(img, closeup_retry=True)
 
     if not faces:
         raise HTTPException(400, "No face detected in image")
@@ -2265,6 +2281,9 @@ class PersonUpdateRequest(BaseModel):
 
 class EmbeddingRequest(BaseModel):
     image: str
+    # An enrolment photo: if no face is found, look again with a margin added
+    # (see detect_with_closeup_retry). Off for live frames.
+    closeup_retry: bool = False
 
 
 class RegisterEmbeddingRequest(BaseModel):
@@ -2272,6 +2291,9 @@ class RegisterEmbeddingRequest(BaseModel):
     person_id: str
     embedding: list
     model_version: Optional[str] = None  # defaults to the active engine's
+    # The enrolment photo the template was made from: deleting the photo
+    # deletes the template (OfflineDB.delete_enrollment_image).
+    enrollment_image_id: Optional[str] = None
 
 
 @app.get("/api/persons")
@@ -2317,13 +2339,14 @@ async def extract_embedding_offline(req: EmbeddingRequest):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
     img = image_from_base64(req.image)
-    faces = await _detect_async(img, max_faces=1)
+    faces = await _detect_one_async(img, req.closeup_retry)
     if not faces:
         return {"embedding": None, "no_face": True}
     embedding = faces[0].get("embedding")
     if not embedding:
         raise HTTPException(400, "Failed to extract embedding")
     return {"embedding": embedding, "no_face": False, "confidence": faces[0].get("confidence", 0),
+            "bbox": faces[0].get("bbox"), "closeup_margin": bool(faces[0].get("closeup_margin")),
             **_engine_meta(embedding)}
 
 
@@ -2338,12 +2361,13 @@ async def extract(req: EmbeddingRequest):
     provider failed every extraction with a 404 relayed as a 502.
     """
     img = image_from_base64(req.image)
-    faces = await _detect_async(img, max_faces=1)
+    faces = await _detect_one_async(img, req.closeup_retry)
     embedding = faces[0].get("embedding") if faces else None
     if not embedding:
         return {"embedding": None, "no_face": True, **_engine_meta()}
     return {"embedding": embedding, "no_face": False, "confidence": faces[0].get("confidence", 0),
-            "bbox": faces[0].get("bbox"), **_engine_meta(embedding)}
+            "bbox": faces[0].get("bbox"), "closeup_margin": bool(faces[0].get("closeup_margin")),
+            **_engine_meta(embedding)}
 
 
 @app.post("/api/register")
@@ -2360,7 +2384,11 @@ async def register_embedding_offline(req: RegisterEmbeddingRequest):
             f"({ayonix_engine.ENGINE_ID}) produces {ayonix_engine.DIM}; re-extract it with /api/extract-embedding",
         )
     db = _get_offline_db()
-    result = db.add_embedding(req.tenant_id, req.person_id, req.embedding, req.model_version or _model_version())
+    try:
+        result = db.add_embedding(req.tenant_id, req.person_id, req.embedding, req.model_version or _model_version(),
+                                  enrollment_image_id=req.enrollment_image_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     return {"ok": True, **result}
 
 
@@ -2419,6 +2447,7 @@ async def delete_enrollment_image(image_id: str):
     row = db.delete_enrollment_image(image_id)
     if not row:
         raise HTTPException(404, "Enrollment image not found")
+    templates_removed = int(row.get("templates_removed", 0))
     # A row pointing outside the enrollment folder (written before uploads were
     # confined) is dropped, but its path is never handed to os.remove.
     path = enrollment_files.contained(settings.enrollment_dir, row["image_path"])
@@ -2427,7 +2456,7 @@ async def delete_enrollment_image(image_id: str):
             path.unlink()
         except OSError:
             pass
-    return {"ok": True}
+    return {"ok": True, "templates_removed": templates_removed}
 
 
 # ── Offline matching API (JSON body) ─────────────────────
