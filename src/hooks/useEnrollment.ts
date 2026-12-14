@@ -183,56 +183,61 @@ export function useCreatePerson() {
   });
 }
 
+/**
+ * Store an enrolment photo of a person: the file, and its row. The row (with
+ * its id, which a template made from this photo is registered with) is
+ * returned. No toast: callers that store several say so once.
+ */
+export async function uploadEnrollmentPhoto(tenantId: string, personId: string, file: File): Promise<EnrollmentImageRow> {
+  const ext = file.name.split(".").pop() || "jpg";
+  const path = `${tenantId}/${personId}/${safeUUID()}.${ext}`;
+
+  if (isOfflineMode) {
+    const form = new FormData();
+    form.append("image", file, file.name || `enrollment.${ext}`);
+    form.append("tenant_id", activeTenantId(tenantId));
+    form.append("person_id", personId);
+    form.append("image_path", path);
+    const res = await fetch(`${API_BASE}/api/enrollment-images`, {
+      method: "POST",
+      body: form,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+    return data as EnrollmentImageRow;
+  }
+
+  const { error: uploadError } = await supabase.storage
+    .from("enrollment-images")
+    .upload(path, file, { contentType: file.type });
+  if (uploadError) throw uploadError;
+
+  // Simple quality score based on file size (placeholder)
+  const qualityScore = Math.min(100, Math.round((file.size / 500000) * 80 + 20));
+
+  // Store the storage path (not a public URL) so we use signed URLs for access
+  const { data, error } = await supabase
+    .from("enrollment_images")
+    .insert({
+      tenant_id: tenantId,
+      person_id: personId,
+      source: "UPLOAD",
+      image_url: path,
+      quality_score: qualityScore,
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return data as EnrollmentImageRow;
+}
+
 export function useUploadEnrollmentImage() {
   const qc = useQueryClient();
   const { currentTenant } = useTenant();
   const tenantId = currentTenant?.id ?? "";
 
   return useMutation({
-    mutationFn: async (params: { personId: string; file: File }) => {
-      const ext = params.file.name.split(".").pop() || "jpg";
-      const path = `${tenantId}/${params.personId}/${safeUUID()}.${ext}`;
-
-      if (isOfflineMode) {
-        const form = new FormData();
-        form.append("image", params.file, params.file.name || `enrollment.${ext}`);
-        form.append("tenant_id", activeTenantId(tenantId));
-        form.append("person_id", params.personId);
-        form.append("image_path", path);
-        const res = await fetch(`${API_BASE}/api/enrollment-images`, {
-          method: "POST",
-          body: form,
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
-        return data;
-      }
-
-      const { error: uploadError } = await supabase.storage
-        .from("enrollment-images")
-        .upload(path, params.file, { contentType: params.file.type });
-      if (uploadError) throw uploadError;
-
-      // Store the storage path (not a public URL) so we use signed URLs for access
-      const storagePath = path;
-
-      // Simple quality score based on file size (placeholder)
-      const qualityScore = Math.min(100, Math.round((params.file.size / 500000) * 80 + 20));
-
-      const { data, error } = await supabase
-        .from("enrollment_images")
-        .insert({
-          tenant_id: tenantId,
-          person_id: params.personId,
-          source: "UPLOAD",
-          image_url: storagePath,
-          quality_score: qualityScore,
-        })
-        .select()
-        .single();
-      if (error) throw error;
-      return data;
-    },
+    mutationFn: (params: { personId: string; file: File }) => uploadEnrollmentPhoto(tenantId, params.personId, params.file),
     onSuccess: (_, vars) => {
       qc.invalidateQueries({ queryKey: ["enrollment-images", tenantId, vars.personId] });
       qc.invalidateQueries({ queryKey: ["persons", tenantId] });
@@ -244,19 +249,30 @@ export function useUploadEnrollmentImage() {
   });
 }
 
+/**
+ * Remove an enrolment photo. The face template made from it goes with it (the
+ * database link cascades; the on-prem server deletes it too), so the person
+ * is no longer recognised from that face.
+ */
 export function useDeleteEnrollmentImage() {
   const qc = useQueryClient();
   const { currentTenant } = useTenant();
   const tenantId = currentTenant?.id ?? "";
 
   return useMutation({
-    mutationFn: async (params: { id: string; personId: string; imageUrl: string }) => {
+    mutationFn: async (params: { id: string; personId: string; imageUrl: string }): Promise<{ templatesRemoved: number; templatesLeft: number | null }> => {
       if (isOfflineMode) {
         const res = await fetch(`${API_BASE}/api/enrollment-images/${params.id}`, { method: "DELETE" });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
-        return;
+        return { templatesRemoved: Number(data.templates_removed ?? 0), templatesLeft: null };
       }
+      const { count: linked } = await supabase
+        .from("face_embeddings")
+        .select("id", { count: "exact", head: true })
+        .eq("enrollment_image_id", params.id)
+        .eq("tenant_id", tenantId);
+
       // Delete from storage — imageUrl is now a storage path
       const storagePath = params.imageUrl;
       if (storagePath && !storagePath.startsWith("http")) {
@@ -276,15 +292,33 @@ export function useDeleteEnrollmentImage() {
         .eq("id", params.id)
         .eq("tenant_id", tenantId);
       if (error) throw error;
+
+      const { count: left } = await supabase
+        .from("face_embeddings")
+        .select("id", { count: "exact", head: true })
+        .eq("person_id", params.personId)
+        .eq("tenant_id", tenantId);
+      return { templatesRemoved: linked ?? 0, templatesLeft: left ?? null };
     },
-    onSuccess: (_, vars) => {
+    onSuccess: (result, vars) => {
       qc.invalidateQueries({ queryKey: ["enrollment-images", tenantId, vars.personId] });
-      toast.success("Image removed");
+      qc.invalidateQueries({ queryKey: ["persons", tenantId] });
+      toast.success(photoRemovedMessage(result.templatesRemoved, result.templatesLeft));
     },
     onError: (err: Error) => {
       toast.error(`Failed to remove image: ${err.message}`);
     },
   });
+}
+
+/** What removing a photo did, in words. */
+export function photoRemovedMessage(templatesRemoved: number, templatesLeft: number | null): string {
+  const what = templatesRemoved > 0
+    ? "Photo removed, with the face template made from it."
+    : "Photo removed. No face template was linked to it.";
+  return templatesLeft === 0
+    ? `${what} This person has no face templates left and will not be recognised until a photo is added.`
+    : what;
 }
 
 export function useUpdatePerson() {
@@ -390,7 +424,7 @@ export function useFinalizePerson() {
       // 1. Get first enrollment image for this person
       const { data: images, error: imgErr } = await supabase
         .from("enrollment_images")
-        .select("image_url")
+        .select("id, image_url")
         .eq("person_id", personId)
         .eq("tenant_id", tenantId)
         .order("created_at", { ascending: true })
@@ -423,7 +457,7 @@ export function useFinalizePerson() {
       const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
         headers: authHeaders,
-        body: JSON.stringify({ image: base64 }),
+        body: JSON.stringify({ image: base64, closeup_retry: true }),
       });
 
       if (!embedRes.ok) {
@@ -448,6 +482,7 @@ export function useFinalizePerson() {
           person_id: personId,
           embedding: embedData.embedding,
           model_version: "arcface-v1.0",
+          enrollment_image_id: images[0].id,
         }),
       });
 

@@ -57,6 +57,7 @@ class OfflineDB:
                 embedding TEXT NOT NULL,
                 model_version TEXT DEFAULT 'arcface-v1.0',
                 created_at TEXT NOT NULL,
+                enrollment_image_id TEXT,
                 FOREIGN KEY (person_id) REFERENCES persons(id) ON DELETE CASCADE
             );
 
@@ -123,6 +124,7 @@ class OfflineDB:
         # Migrate existing tables: add tracking columns if missing
         self._migrate_verification_logs(conn)
         self._migrate_cameras(conn)
+        self._migrate_face_embeddings(conn)
         self._init_alert_schema(conn)
         # Create tracking index AFTER migration ensures columns exist
         try:
@@ -152,6 +154,60 @@ class OfflineDB:
                     logger.info(f"[DB Migration] Added column {col} to verification_logs")
                 except Exception as e:
                     logger.warning(f"[DB Migration] Failed to add {col}: {e}")
+
+    def _migrate_face_embeddings(self, conn):
+        """
+        Each template remembers the enrolment photo it was made from, so that
+        deleting the photo deletes it (delete_enrollment_image). Templates in
+        a database from before this are linked where that is unambiguous:
+        see _link_existing_templates.
+        """
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(face_embeddings)").fetchall()}
+        if "enrollment_image_id" not in cols:
+            conn.execute("ALTER TABLE face_embeddings ADD COLUMN enrollment_image_id TEXT")
+            linked = self._link_existing_templates(conn)
+            logger.info(f"[DB Migration] Added face_embeddings.enrollment_image_id; linked {linked} template(s) to their photos")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_embeddings_image ON face_embeddings(enrollment_image_id)")
+
+    @staticmethod
+    def _link_existing_templates(conn) -> int:
+        """
+        Pair each person's photos and templates in the order they were made,
+        for people whose photos and templates pair up one to one with every
+        pair less than 30 s apart (every enrolment path stored a photo and made
+        its template within a second). Anyone else is left unlinked rather than
+        guessed at. The same rule as the server's migration
+        20261215100000_template_photo_link.sql.
+        """
+        from collections import defaultdict
+
+        def by_person(rows):
+            out = defaultdict(list)
+            for r in rows:
+                out[r["person_id"]].append(r)
+            return out
+
+        photos = by_person(conn.execute(
+            "SELECT id, person_id, created_at FROM enrollment_images ORDER BY person_id, created_at, id").fetchall())
+        templates = by_person(conn.execute(
+            "SELECT id, person_id, created_at, enrollment_image_id FROM face_embeddings ORDER BY person_id, created_at, id").fetchall())
+        linked = 0
+        for person_id, ts in templates.items():
+            ps = photos.get(person_id, [])
+            if not ts or len(ps) != len(ts):
+                continue
+            try:
+                gaps = [abs((datetime.fromisoformat(t["created_at"]) - datetime.fromisoformat(p["created_at"])).total_seconds())
+                        for p, t in zip(ps, ts)]
+            except (TypeError, ValueError):
+                continue
+            if max(gaps) >= 30:
+                continue
+            for p, t in zip(ps, ts):
+                if t["enrollment_image_id"] is None:
+                    conn.execute("UPDATE face_embeddings SET enrollment_image_id = ? WHERE id = ?", (p["id"], t["id"]))
+                    linked += 1
+        return linked
 
     def _migrate_cameras(self, conn):
         """Add ONVIF stream-quality metadata columns when missing."""
@@ -580,31 +636,54 @@ class OfflineDB:
         return [dict(r) for r in rows]
 
     def delete_enrollment_image(self, image_id: str) -> Optional[Dict]:
+        """
+        Delete a photo and the templates made from it, so the person is no
+        longer recognised from that face. The row, with `templates_removed`.
+        """
         conn = self._connect()
         row = conn.execute("SELECT * FROM enrollment_images WHERE id = ?", (image_id,)).fetchone()
         if not row:
             conn.close()
             return None
+        removed = conn.execute("DELETE FROM face_embeddings WHERE enrollment_image_id = ?", (image_id,)).rowcount
         conn.execute("DELETE FROM enrollment_images WHERE id = ?", (image_id,))
         conn.commit()
         conn.close()
-        return dict(row)
+        if removed:
+            self._invalidate_cache(row["tenant_id"])
+        return {**dict(row), "templates_removed": removed}
 
     # ── Embeddings ──
 
-    def add_embedding(self, tenant_id: str, person_id: str, embedding: List[float], model_version: str = "arcface-v1.0") -> Dict:
+    def add_embedding(self, tenant_id: str, person_id: str, embedding: List[float], model_version: str = "arcface-v1.0",
+                      enrollment_image_id: Optional[str] = None) -> Dict:
+        """
+        Store a template. `enrollment_image_id`, the photo it was made from,
+        must be a photo of the same person; the template is then deleted
+        with that photo. ValueError if it is not.
+        """
         conn = self._connect()
-        eid = str(uuid.uuid4())
-        now = datetime.utcnow().isoformat()
-        emb_json = json.dumps(embedding)
-        conn.execute(
-            "INSERT INTO face_embeddings (id, person_id, tenant_id, embedding, model_version, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (eid, person_id, tenant_id, emb_json, model_version, now)
-        )
-        conn.commit()
-        conn.close()
+        try:
+            if enrollment_image_id:
+                photo = conn.execute(
+                    "SELECT 1 FROM enrollment_images WHERE id = ? AND person_id = ? AND tenant_id = ?",
+                    (enrollment_image_id, person_id, tenant_id),
+                ).fetchone()
+                if not photo:
+                    raise ValueError("enrollment_image_id is not a photo of this person")
+            eid = str(uuid.uuid4())
+            now = datetime.utcnow().isoformat()
+            emb_json = json.dumps(embedding)
+            conn.execute(
+                "INSERT INTO face_embeddings (id, person_id, tenant_id, embedding, model_version, created_at, enrollment_image_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (eid, person_id, tenant_id, emb_json, model_version, now, enrollment_image_id or None)
+            )
+            conn.commit()
+        finally:
+            conn.close()
         self._invalidate_cache(tenant_id)
-        return {"id": eid, "person_id": person_id, "dims": len(embedding)}
+        return {"id": eid, "person_id": person_id, "dims": len(embedding), "enrollment_image_id": enrollment_image_id or None}
 
     def _load_embeddings(self, tenant_id: str) -> List[Dict]:
         """Load all embeddings for a tenant into memory for fast matching."""

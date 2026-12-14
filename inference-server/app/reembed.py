@@ -14,6 +14,9 @@ rather than a re-enrolment.
 
 People enrolled without a stored photo cannot be recovered this way; they are
 counted as `no_photo` so the operator knows who has to be re-enrolled.
+
+Each new template is linked to the photo it was made from, so deleting that
+photo deletes it too (OfflineDB.delete_enrollment_image).
 """
 from __future__ import annotations
 
@@ -38,9 +41,10 @@ def _update(**kw) -> None:
         _status.update(kw)
 
 
-def pending(db, model_version: str) -> Tuple[List[Tuple[str, str, str]], int]:
+def pending(db, model_version: str) -> Tuple[List[Tuple[str, str, str, str]], int]:
     """
-    (photos to embed, people with no stored photo) for `model_version`.
+    (photos to embed, people with no stored photo) for `model_version`. Each
+    photo is (tenant id, person id, file path, photo id).
 
     A person counts as done once any of their templates carries the version,
     so a re-run after a crash resumes rather than duplicating.
@@ -48,7 +52,7 @@ def pending(db, model_version: str) -> Tuple[List[Tuple[str, str, str]], int]:
     conn = db._connect()
     try:
         photos = conn.execute(
-            """SELECT ei.tenant_id, ei.person_id, ei.image_path
+            """SELECT ei.id, ei.tenant_id, ei.person_id, ei.image_path
                  FROM enrollment_images ei
                 WHERE NOT EXISTS (SELECT 1 FROM face_embeddings fe
                                    WHERE fe.person_id = ei.person_id AND fe.model_version = ?)
@@ -65,7 +69,7 @@ def pending(db, model_version: str) -> Tuple[List[Tuple[str, str, str]], int]:
         ).fetchone()[0]
     finally:
         conn.close()
-    return [(r["tenant_id"], r["person_id"], r["image_path"]) for r in photos], int(no_photo)
+    return [(r["tenant_id"], r["person_id"], r["image_path"], r["id"]) for r in photos], int(no_photo)
 
 
 def run(db, embed: Callable[[object], Optional[list]], model_version: str,
@@ -79,7 +83,7 @@ def run(db, embed: Callable[[object], Optional[list]], model_version: str,
         read_image = cv2.imread
 
     photos, no_photo = pending(db, model_version)
-    people = {p for _, p, _ in photos}
+    people = {p for _, p, _, _ in photos}
     _update(state="running", model_version=model_version, total=len(photos), done=0,
             embedded=0, failed=0, people=len(people), no_photo=no_photo,
             started_at=time.time(), finished_at=None, error=None)
@@ -87,12 +91,12 @@ def run(db, embed: Callable[[object], Optional[list]], model_version: str,
         logger.info("[Reembed] %d photo(s) of %d person(s) need %s templates; %d person(s) have no stored photo",
                     len(photos), len(people), model_version, no_photo)
     try:
-        for tenant_id, person_id, path in photos:
+        for tenant_id, person_id, path, image_id in photos:
             try:
                 img = read_image(path)
                 vec = embed(img) if img is not None else None
                 if vec:
-                    db.add_embedding(tenant_id, person_id, list(vec), model_version)
+                    db.add_embedding(tenant_id, person_id, list(vec), model_version, enrollment_image_id=image_id)
                     _update(embedded=status()["embedded"] + 1)
                 else:
                     _update(failed=status()["failed"] + 1)

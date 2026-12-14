@@ -718,6 +718,60 @@ def detect_faces(image: np.ndarray, max_faces: int = 20, threshold: float = 0.5,
     return results
 
 
+# A face that fills the photo and runs off its edges (a tight portrait, an ID
+# photo cropped to the face) is often missed: the detector expects some
+# context around a face. Measured on ten such photos (a 640x986 portrait whose
+# face is its full width, chin and crown cut off, and nine close-ups cut from
+# three portraits): none found as sent. With a margin of the photo's edge
+# colour, 15% found nine and 25% all ten, at confidence 0.76-0.91. White,
+# black or stretched edge pixels worked on the first as well. On an ordinary
+# portrait a 25% margin leaves the template 0.97 similar to the one made
+# without it.
+CLOSEUP_MARGIN = 0.25
+
+
+def add_closeup_margin(image: np.ndarray, fraction: float = CLOSEUP_MARGIN) -> tuple[np.ndarray, int]:
+    """
+    The photo with a border of `fraction` of its longer side on every side,
+    filled with the mean colour of its outer edge (a plain fill adds nothing
+    the detector could take for a face), and the border's width in pixels.
+    """
+    h, w = image.shape[:2]
+    pad = max(1, int(round(max(h, w) * fraction)))
+    pixels = image.reshape(h, w, -1)
+    edge = np.concatenate([pixels[0], pixels[-1], pixels[:, 0], pixels[:, -1]]).mean(axis=0)
+    fill = tuple(float(c) for c in edge) if image.ndim == 3 else float(edge[0])
+    return cv2.copyMakeBorder(image, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=fill), pad
+
+
+def detect_with_closeup_retry(detect, image: np.ndarray) -> list:
+    """
+    `detect(image)`; when it finds no face, `detect` again on the photo with a
+    margin (see add_closeup_margin). Faces found the second time are given in
+    the photo's own coordinates: boxes clamped to it, landmarks as they fall
+    (a cut-off chin's landmarks may lie outside it), and `closeup_margin` set.
+
+    For enrolment photos only: on a live frame with nobody in it, the second
+    pass would double the cost of finding nothing.
+    """
+    faces = detect(image)
+    if faces:
+        return faces
+    padded, pad = add_closeup_margin(image)
+    faces = detect(padded)
+    h, w = image.shape[:2]
+    for face in faces:
+        x1, y1, x2, y2 = face["bbox"]
+        face["bbox"] = [float(min(max(x1 - pad, 0), w)), float(min(max(y1 - pad, 0), h)),
+                        float(min(max(x2 - pad, 0), w)), float(min(max(y2 - pad, 0), h))]
+        if face.get("landmarks"):
+            face["landmarks"] = [[float(x - pad), float(y - pad)] for x, y in face["landmarks"]]
+        face["closeup_margin"] = True
+    if faces:
+        logger.info(f"[FD] close-up: no face as sent, found with a {pad}px margin")
+    return faces
+
+
 class ImageDecodeError(ValueError):
     """The bytes are not an image OpenCV can read: the caller's file, not a fault here."""
 

@@ -164,7 +164,9 @@ async function extractEmbedding(base64: string): Promise<{ embedding: number[] |
   const res = await fetch(`${FUNC_URL}/extract-embedding`, {
     method: "POST",
     headers: await getAuthHeaders(),
-    body: JSON.stringify({ image: base64 }),
+    // closeup_retry: a face that fills the photo and runs off its edges is
+    // looked for again with a margin added.
+    body: JSON.stringify({ image: base64, closeup_retry: true }),
   });
   if (!res.ok) {
     const said = await res.json().then((d) => d?.error || d?.message).catch(() => null);
@@ -238,11 +240,24 @@ async function uploadImageToPerson(tenantId: string, personId: string, file: Fil
   return data.id as string;
 }
 
-async function registerEmbedding(tenantId: string, personId: string, embedding: number[], modelVersion?: string): Promise<string | undefined> {
+/** Save a template, linked to the photo it was made from: deleting that photo deletes it. */
+async function registerEmbedding(
+  tenantId: string,
+  personId: string,
+  embedding: number[],
+  modelVersion: string | undefined,
+  enrollmentImageId: string,
+): Promise<string | undefined> {
   const res = await fetch(`${FUNC_URL}/register`, {
     method: "POST",
     headers: await getAuthHeaders(),
-    body: JSON.stringify({ tenant_id: tenantId, person_id: personId, embedding, model_version: modelVersion || "arcface-v1.0" }),
+    body: JSON.stringify({
+      tenant_id: tenantId,
+      person_id: personId,
+      embedding,
+      model_version: modelVersion || "arcface-v1.0",
+      enrollment_image_id: enrollmentImageId,
+    }),
   });
   if (!res.ok) throw new Error(`the face template could not be saved (HTTP ${res.status})`);
   const data = await res.json().catch(() => ({}));
@@ -313,7 +328,7 @@ export async function processBatchPhoto(
     onStep({ ...result });
     if (match) {
       result.imageRowId = await uploadImageToPerson(tenantId, match.personId, file);
-      result.embeddingId = await registerEmbedding(tenantId, match.personId, embedding, modelVersion);
+      result.embeddingId = await registerEmbedding(tenantId, match.personId, embedding, modelVersion, result.imageRowId);
       result.status = "merged_to_existing";
       result.personId = match.personId;
       result.enrolledAs = match.name;
@@ -326,7 +341,7 @@ export async function processBatchPhoto(
       result.personId = personId;
       result.enrolledAs = personName;
       result.imageRowId = await uploadImageToPerson(tenantId, personId, file);
-      result.embeddingId = await registerEmbedding(tenantId, personId, embedding, modelVersion);
+      result.embeddingId = await registerEmbedding(tenantId, personId, embedding, modelVersion, result.imageRowId);
       result.status = "new_enrollment_created";
       intraBatch.push({ personId, personName, embedding });
     }
@@ -391,23 +406,11 @@ export async function moveBatchPhoto(
   if (!item.embeddingId && !item.imageRowId) {
     throw new Error("this photo's template is not known; enrol it by hand instead");
   }
+  // Rows are copied, not updated: the row-level security on both tables
+  // allows insert and delete but no update. The photo goes first so that
+  // the template's copy can point at it; deleting the original photo then
+  // takes the original template with it (the link cascades).
   const out: { embeddingId?: string; imageRowId?: string } = {};
-  if (item.embeddingId) {
-    const { data: emb, error } = await supabase
-      .from("face_embeddings")
-      .select("embedding, model_version")
-      .eq("id", item.embeddingId)
-      .eq("tenant_id", tenantId)
-      .single();
-    if (error || !emb) throw new Error(`the face template could not be read: ${error?.message ?? "not found"}`);
-    const { data: copy, error: insErr } = await supabase
-      .from("face_embeddings")
-      .insert({ tenant_id: tenantId, person_id: toPersonId, embedding: emb.embedding, model_version: emb.model_version })
-      .select("id")
-      .single();
-    if (insErr || !copy) throw new Error(`the face template could not be moved: ${insErr?.message ?? "no row"}`);
-    out.embeddingId = copy.id as string;
-  }
   if (item.imageRowId) {
     const { data: img, error } = await supabase
       .from("enrollment_images")
@@ -424,8 +427,36 @@ export async function moveBatchPhoto(
     if (insErr || !copy) throw new Error(`the photo could not be moved: ${insErr?.message ?? "no row"}`);
     out.imageRowId = copy.id as string;
   }
-  if (item.embeddingId) await supabase.from("face_embeddings").delete().eq("id", item.embeddingId).eq("tenant_id", tenantId);
+  if (item.embeddingId) {
+    const { data: emb, error } = await supabase
+      .from("face_embeddings")
+      .select("embedding, model_version")
+      .eq("id", item.embeddingId)
+      .eq("tenant_id", tenantId)
+      .single();
+    const { data: copy, error: insErr } = error || !emb
+      ? { data: null, error }
+      : await supabase
+          .from("face_embeddings")
+          .insert({
+            tenant_id: tenantId,
+            person_id: toPersonId,
+            embedding: emb.embedding,
+            model_version: emb.model_version,
+            enrollment_image_id: out.imageRowId ?? null,
+          })
+          .select("id")
+          .single();
+    if (insErr || !copy) {
+      // Leave things as they were: no copy of the photo without its template.
+      if (out.imageRowId) await supabase.from("enrollment_images").delete().eq("id", out.imageRowId).eq("tenant_id", tenantId);
+      throw new Error(`the face template could not be moved: ${insErr?.message ?? "not found"}`);
+    }
+    out.embeddingId = copy.id as string;
+  }
   if (item.imageRowId) await supabase.from("enrollment_images").delete().eq("id", item.imageRowId).eq("tenant_id", tenantId);
+  // Usually gone with its photo already; a template made before the link existed is not.
+  if (item.embeddingId) await supabase.from("face_embeddings").delete().eq("id", item.embeddingId).eq("tenant_id", tenantId);
   return out;
 }
 
