@@ -9,13 +9,11 @@ import { Label } from "@/components/ui/label";
 import { useTenant } from "@/contexts/TenantContext";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { runBatchWithDedupe, processBatchPhoto, type BatchDedupeProgress, type BatchItemResult } from "@/hooks/useBatchDedupe";
+import { DUPLICATE_THRESHOLD, runBatchWithDedupe, processBatchPhoto, type BatchDedupeProgress, type BatchItemResult } from "@/hooks/useBatchDedupe";
 import { setBatchReport, updateBatchResult, useBatchReport } from "@/lib/batchReportStore";
 import BatchReport from "./BatchReport";
 import CreatePersonDialog from "./CreatePersonDialog";
 
-/** Cosine at or above which the duplicate check treats two faces as the same person. */
-const DUPLICATE_THRESHOLD = 0.6;
 
 function fileNameToPersonName(fileName: string): string {
   const base = fileName.replace(/\.[^/.]+$/, "");
