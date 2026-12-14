@@ -2,7 +2,7 @@
  * CreatePersonDialog — Full enrollment modal with 3 methods: Image, Camera, YouTube.
  * Includes embedding engine status, extraction diagnostics, and post-enrollment verification.
  */
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useMemo } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -68,9 +68,13 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editPerson?: { id: string; display_name: string; surname?: string; email?: string; phone?: string; notes?: string; tags?: string[]; external_id?: string } | null;
+  /** Start from this photo and name (a batch photo enrolled by hand). */
+  initialPhoto?: { file: File; name: string; category?: string } | null;
+  /** Told who was enrolled, once it is done. */
+  onEnrolled?: (person: { id: string; displayName: string }) => void;
 }
 
-export default function CreatePersonDialog({ open, onOpenChange, editPerson }: Props) {
+export default function CreatePersonDialog({ open, onOpenChange, editPerson, initialPhoto, onEnrolled }: Props) {
   const { currentTenant } = useTenant();
   const tenantId = currentTenant?.id ?? "";
   const queryClient = useQueryClient();
@@ -95,6 +99,8 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
     }
   }, [queryClient, tenantId]);
 
+  const initialFiles = useMemo(() => (open && initialPhoto ? [initialPhoto.file] : undefined), [open, initialPhoto]);
+
   // Load existing images for edit mode
   const { data: existingImages = [] } = usePersonImages(isEditMode ? editPerson!.id : null);
 
@@ -118,15 +124,18 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
       setCategory(editPerson.tags?.[0] || "Employee");
       setExternalId(editPerson.external_id || "");
     } else {
-      setName("");
-      setSurname("");
+      // A photo handed in (a batch photo enrolled by hand): its name fills
+      // the form, first word then the rest.
+      const words = initialPhoto ? initialPhoto.name.trim().split(/\s+/) : [];
+      setName(words[0] ?? "");
+      setSurname(words.slice(1).join(" "));
       setEmail("");
       setPhone("");
       setNotes("");
-      setCategory("Employee");
+      setCategory(initialPhoto?.category || "Employee");
       setExternalId("");
     }
-  }, [editPerson]);
+  }, [editPerson, initialPhoto]);
 
   // Enrollment set
   const [enrollmentSet, setEnrollmentSet] = useState<EnrollmentFace[]>([]);
@@ -563,6 +572,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
       queryClient.invalidateQueries({ queryKey: ["persons", tenantId] });
 
       toast.success(`${displayName} enrolled successfully with ${validFaces.length} embedding(s)`);
+      onEnrolled?.({ id: personId, displayName });
       handleClose();
     } catch (err: any) {
       if (createdPersonId) {
@@ -572,7 +582,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
     } finally {
       setEnrolling(false);
     }
-  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, updatePerson, uploadImage, extractEmbeddings, extractionError, isEditMode, editPerson, queryClient, rollbackCreatedPerson]);
+  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, updatePerson, uploadImage, extractEmbeddings, extractionError, isEditMode, editPerson, queryClient, rollbackCreatedPerson, onEnrolled]);
 
   // Handle edit-mode profile-only save (no new faces)
   const handleSaveProfile = useCallback(async () => {
@@ -719,7 +729,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson }: P
               <TabsTrigger value="youtube" className="gap-2"><Youtube className="w-4 h-4" />YouTube</TabsTrigger>
             </TabsList>
             <TabsContent value="image">
-              <ImageMethodPanel onAddFaces={addFaces} />
+              <ImageMethodPanel onAddFaces={addFaces} initialFiles={initialFiles} />
             </TabsContent>
             <TabsContent value="camera">
               <CameraMethodPanel onAddFaces={addFaces} />

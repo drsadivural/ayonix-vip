@@ -39,6 +39,47 @@ function primeVideoTask(task: { detectForVideo(image: HTMLCanvasElement, timesta
   }
 }
 
+// ─── The camera's first answer goes before browser-model warm-up ───
+// Priming a MediaPipe model (building its GPU graph and running the first
+// inference) holds the page's main thread in one synchronous stretch:
+// measured 1.0 s for the detector and 1.7 s for the landmarker on a software
+// renderer, less on a real GPU. When the page is opened straight onto
+// Verification, that stretch lands just as the engine answers the camera's
+// first frame, and the answer has to wait for it. In the measurement the server
+// answered in 0.25 s, but the name appeared after 3.6 s. So while the live
+// view is waiting on its first answer, the warm-up waits instead. The engine
+// finds the face in the whole frame in the meantime (see FIRST_FRAMES_MS in
+// useWebcamRecognition), so nothing needs the browser models yet. Downloads
+// and model creation still go ahead; only the priming waits.
+let warmupHold: { done: Promise<void>; release: () => void } | null = null;
+
+/**
+ * Hold browser-model priming until the returned function is called, or for
+ * `maxMs` at most. While one hold is active, a second call shares it.
+ * Releasing a hold that has already ended does nothing.
+ */
+export function holdBrowserModelWarmup(maxMs: number): () => void {
+  if (warmupHold) return warmupHold.release;
+  let resolve!: () => void;
+  const done = new Promise<void>((r) => { resolve = r; });
+  const hold = {
+    done,
+    release: () => {
+      clearTimeout(timer);
+      if (warmupHold === hold) warmupHold = null;
+      resolve();
+    },
+  };
+  const timer = setTimeout(hold.release, maxMs);
+  warmupHold = hold;
+  return hold.release;
+}
+
+/** Resolves once no live view is holding the warm-up back. */
+export async function browserModelWarmupMayRun(): Promise<void> {
+  while (warmupHold) await warmupHold.done;
+}
+
 // VIDEO mode detector (for live webcam verification)
 let detectorPromise: Promise<FaceDetector> | null = null;
 let landmarkerPromise: Promise<FaceLandmarker> | null = null;
@@ -60,6 +101,7 @@ export function getOrCreateDetector(minConfidence = 0.3): Promise<FaceDetector> 
         minDetectionConfidence: minConfidence,
       });
       console.log("[Preloader] MediaPipe VIDEO detector ready");
+      await browserModelWarmupMayRun();
       primeVideoTask(detector, "MediaPipe VIDEO detector");
       return detector;
     })();
@@ -91,6 +133,7 @@ export function getOrCreateFaceLandmarker(minConfidence = 0.45): Promise<FaceLan
       console.log("[Preloader] MediaPipe FaceLandmarker VIDEO model ready");
       // The detection hook runs the landmarker first on every frame and only
       // falls back to the detector, so this is the model the first face hits.
+      await browserModelWarmupMayRun();
       primeVideoTask(landmarker, "MediaPipe FaceLandmarker");
       return landmarker;
     })();
@@ -359,18 +402,15 @@ export async function preloadEnrolledCount(tenantId: string): Promise<void> {
       const count = data.count ?? 0;
       enrolledCaches.set(tenantId, { count, ready: true });
     } else {
-      // Use authenticated call — /persons/search requires JWT
-      const headers: Record<string, string> = { apikey: ANON_KEY };
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
-      const res = await fetch(`${FUNC_URL}/persons/search?tenant_id=${tenantId}`, {
-        headers,
-      });
-      const data = await res.json();
-      const count = Array.isArray(data) ? data.length : 0;
-      enrolledCaches.set(tenantId, { count, ready: true });
+      // A count, not a list: /persons/search returns at most 20 people, so the
+      // count read 20 for any larger gallery, and it downloaded them every 15 s.
+      const { count, error } = await supabase
+        .from("persons")
+        .select("id", { count: "exact", head: true })
+        .eq("tenant_id", tenantId)
+        .eq("status", "enrolled");
+      if (error) throw error;
+      enrolledCaches.set(tenantId, { count: count ?? 0, ready: true });
     }
     console.log(`[Preloader] ${enrolledCaches.get(tenantId)?.count} enrolled persons for tenant ${tenantId}`);
   } catch {
@@ -446,10 +486,11 @@ export function preloadTenantData(tenantId: string): void {
 
 // ─── Postgres identify_face RPC warmup ───
 // The first /identify call after Postgres goes idle re-plans the SECURITY
-// DEFINER function and reloads the cosine_similarity helper. Fire a safe
-// dummy /identify with a zero 512-dim embedding and an impossible threshold
-// so the RPC executes end-to-end (function lookup, plan cache, JIT) without
-// returning or logging any real match.
+// DEFINER function and reads the gallery's pages back into memory. Fire a
+// dummy /identify with a random unit vector and an impossible threshold, so
+// the search runs end to end over the gallery and returns nothing. (A zero
+// vector no longer works: identify_face refuses it before reading anything.)
+// log: false, so it leaves no event behind.
 
 const identifyWarmupDone = new Set<string>();
 
@@ -472,10 +513,10 @@ export function warmupIdentifyRpc(tenantId: string): Promise<void> {
         apikey: ANON_KEY,
         Authorization: `Bearer ${session.access_token}`,
       };
-      // Zero embedding + threshold 1.01 guarantees zero matches and zero
-      // verification_logs side effects (top_match is null → matched=false,
-      // but the RPC has already executed the scan + helper functions).
-      const embedding = new Array(512).fill(0);
+      // Threshold 1.01: no cosine reaches it, so nothing matches.
+      const raw = Array.from({ length: 512 }, () => Math.random() - 0.5);
+      const norm = Math.hypot(...raw);
+      const embedding = raw.map((v) => v / norm);
       const res = await fetch(`${FUNC_URL}/identify`, {
         method: "POST",
         headers,
@@ -484,6 +525,7 @@ export function warmupIdentifyRpc(tenantId: string): Promise<void> {
           embedding,
           threshold: 1.01,
           limit: 1,
+          log: false,
         }),
       });
       const ms = Math.round(performance.now() - t0);

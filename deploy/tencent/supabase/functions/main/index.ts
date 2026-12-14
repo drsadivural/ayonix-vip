@@ -402,9 +402,15 @@ Deno.serve({ onError }, async (req: Request) => {
   }
 
   const memoryLimitMb = 256
+  // Ayonix: the face-matching function serves the webcam loop several times a
+  // second. A new worker costs that request its boot (100-300 ms), which a
+  // 60 s idle limit charged to the first match after any pause, and a 400 s
+  // lifetime to one match every few minutes of continuous use. Its worker
+  // stays up longer; the others keep upstream's limits.
+  const longLived = service_name === 'verification-api'
   // Keep the wall clock above the 150s request idle timeout configured in Compose.
-  const workerTimeoutMs = 400_000
-  const requestAbsentTimeoutMs = 60_000
+  const workerTimeoutMs = longLived ? 3_600_000 : 400_000
+  const requestAbsentTimeoutMs = longLived ? 900_000 : 60_000
   const noModuleCache = false
   // Using a common Import Map for all functions 
   // to use a scope 'deno.json' it must be dinamically resolved base on the 'service_name'

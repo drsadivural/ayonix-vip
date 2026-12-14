@@ -42,6 +42,7 @@ vi.mock("@/stores/settingsStore", () => ({
 }));
 
 vi.mock("@/lib/preloader", () => ({
+  holdBrowserModelWarmup: () => () => {},
   getCachedProvider: () => ({ ready: true, provider: "huggingface", message: "" }),
   // A non-zero gallery: with zero enrollments the hook reports "no_enrolled"
   // regardless of scheduling, which would mask what this test is measuring.

@@ -41,11 +41,67 @@ function getProvider(): InferenceProvider {
   return "disabled";
 }
 
-function json(data: unknown, status = 200) {
+function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...corsHeaders, "Content-Type": "application/json" },
+    headers: { ...corsHeaders, "Content-Type": "application/json", ...extraHeaders },
   });
+}
+
+/**
+ * Run work after the response has gone out: the caller does not wait for it.
+ * The edge runtime keeps the worker alive for it (EdgeRuntime.waitUntil).
+ */
+function background(work: PromiseLike<unknown>, what: string): void {
+  const done = Promise.resolve(work).catch((e) => console.warn(`[${what}]`, e));
+  const runtime = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } }).EdgeRuntime;
+  runtime?.waitUntil?.(done);
+}
+
+/**
+ * Who a token belongs to, kept for a minute.
+ *
+ * Every request used to ask the sign-in service (getUser) and then the
+ * database (profiles) before doing anything: two internal round trips for
+ * every frame the webcam sends. The functions router has already checked the
+ * token's signature; getUser additionally catches a deleted or banned user, so
+ * the answer is only kept briefly, and never past the token's own expiry.
+ */
+interface Caller {
+  userId: string;
+  tenantId: string | null;
+  isPlatformAdmin: boolean;
+  until: number;
+}
+const CALLER_TTL_MS = 60_000;
+const CALLER_CACHE_MAX = 500;
+const callers = new Map<string, Caller>();
+
+function tokenExpiry(authHeader: string): number {
+  try {
+    const payload = authHeader.slice(7).split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const exp = JSON.parse(atob(payload)).exp;
+    return typeof exp === "number" ? exp * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function rememberCaller(authHeader: string, caller: Omit<Caller, "until">): void {
+  const exp = tokenExpiry(authHeader);
+  const until = Math.min(Date.now() + CALLER_TTL_MS, exp || Infinity);
+  if (until <= Date.now()) return;
+  callers.delete(authHeader);
+  callers.set(authHeader, { ...caller, until });
+  while (callers.size > CALLER_CACHE_MAX) callers.delete(callers.keys().next().value!);
+}
+
+function knownCaller(authHeader: string): Caller | null {
+  const hit = callers.get(authHeader);
+  if (!hit) return null;
+  if (hit.until > Date.now()) return hit;
+  callers.delete(authHeader);
+  return null;
 }
 
 function err(message: string, status = 400) {
@@ -145,24 +201,32 @@ Deno.serve(async (req) => {
     if (!authHeader?.startsWith("Bearer ")) {
       return err("Unauthorized — missing Authorization header", 401);
     }
-    const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-    const userClient = createClient(supabaseUrl, anonKey, {
-      global: { headers: { Authorization: authHeader } },
-    });
-    const { data: { user }, error: authError } = await userClient.auth.getUser();
-    if (authError || !user) {
-      return err("Unauthorized — invalid token", 401);
-    }
-    authenticatedUserId = user.id;
+    const known = knownCaller(authHeader);
+    if (known) {
+      authenticatedUserId = known.userId;
+      userTenantId = known.tenantId;
+      userIsPlatformAdmin = known.isPlatformAdmin;
+    } else {
+      const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
+      const userClient = createClient(supabaseUrl, anonKey, {
+        global: { headers: { Authorization: authHeader } },
+      });
+      const { data: { user }, error: authError } = await userClient.auth.getUser();
+      if (authError || !user) {
+        return err("Unauthorized — invalid token", 401);
+      }
+      authenticatedUserId = user.id;
 
-    // Resolve caller's tenant and admin status
-    const { data: profile } = await sb
-      .from("profiles")
-      .select("tenant_id, is_platform_admin")
-      .eq("id", user.id)
-      .single();
-    userTenantId = profile?.tenant_id ?? null;
-    userIsPlatformAdmin = profile?.is_platform_admin ?? false;
+      // Resolve caller's tenant and admin status
+      const { data: profile } = await sb
+        .from("profiles")
+        .select("tenant_id, is_platform_admin")
+        .eq("id", user.id)
+        .single();
+      userTenantId = profile?.tenant_id ?? null;
+      userIsPlatformAdmin = profile?.is_platform_admin ?? false;
+      rememberCaller(authHeader, { userId: user.id, tenantId: userTenantId, isPlatformAdmin: userIsPlatformAdmin });
+    }
   }
 
   // Helper: enforce tenant ownership on a request-supplied tenant_id
@@ -497,6 +561,7 @@ Deno.serve(async (req) => {
       }
 
       if (provider === "fastapi") {
+        const t0 = performance.now();
         const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
           method: "POST",
           headers: inferenceHeaders(),
@@ -504,10 +569,16 @@ Deno.serve(async (req) => {
         });
         if (!res.ok) {
           const text = await res.text();
+          // A 4xx is about the photo (not an image, damaged): say what the engine said.
+          if (res.status >= 400 && res.status < 500) {
+            let detail = text;
+            try { detail = JSON.parse(text).detail ?? text; } catch { /* plain text */ }
+            return err(String(detail), 400);
+          }
           return err(`FastAPI embedding error: ${text}`, 502);
         }
         const result = await res.json();
-        return json({ provider: "fastapi", ...result });
+        return json({ provider: "fastapi", ...result }, 200, { "Server-Timing": `engine;dur=${(performance.now() - t0).toFixed(1)}` });
       }
 
       return err("Embedding extraction not available", 503);
@@ -577,13 +648,17 @@ Deno.serve(async (req) => {
     // POST /identify - 1:N identification
     // ========================
     if (path === "/identify" && method === "POST") {
-      const { tenant_id, embedding, threshold, limit, camera_id, thumbnail_url } = await req.json();
+      // `log: false` is for callers that record events themselves, or are not
+      // recognitions at all: the console's webcam loop (it logs a match once,
+      // with its photo, not every frame) and batch enrolment's duplicate check.
+      const { tenant_id, embedding, threshold, limit, camera_id, thumbnail_url, log } = await req.json();
       if (!tenant_id || !embedding) {
         return err("tenant_id, embedding required");
       }
       const tenantErr = enforceTenant(tenant_id);
       if (tenantErr) return tenantErr;
 
+      const t0 = performance.now();
       const { data, error } = await sb.rpc("identify_face", {
         p_tenant_id: tenant_id,
         p_embedding: embedding,
@@ -591,36 +666,37 @@ Deno.serve(async (req) => {
         p_limit: limit || 5,
       });
       if (error) return err(error.message, 500);
+      const searchMs = performance.now() - t0;
 
       const matches = data || [];
       const topMatch = matches[0] || null;
 
-      await sb.from("verification_logs").insert({
-        tenant_id,
-        camera_id: camera_id || null,
-        person_id: topMatch?.person_id || null,
-        mode: "identify",
-        confidence: topMatch?.confidence || 0,
-        matched: matches.length > 0,
-        thumbnail_url: thumbnail_url || null,
-        metadata: { match_count: matches.length },
-      });
+      if (log !== false) {
+        // After the response: the caller should not wait for the log.
+        background(sb.from("verification_logs").insert({
+          tenant_id,
+          camera_id: camera_id || null,
+          person_id: topMatch?.person_id || null,
+          mode: "identify",
+          confidence: topMatch?.confidence || 0,
+          matched: matches.length > 0,
+          thumbnail_url: thumbnail_url || null,
+          metadata: { match_count: matches.length },
+        }).then(({ error }) => { if (error) throw error; }), "identify log");
 
-      // Fire-and-forget watchlist trigger for the top match
-      if (topMatch?.person_id) {
-        try {
-          fetch(`${supabaseUrl}/functions/v1/watchlist-api?action=trigger`, {
+        if (topMatch?.person_id) {
+          background(fetch(`${supabaseUrl}/functions/v1/watchlist-api?action=trigger`, {
             method: "POST",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${serviceKey}` },
             body: JSON.stringify({
               tenant_id, person_id: topMatch.person_id,
               camera_id: camera_id || null, confidence: topMatch.confidence,
             }),
-          }).catch(() => {});
-        } catch { /* ignore */ }
+          }).then((r) => r.body?.cancel()), "watchlist trigger");
+        }
       }
 
-      return json({ matches, top_match: topMatch });
+      return json({ matches, top_match: topMatch }, 200, { "Server-Timing": `search;dur=${searchMs.toFixed(1)}` });
     }
 
     // ========================
