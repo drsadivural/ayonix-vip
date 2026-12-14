@@ -13,6 +13,16 @@
 #                                 /opt/ayonix-frs/backups
 #   sudo ayonix-frs restore <dir> --yes
 #                                 put a backup's data back (same version)
+#   sudo ayonix-frs export [--to FILE] [--passphrase-file FILE] [--unencrypted]
+#                                 everything this server holds, in one
+#                                 encrypted file for another server: the
+#                                 database, the photos, the engine's data,
+#                                 the keys and settings, the administrator
+#   sudo ayonix-frs import FILE [--passphrase-file FILE] [--check] [--yes]
+#                                 [--keep-settings]
+#                                 take an export onto this freshly deployed
+#                                 server (same version; any architecture).
+#                                 See MIGRATE.md
 #   sudo ayonix-frs rollback      go back to the previous deploy's images
 #   sudo ayonix-frs test-isolation
 #                                 sign up throwaway companies and try to cross
@@ -761,50 +771,79 @@ cmd_rollback() {
   wait_healthy 480 ayonix-server ayonix-functions ayonix-web && check_console
 }
 
-# ── backup and restore ───────────────────────────────────────
+# ── backup, restore, and moving to another server ────────────
 migration_versions() { psql_db -tAc "select version from supabase_migrations.schema_migrations order by version"; }
 
-# The whole database in one consistent snapshot, the stored photos, and the
-# database version they belong to.
+# The tables whose data a backup puts back: everything in public (people,
+# photos' records, templates, logs, cameras, settings), auth (sign-ins) and
+# storage (the photos' records), except the tables in which the sign-in and
+# storage services record their own migrations. The new server's services
+# made those themselves.
+RESTORED_SCHEMAS='public|auth|storage'
+NOT_RESTORED=' (auth schema_migrations|storage migrations) '
+
+# Rows per table in a database dump, read from the dump itself:
+# "schema.table rows", one per line, for the tables a restore puts back. In
+# COPY's text format a row is one line (a newline in a value is written \n).
+dump_row_counts() {
+  docker exec -i ayonix-db pg_restore -f - --data-only < "$1" \
+    | awk '/^COPY /{t=$2; n=0; inside=1; next} inside && /^\\\.$/{print t, n; inside=0; next} inside{n++}' \
+    | grep -E "^($RESTORED_SCHEMAS)\." | grep -vE "^(auth\.schema_migrations|storage\.migrations) " | sort
+}
+
+# The whole database in one consistent snapshot, then the files it points at:
+# the stored photos and the engine's own data. In that order, so a photo
+# added meanwhile is at worst an extra file, never a missing one.
+dump_data() {
+  local dir="$1"
+  say "dumping the database"
+  docker exec ayonix-db pg_dump -U supabase_admin -d postgres -Fc > "$dir/database.dump"
+  dump_row_counts "$dir/database.dump" > "$dir/counts"
+  say "archiving the stored photos"
+  docker exec ayonix-storage tar -C /var/lib/storage -czf - . > "$dir/storage.tar.gz"
+  say "archiving the engine's data"
+  docker exec ayonix-server tar -C /data -czf - . > "$dir/ayonix-data.tar.gz"
+  get_env AYONIX_TAG > "$dir/version"
+  migration_versions > "$dir/migrations"
+}
+
 cmd_backup() {
   local dir
   dir="$ROOT/backups/$(date -u +%Y%m%d-%H%M%S)"
-  mkdir -p "$dir"
-  say "dumping the database"
-  docker exec ayonix-db pg_dump -U supabase_admin -d postgres -Fc > "$dir/database.dump"
-  say "archiving the stored photos"
-  docker exec ayonix-storage tar -C /var/lib/storage -czf - . > "$dir/storage.tar.gz"
-  get_env AYONIX_TAG > "$dir/version"
-  migration_versions > "$dir/migrations"
+  ( umask 077; mkdir -p "$dir" )
+  dump_data "$dir"
   chmod -R go-rwx "$dir"
   say "backup: $dir ($(du -sh "$dir" | cut -f1))"
   say "it holds everyone's data and sign-ins: copy it somewhere safe, and keep it private"
 }
 
-# Puts a backup's data (people, photos, users, settings: the public, auth
-# and storage schemas) back into the database the migrations built, in one
-# transaction: if any of it fails, nothing changes.
-cmd_restore() {
-  local dir="${1:-}" confirm="${2:-}" tag services
-  [ -n "$dir" ] || die "restore <backup folder> --yes"
-  dir="${dir%/}"
-  if [ ! -f "$dir/database.dump" ] || [ ! -f "$dir/storage.tar.gz" ]; then die "$dir is not a folder made by: sudo ayonix-frs backup"; fi
-  if [ -f "$dir/migrations" ] && [ "$(cat "$dir/migrations")" != "$(migration_versions)" ]; then
-    die "the backup is from another database version (deploy $(cat "$dir/version" 2>/dev/null || echo 'its version') first, then restore)"
-  fi
-  [ "$confirm" = --yes ] || die "this replaces all the data on this server with the backup's. Run again with --yes to go ahead"
+# Puts the data in DIR (made by dump_data) back: the database's public, auth
+# and storage data in one transaction, which also checks that every table has
+# the rows the dump has, so if anything fails or differs nothing changes;
+# then the stored photos and the engine's data. Everything but the database is
+# stopped meanwhile and started again at the end.
+#
+# Returns 1 if the database was left as it was. Anything going wrong after its
+# data is in stops the script instead: there is nothing to go back to then.
+# (Each step checks itself: callers run this as an `if` condition, where
+# bash's set -e does not apply.)
+restore_data() {
+  local dir="$1" tag services
   tag="$(get_env AYONIX_TAG)"
-
   services="$(compose config --services | grep -vx db | tr '\n' ' ')"
   say "stopping everything but the database"
   # shellcheck disable=SC2086  # one argument per service
-  compose stop $services >/dev/null
+  compose stop $services >/dev/null || { say "could not stop the services"; return 1; }
 
   say "restoring the database"
-  docker exec -i ayonix-db pg_restore --list < "$dir/database.dump" \
-    | grep -E '^[0-9]+; [0-9]+ [0-9]+ (TABLE DATA|SEQUENCE SET) (public|auth|storage) ' \
-    | grep -vE ' (auth schema_migrations|storage migrations) ' \
-    | docker exec -i ayonix-db sh -c 'cat > /tmp/ayonix-restore.list'
+  if ! docker exec -i ayonix-db pg_restore --list < "$dir/database.dump" \
+    | grep -E "^[0-9]+; [0-9]+ [0-9]+ (TABLE DATA|SEQUENCE SET) ($RESTORED_SCHEMAS) " \
+    | grep -vE "$NOT_RESTORED" \
+    | docker exec -i ayonix-db sh -c 'cat > /tmp/ayonix-restore.list'; then
+    compose up -d >/dev/null
+    say "could not read the database dump"
+    return 1
+  fi
   if ! {
     echo "begin;"
     echo "do \$\$ declare t text; begin
@@ -814,23 +853,324 @@ cmd_restore() {
       execute 'truncate ' || t || ' restart identity cascade';
     end \$\$;"
     docker exec -i ayonix-db pg_restore -f - --data-only --disable-triggers -L /tmp/ayonix-restore.list < "$dir/database.dump"
+    if [ -s "$dir/counts" ]; then
+      echo "create temp table ayonix_expected (t text, n bigint);"
+      echo "copy ayonix_expected from stdin with (delimiter ' ');"
+      cat "$dir/counts"
+      printf '%s\n' '\.'
+      echo "do \$\$ declare r record; got bigint; bad text := ''; begin
+        for r in select t, n from ayonix_expected loop
+          execute 'select count(*) from ' || r.t into got;
+          if got <> r.n then bad := bad || format(' %s: %s in the backup, %s restored;', r.t, r.n, got); end if;
+        end loop;
+        if bad <> '' then raise exception 'the restored rows do not match the backup:%', bad; end if;
+      end \$\$;"
+    fi
     echo "commit;"
   } | docker exec -i ayonix-db psql -X -q -v ON_ERROR_STOP=1 -U supabase_admin -d postgres >/dev/null; then
     compose up -d >/dev/null
-    die "the restore failed; the database is as it was"
+    say "the restore failed; the database is as it was"
+    return 1
   fi
+  [ -s "$dir/counts" ] && say "every table has the rows the backup has ($(wc -l < "$dir/counts") tables, $(awk '{s += $2} END {print s}' "$dir/counts") rows)"
 
   say "restoring the stored photos"
   docker run --rm -i -v "${PROJECT}_storage-data:/storage" --entrypoint sh "ayonix-frs/web:$tag" \
-    -c 'find /storage -mindepth 1 -delete && tar -xzf - -C /storage' < "$dir/storage.tar.gz"
+    -c 'find /storage -mindepth 1 -delete && tar -xzf - -C /storage' < "$dir/storage.tar.gz" \
+    || die "the database is restored, but the stored photos could not be put back; run the restore or import again"
+  if [ -f "$dir/ayonix-data.tar.gz" ]; then
+    say "restoring the engine's data"
+    docker run --rm -i -v "${PROJECT}_ayonix-data:/data" --entrypoint sh "ayonix-frs/web:$tag" \
+      -c 'find /data -mindepth 1 -delete && tar -xzf - -C /data' < "$dir/ayonix-data.tar.gz" \
+      || die "the database and photos are restored, but the engine's data could not be put back; run the restore or import again"
+  fi
 
   say "starting everything"
-  compose up -d >/dev/null
-  wait_healthy 480 ayonix-auth ayonix-rest ayonix-storage ayonix-server ayonix-functions ayonix-web || return 1
+  compose up -d >/dev/null || die "the data is restored, but the services did not start (sudo ayonix-frs status)"
+  wait_healthy 480 ayonix-auth ayonix-rest ayonix-storage ayonix-server ayonix-functions ayonix-web \
+    || die "the data is restored, but not everything came up (above). Once it does: sudo ayonix-frs admin --force"
+}
+
+cmd_restore() {
+  local dir="${1:-}" confirm="${2:-}"
+  [ -n "$dir" ] || die "restore <backup folder> --yes"
+  dir="${dir%/}"
+  if [ ! -f "$dir/database.dump" ] || [ ! -f "$dir/storage.tar.gz" ]; then die "$dir is not a folder made by: sudo ayonix-frs backup"; fi
+  if [ -f "$dir/migrations" ] && [ "$(cat "$dir/migrations")" != "$(migration_versions)" ]; then
+    die "the backup is from another database version (deploy $(cat "$dir/version" 2>/dev/null || echo 'its version') first, then restore)"
+  fi
+  [ "$confirm" = --yes ] || die "this replaces all the data on this server with the backup's. Run again with --yes to go ahead"
+  restore_data "$dir" || die "nothing was restored"
   # The backup has the administrator's password from when it was taken.
   cmd_admin --force
   check_console
   say "restored $dir"
+}
+
+# Settings that belong to the deployment rather than to the machine, and so
+# move with an export: the key the sign-in tokens and API keys are signed with
+# and those keys (sign-ins, and devices set up with a key, keep working), the
+# engine's API key, the company, sign-up rules, email and the messaging and
+# billing integrations. Not these: the database's password and the keys its own
+# services were set up with, which belong to the new server's fresh database,
+# nor where and how the console is served (site, TLS, ports), nor the engine
+# (FACE_ENGINE), which is installed per machine.
+PORTABLE_SETTINGS='JWT_SECRET ANON_KEY SERVICE_ROLE_KEY JWT_EXPIRY AYONIX_API_KEY AYONIX_COMPANY
+  DISABLE_SIGNUP ENABLE_EMAIL_AUTOCONFIRM SMTP_ADMIN_EMAIL SMTP_HOST SMTP_PORT SMTP_USER SMTP_PASS SMTP_SENDER_NAME
+  RESEND_API_KEY TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN TWILIO_WHATSAPP_FROM META_WHATSAPP_PHONE_ID META_WHATSAPP_TOKEN
+  STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET GATEWAY_RELEASE_PUBLISH_TOKEN FUNCTIONS_MEMORY_LIMIT AYONIX_PROFILE AYONIX_DEVICE'
+
+need_gpg() {
+  command -v gpg >/dev/null && return 0
+  command -v apt-get >/dev/null || die "gpg is needed to encrypt and decrypt exports: install gnupg"
+  say "installing gnupg"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get install -y -q gnupg >/dev/null 2>&1 || { apt-get update -q >/dev/null && apt-get install -y -q gnupg >/dev/null; }
+}
+
+# gpg with a keyring of its own, thrown away after: exports use a passphrase,
+# never root's keys.
+gpg_run() {
+  local home rc=0
+  home="$(mktemp -d)"
+  GNUPGHOME="$home" gpg --batch --yes --quiet --pinentry-mode loopback "$@" || rc=$?
+  rm -rf "$home"
+  return "$rc"
+}
+
+# Everything this server holds, in one file for another server: the database
+# (every company, person, photo record, face template, user, log and setting),
+# the stored photos, the engine's data, the settings above, the administrator's
+# sign-in, and a manifest with every table's row count and every file's
+# SHA-256. Encrypted with AES-256 under a passphrase (gpg), unless
+# --unencrypted. The importing server must run the same version of this
+# software (same database migrations) and can be another architecture: the
+# database moves as a logical dump.
+cmd_export() {
+  local out="" pf="" plain=0 site stamp work need free key value
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --to) out="${2:?export --to FILE}"; shift 2;;
+      --passphrase-file) pf="${2:?export --passphrase-file FILE}"; shift 2;;
+      --unencrypted) plain=1; shift;;
+      *) die "export: unknown option $1 (export [--to FILE] [--passphrase-file FILE] [--unencrypted])";;
+    esac
+  done
+  [ -z "$pf" ] || [ -s "$pf" ] || die "no passphrase in $pf"
+  [ "$plain" = 1 ] || need_gpg
+  site="$(get_env AYONIX_SITE)"; stamp="$(date -u +%Y%m%d-%H%M%S)"
+  [ -n "$out" ] || out="$ROOT/backups/ayonix-frs-export-${site:-server}-$stamp.tar$([ "$plain" = 1 ] || printf .gpg)"
+  ( umask 077; mkdir -p "$(dirname "$out")" )
+  [ ! -e "$out" ] || die "$out exists already"
+
+  # Room for the unpacked parts and the file made from them.
+  need=$(( ( $(psql_db -tAc "select pg_database_size('postgres')") \
+             + $(docker exec ayonix-storage du -sk /var/lib/storage | cut -f1) * 1024 \
+             + $(docker exec ayonix-server du -sk /data | cut -f1) * 1024 ) * 2 + 100000000 ))
+  free=$(df --output=avail -B1 "$(dirname "$out")" | tail -1)
+  [ "$free" -gt "$need" ] || die "not enough space in $(dirname "$out"): $(( need / 1000000 )) MB needed, $(( free / 1000000 )) MB free"
+
+  work="$(mktemp -d "$ROOT/backups/.export.XXXXXX")"
+  chmod 700 "$work"
+  # shellcheck disable=SC2064  # the folder is fixed now
+  trap "rm -rf '$work'" EXIT
+  dump_data "$work"
+
+  say "adding the settings and the administrator's sign-in"
+  ( umask 077
+    for key in $PORTABLE_SETTINGS; do
+      value="$(get_env "$key")"
+      [ -z "$value" ] || printf '%s=%s\n' "$key" "$value"
+    done > "$work/settings.env"
+    cp "$ROOT/admin-login" "$work/admin-login" )
+  psql_db -tA -F ' ' -c "select coalesce(model_version, 'unknown'), count(*) from public.face_embeddings group by 1 order by 1" \
+    > "$work/template-versions"
+
+  AYONIX_SITE="$site" AYONIX_TAG="$(get_env AYONIX_TAG)" AYONIX_ENGINE="$(engine_name)" \
+  AYONIX_PG="$(psql_db -tAc 'show server_version')" python3 - "$work" <<'PY'
+import datetime, hashlib, json, os, platform, socket, sys
+work = sys.argv[1]
+counts = {t: int(n) for t, n in (l.split() for l in open(os.path.join(work, "counts")) if l.strip())}
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+files = {}
+for name in sorted(os.listdir(work)):
+    path = os.path.join(work, name)
+    files[name] = {"bytes": os.path.getsize(path), "sha256": sha256(path)}
+versions = {v: int(n) for v, n in (l.split() for l in open(os.path.join(work, "template-versions")) if l.strip())}
+manifest = {
+    "format": "ayonix-frs-export/1",
+    "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "source": {
+        "host": socket.gethostname(),
+        "architecture": platform.machine(),
+        "site": os.environ["AYONIX_SITE"],
+        "version": os.environ["AYONIX_TAG"],
+        "engine": os.environ["AYONIX_ENGINE"],
+        "postgres": os.environ["AYONIX_PG"],
+    },
+    "migrations": sum(1 for l in open(os.path.join(work, "migrations")) if l.strip()),
+    "summary": {
+        "companies": counts.get("public.tenants", 0),
+        "users": counts.get("auth.users", 0),
+        "people": counts.get("public.persons", 0),
+        "face_templates": counts.get("public.face_embeddings", 0),
+        "enrolment_photos": counts.get("public.enrollment_images", 0),
+        "stored_files": counts.get("storage.objects", 0),
+        "recognition_log_entries": counts.get("public.verification_logs", 0),
+        "tables": len(counts),
+        "rows": sum(counts.values()),
+    },
+    "template_versions": versions,
+    "files": files,
+}
+with open(os.path.join(work, "manifest.json"), "w") as f:
+    json.dump(manifest, f, indent=2)
+PY
+
+  say "writing $out"
+  if [ "$plain" = 1 ]; then
+    ( umask 077; tar -C "$work" -cf "$out" . )
+  else
+    if [ -z "$pf" ]; then
+      pf="$out.passphrase"
+      ( umask 077; random_alnum 40 > "$pf" )
+    fi
+    ( umask 077; tar -C "$work" -cf - . | gpg_run --symmetric --cipher-algo AES256 --s2k-digest-algo SHA512 \
+        --s2k-count 65011712 --passphrase-file "$pf" -o "$out" )
+  fi
+  chmod 600 "$out"
+  ( cd "$(dirname "$out")" && sha256sum "$(basename "$out")" > "$(basename "$out").sha256" )
+  python3 - "$work/manifest.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1])); s = m["summary"]
+print(f"exported: {s['companies']} companies, {s['users']} users, {s['people']} people, "
+      f"{s['face_templates']} face templates, {s['enrolment_photos']} enrolment photos, {s['stored_files']} stored files; "
+      f"{s['tables']} tables, {s['rows']} rows in all")
+PY
+  say "file:       $out ($(du -h "$out" | cut -f1))"
+  say "checksum:   $out.sha256"
+  [ "$plain" = 1 ] || say "passphrase: $([ "$pf" = "$out.passphrase" ] && printf '%s (made for this export)' "$pf" || printf '%s' "$pf")"
+  say "it holds everyone's data, photos and sign-ins, and this server's keys: keep it private."
+  [ "$plain" = 1 ] || say "copy the file and the passphrase to the new server separately, then there: sudo ayonix-frs import <file> --passphrase-file <passphrase file>"
+}
+
+# Takes an export made by `ayonix-frs export` on another server: checks it
+# (every file's SHA-256, the database version, the engine), then with --yes
+# replaces this server's data and settings with it. Deploy this server first,
+# with the same version of this software as the one exported (the manifest
+# says which): a fresh deploy is the expected starting point.
+#   --check          check the file and say what it holds; change nothing
+#   --keep-settings  keep this server's keys and settings and its
+#                    administrator's sign-in (only the data is imported)
+cmd_import() {
+  local file="" pf="" check=0 yes=0 keep=0 work before key value line plain engine_prefix pass
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --passphrase-file) pf="${2:?import --passphrase-file FILE}"; shift 2;;
+      --check) check=1; shift;;
+      --yes) yes=1; shift;;
+      --keep-settings) keep=1; shift;;
+      -*) die "import: unknown option $1";;
+      *) [ -z "$file" ] || die "import: one file at a time"; file="$1"; shift;;
+    esac
+  done
+  [ -n "$file" ] || die "import <export file> [--passphrase-file FILE] [--check] [--yes] [--keep-settings]"
+  [ -f "$file" ] || die "no such file: $file"
+  if [ -f "$file.sha256" ]; then
+    ( cd "$(dirname "$file")" && sha256sum -c --status "$(basename "$file").sha256" ) \
+      || die "$file does not match $file.sha256: it was damaged on the way, copy it again"
+    say "the file matches its checksum"
+  fi
+
+  work="$(mktemp -d "$ROOT/backups/.import.XXXXXX")"
+  chmod 700 "$work"
+  # shellcheck disable=SC2064  # the folder is fixed now
+  trap "rm -rf '$work'" EXIT
+  plain=0
+  tar -tf "$file" >/dev/null 2>&1 && plain=1
+  if [ "$plain" = 1 ]; then
+    tar -xf "$file" -C "$work"
+  else
+    need_gpg
+    if [ -z "$pf" ] && [ -f "$file.passphrase" ]; then pf="$file.passphrase"; fi
+    if [ -z "$pf" ]; then
+      [ -t 0 ] || die "the export is encrypted: give its passphrase with --passphrase-file FILE"
+      IFS= read -rs -p "passphrase: " pass; echo
+      ( umask 077; printf '%s\n' "$pass" > "$work/.passphrase" ); pf="$work/.passphrase"
+    fi
+    say "decrypting"
+    gpg_run --passphrase-file "$pf" --decrypt "$file" | tar -xf - -C "$work" 2>/dev/null \
+      || die "could not decrypt $file: wrong passphrase, or not an export"
+  fi
+  [ -f "$work/manifest.json" ] || die "$file is not an export made by: sudo ayonix-frs export"
+
+  python3 - "$work" <<'PY' || exit 1
+import hashlib, json, os, sys
+work = sys.argv[1]
+m = json.load(open(os.path.join(work, "manifest.json")))
+if m.get("format") != "ayonix-frs-export/1":
+    sys.exit(f"error: unknown export format {m.get('format')!r}")
+for name, f in m["files"].items():
+    path = os.path.join(work, name)
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    if os.path.getsize(path) != f["bytes"] or h.hexdigest() != f["sha256"]:
+        sys.exit(f"error: {name} in the export is damaged")
+src, s = m["source"], m["summary"]
+print(f"export of {src['site']} ({src['architecture']}, version {src['version']}, engine {src['engine']}), made {m['created']}")
+print(f"  {s['companies']} companies, {s['users']} users, {s['people']} people, {s['face_templates']} face templates, "
+      f"{s['enrolment_photos']} enrolment photos, {s['stored_files']} stored files; {s['tables']} tables, {s['rows']} rows")
+print("  every file in it is intact")
+PY
+
+  if [ "$(cat "$work/migrations")" != "$(migration_versions)" ]; then
+    die "this server runs another version of the database than the export ($(cat "$work/version")). Deploy that version here first (git checkout $(cat "$work/version"), then deploy.sh), import, then deploy the newest version"
+  fi
+  say "  this server has the same database version"
+  case "$(engine_name)" in
+    ayonix) engine_prefix=ayonix;;
+    *) engine_prefix=arcface;;
+  esac
+  if [ ! -s "$work/template-versions" ]; then
+    say "  the export has no face templates"
+  elif awk '{print $1}' "$work/template-versions" | grep -qv "^$engine_prefix"; then
+    say "  note: some face templates are from another engine than this server's ($(engine_name)): $(tr '\n' ' ' < "$work/template-versions")"
+    say "        those people are matched only once this server runs that engine (sudo ayonix-frs use-engine ...) or after a re-sync"
+  else
+    say "  the face templates are from this server's engine ($(engine_name))"
+  fi
+  if [ "$check" = 1 ]; then
+    say "the export can be imported here: run again with --yes (it replaces all the data on this server)"
+    return 0
+  fi
+  [ "$yes" = 1 ] || die "importing replaces all the data on this server with the export's. Run again with --yes to go ahead (or --check to only check)"
+
+  before="$work/before"
+  ( umask 077; mkdir -p "$before"; cp "$ROOT/.env" "$before/.env"; cp "$ROOT/admin-login" "$before/admin-login" )
+  if [ "$keep" = 0 ]; then
+    say "taking the export's settings and administrator"
+    while IFS= read -r line; do
+      key="${line%%=*}"; value="${line#*=}"
+      [ -n "$key" ] && set_env "$key" "$value"
+    done < "$work/settings.env"
+    write_admin_login "$(sed -n 1p "$work/admin-login")" "$(sed -n 2p "$work/admin-login")"
+  fi
+  if ! restore_data "$work"; then
+    cp "$before/.env" "$ROOT/.env"; cp "$before/admin-login" "$ROOT/admin-login"
+    compose up -d >/dev/null
+    die "the import failed; this server's data and settings are as they were"
+  fi
+  cmd_admin --force
+  check_console
+  say "imported $(python3 -c "import json,sys; m=json.load(open(sys.argv[1])); print(m['source']['site'] + ' (' + m['created'] + ')')" "$work/manifest.json")"
+  say "delete the export file and its passphrase once you are happy with this server"
 }
 
 # deploy/tencent/test-isolation.py against this server's own console. It signs
@@ -871,6 +1211,8 @@ case "${1:-}" in
   admin) shift; cmd_admin "$@";;
   rollback) cmd_rollback;;
   backup) cmd_backup;;
+  export) shift; cmd_export "$@";;
+  import) shift; cmd_import "$@";;
   test-isolation) shift; cmd_test_isolation "$@";;
   restore) shift; cmd_restore "$@";;
   status) cmd_status;;
