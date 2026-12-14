@@ -328,8 +328,8 @@ The database and the photos are now yours to keep safe. Do both of these:
   Lighthouse → **Snapshots** (快照), or CVM → **scheduled snapshots**
   (定期快照). A snapshot restores the whole server in one step.
 - **`sudo ayonix-frs backup`.** This writes one folder with the whole database
-  (`pg_dump`, one consistent snapshot) and the stored photos. Run it daily,
-  for example from cron:
+  (`pg_dump`, one consistent snapshot), the stored photos and the engine's
+  data. Run it daily, for example from cron:
 
   ```bash
   echo '17 3 * * * root /usr/local/bin/ayonix-frs backup >/dev/null' | sudo tee /etc/cron.d/ayonix-frs-backup
@@ -346,10 +346,17 @@ sudo ayonix-frs restore /opt/ayonix-frs/backups/<folder> --yes
 ```
 
 It replaces the data: users, people, photos, settings. It runs in one
-transaction, so if anything fails nothing changes. It then sets the
-administrator's password back to the current one. On a new server, deploy the
-version the backup came from first (it's written in the folder's `version`
-file), then restore.
+transaction and checks every table's row count against the backup, so if
+anything fails or differs nothing changes. It then sets the administrator's
+password back to the current one. On a new server, deploy the version the
+backup came from first (it's written in the folder's `version` file), then
+restore.
+
+**Moving to another server** (another machine, or another architecture, such
+as from an ARM server on AWS to an Intel one) is `sudo ayonix-frs export` on
+the old server and `sudo ayonix-frs import` on the new one. It carries the
+keys, settings and administrator too, in one encrypted file. See
+[MIGRATE.md](MIGRATE.md).
 
 ## Tenant isolation
 
