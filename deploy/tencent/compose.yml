@@ -339,6 +339,8 @@ services:
       GPU_ENABLED: "false"
       MODELS_DIR: /models/arcface
       DB_PATH: /data/ayonix.db
+      # ayonix or arcface: server.sh sets it (deploy.sh --engine, or
+      # `sudo ayonix-frs use-engine`). `auto` is for running this by hand.
       FACE_ENGINE: ${FACE_ENGINE:-auto}
       AYONIX_PROFILE: ${AYONIX_PROFILE:-general}
       AYONIX_DEVICE: ${AYONIX_DEVICE:-auto}
@@ -347,7 +349,11 @@ services:
       - ./models/ayonix_frs_1n:/opt/ayonix_frs_1n:ro
       - ayonix-data:/data
     healthcheck:
-      test: ["CMD", "python3", "-c", "import json, sys, urllib.request; r = json.load(urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=5))['recognition']; sys.exit(0 if r.get('state') == 'ready' else 1)"]
+      # Ayonix boots in the background and /health says when it is "ready".
+      # ArcFace has nothing to boot, so its /health is "ok" from the first
+      # second, even with no models: also ask that the two model files are
+      # there.
+      test: ["CMD", "python3", "-c", "import json, os, sys, urllib.request; h = json.load(urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=5)); r = h['recognition']; d = os.environ.get('MODELS_DIR', '/models/arcface'); ok = (r.get('state') == 'ready') if r.get('engine') == 'ayonix' else (h.get('status') == 'ok' and all(os.path.isfile(os.path.join(d, f)) for f in ('det_10g.onnx', 'w600k_r50.onnx'))); sys.exit(0 if ok else 1)"]
       interval: 15s
       timeout: 10s
       start_period: 120s

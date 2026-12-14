@@ -52,8 +52,16 @@ on:
           https://<server IP> on a self-signed certificate.
         required: false
         default: ""
+      engine:
+        description: >-
+          Face recogniser. "keep" runs what the server runs already (the first
+          deploy: ayonix). arcface works on any server, ARM included; people
+          enrolled under one engine must be enrolled again after a switch.
+        type: choice
+        options: [keep, ayonix, arcface]
+        default: keep
       update_engine:
-        description: Reinstall the FRS engine package from AYONIX_FRS_PACKAGE_URL
+        description: Reinstall the Ayonix engine package from AYONIX_FRS_PACKAGE_URL
         type: boolean
         default: false
 
@@ -162,7 +170,9 @@ jobs:
         env:
           AYONIX_FRS_PACKAGE_URL: ${{ secrets.AYONIX_FRS_PACKAGE_URL }}
           FRS_ADMIN_PASSWORD: ${{ secrets.FRS_ADMIN_PASSWORD }}
+          ENGINE: ${{ inputs.engine }}
         run: |
           args=(--skip-build --tag "${{ steps.tag.outputs.tag }}")
           [ "${{ inputs.update_engine }}" = true ] && args+=(--update-engine)
+          case "$ENGINE" in ayonix|arcface) args+=(--engine "$ENGINE");; esac
           deploy/tencent/deploy.sh "${args[@]}"

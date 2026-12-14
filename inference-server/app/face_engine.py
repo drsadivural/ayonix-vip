@@ -8,6 +8,7 @@ Supports two modes:
 """
 import logging
 import os
+import threading
 import time
 from typing import Any, Dict, Optional
 
@@ -20,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 _app = None
 _offline_sessions = None  # dict of onnxruntime sessions for offline mode
+_offline_lock = threading.Lock()
 _last_dump_at: dict[str, float] = {}
 _last_inference_debug: Dict[str, Dict[str, Any]] = {}
 
@@ -153,9 +155,27 @@ def _get_detector_session(det_path: str, gpu: bool = False):
 
 
 def _get_offline_sessions(models_dir: str, gpu: bool = False):
-    """Load individual ONNX model files from local disk."""
-    global _offline_sessions
+    """
+    Load individual ONNX model files from local disk, once.
+
+    Whoever asks first loads them and the others wait for that: the server
+    loads them at start-up in the background, and the first request can arrive
+    while it does.
+    """
     if _offline_sessions is not None:
+        return _offline_sessions
+    with _offline_lock:
+        return _load_offline_sessions(models_dir, gpu)
+
+
+def preload_offline_models(models_dir: str, gpu: bool = False) -> None:
+    """Load the offline models now, so no request has to wait for them."""
+    _get_offline_sessions(models_dir, gpu)
+
+
+def _load_offline_sessions(models_dir: str, gpu: bool):
+    global _offline_sessions
+    if _offline_sessions is not None:  # loaded while this waited for the lock
         return _offline_sessions
 
     import onnxruntime as ort

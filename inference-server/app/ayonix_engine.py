@@ -203,7 +203,8 @@ def start(settings) -> str:
         if _selected == "arcface":
             _state = "disabled"
             _ready.set()
-            logger.info("[Engine] ArcFace selected (Ayonix FRS package not found at %s)", _home)
+            logger.info("[Engine] ArcFace selected (FACE_ENGINE=%s; the Ayonix FRS package is %s at %s)",
+                        settings.face_engine, "there" if package_present(_home) else "not found", _home)
             return _selected
         _state = "starting"
 
