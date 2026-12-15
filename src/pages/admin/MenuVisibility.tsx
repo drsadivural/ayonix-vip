@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { invokeFunction } from "@/lib/edgeFunctions";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant } from "@/contexts/TenantContext";
 import {
@@ -112,7 +113,7 @@ export default function MenuVisibility() {
         display_order: i,
       }));
 
-      const { data, error } = await supabase.functions.invoke("admin-actions", {
+      const { data, error } = await invokeFunction("admin-actions", {
         body: {
           action: "update_menu_visibility",
           items,

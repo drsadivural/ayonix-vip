@@ -1,5 +1,5 @@
 import { useState, useCallback, memo } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { invokeFunction } from "@/lib/edgeFunctions";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
@@ -78,7 +78,7 @@ const AddLlmModelDialog = memo(({ open, onOpenChange, onSuccess }: Props) => {
 
     try {
       // First save temporarily to test
-      const { data: saveData, error: saveError } = await supabase.functions.invoke("model-management", {
+      const { data: saveData, error: saveError } = await invokeFunction("model-management", {
         body: {
           action: "add_llm_model",
           model_name: modelName.trim() || `${provider}-test`,
@@ -104,14 +104,14 @@ const AddLlmModelDialog = memo(({ open, onOpenChange, onSuccess }: Props) => {
       }
 
       // Test connection
-      const { data: testData } = await supabase.functions.invoke("model-management", {
+      const { data: testData } = await invokeFunction("model-management", {
         body: { action: "test_llm", model_id: modelId },
       });
 
       setTestResult(testData || { ok: false, message: "No response" });
 
       // Remove test model
-      await supabase.functions.invoke("model-management", {
+      await invokeFunction("model-management", {
         body: { action: "remove_model", model_id: modelId },
       });
     } catch (err: any) {
@@ -136,7 +136,7 @@ const AddLlmModelDialog = memo(({ open, onOpenChange, onSuccess }: Props) => {
 
     setBusy(true);
     try {
-      const { data, error } = await supabase.functions.invoke("model-management", {
+      const { data, error } = await invokeFunction("model-management", {
         body: {
           action: "add_llm_model",
           model_name: modelName.trim(),

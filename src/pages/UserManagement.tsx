@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { invokeFunction } from "@/lib/edgeFunctions";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant } from "@/contexts/TenantContext";
 import {
@@ -265,7 +266,7 @@ export default function UserManagement() {
     if (!newEmail || !newName || !newPw) return;
     setBusy(true);
     try {
-      const { data, error } = await supabase.functions.invoke("create-user", {
+      const { data, error } = await invokeFunction("create-user", {
         body: { email: newEmail, password: newPw, full_name: newName, role: newRole },
       });
       if (error) { toast({ title: "Error", description: error.message, variant: "destructive" }); setBusy(false); return; }
@@ -299,7 +300,7 @@ export default function UserManagement() {
       const orig = users.find(u => u.id === editUserId);
 
       // Update user data via edge function
-      const { data, error } = await supabase.functions.invoke("admin-actions", {
+      const { data, error } = await invokeFunction("admin-actions", {
         body: {
           action: "update_user",
           user_id: editUserId,
@@ -322,7 +323,7 @@ export default function UserManagement() {
 
       // Reassign tenant if changed (super admin only)
       if (isPlatformAdmin && orig && editTenantId && editTenantId !== orig.tenant_id) {
-        const { data: reassignData, error: reassignErr } = await supabase.functions.invoke("admin-actions", {
+        const { data: reassignData, error: reassignErr } = await invokeFunction("admin-actions", {
           body: { action: "reassign_user_tenant", user_id: editUserId, new_tenant_id: editTenantId },
         });
         if (reassignErr || reassignData?.error) {
