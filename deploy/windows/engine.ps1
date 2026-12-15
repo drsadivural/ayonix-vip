@@ -94,6 +94,16 @@ function Get-Signed([string]$Url, [string]$File, [string]$Signer) {
 
 function Get-PackageVersion([string]$Text) { ($Text -split ' \(', 2)[0].Trim() }
 
+# A program judged by its exit code. Windows PowerShell turns whatever a program
+# writes to stderr (pip's warnings, say) into errors, which $ErrorActionPreference
+# 'Stop' would make fatal when this script's output is redirected.
+function Invoke-Native([string]$What, [string]$Exe, [string[]]$Arguments) {
+  $saved = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } } finally { $ErrorActionPreference = $saved }
+  if ($LASTEXITCODE -ne 0) { throw "$What failed (exit code $LASTEXITCODE)" }
+}
+
 New-Item -ItemType Directory -Force -Path $Root, (Join-Path $Root 'data'), (Join-Path $Root 'logs') | Out-Null
 # Stopped for the update, and kept from restarting by its minute trigger.
 $hadTask = [bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)
@@ -156,7 +166,7 @@ if (-not (Test-Path $python)) {
   Remove-Item -Force $pyFile
   if ($p.ExitCode -ne 0 -or -not (Test-Path $python)) { throw "the Python installer failed ($($p.ExitCode)); is Python $pythonVersion installed elsewhere already?" }
 }
-"python: $(& $python --version 2>&1)"
+"python: $(Invoke-Native 'Python' $python @('--version'))"
 
 # -- 3. The engine service and its Python packages ---------------------------
 $src = Join-Path $Code 'inference-server\app'
@@ -166,24 +176,23 @@ if ($LASTEXITCODE -ge 8) { throw "copying the engine code failed (robocopy $LAST
 Copy-Item -Force (Join-Path $PSScriptRoot 'run-engine.ps1') (Join-Path $Root 'run-engine.ps1')
 "code: $src"
 
-if (-not (Test-Path $venvPy)) {
-  & $python -m venv (Join-Path $Root 'venv')
-  if ($LASTEXITCODE -ne 0) { throw 'could not make the venv' }
-}
-# The Linux image's list, less insightface (the online model downloader, which
-# this engine never imports and which would need a compiler).
+if (-not (Test-Path $venvPy)) { Invoke-Native 'making the venv' $python @('-m', 'venv', (Join-Path $Root 'venv')) }
+# The Linux image's list, less two packages that have no Windows build for this
+# Python and would need a C compiler: insightface (the online model downloader,
+# which this engine never imports) and netifaces (camera discovery's interface
+# list, which falls back without it).
 $wanted = @(Get-Content (Join-Path $Code 'inference-server\requirements.txt') |
-  Where-Object { $_ -notmatch '^\s*(#|$)' -and $_ -notmatch '^\s*insightface' } | ForEach-Object { $_.Trim() })
+  Where-Object { $_ -notmatch '^\s*(#|$)' -and $_ -notmatch '^\s*(insightface|netifaces)\b' } | ForEach-Object { $_.Trim() })
 $stamp = Join-Path $Root 'venv\requirements.installed'
 if (-not (Test-Path $stamp) -or (Get-Content -Raw $stamp) -ne ($wanted -join "`n")) {
   'installing the engine packages (a few minutes the first time)'
   $req = Join-Path $Root 'requirements.txt'
   Set-Content -Path $req -Value $wanted -Encoding ascii
-  & $venvPy -m pip install --disable-pip-version-check --no-input -q -r $req
-  if ($LASTEXITCODE -ne 0) { throw 'installing the engine packages failed' }
+  Invoke-Native 'installing the engine packages' $venvPy @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-q', '-r', $req) |
+    Where-Object { $_ -match '(?i)error|warning' }
   Set-Content -Path $stamp -Value ($wanted -join "`n") -NoNewline -Encoding ascii
 } else { 'engine packages: up to date' }
-& $venvPy -m compileall -q (Join-Path $Root 'app') | Out-Null
+Invoke-Native 'compiling the engine code' $venvPy @('-m', 'compileall', '-q', (Join-Path $Root 'app')) | Out-Null
 
 # -- 4. Settings --------------------------------------------------------------
 # The server's API key, which its functions present to the engine.
