@@ -139,6 +139,28 @@ The stack's own names don't collide with another self-hosted Supabase on the
 same machine: its project is `ayonix-frs`, and its containers are
 `ayonix-*`.
 
+### When 80 and 443 belong to something that can't forward
+
+When another program holds 80 and 443 and can't forward to the console (IIS
+on a Windows machine, say), serve the console on its own port instead:
+
+```bash
+sudo TENCENT_HOST=192.168.3.10 deploy/tencent/deploy.sh --local \
+     --https-port 9443 --http-port 9080
+```
+
+The console is then `https://192.168.3.10:9443`, and plain HTTP on 9080 only
+redirects there. This works with an IP address and its self-signed
+certificate. A domain's Let's Encrypt certificate needs 80 and 443, so use
+`--behind-proxy` for a domain. Later deploys keep the ports; `--https-port
+443 --http-port 80` goes back. `--studio-port N` moves Supabase Studio off
+`127.0.0.1:3000` when something else uses that port.
+
+### On a Windows PC
+
+The server runs in WSL 2 there, with Windows keeping the distro running and
+forwarding one port to the console. See `deploy/windows/README.md`.
+
 ### From another machine, over SSH
 
 From a Linux or macOS machine (or WSL) with Docker, ssh and rsync, that can

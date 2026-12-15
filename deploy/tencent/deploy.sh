@@ -26,6 +26,16 @@
 #                     nginx) for other sites: the console listens on
 #                     127.0.0.1:PORT instead, and that web server forwards
 #                     --domain to it (the deploy prints the lines to add)
+#   --https-port N    serve the console on https://<IP>:N instead of 443, for
+#                     a machine where another program holds 80 and 443 and
+#                     cannot forward to the console (IIS on Windows, say). An
+#                     IP address only: a domain's certificate needs 80 and
+#                     443. Later deploys keep the port; --https-port 443 goes
+#                     back
+#   --http-port N     where plain HTTP, which only redirects to the console,
+#                     listens instead of 80
+#   --studio-port N   Supabase Studio's port on the server's loopback instead
+#                     of 3000
 #   --engine NAME     the face recogniser: ayonix (the Ayonix FRS package;
 #                     x86-64 servers only) or arcface (InsightFace's models,
 #                     fetched and verified for you; any server, ARM too).
@@ -63,6 +73,9 @@ REMOTE_ROOT=/opt/ayonix-frs
 DOMAIN="${AYONIX_DOMAIN:-}"
 LOCAL=""
 PROXY_PORT=""
+HTTPS_PORT=""
+HTTP_PORT=""
+STUDIO_PORT=""
 ENGINE_CHOICE=""
 UPDATE_ENGINE=""
 TAG=""
@@ -72,6 +85,9 @@ while [ $# -gt 0 ]; do
     --domain) DOMAIN="${2:-}"; shift 2;;
     --local) LOCAL=1; shift;;
     --behind-proxy) PROXY_PORT="${2:?--behind-proxy needs the local port, e.g. 8780}"; shift 2;;
+    --https-port) HTTPS_PORT="${2:?--https-port needs a port number}"; shift 2;;
+    --http-port) HTTP_PORT="${2:?--http-port needs a port number}"; shift 2;;
+    --studio-port) STUDIO_PORT="${2:?--studio-port needs a port number}"; shift 2;;
     --engine) ENGINE_CHOICE="${2:?--engine is ayonix or arcface}"; shift 2;;
     --update-engine) UPDATE_ENGINE=1; shift;;
     --tag) TAG="${2:?--tag needs a value}"; shift 2;;
@@ -85,6 +101,18 @@ step() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 case "$ENGINE_CHOICE" in ""|ayonix|arcface) ;; *) die "--engine is ayonix or arcface, not '$ENGINE_CHOICE'";; esac
+for port in "$HTTPS_PORT" "$HTTP_PORT" "$STUDIO_PORT"; do
+  [ -z "$port" ] || { [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ]; } \
+    || die "a port is a number from 1 to 65535, not '$port'"
+done
+# Checked again on the server, which also knows the ports earlier deploys
+# chose; here only so a mistake fails before the build.
+if [ -n "$PROXY_PORT" ] && [ -n "$HTTPS_PORT$HTTP_PORT" ]; then
+  die "--https-port and --http-port serve the console directly; behind another web server (--behind-proxy) it has neither"
+fi
+if [ -n "$DOMAIN" ] && { [ "${HTTPS_PORT:-443}" != 443 ] || [ "${HTTP_PORT:-80}" != 80 ]; }; then
+  die "a domain's certificate needs ports 80 and 443. On other ports, serve the IP address (no --domain), or put the domain behind the web server that has them (--behind-proxy)"
+fi
 
 if [ -n "$DOMAIN" ]; then
   DOMAIN="$(printf '%s' "$DOMAIN" | tr '[:upper:]' '[:lower:]')"
@@ -282,11 +310,19 @@ fi
 step "Starting $TAG"
 activate=(activate "$TAG" --site "$SITE" --tls "$TLS" --engine "$FACE_ENGINE" --skip-jwt "$SKIP_JWT")
 [ -n "$PROXY_PORT" ] && activate+=(--port "$PROXY_PORT")
+[ -n "$HTTPS_PORT" ] && activate+=(--https-port "$HTTPS_PORT")
+[ -n "$HTTP_PORT" ] && activate+=(--http-port "$HTTP_PORT")
+[ -n "$STUDIO_PORT" ] && activate+=(--studio-port "$STUDIO_PORT")
 [ -n "$RECREATE" ] && activate+=(--recreate)
 on_server "${activate[@]}" </dev/null
 
 # ── 8. From the outside ─────────────────────────────────────
-URL="https://$SITE"
+# The server's own record of its address: it includes a port that an
+# earlier deploy chose and this one did not repeat.
+URL="$(as_root "sed -n 's/^PUBLIC_URL=//p' $REMOTE_ROOT/.env | tail -n 1" </dev/null)"
+[ -n "$URL" ] || URL="https://$SITE"
+CONSOLE_PORT="${URL##*:}"
+[[ "$CONSOLE_PORT" =~ ^[0-9]+$ ]] || CONSOLE_PORT=443
 CURL_TLS=()
 [ "$TLS" = internal ] && CURL_TLS=(-k)
 if [ "$TLS" = proxy ]; then
@@ -322,7 +358,7 @@ if [ -z "$LOCAL" ]; then
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${CURL_TLS[@]}" "$URL/" || true)"
   case "$code" in
     200) echo "$URL answers";;
-    000) outside_failed "$URL did not answer. Open TCP 80 and 443 in the server's firewall (Lighthouse) or security group (CVM)${DOMAIN:+, and check the A record for $DOMAIN points at $HOST}.";;
+    000) outside_failed "$URL did not answer. Open TCP $([ "$CONSOLE_PORT" = 443 ] && echo "80 and 443" || echo "$CONSOLE_PORT") in the server's firewall (Lighthouse) or security group (CVM)${DOMAIN:+, and check the A record for $DOMAIN points at $HOST}.";;
     *) outside_failed "$URL answered HTTP $code; expected 200";;
   esac
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${CURL_TLS[@]}" "$URL/rest/v1/" || true)"
@@ -330,7 +366,7 @@ if [ -z "$LOCAL" ]; then
   else outside_failed "$URL/rest/v1/ answered HTTP $code without an API key; expected 401"
   fi
   # Nothing here publishes these; a firewall rule or another program might.
-  for port in 3000 4000 5000 5432 8000 8100 9000 9999 ${PROXY_PORT:+$PROXY_PORT}; do
+  for port in 3000 4000 5000 5432 8000 8100 9000 9999 ${PROXY_PORT:+$PROXY_PORT} ${STUDIO_PORT:+$STUDIO_PORT}; do
     if timeout 5 bash -c "</dev/tcp/$HOST/$port" 2>/dev/null; then
       die "port $port answers from the internet. This deploy does not publish it; find what does, and close it in the firewall / security group."
     fi

@@ -8,8 +8,9 @@
 #
 # Environment (compose.yml): AYONIX_SITE, ANON_KEY, SERVICE_ROLE_KEY,
 # AYONIX_TLS ("acme" for a domain, "internal" for an IP address, "proxy"
-# behind another web server), AYONIX_LISTEN (the site, or ":80" behind a
-# proxy) and AYONIX_TRUSTED_PROXIES.
+# behind another web server), AYONIX_LISTEN (the site; the site and a port,
+# "203.0.113.10:9443", when 443 is taken; or ":80" behind a proxy) and
+# AYONIX_TRUSTED_PROXIES.
 {
 	# A browser sends no server name when the address is an IP; answer it
 	# with the site's certificate all the same.
