@@ -252,7 +252,7 @@ const AddFaceModelDialog = memo(({ open, onOpenChange, onSuccess }: Props) => {
                   <StableInputField
                     value={hfUrl}
                     onChange={setHfUrl}
-                    placeholder="https://huggingface.co/deepinsight/insightface"
+                    placeholder="https://huggingface.co/owner/model"
                     className="flex-1"
                   />
                   <Button
@@ -369,7 +369,7 @@ const AddFaceModelDialog = memo(({ open, onOpenChange, onSuccess }: Props) => {
           {/* Model Name */}
           <div className="space-y-2">
             <Label className="text-xs text-muted-foreground">Model Name *</Label>
-            <StableInputField value={modelName} onChange={setModelName} placeholder="e.g. buffalo_l" />
+            <StableInputField value={modelName} onChange={setModelName} placeholder="e.g. face-recognition-v2" />
           </div>
 
           {/* Version */}
@@ -388,7 +388,7 @@ const AddFaceModelDialog = memo(({ open, onOpenChange, onSuccess }: Props) => {
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label className="text-xs text-muted-foreground">Architecture</Label>
-              <StableInputField value={architecture} onChange={setArchitecture} placeholder="e.g. ArcFace-R50" />
+              <StableInputField value={architecture} onChange={setArchitecture} placeholder="e.g. ResNet-100" />
             </div>
             <div className="space-y-2">
               <Label className="text-xs text-muted-foreground">Embedding Dim</Label>

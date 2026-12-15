@@ -185,7 +185,7 @@ export async function resyncPerson(
         tenant_id: tenantId,
         person_id: person.id,
         embedding: emb,
-        model_version: typeof embedData.model_version === "string" ? embedData.model_version : "arcface-v1.0",
+        model_version: typeof embedData.model_version === "string" ? embedData.model_version : undefined,
         enrollment_image_id: photo.id,
       }),
     });

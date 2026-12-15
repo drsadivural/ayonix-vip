@@ -417,7 +417,7 @@ export function useWebcamRecognition(
     // Use preloaded provider + enrolled data for instant start
     const cached = getCachedProvider();
     const enrolledData = getCachedEnrolledCount(tenantId);
-    const provider = cached.ready ? cached.provider : "huggingface";
+    const provider = cached.ready ? cached.provider : "checking";
     return {
       status: provider === "disabled" ? "disabled" : "idle",
       currentMatch: null,
@@ -450,7 +450,7 @@ export function useWebcamRecognition(
   // meant — no pass has happened yet, so the next one is never too soon.
   const lastCallRef = useRef(-Infinity);
   const detectionsRef = useRef<LiveDetection[]>([]);
-  const providerRef = useRef<InferenceProvider>(getCachedProvider().ready ? getCachedProvider().provider : "huggingface");
+  const providerRef = useRef<InferenceProvider>(getCachedProvider().ready ? getCachedProvider().provider : "checking");
   const providerMsgRef = useRef<string>(getCachedProvider().message || "");
   const unknownRecordsRef = useRef<UnknownRecord[]>([]);
   // When the current camera session's first frame arrived, and whether the

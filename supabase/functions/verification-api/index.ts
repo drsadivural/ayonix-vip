@@ -34,12 +34,45 @@ const AZURE_INFERENCE_TOKEN = Deno.env.get("AZURE_INFERENCE_TOKEN");
 
 type InferenceProvider = "azure" | "cloudflare" | "huggingface" | "fastapi" | "disabled";
 
+// What the console shows when no backend is set (the server's own engine is
+// the one deployments use; the hosted ones are set the same way, by secret).
+const NO_ENGINE = "No recognition engine configured. Set INFERENCE_SERVER_URL and INFERENCE_SERVER_TOKEN for the functions.";
+
 function getProvider(): InferenceProvider {
   if (AZURE_INFERENCE_URL) return "azure";
   if (CF_ARCFACE_EMBED_URL && CF_API_TOKEN) return "cloudflare";
   if (HF_ARCFACE_EMBED_URL && HF_API_TOKEN) return "huggingface";
   if (INFERENCE_SERVER_URL) return "fastapi";
   return "disabled";
+}
+
+/**
+ * The recognition engine behind INFERENCE_SERVER_URL, as its /health reports
+ * it — for the console to name it; matching never looks at this. null when
+ * the engine does not answer within a few seconds, or does not say.
+ */
+async function engineStatus(): Promise<Record<string, unknown> | null> {
+  if (!INFERENCE_SERVER_URL) return null;
+  try {
+    const res = await fetch(`${INFERENCE_SERVER_URL}/health`, {
+      headers: inferenceHeaders(),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return null;
+    }
+    const rec = (await res.json())?.recognition;
+    if (!rec || typeof rec.engine !== "string") return null;
+    return {
+      name: rec.engine,
+      state: typeof rec.state === "string" ? rec.state : null,
+      model_version: typeof rec.id === "string" ? rec.id : null,
+      dim: typeof rec.dim === "number" ? rec.dim : null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
@@ -253,8 +286,9 @@ Deno.serve(async (req) => {
           provider === "huggingface" ? !!HF_FACE_DETECT_URL :
           provider === "fastapi",
         has_embed: provider !== "disabled",
+        engine: provider === "fastapi" ? await engineStatus() : null,
         message: provider === "disabled"
-          ? "No inference backend configured. Add AZURE_INFERENCE_URL (Azure), CF_ARCFACE_EMBED_URL + CF_API_TOKEN (Cloudflare), or HF_ARCFACE_EMBED_URL + HF_API_TOKEN (Hugging Face)."
+          ? NO_ENGINE
           : `Using ${provider} backend`,
       });
     }
@@ -322,7 +356,7 @@ Deno.serve(async (req) => {
     // ========================
     if (path === "/detect-face" && method === "POST") {
       if (provider === "disabled") {
-        return err("No inference backend configured. Add AZURE_INFERENCE_URL (Azure), CF_FACE_DETECT_URL + CF_API_TOKEN (Cloudflare), or HF_FACE_DETECT_URL + HF_API_TOKEN (Hugging Face).", 503);
+        return err(NO_ENGINE, 503);
       }
 
       const { image } = await req.json();
@@ -408,7 +442,7 @@ Deno.serve(async (req) => {
     // ========================
     if (path === "/extract-embedding" && method === "POST") {
       if (provider === "disabled") {
-        return err("No inference backend configured. Add AZURE_INFERENCE_URL (Azure), CF_ARCFACE_EMBED_URL + CF_API_TOKEN (Cloudflare), or HF_ARCFACE_EMBED_URL + HF_API_TOKEN (Hugging Face).", 503);
+        return err(NO_ENGINE, 503);
       }
 
       // closeup_retry: an enrolment photo; if no face is found, the engine

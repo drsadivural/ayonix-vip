@@ -24,6 +24,7 @@ import CameraMethodPanel from "./CameraMethodPanel";
 import YouTubeMethodPanel from "./YouTubeMethodPanel";
 import { cosineSimilarity } from "@/lib/faceProcessing";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
+import { engineLabel, parseEngineInfo, type EngineInfo } from "@/lib/engineInfo";
 
 const FUNC_URL = isOfflineMode ? `${API_BASE}/api` : functionUrl("verification-api");
 const ANON_KEY = SUPABASE_ANON_KEY;
@@ -36,6 +37,8 @@ export interface EnrollmentFace {
   thumbnail: string;
   blob: Blob;
   embedding: number[] | null;
+  /** The template version of the engine that made `embedding` ("ayonix-frs-003"). */
+  modelVersion?: string | null;
   confidence: number;
   source: "image" | "camera" | "youtube";
 }
@@ -54,6 +57,8 @@ interface EmbeddingEngineStatus {
   hasEmbed: boolean;
   message: string;
   embeddingDim: number | null;
+  /** The recognition engine the server runs, when it says. */
+  engine: EngineInfo | null;
 }
 
 interface EmbeddingVerification {
@@ -145,7 +150,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
 
   // Embedding engine status
   const [engineStatus, setEngineStatus] = useState<EmbeddingEngineStatus>({
-    status: "checking", provider: "", hasDetect: false, hasEmbed: false, message: "", embeddingDim: null,
+    status: "checking", provider: "", hasDetect: false, hasEmbed: false, message: "", embeddingDim: null, engine: null,
   });
 
   // Post-enrollment verification
@@ -168,13 +173,15 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
             throw new Error("Offline server unreachable (proxy returned non-JSON). Check nginx /api/ proxy and inference server.");
           }
           const data = await res.json();
+          const engine = parseEngineInfo(data.recognition);
           setEngineStatus({
             status: data.status === "ok" ? "available" : "error",
-            provider: data.gpu ? "offline-gpu" : "offline-cpu",
+            provider: "fastapi",
             hasDetect: true,
             hasEmbed: true,
             message: data.status === "ok" ? "Local offline inference server" : (data.detail || "Offline server unavailable"),
-            embeddingDim: 512,
+            embeddingDim: engine?.dim ?? 512,
+            engine,
           });
           return;
         }
@@ -183,18 +190,21 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
         });
         if (!res.ok) throw new Error(`Status check failed: ${res.status}`);
         const data = await res.json();
+        const engine = parseEngineInfo(data.engine);
         setEngineStatus({
           status: data.provider === "disabled" ? "unavailable" : "available",
           provider: data.provider || "unknown",
           hasDetect: data.has_detect || false,
           hasEmbed: data.has_embed || false,
           message: data.message || "",
-          embeddingDim: 512, // ArcFace standard
+          // The engine's own length when it says; 512 is what the others make.
+          embeddingDim: engine?.dim ?? 512,
+          engine,
         });
       } catch (err: any) {
         setEngineStatus({
           status: "error", provider: "unknown", hasDetect: false, hasEmbed: false,
-          message: err.message, embeddingDim: null,
+          message: err.message, embeddingDim: null, engine: null,
         });
       }
     })();
@@ -278,9 +288,11 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
    */
   const extractSingleEmbedding = useCallback(async (blob: Blob, faceIndex: number): Promise<{
     embedding: number[] | null;
+    modelVersion?: string | null;
     error: string | null;
     inferenceTimeMs: number;
   }> => {
+    const versionOf = (d: { model_version?: unknown }) => (typeof d.model_version === "string" ? d.model_version : null);
     const t0 = performance.now();
 
     try {
@@ -305,7 +317,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
 
       if (data.no_face) {
         // Retry with original (unpadded) crop
-        console.warn(`[Embedding] Face ${faceIndex + 1}: HF returned no_face with padded crop, retrying with original…`);
+        console.warn(`[Embedding] Face ${faceIndex + 1}: no face found in the padded crop, retrying with original…`);
         const origBase64 = await blobToBase64(blob);
         const retryRes = await fetch(`${FUNC_URL}/extract-embedding`, {
           method: "POST",
@@ -316,7 +328,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
         if (retryRes.ok) {
           const retryData = await retryRes.json();
           if (retryData.embedding && Array.isArray(retryData.embedding)) {
-            return { embedding: retryData.embedding, error: null, inferenceTimeMs: retryElapsed };
+            return { embedding: retryData.embedding, modelVersion: versionOf(retryData), error: null, inferenceTimeMs: retryElapsed };
           }
         }
         return { embedding: null, error: `No face detected in crop ${faceIndex + 1} (tried padded + original)`, inferenceTimeMs: retryElapsed };
@@ -346,7 +358,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
 
       // L2-normalize
       const normalized = emb.map(v => v / norm);
-      return { embedding: normalized, error: null, inferenceTimeMs: elapsed };
+      return { embedding: normalized, modelVersion: versionOf(data), error: null, inferenceTimeMs: elapsed };
     } catch (err: any) {
       return { embedding: null, error: err.message, inferenceTimeMs: performance.now() - t0 };
     }
@@ -361,7 +373,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
       if (updated[i].embedding) continue;
       const result = await extractSingleEmbedding(updated[i].blob, i);
       if (result.embedding) {
-        updated[i] = { ...updated[i], embedding: result.embedding };
+        updated[i] = { ...updated[i], embedding: result.embedding, modelVersion: result.modelVersion ?? null };
       } else {
         errors.push(result.error || `Unknown error for face ${i + 1}`);
       }
@@ -528,7 +540,8 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
               tenant_id: isOfflineMode ? "default" : tenantId,
               person_id: personId,
               embedding: face.embedding,
-              model_version: "arcface-v1.0",
+              // The engine's own version; left out, the server records its default.
+              model_version: face.modelVersion ?? engineStatus.engine?.modelVersion ?? undefined,
               enrollment_image_id: photoId,
             }),
           });
@@ -585,7 +598,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
     } finally {
       setEnrolling(false);
     }
-  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, updatePerson, extractEmbeddings, extractionError, isEditMode, editPerson, queryClient, rollbackCreatedPerson, onEnrolled]);
+  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, updatePerson, extractEmbeddings, extractionError, engineStatus.engine, isEditMode, editPerson, queryClient, rollbackCreatedPerson, onEnrolled]);
 
   // Handle edit-mode profile-only save (no new faces)
   const handleSaveProfile = useCallback(async () => {
@@ -641,9 +654,9 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
               )}
               {engineStatus.status === "available" && (
                 <>
-                  <span className="text-emerald-500 flex items-center gap-1"><CheckCircle className="w-3 h-3" /> {engineStatus.provider}</span>
+                  <span className="text-emerald-500 flex items-center gap-1"><CheckCircle className="w-3 h-3" /> {engineLabel(engineStatus.engine, engineStatus.provider)}</span>
                   <span className="text-muted-foreground/60">|</span>
-                  <span>AF Model ({engineStatus.embeddingDim || "?"}d)</span>
+                  <span>{engineStatus.engine?.modelVersion ? `${engineStatus.engine.modelVersion} ` : ""}({engineStatus.embeddingDim || "?"}d)</span>
                   <span className="text-muted-foreground/60">|</span>
                   <span>Detect: {engineStatus.hasDetect ? "✅" : "❌"}</span>
                   <span>Embed: {engineStatus.hasEmbed ? "✅" : "❌"}</span>

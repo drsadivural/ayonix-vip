@@ -15,6 +15,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { useLicense } from "@/contexts/LicenseContext";
 import { scaledPx } from "@/lib/typography";
+import { getCachedProvider, whenProviderKnown } from "@/lib/preloader";
+import { engineDescription } from "@/lib/engineInfo";
 
 interface KPI {
   label: string;
@@ -42,6 +44,19 @@ const Dashboard = () => {
       });
     }
   }, [isTrial]);
+
+  // The recognition engine the server runs, as the status line names it.
+  const [engineText, setEngineText] = useState(() => {
+    const cached = getCachedProvider();
+    return cached.ready ? engineDescription(cached.engine, cached.provider) : engineDescription(null, "checking");
+  });
+  useEffect(() => {
+    let live = true;
+    whenProviderKnown()
+      .then((c) => { if (live) setEngineText(engineDescription(c.engine, c.provider)); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, []);
 
   const [enrolled, setEnrolled] = useState<number | null>(null);
   const [cameras, setCameras] = useState<number | null>(null);
@@ -184,7 +199,7 @@ const Dashboard = () => {
         </div>
         <div className="flex items-center gap-2">
           <Zap className="w-4 h-4 text-primary" />
-          <span className="text-xs text-muted-foreground">HuggingFace Inference</span>
+          <span className="text-xs text-muted-foreground">{engineText}</span>
         </div>
       </div>
 

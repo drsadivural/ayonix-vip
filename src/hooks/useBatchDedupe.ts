@@ -267,7 +267,7 @@ async function registerEmbedding(
       tenant_id: tenantId,
       person_id: personId,
       embedding,
-      model_version: modelVersion || "arcface-v1.0",
+      model_version: modelVersion || undefined, // left out, the server records its default
       enrollment_image_id: enrollmentImageId,
     }),
   });

@@ -7,6 +7,7 @@ import { FaceDetector, FaceLandmarker, FilesetResolver } from "@mediapipe/tasks-
 import { supabase } from "@/integrations/supabase/client";
 import { isOfflineMode, API_BASE, getApiHeaders } from "@/lib/offlineMode";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
+import { parseEngineInfo, type EngineInfo } from "@/lib/engineInfo";
 
 const FUNC_URL = isOfflineMode
   ? `${API_BASE}/api`
@@ -202,23 +203,45 @@ interface ProviderCache {
   provider: InferenceProvider;
   message: string;
   ready: boolean;
+  /** The recognition engine the server runs, when it says (see engineInfo). */
+  engine: EngineInfo | null;
 }
 
 const providerCache: ProviderCache = {
-  provider: "huggingface", // optimistic default
+  provider: "checking",
   message: "",
   ready: false,
+  engine: null,
 };
 
 export function getCachedProvider(): ProviderCache {
   return providerCache;
 }
 
-async function preloadProviderStatus(): Promise<void> {
+let providerStatusLoad: Promise<void> | null = null;
+
+/** The provider status, once the startup check has answered (starting it if need be). */
+export async function whenProviderKnown(): Promise<ProviderCache> {
+  await preloadProviderStatus();
+  return providerCache;
+}
+
+function preloadProviderStatus(): Promise<void> {
+  providerStatusLoad ??= loadProviderStatus();
+  return providerStatusLoad;
+}
+
+async function loadProviderStatus(): Promise<void> {
   if (isOfflineMode) {
     // In offline mode, the local server IS the provider
     providerCache.provider = "fastapi";
     providerCache.message = "Local offline inference server";
+    try {
+      const res = await fetch(`${FUNC_URL}/health`, { headers: await getApiHeaders() });
+      if (res.ok) providerCache.engine = parseEngineInfo((await res.json())?.recognition);
+    } catch {
+      // The engine's name is only shown; recognition does not wait on it.
+    }
     providerCache.ready = true;
     console.log("[Preloader] Offline mode — using local inference server");
     return;
@@ -230,6 +253,7 @@ async function preloadProviderStatus(): Promise<void> {
     const data = await res.json();
     providerCache.provider = data.provider as InferenceProvider;
     providerCache.message = data.message || "";
+    providerCache.engine = parseEngineInfo(data.engine);
     providerCache.ready = true;
     console.log(`[Preloader] Provider: ${providerCache.provider} — ${providerCache.message}`);
     // Fire warmup as soon as we know a backend is configured.

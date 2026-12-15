@@ -11,6 +11,7 @@ import type { UnknownRecord } from "@/lib/faceProcessing";
 import { useMatchesByPerson, useMatchDaysByPerson, useMatchesByPersonAndDate, type MatchEventRow } from "@/hooks/useMatchHistory";
 import { usePersonThumbnail } from "@/hooks/usePersonThumbnail";
 import { useCameras } from "@/hooks/useCameras";
+import { useSettings } from "@/stores/settingsStore";
 import { toast } from "sonner";
 
 // ─── Types ───
@@ -252,8 +253,10 @@ function MatchInspector({
 
   const enrolledSrc = thumbnailUrl || row.enrolledThumbnail;
   const detectedSrc = row.lastDetectedFaceThumbnail;
+  const { settings } = useSettings();
   const similarity = row.bestSimilarity;
-  const isMatch = similarity >= 0.48;
+  // The live matcher's own threshold (a confidence, for a calibrated engine).
+  const isMatch = similarity >= settings.matchThreshold;
 
   const handleCopy = () => {
     const text = `Person: ${row.personName}\nCategory: ${row.category}\nConfidence: ${Math.round(similarity * 100)}%\nCamera: ${row.cameraName}\nID: ${row.personId}`;
