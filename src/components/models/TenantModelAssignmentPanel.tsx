@@ -1,5 +1,6 @@
 import { useState, useCallback, memo } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { invokeFunction } from "@/lib/edgeFunctions";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -53,7 +54,7 @@ const TenantModelAssignmentPanel = memo(({ tenants }: TenantModelAssignmentPanel
     setLoading(true);
     try {
       // Load profile
-      const { data: profileData } = await supabase.functions.invoke("model-management", {
+      const { data: profileData } = await invokeFunction("model-management", {
         body: { action: "get_tenant_profile", tenant_id: tenantId },
       });
       setProfile(profileData?.profile || null);
@@ -79,7 +80,7 @@ const TenantModelAssignmentPanel = memo(({ tenants }: TenantModelAssignmentPanel
       setRecommendation(recData);
 
       // Load assignments
-      const { data: assignData } = await supabase.functions.invoke("model-management", {
+      const { data: assignData } = await invokeFunction("model-management", {
         body: { action: "get_tenant_assignments", tenant_id: tenantId },
       });
       setAssignments(assignData || null);
@@ -103,7 +104,7 @@ const TenantModelAssignmentPanel = memo(({ tenants }: TenantModelAssignmentPanel
     if (!selectedTenantId || !profile) return;
 
     try {
-      const { data, error } = await supabase.functions.invoke("model-management", {
+      const { data, error } = await invokeFunction("model-management", {
         body: {
           action: "update_tenant_profile",
           tenant_id: selectedTenantId,
@@ -126,7 +127,7 @@ const TenantModelAssignmentPanel = memo(({ tenants }: TenantModelAssignmentPanel
 
     setAnalyzing(true);
     try {
-      const { data, error } = await supabase.functions.invoke("model-management", {
+      const { data, error } = await invokeFunction("model-management", {
         body: { action: "analyze_tenant", tenant_id: selectedTenantId },
       });
 
@@ -147,7 +148,7 @@ const TenantModelAssignmentPanel = memo(({ tenants }: TenantModelAssignmentPanel
 
     setRecommending(true);
     try {
-      const { data, error } = await supabase.functions.invoke("model-management", {
+      const { data, error } = await invokeFunction("model-management", {
         body: { action: "recommend_models", tenant_id: selectedTenantId },
       });
 
@@ -168,7 +169,7 @@ const TenantModelAssignmentPanel = memo(({ tenants }: TenantModelAssignmentPanel
 
     setApplying(true);
     try {
-      const { data, error } = await supabase.functions.invoke("model-management", {
+      const { data, error } = await invokeFunction("model-management", {
         body: { action: "apply_recommendation", recommendation_id: recommendation.id },
       });
 
@@ -196,7 +197,7 @@ const TenantModelAssignmentPanel = memo(({ tenants }: TenantModelAssignmentPanel
     }
 
     try {
-      const { data, error } = await supabase.functions.invoke("model-management", {
+      const { data, error } = await invokeFunction("model-management", {
         body: {
           action: "manual_assign_tenant_model",
           tenant_id: selectedTenantId,
@@ -225,7 +226,7 @@ const TenantModelAssignmentPanel = memo(({ tenants }: TenantModelAssignmentPanel
 
     setReverting(true);
     try {
-      const { data, error } = await supabase.functions.invoke("model-management", {
+      const { data, error } = await invokeFunction("model-management", {
         body: {
           action: "revert_to_global",
           tenant_id: selectedTenantId,

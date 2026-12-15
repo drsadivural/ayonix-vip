@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { invokeFunction } from "@/lib/edgeFunctions";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant } from "@/contexts/TenantContext";
 import { Plus, Zap, Brain, Eye, Users, Video, Box } from "lucide-react";
@@ -54,7 +55,7 @@ const ModelManagement = () => {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await supabase.functions.invoke("model-management", {
+      const { data } = await invokeFunction("model-management", {
         body: { action: "list_models" },
       });
       if (data?.models) setModels(data.models);
@@ -75,7 +76,7 @@ const ModelManagement = () => {
   const handleRemove = useCallback(async () => {
     if (!removeModel) return;
     try {
-      const { data, error } = await supabase.functions.invoke("model-management", {
+      const { data, error } = await invokeFunction("model-management", {
         body: { action: "remove_model", model_id: removeModel.id },
       });
       if (error || data?.error) {
@@ -93,7 +94,7 @@ const ModelManagement = () => {
   const handleTest = useCallback(async (m: ModelRow) => {
     setTesting(m.id);
     try {
-      const { data } = await supabase.functions.invoke("model-management", {
+      const { data } = await invokeFunction("model-management", {
         body: { action: "test_llm", model_id: m.id },
       });
       if (data?.ok) {

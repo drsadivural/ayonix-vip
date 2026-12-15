@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { supabase } from "@/integrations/supabase/client";
+import { invokeFunction } from "@/lib/edgeFunctions";
 import { isServiceUnreachable } from "@/lib/authErrors";
 
 export default function LoginPage() {
@@ -57,7 +58,7 @@ export default function LoginPage() {
     setBusy(true);
 
     try {
-      const { data, error: fnErr } = await supabase.functions.invoke("trial-signup", {
+      const { data, error: fnErr } = await invokeFunction("trial-signup", {
         body: { full_name: fullName, email },
       });
 

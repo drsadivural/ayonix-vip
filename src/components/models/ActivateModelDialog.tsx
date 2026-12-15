@@ -1,5 +1,5 @@
 import { useState, useCallback, memo } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { invokeFunction } from "@/lib/edgeFunctions";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant } from "@/contexts/TenantContext";
 import {
@@ -35,7 +35,7 @@ const ActivateModelDialog = memo(({ model, onClose, onSuccess, tenants }: Props)
     if (!model) return;
     setBusy(true);
     try {
-      const { data, error } = await supabase.functions.invoke("model-management", {
+      const { data, error } = await invokeFunction("model-management", {
         body: {
           action: "activate_model",
           model_id: model.id,

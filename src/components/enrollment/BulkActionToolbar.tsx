@@ -11,6 +11,7 @@ import type { PersonRow } from "@/hooks/useEnrollment";
 import { useBulkDeletePersons, useBulkUpdateCategory, useBulkResync, type ResyncProgress } from "@/hooks/useBulkEnrollment";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
+import { invokeFunction } from "@/lib/edgeFunctions";
 import { toast } from "@/hooks/use-toast";
 
 interface Props {
@@ -64,7 +65,7 @@ export default function BulkActionToolbar({ selectedIds, filteredPersons, allFil
     if (!reassignTenantId || selectedIds.size === 0) return;
     setReassignBusy(true);
     try {
-      const { data, error } = await supabase.functions.invoke("admin-actions", {
+      const { data, error } = await invokeFunction("admin-actions", {
         body: {
           action: "move_enrollments",
           person_ids: Array.from(selectedIds),

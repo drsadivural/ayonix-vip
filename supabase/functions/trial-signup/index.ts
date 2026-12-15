@@ -11,8 +11,17 @@ Deno.serve(async (req) => {
     return new Response(null, { headers: corsHeaders });
   }
 
+  const inUse = () =>
+    new Response(
+      JSON.stringify({ error: "This email is already in use. Please use a different email address for the free test." }),
+      { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+    );
+
   try {
-    const { full_name, email } = await req.json();
+    const body = await req.json();
+    const full_name = typeof body?.full_name === "string" ? body.full_name.trim() : "";
+    // The sign-in service keeps emails in lower case: compare them that way.
+    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
     if (!full_name || !email) {
       return new Response(JSON.stringify({ error: "full_name and email required" }), {
         status: 400,
@@ -32,13 +41,8 @@ Deno.serve(async (req) => {
 
     // Check if email already exists
     const { data: { users } } = await admin.auth.admin.listUsers({ perPage: 1000, page: 1 });
-    const existingUser = users?.find((u: any) => u.email === email);
-    if (existingUser) {
-      return new Response(
-        JSON.stringify({ error: "This email is already in use. Please use a different email address for the free test." }),
-        { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
+    const existingUser = users?.find((u: any) => (u.email ?? "").toLowerCase() === email);
+    if (existingUser) return inUse();
 
     // Create user via admin API with auto-confirm
     const { data: userData, error: userErr } = await admin.auth.admin.createUser({
@@ -52,6 +56,10 @@ Deno.serve(async (req) => {
       },
     });
 
+    // The list above is one page; the sign-in service itself knows every email.
+    if (userErr && ((userErr as { code?: string }).code === "email_exists" || /already (been )?registered/i.test(userErr.message ?? ""))) {
+      return inUse();
+    }
     if (userErr) throw userErr;
 
     const userId = userData.user.id;

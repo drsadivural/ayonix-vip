@@ -1,5 +1,6 @@
 import { useState, useCallback, memo } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { invokeFunction } from "@/lib/edgeFunctions";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
@@ -86,7 +87,7 @@ const AddFaceModelDialog = memo(({ open, onOpenChange, onSuccess }: Props) => {
     setRepoInfo(null);
 
     try {
-      const { data, error } = await supabase.functions.invoke("model-management", {
+      const { data, error } = await invokeFunction("model-management", {
         body: { action: "discover_hf", url: hfUrl.trim() },
       });
 
@@ -180,7 +181,7 @@ const AddFaceModelDialog = memo(({ open, onOpenChange, onSuccess }: Props) => {
         artifactFilename = uploadFile.name;
       }
 
-      const { data, error } = await supabase.functions.invoke("model-management", {
+      const { data, error } = await invokeFunction("model-management", {
         body: {
           action: "add_face_model",
           model_name: modelName.trim(),

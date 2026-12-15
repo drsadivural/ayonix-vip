@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { invokeFunction } from "@/lib/edgeFunctions";
 import { isServiceUnreachable } from "@/lib/authErrors";
 import type { Session } from "@supabase/supabase-js";
 
@@ -209,7 +210,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const { data: { session: s } } = await supabase.auth.getSession();
         if (s?.access_token) {
-          await supabase.functions.invoke("trial-cleanup", {
+          await invokeFunction("trial-cleanup", {
             body: { action: "mark_expired" },
           });
         }
