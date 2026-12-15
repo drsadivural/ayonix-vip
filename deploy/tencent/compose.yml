@@ -259,7 +259,9 @@ services:
       VERIFY_JWT: "true"
       FUNCTIONS_SKIP_JWT: ${FUNCTIONS_SKIP_JWT:-}
       # Recognition: verification-api sends faces to the Ayonix FRS engine.
-      INFERENCE_SERVER_URL: http://ayonix-server:8100
+      # The engine: its container here, or AYONIX_ENGINE_URL when it runs
+      # elsewhere (server.sh use-engine --url).
+      INFERENCE_SERVER_URL: ${AYONIX_ENGINE_URL:-http://ayonix-server:8100}
       INFERENCE_SERVER_TOKEN: ${AYONIX_API_KEY:?set by server.sh}
       # Optional services, from .env when you use them.
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
@@ -333,6 +335,10 @@ services:
     image: ayonix-frs/server:${AYONIX_TAG}
     container_name: ayonix-server
     restart: unless-stopped
+    # None when the engine runs elsewhere (AYONIX_ENGINE_URL, set by
+    # server.sh use-engine --url, with AYONIX_ENGINE_REPLICAS=0).
+    deploy:
+      replicas: ${AYONIX_ENGINE_REPLICAS:-1}
     environment:
       AYONIX_API_KEY: ${AYONIX_API_KEY}
       # The engine as a service: verification-api asks it for face templates;

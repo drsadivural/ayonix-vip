@@ -84,7 +84,13 @@ if mode != "proxy":
     assert all(str(p["published"]) == str(p["target"]) for p in https), "HTTPS is published on another port than Caddy listens on: %s" % https
 assert ports("studio") == ["127.0.0.1:%s/tcp" % studio], "Studio must stay on the loopback: %s" % ports("studio")
 assert c["functions"]["environment"]["VERIFY_JWT"] == "true", "the functions would skip the JWT check"
-assert c["functions"]["environment"]["INFERENCE_SERVER_URL"] == "http://ayonix-server:8100"
+engine_url, engine_replicas = "http://ayonix-server:8100", 1
+if mode == "external":
+    # The engine elsewhere (the Windows side of a WSL install): the functions
+    # call it there, and its container is not run here.
+    engine_url, engine_replicas = "http://192.0.2.10:8100", 0
+assert c["functions"]["environment"]["INFERENCE_SERVER_URL"] == engine_url, c["functions"]["environment"]["INFERENCE_SERVER_URL"]
+assert int(c["ayonix-server"].get("deploy", {}).get("replicas", 1)) == engine_replicas, c["ayonix-server"].get("deploy")
 assert c["auth"]["environment"]["API_EXTERNAL_URL"] == public + "/auth/v1", c["auth"]["environment"]["API_EXTERNAL_URL"]
 assert c["realtime"]["container_name"] != "realtime-dev.supabase-realtime", "upstream Supabase stacks use that name: two on one machine would collide"
 data = {v["source"] for v in c["db"]["volumes"] if v["type"] == "volume"}
@@ -95,6 +101,7 @@ print("compose.yml (" + mode + "): the console on " + ", ".join(ports("web")) + 
 render direct
 render proxy AYONIX_LISTEN=:80 AYONIX_BIND=127.0.0.1 AYONIX_HTTP_PORT=8780 AYONIX_HTTPS_PORT=8781 AYONIX_TRUSTED_PROXIES=private_ranges
 render ports AYONIX_LISTEN=frs.example.com:9443 AYONIX_HTTPS_PORT=9443 AYONIX_HTTP_PORT=9080 AYONIX_STUDIO_PORT=3330 PUBLIC_URL=https://frs.example.com:9443
+render external AYONIX_ENGINE_URL=http://192.0.2.10:8100 AYONIX_ENGINE_REPLICAS=0
 
 # ── 1b. The engine's healthcheck ───────────────────────────
 # The command compose.yml gives ayonix-server, run against a stand-in for the

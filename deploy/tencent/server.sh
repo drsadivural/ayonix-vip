@@ -27,12 +27,16 @@
 #   sudo ayonix-frs test-isolation
 #                                 sign up throwaway companies and try to cross
 #                                 from one to another; removes them again
-#   sudo ayonix-frs use-engine ayonix|arcface
+#   sudo ayonix-frs use-engine ayonix|arcface [--url URL | --local]
 #                                 switch the face recogniser. ArcFace runs on
 #                                 any server (its models are fetched and
 #                                 verified for you); Ayonix needs its package
 #                                 and an x86-64 server. People enrolled under
 #                                 one engine are not matched by the other.
+#                                 --url: use an engine that runs elsewhere,
+#                                 such as the Windows side of a WSL install
+#                                 (deploy/windows/engine.ps1); the engine
+#                                 container then stops. --local brings it back.
 #                                 AYONIX_HEALTH_WAIT=SECONDS sets how long it
 #                                 waits for the engine (default 480).
 #   sudo ayonix-frs install-arcface [--from buffalo_l.zip|FOLDER]
@@ -45,6 +49,7 @@
 #                                 .env. Reads an optional administrator
 #                                 password on stdin. Safe on every deploy.
 #   engine                        ayonix | arcface: what this server runs
+#   engine-url                    the engine's address when it runs elsewhere
 #   engine-status                 ok | missing | changed (the Ayonix package)
 #   arcface-status                ok | missing | changed (the ArcFace models)
 #   install-engine <tarball>      unpack and verify the Ayonix FRS package
@@ -506,7 +511,77 @@ wait_healthy() {
   return 1
 }
 
-health_json() { docker exec ayonix-server python3 -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=5).read().decode())" 2>/dev/null || true; }
+# ── where the engine runs ────────────────────────────────────
+# In the ayonix-server container, or elsewhere: on the Windows side of a WSL
+# install, say (deploy/windows/engine.ps1). Then the functions reach it at
+# AYONIX_ENGINE_URL and the container does not run (AYONIX_ENGINE_REPLICAS=0).
+engine_url() { get_env AYONIX_ENGINE_URL; }
+engine_is_external() { [ -n "$(engine_url)" ]; }
+
+health_json() {
+  if engine_is_external; then
+    curl -s --noproxy '*' --max-time 5 "$(engine_url)/health" 2>/dev/null || true
+  else
+    docker exec ayonix-server python3 -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=5).read().decode())" 2>/dev/null || true
+  fi
+}
+
+# wait_engine SECONDS: an engine elsewhere answers and is ready. (The
+# container's own healthcheck covers the one here.)
+wait_engine() {
+  local deadline=$((SECONDS + $1)) h
+  engine_is_external || return 0
+  while :; do
+    h="$(health_json)"
+    case "$h" in
+      *'"state":"ready"'*) return 0;;
+      # ArcFace has nothing to start: "disabled" there means the Ayonix part.
+      *'"engine":"arcface"'*'"status":"ok"'*|*'"status":"ok"'*'"engine":"arcface"'*) return 0;;
+    esac
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      say "the engine at $(engine_url) is not ready: ${h:-no answer}"
+      return 1
+    fi
+    sleep 3
+  done
+}
+
+# The containers to wait for, the engine's among them when it runs here.
+wait_stack() {
+  local seconds="$1"
+  shift
+  if engine_is_external; then wait_healthy "$seconds" "$@" && wait_engine "$seconds"
+  else wait_healthy "$seconds" ayonix-server "$@"
+  fi
+}
+
+# python3 on the compose network, for scripts that reach the services by name:
+# in the engine container, or in a throwaway one from its image when the
+# engine runs elsewhere.
+compose_python() {
+  if [ "$(docker inspect -f '{{.State.Running}}' ayonix-server 2>/dev/null)" = true ]; then
+    docker exec -i ayonix-server python3 "$@"
+  else
+    docker run --rm -i --network ayonix-frs_default --entrypoint python3 "ayonix-frs/server:$(get_env AYONIX_TAG)" "$@"
+  fi
+}
+
+# The engine container's /data (its own small database), as a .tar.gz on
+# stdout, whether or not the container runs.
+engine_data_tar() {
+  if [ "$(docker inspect -f '{{.State.Running}}' ayonix-server 2>/dev/null)" = true ]; then
+    docker exec ayonix-server tar -C /data -czf - .
+  else
+    docker run --rm -v ayonix-frs_ayonix-data:/data:ro --entrypoint tar "ayonix-frs/web:$(get_env AYONIX_TAG)" -C /data -czf - .
+  fi
+}
+engine_data_kb() {
+  if [ "$(docker inspect -f '{{.State.Running}}' ayonix-server 2>/dev/null)" = true ]; then
+    docker exec ayonix-server du -sk /data | cut -f1
+  else
+    docker run --rm -v ayonix-frs_ayonix-data:/data:ro --entrypoint du "ayonix-frs/web:$(get_env AYONIX_TAG)" -sk /data | cut -f1
+  fi
+}
 
 # ── the database ─────────────────────────────────────────────
 psql_db() { docker exec -i ayonix-db psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"; }
@@ -585,7 +660,7 @@ cmd_admin() {
   fi
   uid="$(printf '{"email":%s,"password":%s,"key":%s,"company":%s}' "$(json_string "$email")" "$(json_string "$password")" \
            "$(json_string "$(get_env SERVICE_ROLE_KEY)")" "$(json_string "$(get_env AYONIX_COMPANY)")" \
-         | docker exec -i ayonix-server python3 -c "$ADMIN_PY")" || die "could not save the administrator"
+         | compose_python -c "$ADMIN_PY")" || die "could not save the administrator"
   [[ "$uid" =~ ^[0-9a-f-]{36}$ ]] || die "the sign-in service returned no user id"
   # Platform administrator: every organisation, no licence needed.
   psql_db -c "update public.profiles set is_platform_admin = true where id = '$uid'" >/dev/null
@@ -661,33 +736,83 @@ people_on_other_engine() {
   psql_db -tAc "select count(distinct person_id) from public.face_embeddings where coalesce(array_length(embedding, 1), 0) <> $dim" 2>/dev/null </dev/null || echo "?"
 }
 
-# use-engine ayonix|arcface: restarts the engine on the other recogniser, and
-# checks the console can still extract a face template with it. If it can't,
-# the setting goes back to what it was.
+# use-engine ayonix|arcface [--url URL | --local]: restarts the engine on the
+# other recogniser, and checks the console can still extract a face template
+# with it. If it can't, the settings go back to what they were.
+# --url: the engine runs elsewhere (the Windows side of a WSL install:
+# deploy/windows/engine.ps1) and the functions use it there; the engine
+# container stops. --local: back to the container. Neither: where it is now.
 cmd_use_engine() {
-  local want="${1:-}" current was other
-  case "$want" in ayonix|arcface) ;; *) die "use-engine ayonix | arcface";; esac
+  local want="${1:-}" url="" here="" current current_url was other h
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --url) url="${2:-}"; shift 2;;
+      --local) here=1; shift;;
+      *) die "use-engine: unknown option $1";;
+    esac
+  done
+  case "$want" in ayonix|arcface) ;; *) die "use-engine ayonix|arcface [--url URL | --local]";; esac
+  [ -z "$url" ] || [ -z "$here" ] || die "use-engine: --url or --local, not both"
   [ -n "$(get_env AYONIX_TAG)" ] || die "nothing is deployed yet: run deploy.sh first"
   current="$(engine_name)"
-  was="$(container_state ayonix-server)"
-  if [ "$want" = "$current" ] && [ "$was" = healthy ]; then
-    say "already recognising with $want"
-    return 0
-  fi
-  if [ "$want" = arcface ] && [ "$(cmd_arcface_status)" != ok ]; then cmd_install_arcface; fi
-  require_engine "$want"
-  set_env FACE_ENGINE "$want"
-  say "restarting the engine with $want"
-  compose up -d --no-deps --force-recreate ayonix-server >/dev/null
-  if ! { wait_healthy "$HEALTH_WAIT" ayonix-server && check_console; }; then
-    say "$want did not come up: the setting goes back to $current"
-    set_env FACE_ENGINE "$current"
+  current_url="$(engine_url)"
+  [ -n "$url$here" ] || url="$current_url"
+
+  if [ -n "$url" ] && [ -z "$here" ]; then
+    url="${url%/}"
+    [[ "$url" =~ ^https?://[^/[:space:]]+$ ]] || die "--url wants the engine's address, like http://192.168.3.10:8100"
+    # The functions call it from their container; this checks from here.
+    h="$(curl -s --noproxy '*' --max-time 10 "$url/health" || true)"
+    [[ "$h" == *"\"engine\":\"$want\""* ]] || die "the engine at $url does not answer as $want (its /health: ${h:-no answer})"
+    if [ "$want" = "$current" ] && [ "$url" = "$current_url" ] && wait_engine 5 >/dev/null; then
+      say "already recognising with $want at $url"
+      return 0
+    fi
+    set_env FACE_ENGINE "$want"
+    set_env AYONIX_ENGINE_URL "$url"
+    set_env AYONIX_ENGINE_REPLICAS 0
+    say "recognising with $want at $url; the engine container stops"
+    compose up -d --remove-orphans >/dev/null
+    if ! { wait_engine "$HEALTH_WAIT" && wait_healthy 120 ayonix-functions && check_console; }; then
+      say "$want at $url did not work: the settings go back to $current${current_url:+ at $current_url}"
+      set_env FACE_ENGINE "$current"
+      set_env AYONIX_ENGINE_URL "$current_url"
+      set_env AYONIX_ENGINE_REPLICAS "$([ -n "$current_url" ] && echo 0)"
+      compose up -d --remove-orphans >/dev/null
+      return 1
+    fi
+  else
+    was="$(container_state ayonix-server)"
+    if [ "$want" = "$current" ] && [ -z "$current_url" ] && [ "$was" = healthy ]; then
+      say "already recognising with $want"
+      return 0
+    fi
+    if [ "$want" = arcface ] && [ "$(cmd_arcface_status)" != ok ]; then cmd_install_arcface; fi
+    require_engine "$want"
+    set_env FACE_ENGINE "$want"
+    say "restarting the engine with $want"
+    if [ -n "$current_url" ]; then
+      # Back from an engine elsewhere: the container runs again, and the
+      # functions follow it.
+      set_env AYONIX_ENGINE_URL ""
+      set_env AYONIX_ENGINE_REPLICAS ""
+      compose up -d --remove-orphans >/dev/null
+    fi
     compose up -d --no-deps --force-recreate ayonix-server >/dev/null
-    # Only worth waiting for if it was working before.
-    if [ "$was" = healthy ]; then wait_healthy "$HEALTH_WAIT" ayonix-server >/dev/null || true; fi
-    return 1
+    if ! { wait_healthy "$HEALTH_WAIT" ayonix-server && check_console; }; then
+      say "$want did not come up: the settings go back to $current${current_url:+ at $current_url}"
+      set_env FACE_ENGINE "$current"
+      set_env AYONIX_ENGINE_URL "$current_url"
+      set_env AYONIX_ENGINE_REPLICAS "$([ -n "$current_url" ] && echo 0)"
+      compose up -d --remove-orphans >/dev/null
+      [ -n "$current_url" ] || compose up -d --no-deps --force-recreate ayonix-server >/dev/null
+      # Only worth waiting for if it was working before.
+      if [ "$was" = healthy ]; then wait_healthy "$HEALTH_WAIT" ayonix-server >/dev/null || true; fi
+      return 1
+    fi
   fi
-  say "recognising with $want"
+  say "recognising with $want${url:+ at $url}"
   other="$(people_on_other_engine "$want")"
   if [[ "$other" =~ ^[0-9]+$ ]] && [ "$other" -gt 0 ]; then
     say "$other people were enrolled with the other engine. This one can't read their templates, so they are not matched until they are enrolled again; their photos are kept."
@@ -745,7 +870,8 @@ cmd_activate() {
     fi
   fi
   [ -z "$studio_port" ] || valid_port "$studio_port" || die "--studio-port wants a port number, not '$studio_port'"
-  require_engine "$engine"
+  # An engine elsewhere has its own files; one here needs them here.
+  engine_is_external || require_engine "$engine"
 
   load_images "$tag"
   previous="$(get_env AYONIX_TAG)"
@@ -795,7 +921,7 @@ cmd_activate() {
   # The functions are files on disk, read when the runtime starts.
   [ -n "$recreate" ] || compose restart functions >/dev/null
   say "waiting for the engine to load"
-  if ! wait_healthy 480 ayonix-server ayonix-functions ayonix-web ayonix-realtime \
+  if ! wait_stack 480 ayonix-functions ayonix-web ayonix-realtime \
        || ! cmd_admin || ! check_console; then
     say "engine: $(health_json)"
     [ -n "$previous" ] && [ "$previous" != "$tag" ] && say "the previous deploy ($previous) is still on disk: sudo ayonix-frs rollback"
@@ -816,7 +942,7 @@ cmd_rollback() {
   set_env AYONIX_PREVIOUS_TAG "$current"
   say "rolling back $current -> $previous (the images; the database keeps its schema, and the functions their current code)"
   compose up -d --remove-orphans
-  wait_healthy 480 ayonix-server ayonix-functions ayonix-web && check_console
+  wait_stack 480 ayonix-functions ayonix-web && check_console
 }
 
 # ── backup, restore, and moving to another server ────────────
@@ -850,7 +976,7 @@ dump_data() {
   say "archiving the stored photos"
   docker exec ayonix-storage tar -C /var/lib/storage -czf - . > "$dir/storage.tar.gz"
   say "archiving the engine's data"
-  docker exec ayonix-server tar -C /data -czf - . > "$dir/ayonix-data.tar.gz"
+  engine_data_tar > "$dir/ayonix-data.tar.gz"
   get_env AYONIX_TAG > "$dir/version"
   migration_versions > "$dir/migrations"
 }
@@ -935,7 +1061,7 @@ restore_data() {
 
   say "starting everything"
   compose up -d >/dev/null || die "the data is restored, but the services did not start (sudo ayonix-frs status)"
-  wait_healthy 480 ayonix-auth ayonix-rest ayonix-storage ayonix-server ayonix-functions ayonix-web \
+  wait_stack 480 ayonix-auth ayonix-rest ayonix-storage ayonix-functions ayonix-web \
     || die "the data is restored, but not everything came up (above). Once it does: sudo ayonix-frs admin --force"
 }
 
@@ -1014,7 +1140,7 @@ cmd_export() {
   # Room for the unpacked parts and the file made from them.
   need=$(( ( $(psql_db -tAc "select pg_database_size('postgres')") \
              + $(docker exec ayonix-storage du -sk /var/lib/storage | cut -f1) * 1024 \
-             + $(docker exec ayonix-server du -sk /data | cut -f1) * 1024 ) * 2 + 100000000 ))
+             + $(engine_data_kb) * 1024 ) * 2 + 100000000 ))
   free=$(df --output=avail -B1 "$(dirname "$out")" | tail -1)
   [ "$free" -gt "$need" ] || die "not enough space in $(dirname "$out"): $(( need / 1000000 )) MB needed, $(( free / 1000000 )) MB free"
 
@@ -1241,7 +1367,9 @@ cmd_test_isolation() {
 cmd_status() {
   say "deployed: $(get_env AYONIX_TAG)  previous: $(get_env AYONIX_PREVIOUS_TAG)"
   say "address: $(get_env PUBLIC_URL)$([ "$(get_env AYONIX_TLS)" = proxy ] && printf ' (through this machine'"'"'s web server, to 127.0.0.1:%s)' "$(get_env AYONIX_HTTP_PORT)")"
-  say "recognition: $(engine_name)  (Ayonix package: $(cmd_engine_status), ArcFace models: $(cmd_arcface_status))"
+  if engine_is_external; then say "recognition: $(engine_name), on the engine at $(engine_url)"
+  else say "recognition: $(engine_name)  (Ayonix package: $(cmd_engine_status), ArcFace models: $(cmd_arcface_status))"
+  fi
   compose ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
   say "engine: $(health_json)"
   say "database: $(psql_db -tAc 'select count(*) from supabase_migrations.schema_migrations' 2>/dev/null || echo '?') migrations, $(psql_db -tAc 'select count(*) from auth.users' 2>/dev/null || echo '?') users"
@@ -1250,6 +1378,7 @@ cmd_status() {
 case "${1:-}" in
   prepare) shift; cmd_prepare "$@";;
   engine) engine_name;;
+  engine-url) engine_url;;
   engine-status) cmd_engine_status;;
   arcface-status) cmd_arcface_status;;
   install-engine) cmd_install_engine "${2:?install-engine <tarball>}";;

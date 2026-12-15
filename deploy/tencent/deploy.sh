@@ -235,10 +235,15 @@ sync_dir "$WORK/migrations" "$REMOTE_ROOT/migrations"
 # ── 5. The engine ───────────────────────────────────────────
 # The recogniser this server runs: the one asked for, else the one it has.
 FACE_ENGINE="${ENGINE_CHOICE:-$(on_server engine </dev/null)}"
-echo "recognition engine: $FACE_ENGINE"
+# An engine that runs elsewhere (sudo ayonix-frs use-engine --url) has its
+# files there: nothing to install here.
+ENGINE_URL="$(on_server engine-url </dev/null)"
+echo "recognition engine: $FACE_ENGINE${ENGINE_URL:+, on the engine at $ENGINE_URL}"
 engine="$(on_server engine-status </dev/null)"
 RECREATE=""
-if [ "$FACE_ENGINE" = arcface ]; then
+if [ -n "$ENGINE_URL" ]; then
+  echo "it runs elsewhere; this deploy leaves it be (sudo ayonix-frs use-engine $FACE_ENGINE --local runs it here again)"
+elif [ "$FACE_ENGINE" = arcface ]; then
   # Models, not a package: they go into a folder the engine container already
   # has mounted, and the engine is recreated anyway when its engine setting
   # changes, so nothing else restarts.

@@ -235,12 +235,19 @@ $principal = New-ScheduledTaskPrincipal -UserId $localService -LogonType Service
 Register-ScheduledTask -TaskName $task -Action $action -Trigger @($atBoot, $everyMinute) -Settings $settings `
   -Principal $principal -Force -Description 'The Ayonix FRS face engine for the server in the AyonixFRS WSL distro: at startup, and again within a minute whenever it stops.' | Out-Null
 
-if (-not (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue)) {
-  # WSL's virtual network is in 172.16.0.0/12; nothing else may reach the engine.
+# WSL's virtual network is in 172.16.0.0/12. A connection from the distro to
+# this PC's own network address arrives translated, from that address, so this
+# PC's addresses are allowed too: only this PC can open a connection from them.
+# Nothing on the network may reach the engine.
+$own = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' } | ForEach-Object { $_.IPAddress })
+$remote = @('172.16.0.0/12') + $own
+if (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue) {
+  Set-NetFirewallRule -DisplayName $rule -RemoteAddress $remote
+} else {
   New-NetFirewallRule -DisplayName $rule -Description 'The Ayonix FRS engine, for the server in the WSL distro only.' `
-    -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress 172.16.0.0/12 -Action Allow -Profile Any | Out-Null
-  "firewall: TCP $Port open to the WSL distro only"
+    -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $remote -Action Allow -Profile Any | Out-Null
 }
+"firewall: TCP $Port open to the WSL distro and this PC only"
 
 Start-ScheduledTask -TaskName $task
 'starting the engine'
