@@ -6,6 +6,8 @@ import type { RecognitionState, InferenceProvider } from "@/hooks/useWebcamRecog
 import type { UnknownRecord } from "@/lib/faceProcessing";
 import MatchInspectorModal, { type DetailTarget } from "./MatchInspectorModal";
 import { FaceThumbnail } from "./FaceThumbnail";
+import { getCachedProvider } from "@/lib/preloader";
+import { engineLabel } from "@/lib/engineInfo";
 
 interface LiveMatchesPanelProps {
   detectionsRef: React.MutableRefObject<LiveDetection[]>;
@@ -44,11 +46,12 @@ const CATEGORY_BADGE_CLASSES: Record<PersonCategory, string> = {
   Blacklist: "bg-[rgba(192,57,43,0.18)] text-[#A3301F] dark:text-[#C0392B]",
 };
 
-const PROVIDER_LABELS: Record<InferenceProvider, { label: string; color: string }> = {
-  huggingface: { label: "HuggingFace", color: "text-yellow-700 dark:text-yellow-500" },
-  fastapi: { label: "FastAPI", color: "text-blue-700 dark:text-blue-400" },
-  disabled: { label: "Disabled", color: "text-destructive/70" },
-  checking: { label: "Checking…", color: "text-muted-foreground/75" },
+// The badge's colour per backend; its text names the engine (engineLabel).
+const PROVIDER_COLORS: Record<InferenceProvider, string> = {
+  huggingface: "text-yellow-700 dark:text-yellow-500",
+  fastapi: "text-blue-700 dark:text-blue-400",
+  disabled: "text-destructive/70",
+  checking: "text-muted-foreground/75",
 };
 
 const MAX_RECENT_EVENTS = 20;
@@ -141,7 +144,12 @@ const LiveMatchesPanel = memo(function LiveMatchesPanel({
   }, []);
 
   const rs = recognitionState;
-  const providerInfo = rs ? PROVIDER_LABELS[rs.provider] : null;
+  const providerInfo = rs
+    ? {
+        label: engineLabel(rs.provider === "fastapi" ? getCachedProvider().engine : null, rs.provider),
+        color: PROVIDER_COLORS[rs.provider] ?? PROVIDER_COLORS.checking,
+      }
+    : null;
 
   // Build aggregated matches list sorted by lastMatchedAt desc
   const aggregatedMatches = useMemo(() => {
@@ -368,14 +376,13 @@ function DisabledBanner() {
       <div className="flex items-start gap-2">
         <AlertTriangle className="w-3.5 h-3.5 text-destructive/60 flex-shrink-0 mt-0.5" strokeWidth={1.5} />
         <div className="space-y-1">
-          <p className="text-10 text-destructive/80 font-medium">Inference backend not configured</p>
+          <p className="text-10 text-destructive/80 font-medium">Recognition engine not configured</p>
           <p className="text-9 text-muted-foreground/75 leading-relaxed">
-            Add these secrets to enable recognition:
+            Point the server at its recognition engine to enable recognition:
           </p>
           <div className="space-y-0.5">
-            <code className="text-8 text-muted-foreground/80 bg-muted/20 px-1 py-0.5 rounded block">HF_ARCFACE_EMBED_URL</code>
-            <code className="text-8 text-muted-foreground/80 bg-muted/20 px-1 py-0.5 rounded block">HF_API_TOKEN</code>
-            <code className="text-8 text-muted-foreground/70 bg-muted/10 px-1 py-0.5 rounded block">HF_FACE_DETECT_URL (optional)</code>
+            <code className="text-8 text-muted-foreground/80 bg-muted/20 px-1 py-0.5 rounded block">INFERENCE_SERVER_URL</code>
+            <code className="text-8 text-muted-foreground/80 bg-muted/20 px-1 py-0.5 rounded block">INFERENCE_SERVER_TOKEN</code>
           </div>
         </div>
       </div>

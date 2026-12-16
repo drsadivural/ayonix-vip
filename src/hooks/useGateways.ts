@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
+import type { ConnectionCode, DeviceCapabilities, DeviceStats, EdgeKind, EdgePlatform, EdgeRole } from "@/lib/edgeInstall";
 
 const API_BASE = functionUrl("gateway-api");
 const ANON_KEY = SUPABASE_ANON_KEY;
@@ -38,6 +39,12 @@ export interface Gateway {
   status: string;
   last_seen_at: string | null;
   created_at: string;
+  /** What the console lists it as (migration 20261216120000_edge_devices). */
+  kind?: EdgeKind | null;
+  platform?: EdgePlatform | null;
+  hostname?: string | null;
+  capabilities?: DeviceCapabilities | null;
+  stats?: DeviceStats | null;
 }
 
 export interface GatewayCommand {
@@ -143,5 +150,60 @@ export function usePollCommand(commandId: string | null, enabled = true) {
       if (status === "DONE" || status === "ERROR") return false;
       return 1500;
     },
+  });
+}
+
+// ── Edge devices: connection codes and their cameras ─────────────────────
+
+export function useCreateConnectionCode() {
+  const qc = useQueryClient();
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+  return useMutation({
+    mutationFn: (opts: { name: string; kind: EdgeKind; platform: EdgePlatform }) =>
+      api("/connection-codes", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, ...opts }) }) as Promise<ConnectionCode>,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["pairing-codes", tenantId] }),
+    onError: (e: Error) => toast.error(e.message),
+  });
+}
+
+export interface EdgeCameraInput {
+  name?: string;
+  gateway_id?: string | null;
+  edge_role?: EdgeRole | null;
+  ip?: string | null;
+  port?: number;
+  vendor?: string | null;
+  model?: string | null;
+  mac?: string | null;
+  serial?: string | null;
+  xaddr?: string | null;
+  /** Full stream address; its credentials are kept apart, never shown again. */
+  rtsp_url?: string | null;
+  /** Leave out to keep what the server has; null to clear. */
+  username?: string | null;
+  password?: string | null;
+}
+
+export function useAddEdgeCamera() {
+  const qc = useQueryClient();
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+  return useMutation({
+    mutationFn: (cam: EdgeCameraInput & { name: string; gateway_id: string }) =>
+      api("/cameras", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, ...cam }) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["cameras", tenantId] }),
+  });
+}
+
+export function useUpdateEdgeCamera() {
+  const qc = useQueryClient();
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+  return useMutation({
+    mutationFn: ({ id, ...changes }: EdgeCameraInput & { id: string }) =>
+      api(`/cameras/${id}`, { method: "PATCH", body: JSON.stringify({ tenant_id: tenantId, ...changes }) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["cameras", tenantId] }),
+    onError: (e: Error) => toast.error(e.message),
   });
 }

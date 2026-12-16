@@ -3,10 +3,17 @@
 # Ayonix Camera Gateway — Linux installer (Ubuntu / Debian, systemd)
 #
 #   sudo ./install.sh [--code CODE] [--name "Gateway name"] [--api URL]
+#   sudo AYX_KEY=ayx_… ./install.sh --api URL --kind aibox --edge \
+#        [--ca-file server-ca.pem] [--model yunet.onnx] [--engine URL]
 #
 # Installs the gateway as the `ayonix-gateway` systemd service, then — with
-# --code — pairs it with frs.ayonix.com using a code from Settings → Gateways.
-# Running it again updates the software and keeps the pairing.
+# --code — pairs it with frs.ayonix.com using a code from Settings → Gateways,
+# or — with a connection key (--key, or AYX_KEY) — with the server of the
+# console's Gateways → Add NVR / AI box command, which runs this for you.
+# --edge adds face processing on this device (the detection, extraction and
+# recognition roles; --model is the face detector, --engine this device's own
+# recognition engine). Running it again updates the software and keeps the
+# pairing.
 #
 # Works from either:
 #   * the release tarball (ayonix-camera-gateway-<version>-linux-x86_64.tar.gz),
@@ -36,6 +43,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CODE=""
 NAME=""
 API=""
+KEY="${AYX_KEY:-}"
+CA_FILE=""
+KIND=""
+EDGE=0
+MODEL=""
+ENGINE=""
+ENGINE_TOKEN_FILE=""
 
 usage() {
   sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -50,6 +64,19 @@ while [ $# -gt 0 ]; do
     --name=*) NAME="${1#*=}"; shift ;;
     --api) API="${2:-}"; shift 2 ;;
     --api=*) API="${1#*=}"; shift ;;
+    --key) KEY="${2:-}"; shift 2 ;;
+    --key=*) KEY="${1#*=}"; shift ;;
+    --ca-file) CA_FILE="${2:-}"; shift 2 ;;
+    --ca-file=*) CA_FILE="${1#*=}"; shift ;;
+    --kind) KIND="${2:-}"; shift 2 ;;
+    --kind=*) KIND="${1#*=}"; shift ;;
+    --edge) EDGE=1; shift ;;
+    --model) MODEL="${2:-}"; shift 2 ;;
+    --model=*) MODEL="${1#*=}"; shift ;;
+    --engine) ENGINE="${2:-}"; shift 2 ;;
+    --engine=*) ENGINE="${1#*=}"; shift ;;
+    --engine-token-file) ENGINE_TOKEN_FILE="${2:-}"; shift 2 ;;
+    --engine-token-file=*) ENGINE_TOKEN_FILE="${1#*=}"; shift ;;
     -h|--help) usage 0 ;;
     *) echo "Unknown option: $1" >&2; usage 64 ;;
   esac
@@ -59,6 +86,9 @@ say() { printf '→ %s\n' "$*"; }
 die() { printf '✗ %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "Run as root: sudo $0 $*"
+[ -n "$CODE" ] && [ -n "$KEY" ] && die "Give a pairing code or a connection key, not both."
+[ -z "$CA_FILE" ] || [ -r "$CA_FILE" ] || die "Cannot read the server certificate $CA_FILE"
+[ -z "$MODEL" ] || [ -s "$MODEL" ] || die "Cannot read the face detector model $MODEL"
 command -v systemctl >/dev/null && [ -d /run/systemd/system ] \
   || die "systemd is required (this machine is not running it)."
 
@@ -127,12 +157,19 @@ else
   cp -r "$SRC_ROOT/service" "$SRC_ROOT/service_entry.py" "$SRC_ROOT/build_info.py" \
         "$SRC_ROOT/requirements.txt" "$APP_DIR/src/"
   [ -f "$SRC_ROOT/_build_info_runtime.py" ] && cp "$SRC_ROOT/_build_info_runtime.py" "$APP_DIR/src/"
+  [ -f "$SRC_ROOT/requirements-edge.txt" ] && cp "$SRC_ROOT/requirements-edge.txt" "$APP_DIR/src/"
   find "$APP_DIR/src" -name '__pycache__' -prune -exec rm -rf {} +
   if [ ! -x "$APP_DIR/venv/bin/python" ]; then
     python3 -m venv "$APP_DIR/venv"
   fi
   "$APP_DIR/venv/bin/python" -m pip install --quiet --upgrade pip
   "$APP_DIR/venv/bin/python" -m pip install --quiet -r "$APP_DIR/src/requirements.txt"
+  if [ "$EDGE" = 1 ] || [ -f "$APP_DIR/models/yunet.onnx" ]; then
+    # An update of a device that does face processing keeps it.
+    [ -f "$APP_DIR/src/requirements-edge.txt" ] || die "This package has no face processing (requirements-edge.txt)."
+    say "Installing face processing (OpenCV)"
+    "$APP_DIR/venv/bin/python" -m pip install --quiet -r "$APP_DIR/src/requirements-edge.txt"
+  fi
   # The local web console. Optional: without it the service still runs and
   # pairs from the command line, and shows a short landing page instead.
   if [ -f "$SRC_ROOT/ui/package.json" ] && command -v npm >/dev/null; then
@@ -144,6 +181,13 @@ else
   fi
   EXEC="$APP_DIR/venv/bin/python $APP_DIR/src/service_entry.py"
   EXTRA_ENV="Environment=AYONIX_GATEWAY_UI_DIR=$APP_DIR/ui"
+fi
+if [ "$EDGE" = 1 ] && [ "$MODE" = "binary" ]; then
+  die "Face processing needs the source package (the console's Add NVR / AI box command installs it)."
+fi
+if [ -n "$MODEL" ]; then
+  install -d -m 0755 "$APP_DIR/models"
+  install -m 0644 "$MODEL" "$APP_DIR/models/yunet.onnx"
 fi
 chown -R root:root "$APP_DIR"
 
@@ -220,15 +264,27 @@ fi
 
 # ── 7. Pair ──────────────────────────────────────────────────
 pair_status=0
-if [ -n "$CODE" ] && "$CLI_PATH" status --json 2>/dev/null | grep -q '"paired": true'; then
+if [ -n "$CA_FILE" ]; then
+  # Where the service account can read it; `pair` records it in config.json.
+  install -m 0600 -o "$SERVICE_USER" -g "$SERVICE_USER" "$CA_FILE" "$STATE_DIR/server-ca.pem"
+fi
+if { [ -n "$CODE" ] || [ -n "$KEY" ]; } && "$CLI_PATH" status --json 2>/dev/null | grep -q '"paired": true'; then
   # An update keeps its pairing; the code is left unused for another gateway.
   say "Already paired — keeping it (to move this gateway: sudo ayonix-gateway unpair, then pair)"
-elif [ -n "$CODE" ]; then
-  say "Pairing with frs.ayonix.com"
-  pair_args=(pair --code "$CODE")
+elif [ -n "$CODE" ] || [ -n "$KEY" ]; then
+  say "Pairing with ${API:-frs.ayonix.com}"
+  if [ -n "$KEY" ]; then pair_args=(pair); else pair_args=(pair --code "$CODE"); fi
   [ -n "$NAME" ] && pair_args+=(--name "$NAME")
   [ -n "$API" ] && pair_args+=(--api "$API")
-  "$CLI_PATH" "${pair_args[@]}" || pair_status=$?
+  [ -n "$KIND" ] && pair_args+=(--kind "$KIND")
+  [ -n "$CA_FILE" ] && pair_args+=(--ca-file "$STATE_DIR/server-ca.pem")
+  # The key goes in the environment, not on a command line other accounts can read.
+  AYX_KEY="$KEY" "$CLI_PATH" "${pair_args[@]}" || pair_status=$?
+fi
+if [ -n "$ENGINE" ]; then
+  token=""
+  [ -n "$ENGINE_TOKEN_FILE" ] && token="$(cat "$ENGINE_TOKEN_FILE")"
+  AYONIX_ENGINE_TOKEN="$token" "$CLI_PATH" engine --url "$ENGINE" || true
 fi
 
 echo
@@ -239,6 +295,12 @@ if ! "$CLI_PATH" status --json 2>/dev/null | grep -q '"paired": true'; then
 Installed. To connect this gateway to your account:
   1. In frs.ayonix.com open Settings → Gateways and click "Generate Pairing Code".
   2. Run:  sudo ayonix-gateway pair --code <CODE> --name "$(hostname)"
+EOF
+elif [ "$EDGE" = 1 ]; then
+  cat <<EOF
+Connected. In the console → Gateways, scan this device's network for cameras,
+add them, and choose what this device does with each one's faces: detection,
+feature extraction or recognition.
 EOF
 else
   cat <<EOF

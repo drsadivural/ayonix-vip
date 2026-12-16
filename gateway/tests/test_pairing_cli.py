@@ -19,7 +19,7 @@ import pytest
 
 from gateway.service import cli, pairing
 from gateway.service.config import GatewayConfig
-from gateway.tests.fake_cloud import VALID_CODE, FakeCloud
+from gateway.tests.fake_cloud import VALID_CODE, VALID_KEY, FakeCloud
 
 GATEWAY_DIR = Path(__file__).resolve().parents[1]
 
@@ -132,6 +132,92 @@ def test_the_default_name_is_the_hostname(cloud, home):
 def test_the_api_comes_from_the_environment_when_not_given(cloud, home, monkeypatch):
     monkeypatch.setenv("CLOUD_API_BASE", cloud.api_base)
     assert run("pair", "--code", VALID_CODE, "--config-dir", str(home)) == 0
+
+
+# ── the console's Add NVR / AI box command ───────────────────────────────
+
+def _a_real_certificate() -> bytes:
+    import certifi  # httpx's own CA bundle: any one of its certificates will do
+
+    text = Path(certifi.where()).read_text(encoding="ascii")
+    start = text.index("-----BEGIN CERTIFICATE-----")
+    end = text.index("-----END CERTIFICATE-----", start) + len("-----END CERTIFICATE-----")
+    return (text[start:end] + "\n").encode("ascii")
+
+
+PEM = _a_real_certificate()
+
+
+def test_pair_with_a_connection_key_from_the_environment(cloud, home, monkeypatch, capsys):
+    monkeypatch.setenv("AYX_KEY", VALID_KEY)
+    assert run("pair", "--api", cloud.api_base, "--kind", "aibox", "--name", "Gate 3",
+               "--config-dir", str(home)) == 0
+    sent = cloud.requests[0]["body"]
+    assert sent["key"] == VALID_KEY and "code" not in sent
+    assert sent["kind"] == "aibox" and sent["name"] == "Gate 3"
+    assert sent["platform"] and sent["hostname"]
+    cfg = GatewayConfig.load(home)
+    assert cfg.is_paired and cfg.kind == "aibox"
+    printed = capsys.readouterr().out
+    assert VALID_KEY not in printed and VALID_KEY not in (home / "config.json").read_text()
+    assert "scan this device's network" in printed
+
+
+def test_a_code_and_a_key_together_is_a_usage_error(cloud, home):
+    assert run("pair", "--code", VALID_CODE, "--key", VALID_KEY, "--api", cloud.api_base,
+               "--config-dir", str(home)) == 64
+    assert cloud.requests == []
+
+
+def test_something_that_is_not_a_key_is_rejected_locally(cloud, home):
+    assert run("pair", "--key", "ayx_short", "--api", cloud.api_base, "--config-dir", str(home)) == 2
+    assert cloud.requests == []
+
+
+def test_the_server_certificate_is_kept_in_the_state_directory(cloud, home, tmp_path):
+    ca = tmp_path / "downloaded-ca.crt"
+    ca.write_bytes(PEM)
+    assert run("pair", "--key", VALID_KEY, "--api", cloud.api_base, "--ca-file", str(ca),
+               "--config-dir", str(home)) == 0
+    cfg = GatewayConfig.load(home)
+    assert cfg.ca_file == str(home / "server-ca.pem")
+    assert (home / "server-ca.pem").read_bytes() == PEM
+    assert cfg.http_verify() is cfg.http_verify()      # one context, reused by the clients
+    assert not isinstance(cfg.http_verify(), bool)
+
+
+def test_a_file_that_is_not_a_certificate_is_refused(cloud, home, tmp_path):
+    bad = tmp_path / "ca.crt"
+    bad.write_text("<html>login</html>")
+    assert run("pair", "--key", VALID_KEY, "--api", cloud.api_base, "--ca-file", str(bad),
+               "--config-dir", str(home)) == 1
+    assert cloud.requests == []
+
+
+def test_the_address_that_worked_is_kept_when_the_server_names_another_host(cloud, home):
+    cloud.offered_base = "https://frs.internal.example/functions/v1/gateway-api"
+    assert run("pair", "--key", VALID_KEY, "--api", cloud.api_base, "--config-dir", str(home)) == 0
+    assert GatewayConfig.load(home).cloud_api_base == cloud.api_base
+
+
+def test_engine_is_set_shown_and_removed(home, tmp_path, capsys):
+    token = tmp_path / "engine.key"
+    token.write_text("engine-secret\n")
+    assert run("engine", "--url", "http://127.0.0.1:1/", "--token-file", str(token), "--config-dir", str(home)) == 0
+    cfg = GatewayConfig.load(home)
+    assert (cfg.engine_url, cfg.engine_token) == ("http://127.0.0.1:1", "engine-secret")
+    assert "did not answer" in capsys.readouterr().out
+    assert run("engine", "--config-dir", str(home), "--json") == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["engine_url"] == "http://127.0.0.1:1" and shown["has_token"] is True
+    assert "engine-secret" not in json.dumps(shown)
+    assert run("engine", "--off", "--config-dir", str(home)) == 0
+    cfg = GatewayConfig.load(home)
+    assert cfg.engine_url is None and cfg.engine_token is None
+
+
+def test_engine_needs_an_http_address(home):
+    assert run("engine", "--url", "127.0.0.1:8100", "--config-dir", str(home)) == 64
 
 
 # ── unpair / status / usage ──────────────────────────────────────────────

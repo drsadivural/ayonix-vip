@@ -12,8 +12,12 @@ import sys
 import urllib.request
 import uuid
 import time
-import netifaces
 from typing import Any, Dict, List
+
+try:
+    import netifaces
+except ImportError:  # compiled on install; without it the fallback below finds the main interface
+    netifaces = None
 from concurrent.futures import ThreadPoolExecutor
 
 logger = logging.getLogger("ayonix.onvif")
@@ -88,6 +92,8 @@ def _get_local_interfaces() -> List[Dict[str, str]]:
     """Get all local IPv4 interfaces with their IPs and subnets."""
     interfaces = []
     try:
+        if netifaces is None:
+            raise RuntimeError("netifaces is not installed")
         for iface_name in netifaces.interfaces():
             addrs = netifaces.ifaddresses(iface_name)
             if netifaces.AF_INET in addrs:

@@ -31,7 +31,7 @@ except Exception:
 # before the single-instance mutex below; the PyInstaller runtime hook
 # (packaging/pyinstaller/runtime_hook_service_singleton.py) skips the mutex for
 # the same set. Keep the two lists identical.
-CLI_COMMANDS = ("pair", "status", "unpair")
+CLI_COMMANDS = ("pair", "status", "unpair", "engine")
 if len(sys.argv) > 1 and sys.argv[1].lower() in CLI_COMMANDS:
     import logging as _cli_logging
     # Importing the service package logs start-up notices meant for the

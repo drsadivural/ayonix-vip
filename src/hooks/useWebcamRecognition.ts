@@ -9,7 +9,7 @@ import type { DetectedFace, PersonCategory, LiveDetection } from "@/types/verifi
 import { useTenant } from "@/contexts/TenantContext";
 import { useSettings } from "@/stores/settingsStore";
 import { fetchPersonThumbnailUrl, peekPersonThumbnailUrl } from "@/hooks/usePersonThumbnail";
-import { calibratedConfidence, cosineForConfidence, isCalibration, type Calibration } from "@/lib/calibration";
+import { calibratedConfidence, isCalibration, matchFloor, type Calibration } from "@/lib/calibration";
 import { generateIdentityThumbnail } from "@/lib/identityThumbnail";
 import { supabase } from "@/integrations/supabase/client";
 import { getAuthHeadersOrPublic } from "@/lib/apiAuth";
@@ -417,7 +417,7 @@ export function useWebcamRecognition(
     // Use preloaded provider + enrolled data for instant start
     const cached = getCachedProvider();
     const enrolledData = getCachedEnrolledCount(tenantId);
-    const provider = cached.ready ? cached.provider : "huggingface";
+    const provider = cached.ready ? cached.provider : "checking";
     return {
       status: provider === "disabled" ? "disabled" : "idle",
       currentMatch: null,
@@ -450,7 +450,7 @@ export function useWebcamRecognition(
   // meant — no pass has happened yet, so the next one is never too soon.
   const lastCallRef = useRef(-Infinity);
   const detectionsRef = useRef<LiveDetection[]>([]);
-  const providerRef = useRef<InferenceProvider>(getCachedProvider().ready ? getCachedProvider().provider : "huggingface");
+  const providerRef = useRef<InferenceProvider>(getCachedProvider().ready ? getCachedProvider().provider : "checking");
   const providerMsgRef = useRef<string>(getCachedProvider().message || "");
   const unknownRecordsRef = useRef<UnknownRecord[]>([]);
   // When the current camera session's first frame arrived, and whether the
@@ -746,8 +746,9 @@ export function useWebcamRecognition(
 
     // The hosted matcher compares raw cosines. With a calibrated engine the
     // threshold is a confidence, so send the cosine this probe needs to reach
-    // it — exact per probe — and read the results back as confidence.
-    const matcherThreshold = calibration ? cosineForConfidence(calibration, threshold) : threshold;
+    // it — exact per probe, and never below the engine's own 1:1 gate (see
+    // matchFloor) — and read the results back as confidence.
+    const matcherThreshold = calibration ? matchFloor(calibration, threshold) : threshold;
     const asConfidence = (cosine: number) => (calibration ? calibratedConfidence(calibration, cosine) : cosine);
 
     // Identify against enrolled persons

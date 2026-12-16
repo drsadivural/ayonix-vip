@@ -1,67 +1,112 @@
 /**
- * Settings → Gateways tells an admin how to install the edge app and pair it.
- *
- * It used to say `git clone` the repository — which is private, so no customer
- * could — and "enter the code in the tray app". These pin what replaced it:
- * per-platform commands carrying the live pairing code and the release's own
- * file names, ready to paste.
+ * Gateways → Add NVR / AI box: pick the device type and its operating
+ * system, make a connection code, and get the command (Linux, Mac) or the
+ * installer (Windows) for it. The old "Download Gateway" list is gone.
  */
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const codes = vi.hoisted(() => ({ current: [] as unknown[] }));
+const created = vi.hoisted(() => ({ current: null as unknown, calls: [] as unknown[] }));
 
 vi.mock("@/hooks/useGateways", () => ({
   useGateways: () => ({ data: [], isLoading: false }),
-  usePairingCodes: () => ({ data: codes.current }),
-  useGeneratePairingCode: () => ({ mutate: vi.fn(), isPending: false }),
+  useCreateConnectionCode: () => ({
+    isPending: false,
+    mutate: (opts: unknown, cb?: { onSuccess?: (c: unknown) => void }) => {
+      created.calls.push(opts);
+      cb?.onSuccess?.(created.current);
+    },
+  }),
   useRenameGateway: () => ({ mutate: vi.fn() }),
   useRevokeGateway: () => ({ mutate: vi.fn() }),
+  useUpdateEdgeCamera: () => ({ mutate: vi.fn(), isPending: false }),
+  useAddEdgeCamera: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useCreateCommand: () => ({ mutate: vi.fn(), isPending: false }),
+  usePollCommand: () => ({ data: undefined }),
 }));
-vi.mock("@/contexts/I18nContext", () => ({ useI18n: () => ({ t: (k: string) => k }) }));
+vi.mock("@/hooks/useCameras", () => ({ useCameras: () => ({ data: [] }) }));
 vi.mock("@/contexts/TenantContext", () => ({ useTenant: () => ({ currentTenant: { company_name: "Acme" } }) }));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ hasPermission: () => true }) }));
 
 import GatewaysSettings from "@/pages/GatewaysSettings";
 
-const manifest = {
-  version: "1.0.97",
-  releaseNotesUrl: null,
-  artifacts: {
-    windows: { url: "https://dl.test/w.exe", sha256: "", filename: "AyonixCameraGateway-Setup-1.0.97.exe" },
-    macos: { url: "", sha256: "", filename: "AyonixCameraGateway-1.0.97.dmg" },
-    linux: { url: "https://dl.test/l.tgz", sha256: "", filename: "ayonix-camera-gateway-1.0.97-linux-x86_64.tar.gz" },
-  },
-};
+const KEY = "ayx_" + "A".repeat(43);
+
+function code(tls: "public" | "internal") {
+  return {
+    id: "c1",
+    name: "Gate 3",
+    kind: "aibox",
+    platform: "linux",
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    code: "QKYW-SGGR-3UW7",
+    key: KEY,
+    server: {
+      url: tls === "public" ? "https://frs.example.com" : "https://192.168.3.10:9443",
+      tls,
+      ca_sha256: tls === "internal" ? "ab".repeat(32) : null,
+    },
+  };
+}
+
+function renderPage() {
+  return render(
+    <MemoryRouter initialEntries={["/gateway"]}>
+      <GatewaysSettings />
+    </MemoryRouter>,
+  );
+}
 
 beforeEach(() => {
-  codes.current = [];
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(manifest))));
+  created.current = code("public");
+  created.calls = [];
 });
 
-describe("Gateways install instructions", () => {
-  it("puts the live pairing code and the release's file names into the commands", async () => {
-    codes.current = [{ id: "c1", code: "ABCD2345", claimed_at: null, expires_at: new Date(Date.now() + 600_000).toISOString() }];
-    render(<GatewaysSettings />);
-    expect(await screen.findByText("tar xzf ayonix-camera-gateway-1.0.97-linux-x86_64.tar.gz")).toBeInTheDocument();
-    expect(screen.getByText("cd ayonix-camera-gateway-1.0.97-linux-x86_64")).toBeInTheDocument();
-    expect(screen.getByText('sudo ./install.sh --code ABCD2345 --name "Front office"')).toBeInTheDocument();
-    expect(
-      screen.getByText('AyonixCameraGateway-Setup-1.0.97.exe /VERYSILENT /SUPPRESSMSGBOXES /CODE=ABCD2345 /NAME="Front office"'),
-    ).toBeInTheDocument();
+describe("Add NVR / AI box", () => {
+  it("has no Download Gateway list", () => {
+    renderPage();
+    expect(screen.queryByText("Download Gateway")).not.toBeInTheDocument();
+    expect(screen.getByText("Add NVR / AI box")).toBeInTheDocument();
   });
 
-  it("shows a placeholder until a code exists, and never the private repository", async () => {
-    render(<GatewaysSettings />);
-    expect(await screen.findByText('sudo ./install.sh --code <CODE> --name "Front office"')).toBeInTheDocument();
-    expect(document.body.textContent).not.toMatch(/git clone/);
+  it("makes a code for the chosen kind, system and name, and shows the Linux command", () => {
+    renderPage();
+    fireEvent.click(screen.getByRole("radio", { name: "NVR" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Linux" }));
+    fireEvent.change(screen.getByPlaceholderText(/Warehouse NVR/), { target: { value: "Gate 3" } });
+    fireEvent.click(screen.getByText("Create connection code"));
+    expect(created.calls).toEqual([{ name: "Gate 3", kind: "nvr", platform: "linux" }]);
+    expect(screen.getByTestId("connection-code")).toHaveTextContent("QKYW-SGGR-3UW7");
+    expect(screen.getByTestId("install-command")).toHaveTextContent(
+      `curl -fsSL https://frs.example.com/edge/install.sh -o ayonix-edge.sh && sudo AYX_KEY='${KEY}' AYX_URL=https://frs.example.com bash ayonix-edge.sh`,
+    );
+    expect(screen.getByText(/Valid for 24 hours/)).toBeInTheDocument();
   });
 
-  it("ignores codes that are used or expired", async () => {
-    codes.current = [
-      { id: "old", code: "USED1111", claimed_at: new Date().toISOString(), expires_at: new Date(Date.now() + 600_000).toISOString() },
-      { id: "exp", code: "EXPD2222", claimed_at: null, expires_at: new Date(Date.now() - 1000).toISOString() },
-    ];
-    render(<GatewaysSettings />);
-    expect(await screen.findByText('sudo ./install.sh --code <CODE> --name "Front office"')).toBeInTheDocument();
+  it("checks a self-signed server's certificate by its fingerprint first", () => {
+    created.current = code("internal");
+    renderPage();
+    fireEvent.click(screen.getByRole("tab", { name: "Linux" }));
+    fireEvent.click(screen.getByText("Create connection code"));
+    const cmd = screen.getByTestId("install-command").textContent ?? "";
+    expect(cmd.startsWith("curl -fsSLk https://192.168.3.10:9443/edge/ca.crt -o ayx-ca.crt && ")).toBe(true);
+    expect(cmd).toContain(`echo "${"ab".repeat(32)}  ayx-ca.crt" | sha256sum -c -`);
+    expect(cmd).toContain("curl -fsSL --cacert ayx-ca.crt https://192.168.3.10:9443/edge/install.sh");
+    expect(cmd).toContain("AYX_CA=ayx-ca.crt bash ayonix-edge.sh");
+  });
+
+  it("uses shasum on a Mac, and offers the installer on Windows with the preview note", () => {
+    created.current = code("internal");
+    renderPage();
+    fireEvent.click(screen.getByRole("tab", { name: "Mac" }));
+    fireEvent.click(screen.getByText("Create connection code"));
+    expect(screen.getByTestId("install-command").textContent).toContain("shasum -a 256 -c -");
+    expect(screen.getByText(/have not yet been verified/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Windows" }));
+    expect(screen.getByText("Download installer for Windows")).toBeInTheDocument();
+    expect(screen.queryByTestId("install-command")).not.toBeInTheDocument();
+    expect(screen.getByText(/The code is already filled in/)).toBeInTheDocument();
+    expect(screen.getByText("Copy")).toBeInTheDocument();
   });
 });

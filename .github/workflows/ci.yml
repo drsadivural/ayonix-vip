@@ -194,7 +194,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Shell scripts
-        run: shellcheck deploy/tencent/*.sh deploy/tencent/supabase/realtime/*.sh
+        run: shellcheck deploy/tencent/*.sh deploy/tencent/supabase/realtime/*.sh deploy/edge/*.sh
 
       # Nothing else exercises deploy/tencent before a real deploy: the
       # compose file's exposure (only the console public), and the gateway

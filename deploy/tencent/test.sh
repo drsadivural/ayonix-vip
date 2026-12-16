@@ -84,17 +84,30 @@ if mode != "proxy":
     assert all(str(p["published"]) == str(p["target"]) for p in https), "HTTPS is published on another port than Caddy listens on: %s" % https
 assert ports("studio") == ["127.0.0.1:%s/tcp" % studio], "Studio must stay on the loopback: %s" % ports("studio")
 assert c["functions"]["environment"]["VERIFY_JWT"] == "true", "the functions would skip the JWT check"
-assert c["functions"]["environment"]["INFERENCE_SERVER_URL"] == "http://ayonix-server:8100"
+engine_url, engine_replicas = "http://ayonix-server:8100", 1
+if mode == "external":
+    # The engine elsewhere (the Windows side of a WSL install): the functions
+    # call it there, and its container is not run here.
+    engine_url, engine_replicas = "http://192.0.2.10:8100", 0
+assert c["functions"]["environment"]["INFERENCE_SERVER_URL"] == engine_url, c["functions"]["environment"]["INFERENCE_SERVER_URL"]
+assert int(c["ayonix-server"].get("deploy", {}).get("replicas", 1)) == engine_replicas, c["ayonix-server"].get("deploy")
 assert c["auth"]["environment"]["API_EXTERNAL_URL"] == public + "/auth/v1", c["auth"]["environment"]["API_EXTERNAL_URL"]
 assert c["realtime"]["container_name"] != "realtime-dev.supabase-realtime", "upstream Supabase stacks use that name: two on one machine would collide"
 data = {v["source"] for v in c["db"]["volumes"] if v["type"] == "volume"}
 assert "db-data" in data, "the database is not on a named volume"
+# Caddy keeps its certificate authority, keys and all, in caddy-data: only
+# the web container may see it (the functions read the public certificate
+# from it over the compose network).
+for name, svc in c.items():
+    seen = {v.get("source") for v in svc.get("volumes") or []}
+    assert name == "web" or "caddy-data" not in seen, f"{name} mounts caddy-data, which holds the private key of the certificate authority"
 print("compose.yml (" + mode + "): the console on " + ", ".join(ports("web")) + ", Studio on the loopback, nothing else published, every image pinned")
 ' "$mode"
 }
 render direct
 render proxy AYONIX_LISTEN=:80 AYONIX_BIND=127.0.0.1 AYONIX_HTTP_PORT=8780 AYONIX_HTTPS_PORT=8781 AYONIX_TRUSTED_PROXIES=private_ranges
 render ports AYONIX_LISTEN=frs.example.com:9443 AYONIX_HTTPS_PORT=9443 AYONIX_HTTP_PORT=9080 AYONIX_STUDIO_PORT=3330 PUBLIC_URL=https://frs.example.com:9443
+render external AYONIX_ENGINE_URL=http://192.0.2.10:8100 AYONIX_ENGINE_REPLICAS=0
 
 # ── 1b. The engine's healthcheck ───────────────────────────
 # The command compose.yml gives ayonix-server, run against a stand-in for the
@@ -261,6 +274,19 @@ expect() {
 expect "the console" 200 '<div id="root">' "$B/"
 expect "a deep link gets the console" 200 '<div id="root">' "$B/settings/gateways"
 expect "a missing script is a 404, not the page" 404 '' "$B/assets/gone-123.js"
+# What the console's Add NVR / AI box commands download (deploy/edge).
+expect "edge devices: the install script" 200 'AYX_KEY' "$B/edge/install.sh"
+expect "edge devices: the Windows script" 200 'add this Windows computer' "$B/edge/install.ps1"
+expect "edge devices: the agent, with its checksum" 200 '' "$B/edge/ayonix-edge.tar.gz.sha256"
+expect "edge devices: the face detector's checksum" 200 '' "$B/edge/models/yunet.onnx.sha256"
+expect "edge devices: the server's own certificate authority" 200 'BEGIN CERTIFICATE' "$B/edge/ca.crt"
+expect "edge devices: a missing file is a 404, not the console" 404 '' "$B/edge/gone.sh"
+# The functions give the authority's fingerprint with each connection code:
+# they read the public certificate on the compose network, and only that.
+internal_ca="$(docker exec "$WEB" wget -qO- http://127.0.0.1:8000/edge/ca.crt 2>/dev/null || true)"
+case "$internal_ca" in *"BEGIN CERTIFICATE"*) ;; *) fail "the functions cannot read the server's CA on :8000";; esac
+case "$internal_ca" in *"PRIVATE KEY"*) fail "the internal CA route gave out a key";; esac
+echo "ok: the server's own CA, for the functions on the compose network (no key)"
 expect "/env.js points the console here, with the public key" 200 "\"supabaseUrl\": \"same-origin\", \"supabaseAnonKey\": \"$ANON\"" "$B/env.js"
 
 expect "database API: no key, refused" 401 'Invalid API key' "$B/rest/v1/persons"

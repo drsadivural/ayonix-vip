@@ -52,6 +52,7 @@ FAKE_SDK = textwrap.dedent('''
             c = np.random.default_rng(7).normal(size=(64, D)).astype(np.float32)
             self.cohort = c / np.linalg.norm(c, axis=1, keepdims=True)
             self.A, self.B = 4.2184, 6.1676
+            self.thr_1to1 = {"1e-3": 0.2424, "1e-4": 0.2939, "1e-5": 0.3391, "1e-6": 0.3764}
         def _adapt(self, X):
             return X
         def _confidence(self, cos_vec, probe):          # copied from the SDK
@@ -195,6 +196,15 @@ class TestWrapper:
             z = (c - cal["mu"]) / cal["sd"]
             assert 1 / (1 + math.exp(-cal["A"] * (z - cal["B"]))) == pytest.approx(expected, abs=1e-9)
         assert cal["profile"] == "general"
+        # The SDK's own 1:1 threshold at FMR 1e-5: the floor every match must reach.
+        assert cal["gate"] == pytest.approx(0.3391)
+
+    def test_calibration_without_published_thresholds_has_no_gate(self, engine):
+        # An SDK too old to publish its 1:1 thresholds: the calibration still
+        # works, the matcher falls back to the confidence threshold alone.
+        engine.frs.thr_1to1 = {}
+        cal = engine.calibration(np.ones(1536, np.float32) / math.sqrt(1536))
+        assert "gate" not in cal and set(cal) >= {"mu", "sd", "A", "B"}
 
     def test_one_to_one_uses_the_gate_confidence(self, engine):
         probe = np.ones(1536, np.float32) / math.sqrt(1536)

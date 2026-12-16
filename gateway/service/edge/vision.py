@@ -1,0 +1,125 @@
+"""
+Faces in frames, with OpenCV: the YuNet detector, and the face crops sent on.
+
+YuNet (OpenCV Zoo, MIT licence) finds faces and their five landmarks fast
+enough on a CPU for several cameras at a few frames a second. The model comes
+from the server with the agent (/edge/models/yunet.onnx).
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from .tracking import FaceDet
+
+# Frames are searched at most this size (the longer side): enough for faces
+# about 20 px wide in a 1080p frame, and far cheaper than full resolution.
+DETECT_MAX_SIDE = 960
+
+
+def model_candidates() -> List[Path]:
+    env = os.environ.get("AYONIX_EDGE_DETECTOR", "").strip()
+    here = Path(__file__).resolve()
+    out = [Path(env)] if env else []
+    # Installed layouts: next to the program, or in the state directory.
+    out += [
+        here.parents[2] / "models" / "yunet.onnx",          # <app>/models (source installs)
+        here.parents[3] / "models" / "yunet.onnx",
+    ]
+    home = os.environ.get("AYONIX_GATEWAY_HOME", "").strip()
+    if home:
+        out.append(Path(home) / "models" / "yunet.onnx")
+    return out
+
+
+def find_model() -> Optional[str]:
+    for p in model_candidates():
+        if p.is_file() and p.stat().st_size > 0:
+            return str(p)
+    return None
+
+
+def detector_status() -> Dict[str, Any]:
+    """Whether faces can be found here: OpenCV importable and the model present."""
+    try:
+        import cv2  # noqa: F401
+        has_cv2 = hasattr(cv2, "FaceDetectorYN")
+    except Exception as exc:  # pragma: no cover - depends on the device
+        return {"ok": False, "detail": f"OpenCV not installed ({exc.__class__.__name__})"}
+    if not has_cv2:  # pragma: no cover
+        return {"ok": False, "detail": "this OpenCV has no FaceDetectorYN (4.5.4 or later needed)"}
+    model = find_model()
+    if not model:
+        return {"ok": False, "detail": "face detector model not found (yunet.onnx)"}
+    return {"ok": True, "detector": "yunet", "model": model}
+
+
+class YuNet:
+    def __init__(self, model_path: str, score_threshold: float = 0.75, nms_threshold: float = 0.3, top_k: int = 100):
+        import cv2
+
+        self._cv2 = cv2
+        self._size = (320, 320)
+        self._det = cv2.FaceDetectorYN.create(model_path, "", self._size, score_threshold, nms_threshold, top_k)
+
+    def detect(self, frame) -> List[FaceDet]:
+        cv2 = self._cv2
+        h, w = frame.shape[:2]
+        scale = min(1.0, DETECT_MAX_SIDE / float(max(h, w)))
+        img = frame if scale >= 1.0 else cv2.resize(frame, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        ih, iw = img.shape[:2]
+        if (iw, ih) != self._size:
+            self._det.setInputSize((iw, ih))
+            self._size = (iw, ih)
+        _, faces = self._det.detect(img)
+        out: List[FaceDet] = []
+        if faces is None:
+            return out
+        inv = 1.0 / scale
+        for f in faces:
+            pts = [(float(f[4 + 2 * i]) * inv, float(f[5 + 2 * i]) * inv) for i in range(5)]
+            # Image-left first, whichever way the detector lists them.
+            if pts[0][0] > pts[1][0]:
+                pts[0], pts[1] = pts[1], pts[0]
+            if pts[3][0] > pts[4][0]:
+                pts[3], pts[4] = pts[4], pts[3]
+            out.append(FaceDet(
+                box=(float(f[0]) * inv, float(f[1]) * inv, float(f[2]) * inv, float(f[3]) * inv),
+                landmarks=pts,
+                score=float(f[14]),
+            ))
+        return out
+
+
+def crop_face(frame, det: FaceDet, margin: float = 0.6, max_side: int = 400, jpeg_quality: int = 90) -> Optional[Dict[str, Any]]:
+    """The face with room around it, as JPEG, and its landmarks in the crop.
+
+    The room matters: the engine that makes the template (the server's, or
+    the device's own) finds the face again in what it is given, and needs to
+    see the whole head to do it well.
+    """
+    import cv2
+
+    h, w = frame.shape[:2]
+    x, y, bw, bh = det.box
+    cx, cy = x + bw / 2.0, y + bh / 2.0
+    side = max(bw, bh) * (1.0 + 2.0 * margin)
+    x0, y0 = int(max(0, cx - side / 2)), int(max(0, cy - side / 2))
+    x1, y1 = int(min(w, cx + side / 2)), int(min(h, cy + side / 2))
+    if x1 - x0 < 24 or y1 - y0 < 24:
+        return None
+    crop = frame[y0:y1, x0:x1]
+    s = min(1.0, max_side / float(max(crop.shape[0], crop.shape[1])))
+    if s < 1.0:
+        crop = cv2.resize(crop, (max(1, int(crop.shape[1] * s)), max(1, int(crop.shape[0] * s))), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
+    if not ok:
+        return None
+    return {
+        "jpeg": buf.tobytes(),
+        "landmarks": [[round((px - x0) * s, 1), round((py - y0) * s, 1)] for px, py in det.landmarks],
+        "bbox": [round((x - x0) * s, 1), round((y - y0) * s, 1), round(bw * s, 1), round(bh * s, 1)],
+        "frame_bbox": [round(v, 1) for v in det.box],
+        "size": [int(crop.shape[1]), int(crop.shape[0])],
+    }

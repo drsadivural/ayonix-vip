@@ -19,6 +19,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VALID_CODE = "ABCD2345"
+# The connection key of the console's Add NVR / AI box command.
+VALID_KEY = "ayx_" + "Kq3-x_9" * 6 + "Z"
 GATEWAY_ID = "gw-123"
 GATEWAY_TOKEN = "secret-token"
 PREFIX = "/functions/v1/gateway-api"
@@ -31,6 +33,8 @@ class FakeCloud:
         self.requests: list[dict] = []
         self.claimed = False
         self.status_override: int | None = None
+        # The address the server says it has, when not the one it was reached at.
+        self.offered_base: str | None = None
         self.events_file = events_file
         cloud = self
 
@@ -43,7 +47,9 @@ class FakeCloud:
                     return self._send(cloud.status_override, {"error": "boom"})
                 route = self.path[len(PREFIX):] if self.path.startswith(PREFIX) else None
                 if route == "/gateways/pair":
-                    ok = body.get("code") == VALID_CODE and not cloud.claimed
+                    by_key = "key" in body
+                    ok = (body.get("key") == VALID_KEY if by_key else body.get("code") == VALID_CODE) \
+                        and not cloud.claimed
                     cloud.record("pair", code_ok=ok, name=body.get("name"))
                     if not ok:
                         return self._send(401, {"error": "Invalid or expired pairing code"})
@@ -53,7 +59,9 @@ class FakeCloud:
                         "gateway_token": GATEWAY_TOKEN,
                         "tenant_id": "t-1",
                         "tenant_name": "Acme Corp",
-                        "cloud_api_base": cloud.api_base,
+                        "name": body.get("name"),
+                        "kind": body.get("kind") or ("aibox" if by_key else "gateway"),
+                        "cloud_api_base": cloud.offered_base or cloud.api_base,
                     })
                 if route and route.startswith("/gateways/"):
                     cloud.record(route.rsplit("/", 1)[-1], auth_ok=self._authorized())

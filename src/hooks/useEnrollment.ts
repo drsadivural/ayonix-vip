@@ -451,7 +451,7 @@ export function useFinalizePerson() {
         reader.readAsDataURL(imgBlob);
       });
 
-      // 3. Extract ArcFace embedding via edge function
+      // 3. Extract the face embedding via edge function
       const authHeaders = await getAuthHeaders();
 
       const embedRes = await fetch(`${FUNC_URL}/extract-embedding`, {
@@ -481,7 +481,8 @@ export function useFinalizePerson() {
           tenant_id: tenantId,
           person_id: personId,
           embedding: embedData.embedding,
-          model_version: "arcface-v1.0",
+          // The engine's own version; left out, the server records its default.
+          model_version: typeof embedData.model_version === "string" ? embedData.model_version : undefined,
           enrollment_image_id: images[0].id,
         }),
       });

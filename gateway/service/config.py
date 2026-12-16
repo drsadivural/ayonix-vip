@@ -2,9 +2,11 @@
 Gateway configuration — persisted to ~/.ayonix-gateway/config.json
 """
 
+import functools
 import json
 import logging
 import os
+import ssl
 import stat
 import time
 from pathlib import Path
@@ -109,6 +111,13 @@ def ensure_config_dir(directory: Optional[Path] = None) -> Path:
     return directory
 
 
+@functools.lru_cache(maxsize=4)
+def ca_context(path: str, mtime_ns: int = 0) -> ssl.SSLContext:
+    """A TLS context trusting only the CA in `path` (one per file version, so
+    clients keyed by it are reused)."""
+    return ssl.create_default_context(cafile=path)
+
+
 @dataclass
 class GatewayConfig:
     gateway_id: Optional[str] = None
@@ -116,10 +125,27 @@ class GatewayConfig:
     cloud_api_base: Optional[str] = DEFAULT_CLOUD_API_BASE
     tenant_name: Optional[str] = None
     relay_worker_url: Optional[str] = DEFAULT_RELAY_WORKER_URL
+    # The server's own certificate authority, for a server with a self-signed
+    # certificate: the add-device command fetches it from the server, checks
+    # its fingerprint, and the installer keeps it in the state directory.
+    ca_file: Optional[str] = None
+    # What the server lists this device as: gateway, aibox or nvr.
+    kind: Optional[str] = None
+    # The device's own recognition engine, for the extraction and recognition
+    # roles (an Ayonix FRS engine, e.g. http://127.0.0.1:8100) and its key.
+    engine_url: Optional[str] = None
+    engine_token: Optional[str] = None
 
     @property
     def is_paired(self) -> bool:
         return bool(self.gateway_id and self.gateway_token and self.cloud_api_base)
+
+    def http_verify(self):
+        """What httpx checks the server's certificate against: the server's own
+        authority when pairing recorded one, else the system's."""
+        if self.ca_file and os.path.isfile(self.ca_file):
+            return ca_context(self.ca_file, os.stat(self.ca_file).st_mtime_ns)
+        return True
 
     def save(self, directory: Optional[Path] = None):
         directory = ensure_config_dir(directory)

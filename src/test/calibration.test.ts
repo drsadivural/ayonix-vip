@@ -6,7 +6,7 @@
  * calibration the inference server returned for a real probe in testing.
  */
 import { describe, it, expect } from "vitest";
-import { calibratedConfidence, cosineForConfidence, isCalibration, type Calibration } from "@/lib/calibration";
+import { calibratedConfidence, cosineForConfidence, isCalibration, matchFloor, sameFaceThreshold, type Calibration } from "@/lib/calibration";
 
 // Recorded from the inference server running the real engine: the calibration
 // it returned with /extract for LFW Colin_Powell_0002 (general profile), and
@@ -68,5 +68,35 @@ describe("isCalibration", () => {
     expect(isCalibration({ ...probe, sd: 0 })).toBe(false);
     expect(isCalibration({ ...probe, A: Number.NaN })).toBe(false);
     expect(isCalibration({ mu: 1 })).toBe(false);
+  });
+});
+
+describe("the engine's 1:1 gate", () => {
+  const gated: Calibration = { ...probe, gate: 0.3391 };
+
+  it("is the floor while the confidence threshold asks less of the cosine", () => {
+    // 0.48 and even 0.99 ask well under 0.34 of this probe: the gate decides.
+    expect(cosineForConfidence(gated, 0.48)).toBeLessThan(0.3391);
+    expect(cosineForConfidence(gated, 0.99)).toBeLessThan(0.3391);
+    expect(matchFloor(gated, 0.48)).toBe(0.3391);
+    expect(matchFloor(gated, 0.99)).toBe(0.3391);
+  });
+
+  it("leaves a floor above the gate as it is", () => {
+    const strict: Calibration = { ...probe, gate: 0.05 };
+    expect(matchFloor(strict, 0.9)).toBeCloseTo(cosineForConfidence(strict, 0.9), 12);
+  });
+
+  it("is ignored when the engine did not publish one", () => {
+    expect(matchFloor(probe, 0.48)).toBeCloseTo(cosineForConfidence(probe, 0.48), 12);
+    expect(matchFloor({ ...probe, gate: Number.NaN }, 0.48)).toBeCloseTo(cosineForConfidence(probe, 0.48), 12);
+  });
+
+  it("decides an enrolment set's same-person check when every face has it", () => {
+    expect(sameFaceThreshold([gated, gated], 0.65)).toBe(0.3391);
+    // Faces from an engine without one, or a mix: the raw-cosine threshold.
+    expect(sameFaceThreshold([undefined, undefined], 0.65)).toBe(0.65);
+    expect(sameFaceThreshold([gated, undefined], 0.65)).toBe(0.65);
+    expect(sameFaceThreshold([], 0.65)).toBe(0.65);
   });
 });

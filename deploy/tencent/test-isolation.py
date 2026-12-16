@@ -229,9 +229,17 @@ def main():
 
         # ── 1. sign-up cannot join an existing company ──
         print("\nSign-up")
-        for n, (label, company) in enumerate((("its exact name", name_a),
-                                              ("its name in other case and spacing", "  " + name_a.upper().replace(" ", "   ") + " "),
-                                              ("the name of the default organization", "Default Organization"))):
+        names = [("its exact name", name_a),
+                 ("its name in other case and spacing", "  " + name_a.upper().replace(" ", "   ") + " ")]
+        # The "Default Organization" the first migrations seed, while this
+        # server still has it: an administrator may remove it once it is
+        # empty, and then a company of that name is simply a new one.
+        st, rows = api.svc("GET", "/rest/v1/tenants?id=eq.default&select=id")
+        if st == 200 and rows:
+            names.append(("the name of the default organization", "Default Organization"))
+        else:
+            print("  (no default organization on this server: nothing of that name to join)")
+        for n, (label, company) in enumerate(names):
             em, st, body, uid = new_user(f"dup{n}", {"company_name": company, "full_name": "Mallory"})
             joined = uid and api.profile(uid) and api.profile(uid)["tenant_id"] in (ten_a, "default")
             check(f"sign-up with {label} is refused",
