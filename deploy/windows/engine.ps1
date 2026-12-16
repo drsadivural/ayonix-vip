@@ -12,6 +12,8 @@ Everything goes under C:\AyonixFRS\engine (-Root):
   logs\engine.log
   engine.env      its settings, with the server's API key (administrators and
                   the engine's account only)
+Only administrators, SYSTEM and the engine's account can open the folder; the
+engine's account can write only data\ and logs\.
 A scheduled task, "Ayonix FRS engine", runs it as LOCAL SERVICE from boot, and
 again within a minute if it stops. A firewall rule lets only the WSL distro
 reach it, on TCP 8100.
@@ -216,7 +218,13 @@ Set-Content -Path $envFile -Encoding ascii -Value @(
   'PYTHONUNBUFFERED=1'
 )
 & icacls.exe $envFile /inheritance:r /grant:r "${SYSTEM}:F" "${ADMINS}:F" "${LOCALSERVICE}:R" | Out-Null
-& icacls.exe $Root /grant "${LOCALSERVICE}:(OI)(CI)RX" | Out-Null
+# Not what it inherits: a folder under C:\ gives every signed-in user Modify
+# (Authenticated Users, from the drive), which here would let any account on
+# the PC change the code the engine runs as a service. Administrators and
+# SYSTEM, and the engine's account to read and run it; it writes only data
+# and logs.
+Invoke-Native 'locking the engine folder' 'icacls.exe' @($Root, '/inheritance:r', '/grant:r',
+  "${SYSTEM}:(OI)(CI)F", "${ADMINS}:(OI)(CI)F", "${LOCALSERVICE}:(OI)(CI)RX") | Out-Null
 foreach ($dir in 'data', 'logs') {
   & icacls.exe (Join-Path $Root $dir) /grant "${LOCALSERVICE}:(OI)(CI)M" | Out-Null
 }
