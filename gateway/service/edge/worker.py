@@ -6,6 +6,10 @@ A thread per camera: OpenCV's decoding and detection release the GIL, and a
 stalled stream must not hold up the others. The stream is read continuously
 (so the frame processed is always the newest, not one buffered seconds ago)
 and processed `fps` times a second.
+
+A recording (a video file, which knows how many frames it has; a camera's
+stream does not) is played in real time instead, as a camera would show it,
+and starts again at its end: for trying a role out on recorded video.
 """
 from __future__ import annotations
 
@@ -17,6 +21,20 @@ from typing import Any, Callable, Dict, Optional
 from .tracking import FaceTracker, Report
 
 logger = logging.getLogger("ayonix.edge.worker")
+
+
+def recording_fps(cap: Any, cv2: Any) -> float:
+    """The frame rate to play `cap` at if it is a recording, else 0.
+
+    A file knows how many frames it has; a camera's stream reports none (or
+    a negative number), and is read as fast as it comes.
+    """
+    try:
+        frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0)
+    except Exception:
+        return 0.0
+    return fps if frames > 0 and 0 < fps <= 240 else 0.0
 
 
 class CameraWorker(threading.Thread):
@@ -87,8 +105,18 @@ class CameraWorker(threading.Thread):
             next_at = 0.0
             misses = 0
             window_start, window_frames = time.monotonic(), 0
+            src_fps = recording_fps(cap, cv2)
+            played, play_start, replay = 0, time.monotonic(), False
             while not self._stop_event.is_set():
+                if src_fps:
+                    # A recording: each frame at its time, as it was filmed.
+                    delay = play_start + played / src_fps - time.monotonic()
+                    if delay > 0 and self._stop_event.wait(delay):
+                        break
                 if not cap.grab():
+                    if src_fps and played > 0:
+                        replay = True  # its end: play it again
+                        break
                     misses += 1
                     if misses > 50:
                         self._set(state="error", last_error="the stream stopped", reconnects=self.stats["reconnects"] + 1)
@@ -96,6 +124,7 @@ class CameraWorker(threading.Thread):
                     time.sleep(0.02)
                     continue
                 misses = 0
+                played += 1
                 now = time.monotonic()
                 if now < next_at:
                     continue
@@ -119,6 +148,9 @@ class CameraWorker(threading.Thread):
             for r in tracker.flush(time.monotonic()):
                 self._emit(r)
             cap.release()
+            if replay:
+                self.stats["replays"] = self.stats.get("replays", 0) + 1
+                continue
             if not self._stop_event.is_set() and self._stop_event.wait(backoff):
                 break
         self._set(state="stopped")

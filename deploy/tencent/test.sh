@@ -95,6 +95,12 @@ assert c["auth"]["environment"]["API_EXTERNAL_URL"] == public + "/auth/v1", c["a
 assert c["realtime"]["container_name"] != "realtime-dev.supabase-realtime", "upstream Supabase stacks use that name: two on one machine would collide"
 data = {v["source"] for v in c["db"]["volumes"] if v["type"] == "volume"}
 assert "db-data" in data, "the database is not on a named volume"
+# Caddy keeps its certificate authority, keys and all, in caddy-data: only
+# the web container may see it (the functions read the public certificate
+# from it over the compose network).
+for name, svc in c.items():
+    seen = {v.get("source") for v in svc.get("volumes") or []}
+    assert name == "web" or "caddy-data" not in seen, f"{name} mounts caddy-data, which holds the private key of the certificate authority"
 print("compose.yml (" + mode + "): the console on " + ", ".join(ports("web")) + ", Studio on the loopback, nothing else published, every image pinned")
 ' "$mode"
 }
@@ -275,6 +281,12 @@ expect "edge devices: the agent, with its checksum" 200 '' "$B/edge/ayonix-edge.
 expect "edge devices: the face detector's checksum" 200 '' "$B/edge/models/yunet.onnx.sha256"
 expect "edge devices: the server's own certificate authority" 200 'BEGIN CERTIFICATE' "$B/edge/ca.crt"
 expect "edge devices: a missing file is a 404, not the console" 404 '' "$B/edge/gone.sh"
+# The functions give the authority's fingerprint with each connection code:
+# they read the public certificate on the compose network, and only that.
+internal_ca="$(docker exec "$WEB" wget -qO- http://127.0.0.1:8000/edge/ca.crt 2>/dev/null || true)"
+case "$internal_ca" in *"BEGIN CERTIFICATE"*) ;; *) fail "the functions cannot read the server's CA on :8000";; esac
+case "$internal_ca" in *"PRIVATE KEY"*) fail "the internal CA route gave out a key";; esac
+echo "ok: the server's own CA, for the functions on the compose network (no key)"
 expect "/env.js points the console here, with the public key" 200 "\"supabaseUrl\": \"same-origin\", \"supabaseAnonKey\": \"$ANON\"" "$B/env.js"
 
 expect "database API: no key, refused" 401 'Invalid API key' "$B/rest/v1/persons"

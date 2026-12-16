@@ -153,6 +153,14 @@
 :8000 {
 	route {
 		import supabase_api
+		# The authority of a self-signed server's certificate, for the
+		# functions, which give its fingerprint with each connection code.
+		# The public certificate only: its key never leaves this container.
+		handle /edge/ca.crt {
+			root * /data/caddy/pki/authorities/local
+			rewrite * /root.crt
+			file_server
+		}
 		respond 404
 	}
 }

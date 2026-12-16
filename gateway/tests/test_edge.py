@@ -18,6 +18,7 @@ from gateway.service.edge import matching, streams
 from gateway.service.edge.engine_client import EngineClient
 from gateway.service.edge.manager import EdgeManager
 from gateway.service.edge.tracking import FaceDet, FaceTracker, Report, view_quality
+from gateway.service.edge.worker import recording_fps
 
 # ── tracking ──────────────────────────────────────────────────────────────
 
@@ -70,6 +71,23 @@ def test_two_faces_are_two_tracks():
     for i in range(4):
         out += t.update([a, b], i * 0.1, lambda d: {"x": d.box[0]})
     assert sorted(r.payload["x"] for r in out) == [100.0, 400.0]
+
+
+def test_a_recording_plays_at_its_own_rate_and_a_camera_stream_as_it_comes():
+    cv2 = SimpleNamespace(CAP_PROP_FRAME_COUNT=7, CAP_PROP_FPS=5)
+
+    class Cap:
+        def __init__(self, frames, fps):
+            self.values = {7: frames, 5: fps}
+
+        def get(self, prop):
+            return self.values[prop]
+
+    assert recording_fps(Cap(80, 10.0), cv2) == 10.0       # a video file
+    assert recording_fps(Cap(-1, 25.0), cv2) == 0.0        # RTSP: no frame count
+    assert recording_fps(Cap(-9.2e18, 25.0), cv2) == 0.0
+    assert recording_fps(Cap(0, 25.0), cv2) == 0.0
+    assert recording_fps(Cap(80, 0.0), cv2) == 0.0         # no rate to play it at
 
 
 # ── the match rule ───────────────────────────────────────────────────────

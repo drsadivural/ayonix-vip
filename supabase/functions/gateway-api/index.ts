@@ -42,7 +42,6 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // How this server's HTTPS is set up (compose.yml): "internal" is a self-signed
 // certificate, whose authority the install command fetches and checks.
 const AYONIX_TLS = Deno.env.get("AYONIX_TLS") || "";
-const CA_FILE = "/caddy-data/caddy/pki/authorities/local/root.crt";
 
 /** Run work after the response has gone out (the edge runtime keeps the worker for it). */
 function background(work: PromiseLike<unknown>, what: string): void {
@@ -57,16 +56,32 @@ function hex(buf: ArrayBuffer): string {
 
 /**
  * What the add-device command needs about this server: its address, and for a
- * self-signed certificate the SHA-256 of the authority file at /edge/ca.crt,
- * which the command checks before trusting it.
+ * self-signed certificate the SHA-256 of its authority, as /edge/ca.crt serves
+ * it, which the command checks before trusting it. The functions read the
+ * public certificate from the web container on the compose network
+ * (Caddyfile, :8000); the authority's key stays there.
  */
+let caCache: { at: number; sha: string } | null = null;
+
 async function serverInfo(): Promise<{ url: string; tls: string; ca_sha256: string | null }> {
   let ca_sha256: string | null = null;
   if (AYONIX_TLS === "internal") {
-    try {
-      ca_sha256 = hex(await crypto.subtle.digest("SHA-256", await Deno.readFile(CA_FILE)));
-    } catch {
-      // Not mounted: the console says it cannot build a checked command.
+    if (caCache && Date.now() - caCache.at < 600_000) {
+      ca_sha256 = caCache.sha;
+    } else {
+      try {
+        const res = await fetch(`${supabaseUrl}/edge/ca.crt`, { signal: AbortSignal.timeout(5000) });
+        const pem = res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
+        if (pem && new TextDecoder().decode(pem).includes("-----BEGIN CERTIFICATE-----")) {
+          ca_sha256 = hex(await crypto.subtle.digest("SHA-256", pem));
+          caCache = { at: Date.now(), sha: ca_sha256 };
+        } else {
+          console.warn(`[serverInfo] the web container gave no CA certificate (HTTP ${res.status})`);
+        }
+      } catch (e) {
+        // The console then says it cannot build a checked command.
+        console.warn("[serverInfo] could not read the CA certificate", e);
+      }
     }
   }
   return { url: publicUrl, tls: AYONIX_TLS === "internal" ? "internal" : "public", ca_sha256 };
