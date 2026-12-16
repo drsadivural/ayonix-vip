@@ -136,8 +136,10 @@ install_macos() {
   [ -x "$APP_DIR/venv/bin/python" ] || "$PY" -m venv "$APP_DIR/venv"
   say "Installing Python packages (a few minutes the first time)"
   "$APP_DIR/venv/bin/python" -m pip install --quiet --upgrade pip
-  # netifaces is compiled on install and optional: leave it out if this Mac cannot build it.
-  grep -v '^netifaces' "$APP_DIR/src/requirements.txt" > "$WORK/requirements.txt"
+  # netifaces is compiled on install and optional: leave it out if this Mac
+  # cannot build it. The tray app's packages (pystray, Pillow) are not the
+  # service's.
+  grep -vE '^(netifaces|pystray|Pillow)([^A-Za-z0-9_.-]|$)' "$APP_DIR/src/requirements.txt" > "$WORK/requirements.txt"
   "$APP_DIR/venv/bin/python" -m pip install --quiet -r "$WORK/requirements.txt" -r "$APP_DIR/src/requirements-edge.txt"
   "$APP_DIR/venv/bin/python" -m pip install --quiet "$(grep '^netifaces' "$APP_DIR/src/requirements.txt")" >/dev/null 2>&1 \
     || say "netifaces could not be built: the camera scan uses this Mac's main network only"
