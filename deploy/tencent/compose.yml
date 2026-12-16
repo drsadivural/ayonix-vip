@@ -273,9 +273,14 @@ services:
       META_WHATSAPP_TOKEN: ${META_WHATSAPP_TOKEN:-}
       META_WHATSAPP_PHONE_ID: ${META_WHATSAPP_PHONE_ID:-}
       GATEWAY_RELEASE_PUBLISH_TOKEN: ${GATEWAY_RELEASE_PUBLISH_TOKEN:-}
+      # Edge devices (gateway-api): how this server's HTTPS is set up, and
+      # read access to Caddy's data for the self-signed authority, whose
+      # fingerprint the add-device command checks (/edge/ca.crt).
+      AYONIX_TLS: ${AYONIX_TLS:-acme}
     volumes:
       - ./functions:/home/deno/functions:ro
       - deno-cache:/root/.cache/deno
+      - caddy-data:/caddy-data:ro
     healthcheck:
       test: ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/127.0.0.1/9000'"]
       interval: 5s

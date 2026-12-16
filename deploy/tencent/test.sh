@@ -268,6 +268,13 @@ expect() {
 expect "the console" 200 '<div id="root">' "$B/"
 expect "a deep link gets the console" 200 '<div id="root">' "$B/settings/gateways"
 expect "a missing script is a 404, not the page" 404 '' "$B/assets/gone-123.js"
+# What the console's Add NVR / AI box commands download (deploy/edge).
+expect "edge devices: the install script" 200 'AYX_KEY' "$B/edge/install.sh"
+expect "edge devices: the Windows script" 200 'add this Windows computer' "$B/edge/install.ps1"
+expect "edge devices: the agent, with its checksum" 200 '' "$B/edge/ayonix-edge.tar.gz.sha256"
+expect "edge devices: the face detector's checksum" 200 '' "$B/edge/models/yunet.onnx.sha256"
+expect "edge devices: the server's own certificate authority" 200 'BEGIN CERTIFICATE' "$B/edge/ca.crt"
+expect "edge devices: a missing file is a 404, not the console" 404 '' "$B/edge/gone.sh"
 expect "/env.js points the console here, with the public key" 200 "\"supabaseUrl\": \"same-origin\", \"supabaseAnonKey\": \"$ANON\"" "$B/env.js"
 
 expect "database API: no key, refused" 401 'Invalid API key' "$B/rest/v1/persons"

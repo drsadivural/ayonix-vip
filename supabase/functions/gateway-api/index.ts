@@ -1,5 +1,9 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { bearerToken, timingSafeEqual } from "../_shared/timing-safe-equal.ts";
+import {
+  DEVICE_KEY_RE, float32ToBase64, formatCode, generateDeviceKey, matchFloor, normalizeCode,
+  parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, reportedConfidence,
+} from "../_shared/edge.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -10,6 +14,92 @@ const corsHeaders = {
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+// The address devices reach this server at. SUPABASE_URL is the one the
+// functions use inside the server (http://web:8000 on a self-hosted one):
+// handing that to a device left it unable to connect.
+const publicUrl = (Deno.env.get("SUPABASE_PUBLIC_URL") || supabaseUrl).replace(/\/+$/, "");
+
+// ── Edge devices ─────────────────────────────────────────────
+const INFERENCE_SERVER_URL = Deno.env.get("INFERENCE_SERVER_URL");
+const INFERENCE_SERVER_TOKEN = Deno.env.get("INFERENCE_SERVER_TOKEN");
+const inferenceHeaders = (): Record<string, string> => ({
+  "Content-Type": "application/json",
+  ...(INFERENCE_SERVER_TOKEN ? { "X-Ayonix-Token": INFERENCE_SERVER_TOKEN } : {}),
+});
+function envNumber(name: string, fallback: number): number {
+  const v = Number(Deno.env.get(name));
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+// What a face from a device must reach to count as a match: this confidence
+// for an engine that calibrates (and never below its 1:1 gate), this cosine
+// for one that does not. The console's own default threshold.
+const EDGE_MATCH_CONFIDENCE = envNumber("EDGE_MATCH_CONFIDENCE", 0.48);
+const EDGE_RAW_THRESHOLD = envNumber("EDGE_RAW_THRESHOLD", 0.48);
+// Event photos are kept in storage; their links last this long.
+const THUMBNAIL_LINK_SECONDS = 30 * 24 * 3600;
+const MAX_IMAGE_B64 = 2_000_000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// How this server's HTTPS is set up (compose.yml): "internal" is a self-signed
+// certificate, whose authority the install command fetches and checks.
+const AYONIX_TLS = Deno.env.get("AYONIX_TLS") || "";
+const CA_FILE = "/caddy-data/caddy/pki/authorities/local/root.crt";
+
+/** Run work after the response has gone out (the edge runtime keeps the worker for it). */
+function background(work: PromiseLike<unknown>, what: string): void {
+  const done = Promise.resolve(work).catch((e) => console.warn(`[${what}]`, e));
+  const runtime = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } }).EdgeRuntime;
+  runtime?.waitUntil?.(done);
+}
+
+function hex(buf: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * What the add-device command needs about this server: its address, and for a
+ * self-signed certificate the SHA-256 of the authority file at /edge/ca.crt,
+ * which the command checks before trusting it.
+ */
+async function serverInfo(): Promise<{ url: string; tls: string; ca_sha256: string | null }> {
+  let ca_sha256: string | null = null;
+  if (AYONIX_TLS === "internal") {
+    try {
+      ca_sha256 = hex(await crypto.subtle.digest("SHA-256", await Deno.readFile(CA_FILE)));
+    } catch {
+      // Not mounted: the console says it cannot build a checked command.
+    }
+  }
+  return { url: publicUrl, tls: AYONIX_TLS === "internal" ? "internal" : "public", ca_sha256 };
+}
+
+interface ServerEngine { name: string | null; model_version: string | null; dim: number | null }
+let engineCache: { at: number; value: ServerEngine } | null = null;
+
+/** The recognition engine behind INFERENCE_SERVER_URL, cached for a minute. */
+async function serverEngine(): Promise<ServerEngine> {
+  if (engineCache && Date.now() - engineCache.at < 60_000) return engineCache.value;
+  let value: ServerEngine = { name: null, model_version: null, dim: null };
+  if (INFERENCE_SERVER_URL) {
+    try {
+      const res = await fetch(`${INFERENCE_SERVER_URL}/health`, { headers: inferenceHeaders(), signal: AbortSignal.timeout(5000) });
+      const rec = res.ok ? (await res.json())?.recognition : null;
+      if (rec && typeof rec.engine === "string") {
+        value = {
+          name: rec.engine,
+          // The template version each engine writes (inference-server/app/main.py, _model_version).
+          model_version: rec.engine === "ayonix" ? (typeof rec.id === "string" ? rec.id : null) : rec.engine === "arcface" ? "arcface-v1.0" : null,
+          dim: typeof rec.dim === "number" ? rec.dim : rec.engine === "arcface" ? 512 : null,
+        };
+      } else if (res.body) {
+        await res.body.cancel();
+      }
+    } catch {
+      // Unreachable: the devices are told nothing about it, and retry later.
+    }
+  }
+  engineCache = { at: Date.now(), value };
+  return value;
+}
 
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -40,13 +130,9 @@ async function hashToken(token: string): Promise<string> {
     .join("");
 }
 
+// A credential: from a secure source, not Math.random.
 function generateCode(): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let code = "";
-  for (let i = 0; i < 8; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return code;
+  return randomCode(8);
 }
 
 function generateToken(): string {
@@ -74,6 +160,13 @@ Deno.serve(async (req) => {
     /^\/gateways\/[^/]+\/commands\/pull$/,
     /^\/gateways\/[^/]+\/commands\/[^/]+\/result$/,
     /^\/gateways\/[^/]+\/cameras\/upsert$/,
+    // Edge devices processing faces (AI boxes, NVRs)
+    /^\/gateways\/[^/]+\/config$/,
+    /^\/gateways\/[^/]+\/faces$/,
+    /^\/gateways\/[^/]+\/embeddings$/,
+    /^\/gateways\/[^/]+\/events$/,
+    /^\/gateways\/[^/]+\/gallery$/,
+    /^\/gateways\/[^/]+\/gallery\/version$/,
   ];
   const isGatewayMachineRoute = gatewayMachineRoutes.some((r) => r.test(path));
   // Pairing is called by the gateway app before it has a user JWT
@@ -86,6 +179,7 @@ Deno.serve(async (req) => {
   // --- Authenticate UI routes via user JWT ---
   let uiUserTenantId: string | null = null;
   let uiUserIsPlatformAdmin = false;
+  let uiUserIsAdmin = false;
 
   if (!isGatewayMachineRoute && !isGatewayPairRoute && !isPublicRoute && !isReleasePublish) {
     const authHeader = req.headers.get("authorization");
@@ -108,6 +202,15 @@ Deno.serve(async (req) => {
       .single();
     uiUserTenantId = profile?.tenant_id ?? null;
     uiUserIsPlatformAdmin = profile?.is_platform_admin ?? false;
+    const { data: roles } = await sb.from("user_roles").select("role").eq("user_id", user.id);
+    uiUserIsAdmin = (roles ?? []).some((r: { role: string }) => r.role === "admin");
+  }
+
+  // Adding devices and changing where cameras run is the administrator's
+  // (the console shows these pages under manage_settings, admins only).
+  function requireAdmin(): Response | null {
+    if (uiUserIsPlatformAdmin || uiUserIsAdmin) return null;
+    return err("Only an administrator can manage devices and their cameras", 403);
   }
 
   // Helper: enforce tenant ownership for UI routes
@@ -124,10 +227,13 @@ Deno.serve(async (req) => {
     // ========================
     // PAIRING CODES (UI calls)
     // ========================
+    // A code pairs a device with the company: only its admins make or see them.
     if (path === "/pairing-codes" && method === "POST") {
       const { tenant_id } = await req.json();
       const tErr = enforceUiTenant(tenant_id);
       if (tErr) return tErr;
+      const aErr = requireAdmin();
+      if (aErr) return aErr;
 
       const code = generateCode();
       const expires_at = new Date(Date.now() + 10 * 60 * 1000).toISOString();
@@ -145,9 +251,11 @@ Deno.serve(async (req) => {
       const tenant_id = url.searchParams.get("tenant_id");
       const tErr = enforceUiTenant(tenant_id);
       if (tErr) return tErr;
+      const aErr = requireAdmin();
+      if (aErr) return aErr;
       const { data, error } = await sb
         .from("pairing_codes")
-        .select("*")
+        .select("id, tenant_id, code, name, kind, platform, expires_at, claimed_at, created_at")
         .eq("tenant_id", tenant_id)
         .order("created_at", { ascending: false })
         .limit(10);
@@ -159,34 +267,50 @@ Deno.serve(async (req) => {
     // GATEWAY PAIRING (called by gateway app)
     // ========================
     if (path === "/gateways/pair" && method === "POST") {
-      const { code, name, os, version } = await req.json();
-      if (!code) return err("code required");
+      const body = await req.json().catch(() => ({}));
+      const { name, os, version, hostname } = body ?? {};
+      const nowIso = new Date().toISOString();
 
-      // Find valid pairing code
-      const { data: pc, error: pcErr } = await sb
-        .from("pairing_codes")
-        .select("*")
-        .eq("code", code.toUpperCase())
+      // Claim the code or key in one statement (UPDATE ... RETURNING), so two
+      // devices racing with the same one cannot both pair.
+      let claim;
+      if (typeof body?.key === "string" && body.key) {
+        if (!DEVICE_KEY_RE.test(body.key)) return err("Invalid or expired connection key", 401);
+        claim = sb.from("pairing_codes").update({ claimed_at: nowIso }).eq("key_hash", await hashToken(body.key));
+      } else if (body?.code) {
+        claim = sb.from("pairing_codes").update({ claimed_at: nowIso }).eq("code", normalizeCode(body.code));
+      } else {
+        return err("code or key required");
+      }
+      const { data: pc, error: pcErr } = await claim
         .is("claimed_at", null)
-        .gt("expires_at", new Date().toISOString())
-        .single();
-
+        .gt("expires_at", nowIso)
+        .select()
+        .maybeSingle();
       if (pcErr || !pc) return err("Invalid or expired pairing code", 401);
 
-      // Create gateway
+      const deviceName = String(pc.name || name || "Gateway").trim().slice(0, 100) || "Gateway";
       const { data: gw, error: gwErr } = await sb
         .from("gateways")
         .insert({
           tenant_id: pc.tenant_id,
-          name: name || "Gateway",
+          name: deviceName,
+          kind: pickKind(pc.kind, body?.kind) ?? "gateway",
+          // What the device says it runs on; else what the code was made for.
+          platform: pickPlatform(body?.platform, os, pc.platform),
+          hostname: typeof hostname === "string" ? hostname.slice(0, 200) : null,
           os: os || "unknown",
           version: version || "0.0.0",
           status: "ONLINE",
-          last_seen_at: new Date().toISOString(),
+          last_seen_at: nowIso,
         })
         .select()
         .single();
-      if (gwErr) return err(gwErr.message, 500);
+      if (gwErr) {
+        // Not used after all: the device may try again with the same code.
+        await sb.from("pairing_codes").update({ claimed_at: null }).eq("id", pc.id);
+        return err(gwErr.message, 500);
+      }
 
       // Generate token
       const token = generateToken();
@@ -196,12 +320,6 @@ Deno.serve(async (req) => {
         .from("gateway_tokens")
         .insert({ gateway_id: gw.id, token_hash });
       if (tkErr) return err(tkErr.message, 500);
-
-      // Mark pairing code as claimed
-      await sb
-        .from("pairing_codes")
-        .update({ claimed_at: new Date().toISOString() })
-        .eq("id", pc.id);
 
       // Resolve tenant display name
       const { data: tenantRow } = await sb
@@ -215,14 +333,17 @@ Deno.serve(async (req) => {
         gateway_token: token,
         tenant_id: pc.tenant_id,
         tenant_name: tenantRow?.company_name || "Tenant",
-        cloud_api_base: supabaseUrl + "/functions/v1/gateway-api",
+        name: gw.name,
+        kind: gw.kind,
+        cloud_api_base: `${publicUrl}/functions/v1/gateway-api`,
       });
     }
 
     // ========================
     // GATEWAY AUTH HELPER
     // ========================
-    async function authenticateGateway(): Promise<{ gateway_id: string; tenant_id: string } | null> {
+    interface Device { gateway_id: string; tenant_id: string; name: string; kind: string }
+    async function authenticateGateway(): Promise<Device | null> {
       const auth = req.headers.get("authorization");
       if (!auth?.startsWith("Bearer ")) return null;
       const token = auth.slice(7);
@@ -238,11 +359,17 @@ Deno.serve(async (req) => {
 
       const { data: gw } = await sb
         .from("gateways")
-        .select("id, tenant_id")
+        .select("id, tenant_id, name, kind")
         .eq("id", tk.gateway_id)
         .single();
 
-      return gw ? { gateway_id: gw.id, tenant_id: gw.tenant_id } : null;
+      return gw ? { gateway_id: gw.id, tenant_id: gw.tenant_id, name: gw.name, kind: gw.kind } : null;
+    }
+
+    /** The device, when its token is valid and it is the one the path names. */
+    async function deviceFor(pathId: string): Promise<Device | null> {
+      const dev = await authenticateGateway();
+      return dev && dev.gateway_id === pathId ? dev : null;
     }
 
     // ========================
@@ -254,12 +381,19 @@ Deno.serve(async (req) => {
       if (!gwAuth) return err("Unauthorized", 401);
 
       const body = await req.json().catch(() => ({}));
+      // What it can do and how its cameras run, as it reports them (bounded:
+      // the console shows them, nothing else reads them).
+      const small = (x: unknown) => (x && typeof x === "object" && JSON.stringify(x).length <= 65_536 ? x : undefined);
       await sb
         .from("gateways")
         .update({
           status: "ONLINE",
           last_seen_at: new Date().toISOString(),
           version: body.version || undefined,
+          capabilities: small(body.capabilities),
+          stats: small(body.stats),
+          hostname: typeof body.hostname === "string" ? body.hostname.slice(0, 200) : undefined,
+          platform: pickPlatform(body.platform) ?? undefined,
         })
         .eq("id", gwAuth.gateway_id);
 
@@ -327,6 +461,9 @@ Deno.serve(async (req) => {
         return err("tenant_id, gateway_id, command_type required");
       const tErr = enforceUiTenant(tenant_id);
       if (tErr) return tErr;
+      // The device must be this company's: its results come back to the caller.
+      const { data: cmdGw } = await sb.from("gateways").select("tenant_id").eq("id", gateway_id).maybeSingle();
+      if (!cmdGw || cmdGw.tenant_id !== tenant_id) return err("No such device", 404);
 
       const { data, error } = await sb
         .from("gateway_commands")
@@ -689,6 +826,503 @@ Deno.serve(async (req) => {
         .order("created_at", { ascending: false });
       if (error) return err(error.message, 500);
       return json(data);
+    }
+
+    // ========================
+    // EDGE DEVICES: CONNECTION CODES (UI: Add NVR / AI box)
+    // ========================
+    // A code for one device, valid 24 hours: the short code to type into an
+    // installer, and a long key for the one-line install command.
+    if (path === "/connection-codes" && method === "POST") {
+      const body = await req.json().catch(() => ({}));
+      const tenant_id = body?.tenant_id ?? null;
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
+      const aErr = requireAdmin();
+      if (aErr) return aErr;
+
+      const code = randomCode(12);
+      const key = generateDeviceKey();
+      const { data, error } = await sb
+        .from("pairing_codes")
+        .insert({
+          tenant_id,
+          code,
+          key_hash: await hashToken(key),
+          name: String(body?.name ?? "").trim().slice(0, 100) || null,
+          kind: pickKind(body?.kind) ?? "aibox",
+          platform: pickPlatform(body?.platform) ?? "linux",
+          expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+        })
+        .select("id, name, kind, platform, expires_at")
+        .single();
+      if (error) return err(error.message, 500);
+      // The key is shown once, here; only its hash is kept.
+      return json({ ...data, code: formatCode(code), key, server: await serverInfo() });
+    }
+
+    // ========================
+    // EDGE DEVICES: CONFIG (device polls it)
+    // ========================
+    // The cameras this device hosts with a role, and what it needs to run
+    // them: their stream credentials (from camera_secrets, for this device
+    // only), the server's engine and the match settings.
+    const configMatch = path.match(/^\/gateways\/([^/]+)\/config$/);
+    if (configMatch && method === "GET") {
+      const dev = await deviceFor(configMatch[1]);
+      if (!dev) return err("Unauthorized", 401);
+      const { data: cams, error } = await sb
+        .from("cameras")
+        .select("id, name, ip, port, vendor, model, xaddr, rtsp_url, substream_url, edge_role, kind, channel_number")
+        .eq("gateway_id", dev.gateway_id)
+        .eq("tenant_id", dev.tenant_id)
+        .not("edge_role", "is", null);
+      if (error) return err(error.message, 500);
+      const ids = (cams ?? []).map((c: { id: string }) => c.id);
+      const secrets: Record<string, { username: string | null; password: string | null; stream_url: string | null }> = {};
+      if (ids.length) {
+        const { data: rows } = await sb
+          .from("camera_secrets")
+          .select("camera_id, username, password, stream_url")
+          .in("camera_id", ids);
+        for (const r of rows ?? []) secrets[r.camera_id] = r;
+      }
+      return json({
+        device: { id: dev.gateway_id, name: dev.name, kind: dev.kind },
+        cameras: (cams ?? []).map((c: Record<string, unknown>) => {
+          const sec = secrets[c.id as string];
+          return {
+            ...c,
+            role: c.edge_role,
+            // The full address when the server has it; else the device builds
+            // one from the camera's address and credentials.
+            stream_url: sec?.stream_url ?? null,
+            username: sec?.username ?? null,
+            password: sec?.password ?? null,
+          };
+        }),
+        engine: await serverEngine(),
+        match: { confidence: EDGE_MATCH_CONFIDENCE, raw_threshold: EDGE_RAW_THRESHOLD },
+      });
+    }
+
+    // ── shared by the three intake routes ──
+    async function hostedCamera(dev: Device, cameraId: unknown): Promise<{ id: string; name: string; edge_role: string | null } | null> {
+      if (typeof cameraId !== "string" || !UUID_RE.test(cameraId)) return null;
+      const { data } = await sb
+        .from("cameras")
+        .select("id, name, edge_role")
+        .eq("id", cameraId)
+        .eq("gateway_id", dev.gateway_id)
+        .eq("tenant_id", dev.tenant_id)
+        .maybeSingle();
+      return data ?? null;
+    }
+
+    function imageB64(x: unknown): string | null {
+      if (typeof x !== "string" || !x) return null;
+      const b64 = x.includes(",") ? x.slice(x.indexOf(",") + 1) : x;
+      return b64.length <= MAX_IMAGE_B64 && /^[A-Za-z0-9+/=\s]+$/.test(b64) ? b64.replace(/\s+/g, "") : null;
+    }
+
+    /** The face photo of an event, in storage; a link the console can show for 30 days. */
+    async function storeEventPhoto(tenantId: string, b64: string | null): Promise<{ url: string | null; path: string | null }> {
+      if (!b64) return { url: null, path: null };
+      try {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const photoPath = `match-captures/${tenantId}/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.jpg`;
+        const { error } = await sb.storage.from("enrollment-images").upload(photoPath, bytes, { contentType: "image/jpeg" });
+        if (error) return { url: null, path: null };
+        const { data } = await sb.storage.from("enrollment-images").createSignedUrl(photoPath, THUMBNAIL_LINK_SECONDS);
+        // Relative: the console serves the storage API on its own address,
+        // while the functions reach it at an internal one.
+        const url = data?.signedUrl ? (() => { const u = new URL(data.signedUrl); return u.pathname + u.search; })() : null;
+        return { url, path: photoPath };
+      } catch {
+        return { url: null, path: null };
+      }
+    }
+
+    /** One recognition from a device: the event row, and an alert for a watched person. */
+    async function recordEdgeEvent(
+      dev: Device,
+      cam: { id: string; name: string },
+      ev: { person_id: string | null; confidence: number; photo: string | null; metadata: Record<string, unknown> },
+    ): Promise<void> {
+      const photo = await storeEventPhoto(dev.tenant_id, ev.photo);
+      const { error } = await sb.from("verification_logs").insert({
+        tenant_id: dev.tenant_id,
+        camera_id: cam.id,
+        person_id: ev.person_id,
+        mode: "identify",
+        confidence: Number.isFinite(ev.confidence) ? ev.confidence : 0,
+        matched: !!ev.person_id,
+        thumbnail_url: photo.url,
+        metadata: {
+          source: "edge",
+          device_id: dev.gateway_id,
+          device_name: dev.name,
+          camera_name: cam.name,
+          thumbnail_path: photo.path,
+          ...ev.metadata,
+        },
+      });
+      if (error) throw new Error(error.message);
+      if (ev.person_id) {
+        background(fetch(`${supabaseUrl}/functions/v1/watchlist-api?action=trigger`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${serviceKey}` },
+          body: JSON.stringify({
+            tenant_id: dev.tenant_id, person_id: ev.person_id,
+            camera_id: cam.id, camera_name: cam.name, confidence: ev.confidence,
+          }),
+        }).then((r) => r.body?.cancel()), "watchlist trigger");
+      }
+    }
+
+    /** Search the company's gallery for one template, at the edge match floor. */
+    async function identifyTemplate(tenantId: string, embedding: number[], calibration: unknown) {
+      const floor = matchFloor(calibration, EDGE_MATCH_CONFIDENCE, EDGE_RAW_THRESHOLD);
+      const { data, error } = await sb.rpc("identify_face", {
+        p_tenant_id: tenantId,
+        p_embedding: embedding,
+        p_threshold: floor,
+        p_limit: 1,
+      });
+      if (error) throw new Error(error.message);
+      const top = (data ?? [])[0] as { person_id: string; display_name: string; confidence: number } | undefined;
+      return {
+        top: top ?? null,
+        floor,
+        confidence: top ? reportedConfidence(calibration, top.confidence) : 0,
+      };
+    }
+
+    function trackMeta(body: Record<string, unknown>, role: string): Record<string, unknown> {
+      const pick = (k: string) => (body[k] !== undefined && JSON.stringify(body[k] ?? null).length <= 4096 ? body[k] : undefined);
+      return {
+        role,
+        track_id: pick("track_id"),
+        captured_at: pick("captured_at"),
+        landmarks: pick("landmarks"),
+        bbox: pick("bbox"),
+        detector_score: pick("score"),
+        quality: pick("quality"),
+      };
+    }
+
+    // ========================
+    // EDGE DEVICES: FACES (detection role)
+    // ========================
+    // The best face of a track, with its landmarks: the server extracts the
+    // template, matches it, and records the event.
+    const facesMatch = path.match(/^\/gateways\/([^/]+)\/faces$/);
+    if (facesMatch && method === "POST") {
+      const dev = await deviceFor(facesMatch[1]);
+      if (!dev) return err("Unauthorized", 401);
+      const body = await req.json().catch(() => null);
+      if (!body || typeof body !== "object") return err("JSON body required");
+      const cam = await hostedCamera(dev, body.camera_id);
+      if (!cam) return err("This device does not host that camera", 404);
+      const photo = imageB64(body.image);
+      if (!photo) return err("image (base64 JPEG) required");
+      if (!INFERENCE_SERVER_URL) return err("No recognition engine configured on the server", 503);
+
+      const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
+        method: "POST",
+        headers: inferenceHeaders(),
+        body: JSON.stringify({ image: `data:image/jpeg;base64,${photo}`, closeup_retry: true }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        return err(`The engine could not read the face (HTTP ${res.status}): ${text.slice(0, 200)}`, res.status >= 500 ? 502 : 400);
+      }
+      const extracted = await res.json();
+      const embedding = parseEmbedding(extracted?.embedding);
+      if (!embedding) return json({ no_face: true });
+
+      const { top, floor, confidence } = await identifyTemplate(dev.tenant_id, embedding, extracted.calibration);
+      await recordEdgeEvent(dev, cam, {
+        person_id: top?.person_id ?? null,
+        confidence,
+        photo,
+        metadata: { ...trackMeta(body, "detection"), cosine: top?.confidence ?? null, floor, model_version: extracted.model_version ?? null },
+      });
+      return json({ matched: !!top, person_id: top?.person_id ?? null, display_name: top?.display_name ?? null, confidence });
+    }
+
+    // ========================
+    // EDGE DEVICES: EMBEDDINGS (extraction role)
+    // ========================
+    // The device made the template with its own engine, which must be the
+    // server's (the gallery holds that engine's templates); the server matches.
+    const embMatch = path.match(/^\/gateways\/([^/]+)\/embeddings$/);
+    if (embMatch && method === "POST") {
+      const dev = await deviceFor(embMatch[1]);
+      if (!dev) return err("Unauthorized", 401);
+      const body = await req.json().catch(() => null);
+      if (!body || typeof body !== "object") return err("JSON body required");
+      const cam = await hostedCamera(dev, body.camera_id);
+      if (!cam) return err("This device does not host that camera", 404);
+      const embedding = parseEmbedding(body.embedding);
+      if (!embedding) return err("embedding required (numbers, or base64 float32)");
+      const engine = await serverEngine();
+      if (engine.model_version && body.model_version !== engine.model_version) {
+        return err(
+          `This device's engine (${body.model_version ?? "unknown"}) is not the server's (${engine.model_version}): ` +
+          "its templates cannot be matched against this gallery. Use the face detection role on this device instead.",
+          409,
+        );
+      }
+      const { top, floor, confidence } = await identifyTemplate(dev.tenant_id, embedding, body.calibration);
+      await recordEdgeEvent(dev, cam, {
+        person_id: top?.person_id ?? null,
+        confidence,
+        photo: imageB64(body.image),
+        metadata: { ...trackMeta(body, "extraction"), cosine: top?.confidence ?? null, floor, model_version: body.model_version ?? null },
+      });
+      return json({ matched: !!top, person_id: top?.person_id ?? null, display_name: top?.display_name ?? null, confidence });
+    }
+
+    // ========================
+    // EDGE DEVICES: EVENTS (recognition role)
+    // ========================
+    // The device matched against its copy of the gallery: the server records
+    // the result and raises the alerts.
+    const eventsMatch = path.match(/^\/gateways\/([^/]+)\/events$/);
+    if (eventsMatch && method === "POST") {
+      const dev = await deviceFor(eventsMatch[1]);
+      if (!dev) return err("Unauthorized", 401);
+      const body = await req.json().catch(() => null);
+      if (!body || typeof body !== "object") return err("JSON body required");
+      const cam = await hostedCamera(dev, body.camera_id);
+      if (!cam) return err("This device does not host that camera", 404);
+      let personId: string | null = null;
+      if (body.person_id != null) {
+        if (typeof body.person_id !== "string" || !UUID_RE.test(body.person_id)) return err("person_id must be a person's id");
+        const { data: person } = await sb
+          .from("persons")
+          .select("id")
+          .eq("id", body.person_id)
+          .eq("tenant_id", dev.tenant_id)
+          .maybeSingle();
+        if (!person) return err("No such person in this company", 404);
+        personId = person.id;
+      }
+      const confidence = Number(body.confidence);
+      await recordEdgeEvent(dev, cam, {
+        person_id: personId,
+        confidence: Number.isFinite(confidence) ? Math.max(0, Math.min(1, confidence)) : 0,
+        photo: imageB64(body.image),
+        metadata: { ...trackMeta(body, "recognition"), cosine: Number.isFinite(Number(body.cosine)) ? Number(body.cosine) : null, model_version: body.model_version ?? null },
+      });
+      return json({ ok: true });
+    }
+
+    // ========================
+    // EDGE DEVICES: GALLERY (recognition role keeps a copy)
+    // ========================
+    const galleryVersionMatch = path.match(/^\/gateways\/([^/]+)\/gallery\/version$/);
+    if (galleryVersionMatch && method === "GET") {
+      const dev = await deviceFor(galleryVersionMatch[1]);
+      if (!dev) return err("Unauthorized", 401);
+      const mv = url.searchParams.get("model_version");
+      if (!mv) return err("model_version required");
+      // Changes when a template is added or removed, or a person renamed.
+      const { count } = await sb
+        .from("face_embeddings")
+        .select("id", { count: "exact", head: true })
+        .eq("tenant_id", dev.tenant_id)
+        .eq("model_version", mv);
+      const { data: newest } = await sb
+        .from("face_embeddings")
+        .select("created_at")
+        .eq("tenant_id", dev.tenant_id)
+        .eq("model_version", mv)
+        .order("created_at", { ascending: false })
+        .limit(1);
+      const { data: renamed } = await sb
+        .from("persons")
+        .select("updated_at")
+        .eq("tenant_id", dev.tenant_id)
+        .order("updated_at", { ascending: false })
+        .limit(1);
+      return json({ version: `${count ?? 0}:${newest?.[0]?.created_at ?? ""}:${renamed?.[0]?.updated_at ?? ""}`, count: count ?? 0 });
+    }
+
+    const galleryMatch = path.match(/^\/gateways\/([^/]+)\/gallery$/);
+    if (galleryMatch && method === "GET") {
+      const dev = await deviceFor(galleryMatch[1]);
+      if (!dev) return err("Unauthorized", 401);
+      const mv = url.searchParams.get("model_version");
+      if (!mv) return err("model_version required");
+      const after = url.searchParams.get("after");
+      const limit = Math.min(1000, Math.max(1, Number(url.searchParams.get("limit")) || 500));
+      let q = sb
+        .from("face_embeddings")
+        .select("id, person_id, embedding")
+        .eq("tenant_id", dev.tenant_id)
+        .eq("model_version", mv)
+        .order("id", { ascending: true })
+        .limit(limit);
+      if (after) {
+        if (!UUID_RE.test(after)) return err("after must be a template id");
+        q = q.gt("id", after);
+      }
+      const { data: rows, error } = await q;
+      if (error) return err(error.message, 500);
+      const personIds = [...new Set((rows ?? []).map((r: { person_id: string }) => r.person_id))];
+      const { data: persons } = personIds.length
+        ? await sb.from("persons").select("id, display_name, tags").eq("tenant_id", dev.tenant_id).in("id", personIds)
+        : { data: [] };
+      return json({
+        templates: (rows ?? [])
+          .filter((r: { embedding: number[] | null }) => Array.isArray(r.embedding) && r.embedding.length > 0)
+          .map((r: { id: string; person_id: string; embedding: number[] }) => ({
+            id: r.id, person_id: r.person_id, embedding: float32ToBase64(r.embedding),
+          })),
+        persons: persons ?? [],
+        next: rows && rows.length === limit ? rows[rows.length - 1].id : null,
+      });
+    }
+
+    // ========================
+    // CAMERAS ON EDGE DEVICES (UI)
+    // ========================
+    // Adding a camera to a device, and changing its role or its host. The
+    // credentials go to camera_secrets, never back to the console.
+    function str(x: unknown, max: number): string | null {
+      return typeof x === "string" && x.trim() ? x.trim().slice(0, max) : null;
+    }
+    function maskUrl(u: string | null): string | null {
+      return u ? u.replace(/:\/\/([^:/@]+):([^@]+)@/, "://***:***@") : null;
+    }
+    function streamUrlOk(u: string | null): boolean {
+      return !u || /^(rtsps?|https?):\/\/[^\s]+$/i.test(u);
+    }
+    async function companyDevice(tenantId: string, gatewayId: unknown): Promise<{ id: string } | Response> {
+      if (typeof gatewayId !== "string" || !UUID_RE.test(gatewayId)) return err("gateway_id must be a device's id");
+      const { data } = await sb.from("gateways").select("id, tenant_id, status").eq("id", gatewayId).maybeSingle();
+      if (!data || data.tenant_id !== tenantId) return err("No such device", 404);
+      if (data.status === "REVOKED") return err("That device has been revoked", 409);
+      return { id: data.id };
+    }
+    async function saveSecrets(cameraId: string, tenantId: string, body: Record<string, unknown>) {
+      const touched = ["username", "password", "rtsp_url"].some((k) => body[k] !== undefined);
+      if (!touched) return null;
+      const { data: old } = await sb.from("camera_secrets").select("username, password, stream_url").eq("camera_id", cameraId).maybeSingle();
+      const keep = (k: string, oldValue: string | null, max: number) =>
+        body[k] === undefined ? oldValue : body[k] === null ? null : str(body[k], max);
+      const { error } = await sb.from("camera_secrets").upsert({
+        camera_id: cameraId,
+        tenant_id: tenantId,
+        username: keep("username", old?.username ?? null, 200),
+        password: keep("password", old?.password ?? null, 200),
+        stream_url: keep("rtsp_url", old?.stream_url ?? null, 1000),
+        updated_at: new Date().toISOString(),
+      });
+      return error;
+    }
+
+    if (path === "/cameras" && method === "POST") {
+      const body = await req.json().catch(() => ({}));
+      const tErr = enforceUiTenant(body?.tenant_id ?? null);
+      if (tErr) return tErr;
+      const aErr = requireAdmin();
+      if (aErr) return aErr;
+      const name = str(body.name, 100);
+      if (!name) return err("name required");
+      const device = await companyDevice(body.tenant_id, body.gateway_id);
+      if (device instanceof Response) return device;
+      const rtsp = str(body.rtsp_url, 1000);
+      if (!streamUrlOk(rtsp)) return err("rtsp_url must be an rtsp:// (or http://) address");
+      if (body.edge_role != null && !pickRole(body.edge_role)) return err("edge_role must be detection, extraction or recognition");
+      const port = Number(body.port);
+      const { data: cam, error } = await sb
+        .from("cameras")
+        .insert({
+          tenant_id: body.tenant_id,
+          gateway_id: device.id,
+          name,
+          type: rtsp ? "RTSP" : "ONVIF",
+          ip: str(body.ip, 100),
+          port: Number.isInteger(port) && port > 0 && port < 65536 ? port : 80,
+          vendor: str(body.vendor, 100),
+          model: str(body.model, 100),
+          mac: str(body.mac, 50),
+          serial: str(body.serial, 100),
+          xaddr: str(body.xaddr, 500),
+          rtsp_url: maskUrl(rtsp),
+          onvif_username: str(body.username, 200),
+          edge_role: pickRole(body.edge_role),
+          status: "UNKNOWN",
+        })
+        .select()
+        .single();
+      if (error) {
+        if ((error as { code?: string }).code === "23505") return err(`A camera named "${name}" is already on that device`, 409);
+        return err(error.message, 500);
+      }
+      const secErr = await saveSecrets(cam.id, body.tenant_id, body);
+      if (secErr) return err(secErr.message, 500);
+      return json(cam);
+    }
+
+    const camPatchMatch = path.match(/^\/cameras\/([^/]+)$/);
+    if (camPatchMatch && method === "PATCH") {
+      const camId = camPatchMatch[1];
+      if (!UUID_RE.test(camId)) return err("Not found", 404);
+      const body = await req.json().catch(() => ({}));
+      const tErr = enforceUiTenant(body?.tenant_id ?? null);
+      if (tErr) return tErr;
+      const aErr = requireAdmin();
+      if (aErr) return aErr;
+      const { data: existing } = await sb.from("cameras").select("id, tenant_id, name").eq("id", camId).maybeSingle();
+      if (!existing || existing.tenant_id !== body.tenant_id) return err("No such camera", 404);
+
+      const update: Record<string, unknown> = {};
+      if (body.name !== undefined) {
+        const name = str(body.name, 100);
+        if (!name) return err("name must not be empty");
+        update.name = name;
+      }
+      if (body.gateway_id !== undefined) {
+        if (body.gateway_id === null) {
+          update.gateway_id = null;
+        } else {
+          const device = await companyDevice(body.tenant_id, body.gateway_id);
+          if (device instanceof Response) return device;
+          update.gateway_id = device.id;
+        }
+      }
+      if (body.edge_role !== undefined) {
+        if (body.edge_role !== null && !pickRole(body.edge_role)) return err("edge_role must be detection, extraction or recognition");
+        update.edge_role = body.edge_role === null ? null : pickRole(body.edge_role);
+      }
+      if (body.rtsp_url !== undefined) {
+        const rtsp = body.rtsp_url === null ? null : str(body.rtsp_url, 1000);
+        if (!streamUrlOk(rtsp)) return err("rtsp_url must be an rtsp:// (or http://) address");
+        update.rtsp_url = maskUrl(rtsp);
+        if (rtsp) update.type = "RTSP";
+      }
+      if (body.username !== undefined) update.onvif_username = body.username === null ? null : str(body.username, 200);
+      if (body.ip !== undefined) update.ip = str(body.ip, 100);
+
+      let cam = existing;
+      if (Object.keys(update).length) {
+        const { data, error } = await sb.from("cameras").update(update).eq("id", camId).select().single();
+        if (error) {
+          if ((error as { code?: string }).code === "23505") return err(`A camera named "${update.name ?? existing.name}" is already on that device`, 409);
+          return err(error.message, 500);
+        }
+        cam = data;
+      }
+      const secErr = await saveSecrets(camId, body.tenant_id, body);
+      if (secErr) return err(secErr.message, 500);
+      return json(cam);
     }
 
     return err("Not found", 404);

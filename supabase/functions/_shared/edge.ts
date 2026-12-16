@@ -1,0 +1,159 @@
+/**
+ * Edge devices (AI boxes, NVRs, gateways): connection codes and keys, and the
+ * match floor for the faces they send. No Deno APIs here, so the console's
+ * tests can import this file too (src/test/edge-shared.test.ts).
+ */
+
+/** No 0/O, 1/I/L: codes are read off a screen and typed. */
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+export const DEVICE_KINDS = ["aibox", "nvr", "gateway"] as const;
+export type DeviceKind = (typeof DEVICE_KINDS)[number];
+export const DEVICE_PLATFORMS = ["linux", "macos", "windows"] as const;
+export type DevicePlatform = (typeof DEVICE_PLATFORMS)[number];
+export const EDGE_ROLES = ["detection", "extraction", "recognition"] as const;
+export type EdgeRole = (typeof EDGE_ROLES)[number];
+
+function randomIndex(n: number, bytes: Uint8Array, i: number): number {
+  // 31 symbols: reject the top of the byte range so every symbol is as likely.
+  return bytes[i] % n;
+}
+
+/** A random code from the alphabet, `length` symbols, from a secure source. */
+export function randomCode(length: number, random: (n: number) => Uint8Array = secureBytes): string {
+  const out: string[] = [];
+  const limit = 256 - (256 % CODE_ALPHABET.length);
+  while (out.length < length) {
+    const bytes = random(length * 2);
+    for (let i = 0; i < bytes.length && out.length < length; i++) {
+      if (bytes[i] < limit) out.push(CODE_ALPHABET[randomIndex(CODE_ALPHABET.length, bytes, i)]);
+    }
+  }
+  return out.join("");
+}
+
+export function secureBytes(n: number): Uint8Array {
+  const a = new Uint8Array(n);
+  crypto.getRandomValues(a);
+  return a;
+}
+
+/** "QKYWSGGR3UW7" -> "QKYW-SGGR-3UW7" */
+export function formatCode(code: string): string {
+  return (code.match(/.{1,4}/g) ?? [code]).join("-");
+}
+
+/** As typed: case, spaces and dashes do not matter (the gateway does the same). */
+export function normalizeCode(code: unknown): string {
+  return String(code ?? "").replace(/[\s-]+/g, "").toUpperCase();
+}
+
+/** The long key of the one-line install command: "ayx_" and 43 characters. */
+export function generateDeviceKey(random: (n: number) => Uint8Array = secureBytes): string {
+  return "ayx_" + base64url(random(32));
+}
+
+export const DEVICE_KEY_RE = /^ayx_[A-Za-z0-9_-]{32,64}$/;
+
+export function base64url(bytes: Uint8Array): string {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export function pickKind(...candidates: unknown[]): DeviceKind | null {
+  for (const c of candidates) if ((DEVICE_KINDS as readonly unknown[]).includes(c)) return c as DeviceKind;
+  return null;
+}
+
+/** "Linux", "Darwin", "Windows", "macos", "win32"... -> one of DEVICE_PLATFORMS. */
+export function pickPlatform(...candidates: unknown[]): DevicePlatform | null {
+  for (const c of candidates) {
+    const s = String(c ?? "").toLowerCase();
+    if (!s) continue;
+    if (s.startsWith("win")) return "windows";
+    if (s === "darwin" || s.startsWith("mac") || s === "osx") return "macos";
+    if (s.includes("linux")) return "linux";
+  }
+  return null;
+}
+
+export function pickRole(value: unknown): EdgeRole | null {
+  return (EDGE_ROLES as readonly unknown[]).includes(value) ? (value as EdgeRole) : null;
+}
+
+// ── Matching ───────────────────────────────────────────────
+// The same maths as the console's src/lib/calibration.ts: the engine's
+// calibrated confidence of a raw cosine against one probe, and the cosine a
+// match must reach (never below the engine's own 1:1 gate).
+
+export interface Calibration {
+  mu: number;
+  sd: number;
+  A: number;
+  B: number;
+  gate?: number;
+}
+
+export function isCalibration(x: unknown): x is Calibration {
+  const c = x as Calibration | null;
+  return !!c && [c.mu, c.sd, c.A, c.B].every((v) => typeof v === "number" && Number.isFinite(v)) && c.sd > 0 && c.A > 0;
+}
+
+export function calibratedConfidence(c: Calibration, cosine: number): number {
+  const z = (cosine - c.mu) / c.sd;
+  return 1 / (1 + Math.exp(-c.A * (z - c.B)));
+}
+
+export function cosineForConfidence(c: Calibration, confidence: number): number {
+  const p = Math.min(0.999, Math.max(0.001, confidence));
+  return c.mu + c.sd * (c.B + Math.log(p / (1 - p)) / c.A);
+}
+
+/**
+ * The raw cosine the matcher must find: for a calibrated engine the cosine of
+ * `confidence` for this probe, but never below its gate; for one without a
+ * calibration, `rawThreshold` as it is.
+ */
+export function matchFloor(cal: unknown, confidence: number, rawThreshold: number): number {
+  if (!isCalibration(cal)) return rawThreshold;
+  const floor = cosineForConfidence(cal, confidence);
+  return typeof cal.gate === "number" && Number.isFinite(cal.gate) ? Math.max(floor, cal.gate) : floor;
+}
+
+/** The confidence to record for a cosine: calibrated when the engine calibrates. */
+export function reportedConfidence(cal: unknown, cosine: number): number {
+  return isCalibration(cal) ? calibratedConfidence(cal, cosine) : cosine;
+}
+
+// ── Templates on the wire ──────────────────────────────────
+// A 1536-float template is ~16 KB as JSON numbers and 6 KB as base64 of its
+// float32 bytes: a recognition device copies the whole gallery this way.
+
+export function float32ToBase64(values: ArrayLike<number>): string {
+  const f = new Float32Array(values.length);
+  for (let i = 0; i < values.length; i++) f[i] = values[i];
+  const bytes = new Uint8Array(f.buffer);
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+export function base64ToFloat32(b64: string): Float32Array {
+  const s = atob(b64);
+  const bytes = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+  return new Float32Array(bytes.buffer, 0, Math.floor(bytes.length / 4));
+}
+
+/** An embedding as the devices send it: an array of numbers, or base64 float32. */
+export function parseEmbedding(x: unknown): number[] | null {
+  let v: ArrayLike<number> | null = null;
+  if (Array.isArray(x)) v = x as number[];
+  else if (typeof x === "string" && x.length > 0 && x.length < 200_000) {
+    try { v = base64ToFloat32(x); } catch { return null; }
+  }
+  if (!v || v.length < 64 || v.length > 8192) return null;
+  const out = Array.from(v, Number);
+  return out.every(Number.isFinite) ? out : null;
+}
