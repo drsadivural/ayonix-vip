@@ -155,7 +155,7 @@ class AyonixEngine:
         conf = np.array([self.frs.confidence_from_cosine(float(c), fmr=fmr) for c in cos], dtype=np.float64)
         return cos, conf
 
-    def calibration(self, probe_raw) -> Dict[str, float]:
+    def calibration(self, probe_raw) -> Dict[str, Any]:
         """
         The parameters that turn a raw cosine against this probe into its
         calibrated confidence: conf = 1 / (1 + exp(-A * ((cos - mu) / sd - B))).
@@ -163,6 +163,13 @@ class AyonixEngine:
         Published with every embedding so a matcher that only has cosines —
         the hosted Postgres `identify_face` — can still report calibrated
         confidence. Exact for the "general" profile, whose space is the raw one.
+
+        Also `gate`: the profile's 1:1 threshold at FMR 1e-5 (cosine), the
+        score below which the SDK calls two faces different people. A match
+        must reach it as well: the 1:N confidence above saturates below it
+        (0.99 asks ~0.28 of a cosine whose 1e-5 gate is 0.34), so on a gallery
+        of a thousand people a confidence threshold alone let about one
+        stranger in twenty match someone.
         """
         probe = self.to_profile(probe_raw)[0]
         if self.frs.cohort is not None:
@@ -172,7 +179,11 @@ class AyonixEngine:
             p = probe.astype(np.float64)
             mu = float(p @ self.frs._cm)
             sd = float(np.sqrt(max(p @ self.frs._cS @ p, 0.0))) + 1e-9
-        return {"mu": mu, "sd": sd, "A": float(self.frs.A), "B": float(self.frs.B), "profile": self.profile}
+        out: Dict[str, Any] = {"mu": mu, "sd": sd, "A": float(self.frs.A), "B": float(self.frs.B), "profile": self.profile}
+        gate = (getattr(self.frs, "thr_1to1", None) or {}).get("1e-5")
+        if gate is not None:
+            out["gate"] = float(gate)
+        return out
 
     def close(self) -> None:
         self.frs.close()

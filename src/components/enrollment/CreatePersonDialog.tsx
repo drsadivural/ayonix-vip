@@ -25,9 +25,12 @@ import YouTubeMethodPanel from "./YouTubeMethodPanel";
 import { cosineSimilarity } from "@/lib/faceProcessing";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 import { engineLabel, parseEngineInfo, type EngineInfo } from "@/lib/engineInfo";
+import { isCalibration, sameFaceThreshold, type Calibration } from "@/lib/calibration";
 
 const FUNC_URL = isOfflineMode ? `${API_BASE}/api` : functionUrl("verification-api");
 const ANON_KEY = SUPABASE_ANON_KEY;
+// Same person, for engines that publish no calibration (raw cosine). An
+// engine that does is judged by its own 1:1 gate instead (sameFaceThreshold).
 const SAME_PERSON_THRESHOLD = 0.65;
 
 const apiHeaders = async () => isOfflineMode ? { "Content-Type": "application/json" } : getAuthHeaders();
@@ -39,6 +42,8 @@ export interface EnrollmentFace {
   embedding: number[] | null;
   /** The template version of the engine that made `embedding` ("ayonix-frs-003"). */
   modelVersion?: string | null;
+  /** The engine's calibration for `embedding`, when it publishes one. */
+  calibration?: Calibration | null;
   confidence: number;
   source: "image" | "camera" | "youtube";
 }
@@ -289,10 +294,12 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
   const extractSingleEmbedding = useCallback(async (blob: Blob, faceIndex: number): Promise<{
     embedding: number[] | null;
     modelVersion?: string | null;
+    calibration?: Calibration | null;
     error: string | null;
     inferenceTimeMs: number;
   }> => {
     const versionOf = (d: { model_version?: unknown }) => (typeof d.model_version === "string" ? d.model_version : null);
+    const calibrationOf = (d: { calibration?: unknown }) => (isCalibration(d.calibration) ? d.calibration : null);
     const t0 = performance.now();
 
     try {
@@ -328,7 +335,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
         if (retryRes.ok) {
           const retryData = await retryRes.json();
           if (retryData.embedding && Array.isArray(retryData.embedding)) {
-            return { embedding: retryData.embedding, modelVersion: versionOf(retryData), error: null, inferenceTimeMs: retryElapsed };
+            return { embedding: retryData.embedding, modelVersion: versionOf(retryData), calibration: calibrationOf(retryData), error: null, inferenceTimeMs: retryElapsed };
           }
         }
         return { embedding: null, error: `No face detected in crop ${faceIndex + 1} (tried padded + original)`, inferenceTimeMs: retryElapsed };
@@ -358,7 +365,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
 
       // L2-normalize
       const normalized = emb.map(v => v / norm);
-      return { embedding: normalized, modelVersion: versionOf(data), error: null, inferenceTimeMs: elapsed };
+      return { embedding: normalized, modelVersion: versionOf(data), calibration: calibrationOf(data), error: null, inferenceTimeMs: elapsed };
     } catch (err: any) {
       return { embedding: null, error: err.message, inferenceTimeMs: performance.now() - t0 };
     }
@@ -373,7 +380,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
       if (updated[i].embedding) continue;
       const result = await extractSingleEmbedding(updated[i].blob, i);
       if (result.embedding) {
-        updated[i] = { ...updated[i], embedding: result.embedding, modelVersion: result.modelVersion ?? null };
+        updated[i] = { ...updated[i], embedding: result.embedding, modelVersion: result.modelVersion ?? null, calibration: result.calibration ?? null };
       } else {
         errors.push(result.error || `Unknown error for face ${i + 1}`);
       }
@@ -403,6 +410,9 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
       setEnrollmentSet(withEmbeddings);
 
       const validFaces = withEmbeddings.filter(f => f.embedding !== null);
+      // The engine's own 1:1 gate when it has one: its genuine pairs score
+      // 0.4-0.7, so the raw 0.65 tuned for the interim engine refused many.
+      const sameThreshold = sameFaceThreshold(validFaces.map(f => f.calibration), SAME_PERSON_THRESHOLD);
       if (validFaces.length < 2) {
         setQuickMatch({ status: "fail", minSim: 0, avgSim: 0, outlierIds: [] });
         toast.error("Not enough faces with valid embeddings for comparison");
@@ -431,10 +441,10 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
       const outlierIds: string[] = [];
       for (const [id, sims] of Object.entries(avgSims)) {
         const avg = sims.reduce((a, b) => a + b, 0) / sims.length;
-        if (avg < SAME_PERSON_THRESHOLD) outlierIds.push(id);
+        if (avg < sameThreshold) outlierIds.push(id);
       }
 
-      const passed = minSim >= SAME_PERSON_THRESHOLD;
+      const passed = minSim >= sameThreshold;
       setQuickMatch({ status: passed ? "pass" : "fail", minSim, avgSim: avgOverall, outlierIds });
 
       if (!passed) toast.error("Quick match failed — some faces may not be the same person");
