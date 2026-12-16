@@ -1,0 +1,328 @@
+"""
+Face processing on the device (gateway/service/edge): tracking a face to its
+best view, the match rule, the stream address, and what each camera role
+sends to the server. The server and the engine are fakes; no camera or OpenCV
+is needed.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+from types import SimpleNamespace
+
+import httpx
+import numpy as np
+import pytest
+
+from gateway.service.edge import matching, streams
+from gateway.service.edge.engine_client import EngineClient
+from gateway.service.edge.manager import EdgeManager
+from gateway.service.edge.tracking import FaceDet, FaceTracker, Report, view_quality
+
+# ── tracking ──────────────────────────────────────────────────────────────
+
+
+def face(x=100.0, eye_dist=40.0, nose_offset=0.0, score=0.9):
+    y = 100.0
+    left, right = (x + 10, y + 20), (x + 10 + eye_dist, y + 20)
+    nose = ((left[0] + right[0]) / 2 + nose_offset, y + 35)
+    return FaceDet(box=(x, y, eye_dist + 20, eye_dist + 30), landmarks=[left, right, nose, (x + 15, y + 50), (x + 45, y + 50)], score=score)
+
+
+def test_a_frontal_bigger_view_is_better_than_a_turned_or_small_one():
+    assert view_quality(face(eye_dist=50)) > view_quality(face(eye_dist=50, nose_offset=20))
+    assert view_quality(face(eye_dist=50)) > view_quality(face(eye_dist=15))
+
+
+def test_a_face_is_reported_once_soon_after_it_appears_then_when_it_leaves():
+    t = FaceTracker(first_report_after=1.0, re_report_every=30.0, max_age=0.5)
+    captured = []
+
+    def capture(d):
+        captured.append(d)
+        return {"jpeg": b"x"}
+
+    reports = []
+    for i in range(10):  # 0.0 .. 0.9 s: not yet
+        reports += t.update([face(x=100 + i, eye_dist=30 + i)], i * 0.1, capture)
+    assert reports == []
+    reports += t.update([face(x=110, eye_dist=40)], 1.0, capture)
+    assert len(reports) == 1 and not reports[0].final
+    # A better view after the report, then the face is gone: one final report.
+    t.update([face(x=111, eye_dist=55)], 1.1, capture)
+    gone = t.update([], 2.0, capture)
+    assert len(gone) == 1 and gone[0].final and gone[0].det.landmarks[1][0] - gone[0].det.landmarks[0][0] == 55
+    # The crop was made only for views better than the best so far.
+    assert len(captured) < 13
+
+
+def test_a_face_seen_in_one_frame_is_never_reported():
+    t = FaceTracker(first_report_after=0.0)
+    assert t.update([face()], 0.0, lambda d: b"x") == []
+    assert t.update([], 5.0, lambda d: b"x") == []
+    assert t.flush(5.0) == []
+
+
+def test_two_faces_are_two_tracks():
+    t = FaceTracker(first_report_after=0.2)
+    a, b = face(x=100), face(x=400)
+    out = []
+    for i in range(4):
+        out += t.update([a, b], i * 0.1, lambda d: {"x": d.box[0]})
+    assert sorted(r.payload["x"] for r in out) == [100.0, 400.0]
+
+
+# ── the match rule ───────────────────────────────────────────────────────
+
+CAL = {"mu": 0.02, "sd": 0.04, "A": 4.2184, "B": 6.1676, "gate": 0.3391}
+
+
+def test_the_floor_is_the_confidence_cosine_but_never_below_the_gate():
+    # The confidence alone would allow a cosine of about 0.27: the gate holds.
+    assert matching.cosine_for_confidence(CAL, 0.48) < 0.3391
+    assert matching.match_floor(CAL, 0.48, 0.48) == pytest.approx(0.3391)
+    # Where the confidence asks for more than the gate, the confidence decides.
+    wide = {**CAL, "sd": 0.06}
+    assert matching.match_floor(wide, 0.999, 0.48) == pytest.approx(matching.cosine_for_confidence(wide, 0.999))
+    assert matching.match_floor(wide, 0.999, 0.48) > 0.3391
+    assert matching.calibrated_confidence(CAL, matching.cosine_for_confidence(CAL, 0.9)) == pytest.approx(0.9, abs=1e-6)
+
+
+def test_without_calibration_the_raw_threshold_applies():
+    assert matching.match_floor(None, 0.9, 0.48) == 0.48
+    assert matching.reported_confidence(None, 0.61) == 0.61
+
+
+def test_templates_round_trip_and_the_gallery_finds_the_closest_person():
+    rng = np.random.default_rng(1)
+    a, b = rng.normal(size=128), rng.normal(size=128)
+    assert np.allclose(matching.decode_template(matching.encode_template(a)), a.astype(np.float32))
+    g = matching.Gallery()
+    g.load([("alice", a), ("bob", b), ("bad", np.zeros(128))], {"alice": "Alice"}, "v1", "m1")
+    assert g.size == 2
+    pid, cos = g.best(a + 0.05 * rng.normal(size=128))
+    assert pid == "alice" and cos > 0.9
+    assert g.best(np.ones(64)) == (None, 0.0)  # another engine's size
+
+
+# ── the stream address ───────────────────────────────────────────────────
+
+
+def test_credentials_replace_the_masked_ones():
+    url = streams.with_credentials("rtsp://***:***@10.0.0.5:554/Streaming/Channels/101", "admin", "p@ss:word")
+    assert url == "rtsp://admin:p%40ss%3Aword@10.0.0.5:554/Streaming/Channels/101"
+
+
+def test_a_known_maker_gets_its_usual_address():
+    cam = {"ip": "10.0.0.7", "vendor": "Hikvision", "channel_number": 3, "username": "u", "password": "p"}
+    assert streams.stream_url(cam) == "rtsp://u:p@10.0.0.7:554/Streaming/Channels/301"
+    assert streams.stream_url({"ip": "10.0.0.8", "vendor": "Unknown"}) is None
+    full = {"stream_url": "rtsp://cam/live", "rtsp_url": "rtsp://***:***@cam/other", "username": "u", "password": "p"}
+    assert streams.stream_url(full) == "rtsp://u:p@cam/live"
+
+
+# ── the manager: what each role sends ────────────────────────────────────
+
+CAM = "11111111-1111-4111-8111-111111111111"
+
+
+class FakeServer:
+    def __init__(self, cameras, engine_model="ayonix-frs-003"):
+        self.calls = []
+        self.cameras = cameras
+        self.engine_model = engine_model
+        self.gallery_pages = []
+
+    async def __call__(self, method, path, json=None, params=None, timeout=60.0):
+        self.calls.append((method, path, json, params))
+        if path.endswith("/config"):
+            return 200, {"cameras": self.cameras, "engine": {"model_version": self.engine_model},
+                         "match": {"confidence": 0.48, "raw_threshold": 0.48}}
+        if path.endswith("/gallery/version"):
+            return 200, {"version": "v1"}
+        if path.endswith("/gallery"):
+            return 200, self.gallery_pages.pop(0)
+        return 200, {"ok": True, "matched": path.endswith("/events") and bool((json or {}).get("person_id"))}
+
+    def posted(self, suffix):
+        return [c for c in self.calls if c[0] == "POST" and c[1].endswith(suffix)]
+
+
+class FakeEngine:
+    def __init__(self, model="ayonix-frs-003", embedding=None):
+        self.model = model
+        self.embedding = embedding if embedding is not None else [1.0] + [0.0] * 127
+
+    async def __call__(self, method, path, json=None):
+        if path == "/health":
+            return 200, {"recognition": {"engine": "ayonix", "id": self.model, "state": "ready", "dim": 128}}
+        if path == "/extract":
+            return 200, {"embedding": self.embedding, "calibration": CAL, "model_version": self.model}
+        return 404, None
+
+
+class FakeWorker:
+    started = 0
+
+    def __init__(self, cid, url, fps, label):
+        self.cid, self.url, self.alive, self.stats = cid, url, False, {"state": "running"}
+
+    def start(self):
+        FakeWorker.started += 1
+        self.alive = True
+
+    def stop(self):
+        self.alive = False
+
+    def is_alive(self):
+        return self.alive
+
+
+def manager(cameras, engine=None, engine_url="http://127.0.0.1:8100"):
+    server = FakeServer(cameras)
+    cfg = SimpleNamespace(gateway_id="gw-1", engine_url=engine_url)
+    m = EdgeManager(cfg, request=server, engine_request=engine, worker_factory=FakeWorker,
+                    detector_status=lambda: {"ok": True})
+    return m, server
+
+
+def report(track=7):
+    det = face()
+    return Report(track_id=track, payload={"jpeg": b"\xff\xd8jpeg", "landmarks": [[1, 2]] * 5, "bbox": [0, 0, 10, 10]},
+                  det=det, quality=0.8, seen_at=0.0)
+
+
+def camera(role, **kw):
+    return {"id": CAM, "name": "Door", "role": role, "rtsp_url": "rtsp://***:***@10.0.0.9/live",
+            "username": "admin", "password": "pw", **kw}
+
+
+async def test_cameras_get_a_worker_each_and_lose_it_when_moved_away():
+    m, server = manager([camera("detection")])
+    await m.refresh_config()
+    worker = m.workers[CAM][0]
+    assert worker.alive and worker.url == "rtsp://admin:pw@10.0.0.9/live"
+    before = FakeWorker.started
+    await m.refresh_config()                    # unchanged: the same worker
+    assert m.workers[CAM][0] is worker and FakeWorker.started == before
+    server.cameras = [camera("detection", password="new")]
+    await m.refresh_config()                    # new password: a new worker
+    assert m.workers[CAM][0] is not worker and not worker.alive
+    server.cameras = []
+    await m.refresh_config()                    # moved to another device
+    assert m.workers == {}
+
+
+async def test_detection_sends_the_face_and_its_landmarks():
+    m, server = manager([camera("detection")])
+    await m.refresh_config()
+    await m.handle(CAM, report(), 1_700_000_000.0)
+    (_, path, body, _), = server.posted("/faces")
+    assert path == "/gateways/gw-1/faces"
+    assert base64.b64decode(body["image"]) == b"\xff\xd8jpeg"
+    assert body["landmarks"] and body["camera_id"] == CAM and body["track_id"] == 7
+
+
+async def test_extraction_sends_the_template_from_the_devices_engine():
+    m, server = manager([camera("extraction")], engine=FakeEngine())
+    await m.refresh_config()
+    await m.refresh_engine()
+    await m.handle(CAM, report(), 1_700_000_000.0)
+    (_, _, body, _), = server.posted("/embeddings")
+    assert body["model_version"] == "ayonix-frs-003" and body["calibration"] == CAL
+    assert matching.decode_template(body["embedding"])[0] == 1.0
+    assert server.posted("/faces") == []
+
+
+async def test_an_engine_other_than_the_servers_falls_back_to_detection():
+    m, server = manager([camera("extraction")], engine=FakeEngine(model="arcface-v1.0"))
+    await m.refresh_config()
+    await m.refresh_engine()
+    await m.handle(CAM, report(), 1_700_000_000.0)
+    assert len(server.posted("/faces")) == 1 and server.posted("/embeddings") == []
+    assert "not the server's" in m.camera_stats[CAM]["fallback"]
+
+
+async def test_no_engine_set_means_detection_only():
+    m, server = manager([camera("recognition")], engine=FakeEngine(), engine_url=None)
+    await m.refresh_config()
+    await m.refresh_engine()
+    assert m.local_engine["state"] == "none"
+    assert m.capabilities()["roles"] == ["detection"]
+    await m.handle(CAM, report(), 1_700_000_000.0)
+    assert len(server.posted("/faces")) == 1
+
+
+async def test_recognition_matches_on_the_device_against_the_gallery_copy():
+    probe = [1.0] + [0.0] * 127
+    m, server = manager([camera("recognition")], engine=FakeEngine(embedding=probe))
+    await m.refresh_config()
+    await m.refresh_engine()
+    near = [0.95, 0.3] + [0.0] * 126            # cosine ~0.95 with the probe
+    far = [0.0, 1.0] + [0.0] * 126              # cosine 0
+    server.gallery_pages = [
+        {"templates": [{"person_id": "p-near", "embedding": matching.encode_template(near)}],
+         "persons": [{"id": "p-near", "display_name": "Near"}], "next": "p-near"},
+        {"templates": [{"person_id": "p-far", "embedding": matching.encode_template(far)}],
+         "persons": [{"id": "p-far", "display_name": "Far"}], "next": None},
+    ]
+    assert await m.refresh_gallery() is True
+    assert m.gallery.size == 2
+    out = await m.handle(CAM, report(), 1_700_000_000.0)
+    (_, _, body, _), = server.posted("/events")
+    assert out["matched"] and body["person_id"] == "p-near" and body["confidence"] > 0.99
+    assert "embedding" not in body                # the template stays on the device
+
+    m.gallery.load([("p-far", np.asarray(far))], {}, "v2", "ayonix-frs-003")
+    await m.handle(CAM, report(track=8), 1_700_000_001.0)
+    body = server.posted("/events")[-1][2]
+    assert body["person_id"] is None and body["confidence"] == 0.0
+
+
+async def test_recognition_without_the_gallery_yet_sends_templates_instead():
+    m, server = manager([camera("recognition")], engine=FakeEngine())
+    await m.refresh_config()
+    await m.refresh_engine()
+    await m.handle(CAM, report(), 1_700_000_000.0)
+    assert len(server.posted("/embeddings")) == 1 and server.posted("/events") == []
+
+
+async def test_a_full_queue_drops_the_oldest_report():
+    m, _ = manager([camera("detection")])
+    m._loop = asyncio.get_running_loop()
+    m._queue = asyncio.Queue(maxsize=2)
+    for i in range(3):
+        m.enqueue(CAM, report(track=i), float(i))
+    await asyncio.sleep(0)
+    assert m._queue.qsize() == 2 and m.counters["dropped"] == 1
+    assert (await m._queue.get())[1].track_id == 1
+
+
+async def test_the_heartbeat_says_what_the_device_can_do_and_how_its_cameras_run():
+    m, _ = manager([camera("extraction")], engine=FakeEngine())
+    await m.refresh_config()
+    await m.refresh_engine()
+    caps = m.capabilities()
+    assert caps["roles"] == ["detection", "extraction", "recognition"]
+    assert caps["engine"]["model_version"] == "ayonix-frs-003"
+    stats = m.stats()
+    assert stats["cameras"][CAM]["role"] == "extraction" and stats["cameras"][CAM]["state"] == "running"
+
+
+# ── the device's own engine ──────────────────────────────────────────────
+
+
+async def test_the_engine_client_sends_the_key_and_reports_an_unset_engine_as_none():
+    seen = {}
+
+    def answer(req):
+        seen["token"] = req.headers.get("X-Ayonix-Token")
+        return httpx.Response(200, json={"ok": True})
+
+    cfg = SimpleNamespace(engine_url=None, engine_token="k-1")
+    client = EngineClient(cfg, transport=httpx.MockTransport(answer))
+    assert await client("GET", "/health") == (0, None)
+    cfg.engine_url = "http://127.0.0.1:8100/"
+    assert await client("GET", "/health") == (200, {"ok": True})
+    assert seen["token"] == "k-1"
+    await client.aclose()

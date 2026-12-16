@@ -18,6 +18,8 @@ class CloudClient:
     def __init__(self, config: GatewayConfig):
         self.config = config
         self._running = False
+        # Extra fields for the heartbeat (edge processing: capabilities, stats).
+        self.status_provider = None
         # httpx.AsyncClient binds internal asyncio primitives (locks/events) to
         # the loop that first uses them. The gateway runs uvicorn in one
         # worker thread and background loops may end up on a different loop,
@@ -32,11 +34,14 @@ class CloudClient:
         except RuntimeError:
             # Fallback (no running loop) — create a fresh client; caller
             # will await on it inside its own loop.
-            return httpx.AsyncClient(timeout=15.0)
-        key = id(loop)
+            return httpx.AsyncClient(timeout=15.0, verify=self.config.http_verify())
+        # Keyed by what the certificate is checked against too: pairing with
+        # a self-signed server sets it after the first clients were made.
+        verify = self.config.http_verify()
+        key = (id(loop), str(verify))
         client = self._clients.get(key)
         if client is None:
-            client = httpx.AsyncClient(timeout=15.0)
+            client = httpx.AsyncClient(timeout=15.0, verify=verify)
             self._clients[key] = client
         return client
 
@@ -57,9 +62,35 @@ class CloudClient:
             return
         try:
             url = f"{self.config.cloud_api_base}/gateways/{self.config.gateway_id}/heartbeat"
-            await self._client.post(url, json={"version": VERSION}, headers=self._headers)
+            body = {"version": VERSION}
+            if self.status_provider:
+                try:
+                    body.update(self.status_provider() or {})
+                except Exception as e:  # never let it stop the heartbeat
+                    logger.warning(f"Heartbeat status unavailable: {e}")
+            await self._client.post(url, json=body, headers=self._headers)
         except Exception as e:
             logger.warning(f"Heartbeat failed: {e}")
+
+    async def request(self, method: str, path: str, json: Optional[Dict] = None,
+                      params: Optional[Dict] = None, timeout: float = 60.0):
+        """`path` on the cloud API with this gateway's token: (status, JSON body or None).
+
+        Status 0 when the server could not be reached."""
+        if not self.config.is_paired:
+            return 0, None
+        try:
+            resp = await self._client.request(
+                method, f"{self.config.cloud_api_base}{path}", json=json, params=params,
+                headers=self._headers, timeout=timeout,
+            )
+        except Exception as e:
+            logger.warning(f"{method} {path} failed: {e}")
+            return 0, None
+        try:
+            return resp.status_code, resp.json()
+        except ValueError:
+            return resp.status_code, None
 
     async def pull_commands(self) -> List[Dict[str, Any]]:
         """Pull pending commands from SaaS."""

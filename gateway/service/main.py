@@ -51,6 +51,7 @@ from .config import (
     CONFIG_FILE,
 )
 from .cloud_client import CloudClient
+from .edge.engine_client import EngineClient
 from . import pairing
 from . import onvif_handler, rtsp_handler, camera_registry
 from . import windows_service_manager as wsm
@@ -159,6 +160,32 @@ except Exception as _ilog_exc:
 
 config = GatewayConfig.load()
 cloud = CloudClient(config)
+# Face processing on this device (AI box): the cameras the server assigns it,
+# each with its role (see edge/manager.py). Runs while paired.
+engine = EngineClient(config)
+try:
+    from .edge.manager import EdgeManager
+    edge = EdgeManager(config, request=cloud.request, engine_request=engine)
+    _edge_missing = None
+except ImportError as _edge_exc:  # an install without the edge packages (numpy, OpenCV)
+    edge = None
+    _edge_missing = f"face processing is not installed on this device ({_edge_exc.name or _edge_exc})"
+
+
+def _device_status() -> Dict[str, Any]:
+    """What the heartbeat adds: what this device can do and how its cameras run."""
+    import platform as _platform
+
+    out: Dict[str, Any] = {"hostname": _platform.node()[:200], "platform": _platform.system()}
+    if edge is not None:
+        out["capabilities"] = edge.capabilities()
+        out["stats"] = edge.stats()
+    else:
+        out["capabilities"] = {"agent": "ayonix-gateway", "roles": [], "detector": {"ok": False, "detail": _edge_missing}}
+    return out
+
+
+cloud.status_provider = _device_status
 
 # In-flight local discovery jobs (for async polling from tray UI)
 _discovery_jobs: Dict[str, Dict[str, Any]] = {}
@@ -213,15 +240,24 @@ async def _hybrid_scan(params: Dict[str, Any]) -> Dict[str, Any]:
     timeout = float(params.get("timeoutSec", 8))
     protocols = params.get("protocols")  # None == all
     job_id = await discovery_engine.run_scan(protocols, timeout)
-    # Poll local job until done (bounded by timeout + 5s grace)
+    # Poll local job until done (bounded by timeout + 5s grace). The engine
+    # marks a finished scan "completed" (or "error") with
+    # result = {"devices": [...], "count": n}.
     deadline = asyncio.get_event_loop().time() + timeout + 5
+    job: Dict[str, Any] = {}
     while asyncio.get_event_loop().time() < deadline:
-        job = discovery_engine.get_scan(job_id)
-        if job and job.get("status") == "done":
-            return {"devices": job.get("result", []), "count": len(job.get("result", []))}
+        job = discovery_engine.get_scan(job_id) or {}
+        if job.get("status") in ("completed", "error"):
+            break
         await asyncio.sleep(0.4)
-    job = discovery_engine.get_scan(job_id) or {}
-    return {"devices": job.get("result", []), "count": len(job.get("result", [])), "partial": True}
+    result = job.get("result") or {}
+    devices = result.get("devices", []) if isinstance(result, dict) else list(result)
+    out: Dict[str, Any] = {"devices": devices, "count": len(devices)}
+    if job.get("status") != "completed":
+        out["partial"] = True
+    if job.get("error"):
+        out["scan_error"] = job["error"]
+    return out
 
 
 async def _nvr_enumerate_cmd(params: Dict[str, Any]) -> Dict[str, Any]:
@@ -302,6 +338,7 @@ async def lifespan(app: FastAPI):
     yield
     watcher.cancel()
     _stop_cloud_session()
+    await engine.aclose()
     await cloud.close()
     logger.info("Gateway service stopped")
 
@@ -320,6 +357,11 @@ async def _start_cloud_session() -> None:
     global _discovery_task
     await cloud.start_background_loops(handle_command)
     start_control_loop(config)
+    if edge is not None:
+        try:
+            edge.start()
+        except Exception as exc:  # face processing must never keep the gateway offline
+            logger.warning(f"Edge processing did not start: {exc}")
     if _discovery_task is None or _discovery_task.done():
         _discovery_task = asyncio.create_task(_auto_discovery_loop())
 
@@ -328,6 +370,8 @@ def _stop_cloud_session() -> None:
     global _discovery_task
     cloud.stop()
     stop_control_loop()
+    if edge is not None:
+        edge.stop()
     if _discovery_task is not None:
         _discovery_task.cancel()
         _discovery_task = None
@@ -365,6 +409,10 @@ async def _watch_config() -> None:
             continue
         seen = stamp
         if (fresh.gateway_id, fresh.gateway_token) == (config.gateway_id, config.gateway_token):
+            # Same pairing: settings that need no reconnect (`ayonix-gateway
+            # engine`, a renewed server certificate) apply as they are.
+            for field_name in ("engine_url", "engine_token", "ca_file", "kind"):
+                setattr(config, field_name, getattr(fresh, field_name))
             continue
         # Update the shared object in place: the cloud client, the relay and
         # the stream handlers all hold this same instance.

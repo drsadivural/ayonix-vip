@@ -1,0 +1,6 @@
+# Face processing on the device (AI box / NVR), on top of requirements.txt:
+# the face detector (OpenCV's YuNet, 4.8 or later for the 2023 model) and the
+# arrays it works on. Installed by `install.sh --edge` and by the console's
+# Gateways → Add NVR / AI box command (deploy/edge/).
+numpy>=1.21
+opencv-python-headless>=4.8.0.74
