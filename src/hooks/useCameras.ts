@@ -35,6 +35,13 @@ export interface CameraRow {
   stream_quality_mode?: "auto" | "main" | "sub" | "custom" | string | null;
   stream_degraded?: boolean | number | null;
   stream_degraded_reason?: string | null;
+  // Cameras on edge devices (migration 20261216120000_edge_devices): what
+  // the hosting device does with the camera's faces.
+  edge_role?: "detection" | "extraction" | "recognition" | null;
+  vendor?: string | null;
+  model?: string | null;
+  kind?: string | null;
+  parent_camera_id?: string | null;
 }
 
 export function useCameras() {
