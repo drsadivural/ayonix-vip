@@ -3,13 +3,16 @@
 import { createClient } from '@supabase/supabase-js';
 import type { Database } from './types';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from '@/lib/backend';
+import { authStorage } from '@/lib/rememberMe';
 
 // Import the supabase client like this:
 // import { supabase } from "@/integrations/supabase/client";
 
 export const supabase = createClient<Database>(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: {
-    storage: localStorage,
+    // localStorage, minus sessions the sign-in page was told not to remember
+    // once the browser has been closed (lib/rememberMe).
+    storage: authStorage,
     persistSession: true,
     autoRefreshToken: true,
   }

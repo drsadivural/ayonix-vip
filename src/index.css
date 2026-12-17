@@ -249,3 +249,114 @@
   0% { opacity: 0; transform: translateY(16px); }
   100% { opacity: 1; transform: translateY(0); }
 }
+
+/* ── The sign-in page (pages/LoginPage.tsx, components/login) ──────────────
+   Its own palette, taken from the design's light and dark mockups, and the
+   geometry its photo and form share. Montserrat comes with the other fonts in
+   index.html; offline it falls back like the rest. */
+.login-page {
+  --login-bg: #f7fafe;
+  --login-header: #fbfcfe;
+  --login-line: #e1e8f1;
+  --login-divider: #c9d3df;
+  --login-ink: #0b2150;
+  --login-text: #33415a;
+  --login-subtle: #4a5872;
+  --login-primary: #0a6ddd;
+  --login-primary-hover: #075fc6;
+  --login-link: #0b6bd8;
+  --login-field: #ffffff;
+  --login-field-line: #c9d3e0;
+  --login-field-icon: #5d6b80;
+  --login-outline: #27426f;
+  --login-focus: rgba(10, 109, 221, 0.22);
+  --login-danger: #c52a2a;
+  --login-ok: #0f7a43;
+  /* The form's column, and how far it sits from the right edge. */
+  --login-form-width: 420px;
+  --login-form-right: clamp(24px, 3.2vw, 72px);
+  font-family: "Montserrat", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+/* The app's headings are Cormorant Garamond (above); these are the page's own. */
+.login-page :is(h1, h2, h3) {
+  font-family: inherit;
+}
+
+.dark .login-page {
+  --login-bg: #041126;
+  --login-header: #071120;
+  --login-line: rgba(255, 255, 255, 0.09);
+  --login-divider: rgba(255, 255, 255, 0.28);
+  --login-ink: #ffffff;
+  --login-text: #dfe6f1;
+  --login-subtle: #e4e9f2;
+  --login-primary: #0b7bfd;
+  --login-primary-hover: #2a8dff;
+  --login-link: #3d90ff;
+  --login-field: #13233b;
+  --login-field-line: #2b4062;
+  --login-field-icon: #9fb0c8;
+  --login-outline: #3a5479;
+  --login-focus: rgba(61, 144, 255, 0.32);
+  --login-danger: #ff8a80;
+  --login-ok: #6ee7a8;
+}
+
+/* The photo's area: everything left of the form, plus a little under it,
+   where the photo has already turned into panel colour. */
+.login-scene {
+  container-type: size;
+  right: calc(var(--login-form-right) + var(--login-form-width) - 60px);
+}
+
+/* The photo at its own proportions, as wide as that area and from its top.
+   Below it is panel colour, as the photo's own bottom edge is, so a taller
+   window shows more panel; a wider one crops the photo's bottom, which is
+   panel colour too. Its children are laid out in the photo's pixels. */
+.login-scene-art {
+  top: 0;
+  /* 2px past the area's right edge, so the edge column is all panel colour
+     and never a sliver of photo. */
+  right: -2px;
+  container-type: inline-size;
+  width: calc(100cqw + 2px);
+  aspect-ratio: 1290 / 874;
+  background-image: var(--login-photo-light);
+  background-size: 100% 100%;
+}
+.dark .login-scene-art {
+  background-image: var(--login-photo-dark);
+}
+
+/* "Clarity in every frame.", where the design puts it: low on the left by
+   day, high on the left by night. Sized in the photo's width, and never
+   lower than the window shows (100cqh is the photo area's height). */
+.login-slogan {
+  position: absolute;
+  left: 4.7%;
+  top: min(72.6%, calc(100cqh - 12cqw));
+  margin: 0;
+  color: #ffffff;
+  font-size: 4.03cqw;
+  font-style: italic;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-shadow: 0 2px 14px rgba(0, 18, 50, 0.35);
+}
+.dark .login-slogan {
+  left: 4.3%;
+  top: 5.6%;
+}
+/* The blue stroke under it, by day only. */
+.login-slogan-underline {
+  position: absolute;
+  left: 1.72em;
+  top: 1.39em;
+  width: 6.7em;
+  height: 0.46em;
+}
+.dark .login-slogan-underline {
+  display: none;
+}
