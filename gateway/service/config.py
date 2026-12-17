@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from dataclasses import dataclass, asdict
 from typing import Optional
+from urllib.parse import urlsplit, urlunsplit
 
 logger = logging.getLogger("ayonix.config")
 
@@ -88,6 +89,29 @@ DEFAULT_RELAY_WORKER_URL = os.environ.get(
     "AYONIX_RELAY_WORKER_URL",
     "https://ayonix-relay-edge.ayonix-official-account.workers.dev",
 )
+
+
+def server_relay_url(cloud_api_base: Optional[str], offered: Optional[str]) -> Optional[str]:
+    """The server's live view relay, at the address this device reaches the server at.
+
+    A self-hosted server names its relay by its own idea of its address
+    (its PUBLIC_URL), which need not be the one this device uses: an IP
+    address on another network, say. So only the relay's path is taken from
+    what the server says; the scheme, host and port are those of
+    `cloud_api_base`, which work from here. None when either is missing.
+    """
+    if not offered or not cloud_api_base:
+        return None
+    try:
+        o, b = urlsplit(str(offered)), urlsplit(str(cloud_api_base))
+    except ValueError:
+        return None
+    if o.scheme not in ("https", "http") or b.scheme not in ("https", "http") or not b.netloc:
+        return None
+    path = o.path.rstrip("/")
+    if not path.startswith("/") or ".." in path or len(path) > 200:
+        return None
+    return urlunsplit((b.scheme, b.netloc, path, "", ""))
 
 
 def restrict_path(path: Path, mode: int) -> None:

@@ -20,6 +20,9 @@ class CloudClient:
         self._running = False
         # Extra fields for the heartbeat (edge processing: capabilities, stats).
         self.status_provider = None
+        # Called with the server's answer to each heartbeat (a dict): it names
+        # the server's live view relay, for one.
+        self.on_heartbeat = None
         # httpx.AsyncClient binds internal asyncio primitives (locks/events) to
         # the loop that first uses them. The gateway runs uvicorn in one
         # worker thread and background loops may end up on a different loop,
@@ -68,9 +71,20 @@ class CloudClient:
                     body.update(self.status_provider() or {})
                 except Exception as e:  # never let it stop the heartbeat
                     logger.warning(f"Heartbeat status unavailable: {e}")
-            await self._client.post(url, json=body, headers=self._headers)
+            resp = await self._client.post(url, json=body, headers=self._headers)
         except Exception as e:
             logger.warning(f"Heartbeat failed: {e}")
+            return
+        if self.on_heartbeat and resp.status_code == 200:
+            try:
+                reply = resp.json()
+            except ValueError:
+                return
+            if isinstance(reply, dict):
+                try:
+                    self.on_heartbeat(reply)
+                except Exception as e:  # never let it stop the heartbeat
+                    logger.warning(f"Heartbeat reply not applied: {e}")
 
     async def request(self, method: str, path: str, json: Optional[Dict] = None,
                       params: Optional[Dict] = None, timeout: float = 60.0):

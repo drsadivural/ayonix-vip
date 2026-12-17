@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEVICE_KEY_RE,
   base64ToFloat32,
+  edgeCameraStatuses,
   float32ToBase64,
   formatCode,
   generateDeviceKey,
@@ -96,5 +97,25 @@ describe("templates on the wire", () => {
     expect(parseEmbedding(Array(128).fill(Number.NaN))).toBeNull();
     expect(parseEmbedding("not base64!")).toBeNull();
     expect(parseEmbedding({})).toBeNull();
+  });
+});
+
+describe("camera status from a device's heartbeat", () => {
+  const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const C = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+  it("is online while the device reads the stream, an error when it cannot, and unchanged in between", () => {
+    expect(
+      edgeCameraStatuses({
+        cameras: { [A]: { state: "running", fps: 4.7 }, [B]: { state: "error", last_error: "x" }, [C]: { state: "connecting" } },
+      }),
+    ).toEqual({ online: [A], error: [B] });
+  });
+
+  it("ignores what is not a camera's id or stats", () => {
+    expect(edgeCameraStatuses({ cameras: { "1; drop table": { state: "running" }, [A]: null } })).toEqual({ online: [], error: [] });
+    expect(edgeCameraStatuses(null)).toEqual({ online: [], error: [] });
+    expect(edgeCameraStatuses({ cameras: [{ state: "running" }] })).toEqual({ online: [], error: [] });
   });
 });

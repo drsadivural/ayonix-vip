@@ -49,6 +49,7 @@ from .config import (
     LOG_FILE,
     CONFIG_DIR,
     CONFIG_FILE,
+    server_relay_url,
 )
 from .cloud_client import CloudClient
 from .edge.engine_client import EngineClient
@@ -59,7 +60,7 @@ from .discovery import engine as discovery_engine
 from .nvr import enumerate_channels as nvr_enumerate_channels
 from .streaming import router as streaming_router
 from .relay import handle_stream_start, handle_stream_stop, start_control_loop
-from .relay.control_ws import stop_control_loop
+from .relay.control_ws import set_edge_preview, stop_control_loop
 
 
 if sys.platform == "win32":
@@ -186,6 +187,34 @@ def _device_status() -> Dict[str, Any]:
 
 
 cloud.status_provider = _device_status
+
+
+def _on_heartbeat(reply: Dict[str, Any]) -> None:
+    """The server's answer to a heartbeat: where its live view relay is.
+
+    Devices paired before the server had one (or with the hosted service's
+    Cloudflare relay as their default) move to it here, without pairing
+    again; the control socket reconnects there.
+    """
+    url = server_relay_url(config.cloud_api_base, reply.get("relay_url"))
+    if not url or url == config.relay_worker_url:
+        return
+    logger.info(f"Live view: the server's relay is at {url}")
+    config.relay_worker_url = url
+    try:
+        config.save()
+    except Exception as exc:  # it is asked again with the next heartbeat after a restart
+        logger.warning(f"Could not save the relay's address: {exc}")
+    if config.is_paired:
+        stop_control_loop()
+        start_control_loop(config)
+
+
+cloud.on_heartbeat = _on_heartbeat
+# Live view of a camera the server gave this device's face processing comes
+# from there (edge/preview.py): it reads the camera already.
+if edge is not None:
+    set_edge_preview(edge.preview_source)
 
 # In-flight local discovery jobs (for async polling from tray UI)
 _discovery_jobs: Dict[str, Dict[str, Any]] = {}

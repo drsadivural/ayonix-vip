@@ -7,7 +7,7 @@
 #
 #   sudo ayonix-frs status        what is running, the engine, the database
 #   sudo ayonix-frs logs [svc]    follow the logs (web, db, auth, functions,
-#                                 ayonix-server, ...)
+#                                 relay, ayonix-server, ...)
 #   sudo ayonix-frs login         the administrator's email and password
 #   sudo ayonix-frs backup        dump the database and the stored photos to
 #                                 /opt/ayonix-frs/backups
@@ -77,6 +77,7 @@
 #   compose.yml supabase/ bin/       shipped by deploy.sh
 #   functions/ migrations/           the edge functions and the database
 #                                    schema, shipped by deploy.sh
+#   relay/                           the live view relay, shipped by deploy.sh
 #   .env                             the secrets and settings; deploys keep it
 #   admin-login                      the administrator's email and password
 #   models/ayonix_frs_1n/            the Ayonix engine package
@@ -208,7 +209,7 @@ cmd_prepare() {
   [ -z "$password" ] || [ "${#password}" -ge 8 ] || die "the administrator's password needs at least 8 characters"
 
   install_packages
-  mkdir -p "$ROOT"/{bin,models/arcface,images,incoming,backups,functions,migrations}
+  mkdir -p "$ROOT"/{bin,models/arcface,images,incoming,backups,functions,migrations,relay}
   chmod 700 "$ROOT/incoming" "$ROOT/backups"
   ln -sf "$ROOT/bin/server.sh" /usr/local/bin/ayonix-frs
 
@@ -918,10 +919,10 @@ cmd_activate() {
 
   say "starting $tag on $public_url"
   compose "${up[@]}"
-  # The functions are files on disk, read when the runtime starts.
-  [ -n "$recreate" ] || compose restart functions >/dev/null
+  # The functions and the relay are files on disk, read when they start.
+  [ -n "$recreate" ] || compose restart functions relay >/dev/null
   say "waiting for the engine to load"
-  if ! wait_stack 480 ayonix-functions ayonix-web ayonix-realtime \
+  if ! wait_stack 480 ayonix-functions ayonix-web ayonix-realtime ayonix-relay \
        || ! cmd_admin || ! check_console; then
     say "engine: $(health_json)"
     [ -n "$previous" ] && [ "$previous" != "$tag" ] && say "the previous deploy ($previous) is still on disk: sudo ayonix-frs rollback"

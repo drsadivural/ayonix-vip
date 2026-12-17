@@ -157,3 +157,24 @@ export function parseEmbedding(x: unknown): number[] | null {
   const out = Array.from(v, Number);
   return out.every(Number.isFinite) ? out : null;
 }
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The status of a device's cameras, from the per-camera stats its heartbeat
+ * carries (gateway/service/edge/manager.py, stats()): reading the stream is
+ * ONLINE, an error is ERROR. Connecting and the like say nothing either way,
+ * so a camera that reconnects does not flicker.
+ */
+export function edgeCameraStatuses(stats: unknown): { online: string[]; error: string[] } {
+  const out = { online: [] as string[], error: [] as string[] };
+  const cams = (stats as { cameras?: unknown } | null)?.cameras;
+  if (!cams || typeof cams !== "object" || Array.isArray(cams)) return out;
+  for (const [id, s] of Object.entries(cams as Record<string, unknown>).slice(0, 500)) {
+    if (!UUID_RE.test(id) || !s || typeof s !== "object") continue;
+    const state = (s as { state?: unknown }).state;
+    if (state === "running") out.online.push(id);
+    else if (state === "error") out.error.push(id);
+  }
+  return out;
+}

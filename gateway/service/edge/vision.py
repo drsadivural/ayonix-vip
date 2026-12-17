@@ -123,3 +123,20 @@ def crop_face(frame, det: FaceDet, margin: float = 0.6, max_side: int = 400, jpe
         "frame_bbox": [round(v, 1) for v in det.box],
         "size": [int(crop.shape[1]), int(crop.shape[0])],
     }
+
+
+def encode_preview(frame, max_width: int = 960, quality: int = 70):
+    """A frame for live view: at most `max_width` wide, as JPEG.
+
+    Returns (jpeg, scale, width, height), the scale being the preview's size
+    over the frame's (what face boxes are multiplied by), or None.
+    """
+    import cv2
+
+    h, w = frame.shape[:2]
+    scale = min(1.0, max_width / float(w)) if w else 1.0
+    img = frame if scale >= 1.0 else cv2.resize(frame, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    if not ok:
+        return None
+    return buf.tobytes(), scale, int(img.shape[1]), int(img.shape[0])

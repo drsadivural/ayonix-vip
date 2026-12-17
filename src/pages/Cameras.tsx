@@ -13,6 +13,8 @@ import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerDescription, Dr
 import IpChangeBanner from "@/components/cameras/IpChangeBanner";
 import EditCameraDialog from "@/components/cameras/EditCameraDialog";
 import { RelayPlayer } from "@/components/cameras/RelayPlayer";
+import { CameraFaces } from "@/components/cameras/CameraFaces";
+import { isEdgeCamera, liveStatus } from "@/lib/cameraStatus";
 import WebcamTile from "@/components/verification/WebcamTile";
 import { functionUrl } from "@/lib/backend";
 
@@ -75,6 +77,9 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
   const handleClose = () => {
     onClose();
   };
+  const status = liveStatus(cam);
+  // The faces this camera saw and who they were, beside its video.
+  const showFaces = !isOfflineMode && cam.type !== "WEBCAM";
 
   return (
     <div className="glass-card rounded p-6 opacity-0 animate-fade-in">
@@ -93,10 +98,11 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
           <button onClick={handleClose} className="text-muted-foreground hover:text-foreground transition-colors text-sm">{t("cameras.close")}</button>
         </div>
       </div>
+      <div className={showFaces ? "grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]" : ""}>
       <div className="aspect-video bg-background rounded flex items-center justify-center border border-border/30 overflow-hidden relative">
         {cam.type === "WEBCAM" ? (
           <WebcamTile tileId={`camera-page-${cam.id}`} label={cam.name} />
-        ) : cam.status === "ONLINE" && isOfflineMode && mjpegSrc ? (
+        ) : status === "ONLINE" && isOfflineMode && mjpegSrc ? (
           <>
             <img
               key={mjpegSrc}
@@ -120,19 +126,23 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
               </div>
             )}
           </>
-        ) : cam.status === "ONLINE" && !isOfflineMode ? (
-          // Cloud mode: stream exclusively over the Cloudflare HTTPS/WSS relay.
-          // Never load LAN HTTP URLs from the browser.
+        ) : !isOfflineMode && (status === "ONLINE" || isEdgeCamera(cam)) ? (
+          // Cloud mode: stream exclusively over the HTTPS/WSS relay (the
+          // server's own, or the hosted service's). Never load LAN HTTP URLs
+          // from the browser. A camera on an AI box is always tried: the relay
+          // says what it is waiting for when its device is away.
           <div className="w-full h-full">
-            <RelayPlayer cam={cam} quality="main" showStatusPanel />
+            <RelayPlayer cam={cam} quality="main" showStatusPanel={!isEdgeCamera(cam)} />
           </div>
         ) : (
           <div className="text-center">
             <Camera className="w-12 h-12 text-muted-foreground/30 mx-auto mb-3" strokeWidth={1} />
-            <p className="text-sm text-muted-foreground">{cam.status === "ONLINE" ? t("cameras.liveStream") : "Camera offline"}</p>
+            <p className="text-sm text-muted-foreground">{status === "ONLINE" ? t("cameras.liveStream") : "Camera offline"}</p>
             <p className="text-xs text-muted-foreground/50 mt-1">{cam.rtsp_url || cam.ip}</p>
           </div>
         )}
+      </div>
+      {showFaces && <CameraFaces cameraId={cam.id} />}
       </div>
       <IpChangeBanner camera={cam} />
       {showEdit && <EditCameraDialog camera={cam} onClose={() => setShowEdit(false)} />}
@@ -228,16 +238,22 @@ const CameraThumbnail = ({ cam }: { cam: CameraRow }) => {
   );
 };
 
-const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: string) => string; onClick: () => void; delayMs?: number }) => (
+const EDGE_ROLE_LABEL: Record<string, string> = { detection: "Detection", extraction: "Extraction", recognition: "Recognition" };
+
+const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: string) => string; onClick: () => void; delayMs?: number }) => {
+  const status = liveStatus(cam);
+  return (
   <div
-    className={`glass-card rounded overflow-hidden group cursor-pointer transition-all duration-500 hover:border-primary/20 opacity-0 animate-fade-in ${cam.status !== "ONLINE" ? "opacity-60" : ""}`}
+    className={`glass-card rounded overflow-hidden group cursor-pointer transition-all duration-500 hover:border-primary/20 opacity-0 animate-fade-in ${status !== "ONLINE" ? "opacity-60" : ""}`}
     style={{ animationDelay: `${delayMs}ms` }}
     onClick={onClick}>
     <div className="aspect-video bg-background relative flex items-center justify-center">
       <CameraThumbnail cam={cam} />
-      {cam.status === "ONLINE" && (
+      {status === "ONLINE" && (
         <>
-          <div className="absolute top-2 left-2"><span className="flex items-center gap-1 text-10 bg-background/80 px-2 py-0.5 rounded text-muted-foreground">{cam.resolution} · {cam.fps}fps</span></div>
+          {(cam.resolution || cam.fps) && (
+            <div className="absolute top-2 left-2"><span className="flex items-center gap-1 text-10 bg-background/80 px-2 py-0.5 rounded text-muted-foreground">{[cam.resolution, cam.fps ? `${cam.fps}fps` : null].filter(Boolean).join(" · ")}</span></div>
+          )}
           <div className="absolute top-2 right-2"><span className="w-2 h-2 rounded-full bg-success block animate-pulse" /></div>
           <div className="absolute inset-0 bg-primary/0 group-hover:bg-primary/5 transition-colors duration-500 flex items-center justify-center">
             <Maximize2 className="w-6 h-6 text-foreground opacity-0 group-hover:opacity-50 transition-opacity duration-300" strokeWidth={1} />
@@ -250,6 +266,7 @@ const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: s
         <div className="flex items-center gap-2">
           <span className="text-sm text-foreground">{cam.name}</span>
           {cam.gateway_id && <span className="text-9 px-1.5 py-0.5 rounded bg-primary/10 text-gold border border-primary/20 uppercase tracking-wider">Gateway</span>}
+          {cam.edge_role && <span title="What the device that reads it does with its faces" className="text-9 px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">{EDGE_ROLE_LABEL[cam.edge_role] ?? cam.edge_role}</span>}
           {(cam as any).channel_number != null && <span className="text-9 px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">CH {(cam as any).channel_number}</span>}
           {cam.discovered_ip && cam.discovered_ip !== cam.ip && (
             <span
@@ -259,12 +276,13 @@ const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: s
             </span>
           )}
         </div>
-        <StatusIndicator status={cam.status} t={t} />
+        <StatusIndicator status={status} t={t} />
       </div>
       <div className="flex items-center justify-between"><span className="text-xs text-muted-foreground font-mono">{cam.ip || "—"}</span><span className="text-xs text-muted-foreground uppercase">{cam.type}</span></div>
     </div>
   </div>
-);
+  );
+};
 
 const Cameras = () => {
   const { t } = useI18n();
@@ -482,7 +500,7 @@ const Cameras = () => {
     setOnvifCreds(prev => ({ ...prev, [field]: value }));
   }, []);
 
-  const onlineCount = cameras.filter(c => c.status === "ONLINE").length;
+  const onlineCount = cameras.filter(c => liveStatus(c) === "ONLINE").length;
 
   // Helper: check if a discovered device is already saved
   const isCameraAlreadyAdded = useCallback((dev: DiscoveredDevice) => {

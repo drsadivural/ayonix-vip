@@ -10,17 +10,60 @@ and processed `fps` times a second.
 A recording (a video file, which knows how many frames it has; a camera's
 stream does not) is played in real time instead, as a camera would show it,
 and starts again at its end: for trying a role out on recorded video.
+
+While somebody watches the camera (live view, edge/preview.py), the worker
+also keeps its newest frame as JPEG, PREVIEW_FPS times a second, with the
+faces it is following and what each was recognised as so far.
 """
 from __future__ import annotations
 
 import logging
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .tracking import FaceTracker, Report
+from .tracking import FaceTracker, Report, Track
 
 logger = logging.getLogger("ayonix.edge.worker")
+
+# Live view: a request keeps the preview on this long (the viewer's socket
+# asks again with each frame it takes); frames a second, and their size.
+PREVIEW_HOLD = 5.0
+PREVIEW_FPS = 10.0
+PREVIEW_MAX_WIDTH = 960
+PREVIEW_QUALITY = 70
+# A face not seen for this long is no longer drawn.
+PREVIEW_FACE_AGE = 0.6
+
+
+def preview_faces(
+    tracks: List[Track], now: float, scale: float,
+    label_for: Optional[Callable[[int], Optional[Tuple[str, Optional[str], Optional[float]]]]],
+) -> List[Dict[str, Any]]:
+    """The faces to draw on a preview frame: each followed face's box (in the
+    preview's pixels) and, once the server or the gallery has answered, who
+    it is ("match", with the name and confidence) or that nobody matched
+    ("unknown"). Until then it is "pending"."""
+    out: List[Dict[str, Any]] = []
+    for t in tracks:
+        if now - t.last_seen > PREVIEW_FACE_AGE:
+            continue
+        x, y, w, h = t.box
+        face: Dict[str, Any] = {
+            "box": [round(x * scale, 1), round(y * scale, 1), round(w * scale, 1), round(h * scale, 1)],
+            "track": t.id,
+            "kind": "pending",
+        }
+        label = label_for(t.id) if label_for else None
+        if label:
+            kind, name, confidence = label
+            face["kind"] = kind
+            if name:
+                face["name"] = name
+            if confidence is not None:
+                face["confidence"] = round(float(confidence), 3)
+        out.append(face)
+    return out
 
 
 def recording_fps(cap: Any, cv2: Any) -> float:
@@ -47,6 +90,8 @@ class CameraWorker(threading.Thread):
         crop: Callable[[Any, Any], Optional[Dict[str, Any]]],
         fps: float = 5.0,
         label: str = "",
+        encode: Optional[Callable[[Any, int, int], Optional[Tuple[bytes, float, int, int]]]] = None,
+        label_for: Optional[Callable[[int], Any]] = None,
     ):
         super().__init__(daemon=True, name=f"edge-camera-{camera_id[:8]}")
         self.camera_id = camera_id
@@ -57,6 +102,14 @@ class CameraWorker(threading.Thread):
         self._detector_factory = detector_factory
         self._crop = crop
         self._stop_event = threading.Event()
+        # Live view (see the module's docstring): `encode(frame, max_width,
+        # quality)` -> (jpeg, scale, width, height); `label_for(track id)` ->
+        # (kind, name, confidence) or None.
+        self._encode = encode
+        self._label_for = label_for
+        self._preview_until = 0.0
+        # (number, jpeg, faces): the number goes up with each new frame.
+        self.preview: Tuple[int, Optional[bytes], Optional[Dict[str, Any]]] = (0, None, None)
         self.stats: Dict[str, Any] = {
             "state": "starting", "frames": 0, "faces": 0, "reports": 0,
             "reconnects": 0, "last_error": None, "fps": 0.0, "since": time.time(),
@@ -64,6 +117,29 @@ class CameraWorker(threading.Thread):
 
     def stop(self) -> None:
         self._stop_event.set()
+
+    def want_preview(self) -> None:
+        """Somebody is watching: keep a preview for the next PREVIEW_HOLD seconds."""
+        self._preview_until = time.monotonic() + PREVIEW_HOLD
+
+    @property
+    def previewing(self) -> bool:
+        return time.monotonic() < self._preview_until
+
+    def publish_preview(self, frame: Any, tracks: List[Track], now: float) -> None:
+        """Encode `frame` for live view, with the faces being followed."""
+        if self._encode is None:
+            return
+        try:
+            encoded = self._encode(frame, PREVIEW_MAX_WIDTH, PREVIEW_QUALITY)
+        except Exception as exc:  # pragma: no cover - depends on OpenCV
+            self._set(last_error=f"preview: {exc}")
+            return
+        if not encoded:
+            return
+        jpeg, scale, width, height = encoded
+        faces = {"size": [width, height], "faces": preview_faces(tracks, now, scale, self._label_for)}
+        self.preview = (self.preview[0] + 1, jpeg, faces)
 
     @property
     def stopping(self) -> bool:
@@ -103,6 +179,7 @@ class CameraWorker(threading.Thread):
             backoff = 2.0
             interval = 1.0 / self.fps
             next_at = 0.0
+            next_preview_at = 0.0
             misses = 0
             window_start, window_frames = time.monotonic(), 0
             src_fps = recording_fps(cap, cv2)
@@ -126,25 +203,34 @@ class CameraWorker(threading.Thread):
                 misses = 0
                 played += 1
                 now = time.monotonic()
-                if now < next_at:
+                # Faces are looked for `fps` times a second; while somebody
+                # watches, frames are also kept for them, more often.
+                detect_due = now >= next_at
+                preview_due = now < self._preview_until and now >= next_preview_at
+                if not detect_due and not preview_due:
                     continue
-                next_at = now + interval
                 ok, frame = cap.retrieve()
                 if not ok or frame is None:
                     continue
-                self.stats["frames"] += 1
-                window_frames += 1
-                if now - window_start >= 5.0:
-                    self.stats["fps"] = round(window_frames / (now - window_start), 1)
-                    window_start, window_frames = now, 0
-                try:
-                    dets = detector.detect(frame)
-                except Exception as exc:
-                    self._set(last_error=f"detector: {exc}")
-                    continue
-                self.stats["faces"] += len(dets)
-                for r in tracker.update(dets, now, capture=lambda d, f=frame: self._crop(f, d)):
-                    self._emit(r)
+                if detect_due:
+                    next_at = now + interval
+                    self.stats["frames"] += 1
+                    window_frames += 1
+                    if now - window_start >= 5.0:
+                        self.stats["fps"] = round(window_frames / (now - window_start), 1)
+                        window_start, window_frames = now, 0
+                    try:
+                        dets = detector.detect(frame)
+                    except Exception as exc:
+                        self._set(last_error=f"detector: {exc}")
+                        dets = None
+                    if dets is not None:
+                        self.stats["faces"] += len(dets)
+                        for r in tracker.update(dets, now, capture=lambda d, f=frame: self._crop(f, d)):
+                            self._emit(r)
+                if preview_due:
+                    next_preview_at = now + 1.0 / PREVIEW_FPS
+                    self.publish_preview(frame, tracker.tracks, now)
             for r in tracker.flush(time.monotonic()):
                 self._emit(r)
             cap.release()

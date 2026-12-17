@@ -298,9 +298,11 @@ def _status(config_dir: Path, out: "_Output") -> int:
     if cfg.is_paired:
         lines.append(f"Server:   {urlparse(cfg.cloud_api_base or '').netloc or cfg.cloud_api_base}")
     if "relay_connected" in info:
-        # The Cloudflare relay for live view through the hosted service; a
-        # self-hosted server does not use it, so "not connected" is normal there.
-        lines.append(f"Relay:    {'connected' if info['relay_connected'] else 'not connected'} (cloud live view only)")
+        # The live view relay: the server's own (it says where with each
+        # heartbeat), or the hosted service's.
+        where = urlparse(cfg.relay_worker_url or "").netloc
+        lines.append(f"Live view: {'connected' if info['relay_connected'] else 'not connected'}"
+                     + (f" ({where})" if where else ""))
     if "cameras" in info:
         lines.append(f"Cameras:  {info['cameras']}")
     if cfg.engine_url:
