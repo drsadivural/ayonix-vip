@@ -694,9 +694,11 @@ def test_the_live_view_encoder_takes_the_newest_frame_and_never_holds_up_the_cam
                 break
             _time.sleep(0.005)
         start = _time.monotonic()
+        assert not enc.waiting
         for n in range(2, 7):                              # the camera goes on while frame 1 is encoded
             enc.offer(n, 0.0)
         assert _time.monotonic() - start < 0.05
+        assert enc.waiting                                 # one frame ready for when 1 is done
         gate.set()
         assert enc.wait_idle(5)
         assert published == [1, 6]                         # 2..5 were overtaken by 6: never an old frame
@@ -727,6 +729,24 @@ async def test_the_preview_source_takes_each_new_frame_once_and_keeps_the_previe
     hosted["cam"] = False                         # moved to another device
     with pytest.raises(LookupError):
         await src.next_frame(0.05)
+
+
+async def test_a_new_live_view_starts_from_the_next_frame_not_one_left_from_before():
+    class W:
+        def __init__(self):
+            self.preview = (5, b"minutes-old", {"size": [2, 2], "faces": [{"box": [0, 0, 1, 1], "kind": "match"}]})
+            self.stats = {}
+
+        def want_preview(self, width=None):
+            pass
+
+    w = W()
+    src = PreviewSource("cam", worker_for=lambda cid: w, hosted=lambda cid: True)
+    await src.open()
+    assert await src.next_frame(0.05) is None            # the leftover is not sent
+    w.preview = (6, b"now", {"size": [2, 2], "faces": []})
+    frame = await src.next_frame(0.5)
+    assert frame.jpeg == b"now"
 
 
 async def test_only_a_hosted_camera_has_a_preview_source():
@@ -843,4 +863,7 @@ def test_live_view_keeps_its_pace_while_a_slow_face_search_runs(monkeypatch):
     assert len(set(previews)) == len(previews)         # each a new frame
     assert 3 <= w.stats["frames"] <= 11, w.stats       # 0.25 s a search: at most 4 a second
     assert w.stats["faces"] == w.stats["frames"]
+    # What the camera sends, and what live view made of it, for the console.
+    assert 18 <= w.stats["source_fps"] <= 30, w.stats
+    assert w.stats["preview_fps"] >= 8, w.stats
     assert w.stats["state"] == "stopped" and not w.is_alive()

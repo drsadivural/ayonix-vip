@@ -89,6 +89,11 @@ describe("scan results and camera state", () => {
   it("says how a camera is doing on its device", () => {
     expect(cameraState(undefined, false).tone).toBe("idle");
     expect(cameraState({ state: "running", fps: 5 }, true)).toEqual({ label: "running · 5 fps", tone: "ok" });
+    // A newer agent also says what the camera itself sends: it caps live view.
+    expect(cameraState({ state: "running", fps: 3, source_fps: 6.1 }, true)).toEqual({
+      label: "running · camera 6.1 fps · 3 face searches/s",
+      tone: "ok",
+    });
     expect(cameraState({ state: "running", fallback: "no engine" }, true).tone).toBe("warn");
     expect(cameraState({ state: "error", last_error: "could not open the stream" }, true)).toEqual({
       label: "could not open the stream", tone: "bad",

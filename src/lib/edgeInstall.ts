@@ -152,7 +152,12 @@ export interface DeviceCapabilities {
 
 export interface CameraRunStats {
   state?: string;
+  /** Face searches a second. */
   fps?: number;
+  /** Frames a second the camera's stream delivers (agents from 2a47d0f on). */
+  source_fps?: number;
+  /** Live view frames a second, while somebody watches. */
+  preview_fps?: number;
   faces?: number;
   reports?: number;
   last_error?: string | null;

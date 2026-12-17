@@ -264,6 +264,11 @@ class PreviewEncoder:
     def idle(self) -> bool:
         return not self._busy and self._job is None
 
+    @property
+    def waiting(self) -> bool:
+        """A frame is already waiting for its turn."""
+        return self._job is not None
+
     def offer(self, frame: Any, at: float) -> None:
         """Encode this frame (seen at `at`) next, in place of any still waiting."""
         with self._cv:
@@ -444,6 +449,8 @@ class CameraWorker(threading.Thread):
             misses = 0
             src_fps = recording_fps(cap, cv2)
             played, play_start, replay = 0, time.monotonic(), False
+            # What the camera sends and what live view makes of it, a second.
+            window_at, grabbed, encoded = time.monotonic(), 0, encoder.encoded
             while not self._stop_event.is_set():
                 if src_fps:
                     # A recording: each frame at its time, as it was filmed.
@@ -462,13 +469,19 @@ class CameraWorker(threading.Thread):
                     continue
                 misses = 0
                 played += 1
+                grabbed += 1
                 now = time.monotonic()
+                if now - window_at >= 2.0:
+                    self.stats["source_fps"] = round(grabbed / (now - window_at), 1)
+                    self.stats["preview_fps"] = round((encoder.encoded - encoded) / (now - window_at), 1)
+                    window_at, grabbed, encoded = now, 0, encoder.encoded
                 # Faces are looked for up to `fps` times a second, when the
                 # search is free; while somebody watches, frames also go to
-                # the live view's encoder, more often, when it is free:
-                # neither holds up reading the stream.
+                # the live view's encoder: the next one waits while it
+                # encodes another, so it never sits idle until the camera's
+                # next frame. Neither holds up reading the stream.
                 search_due = now >= next_at and search.idle
-                preview_due = now < self._preview_until and now >= next_preview_at and encoder.idle
+                preview_due = now < self._preview_until and now >= next_preview_at and not encoder.waiting
                 if not search_due and not preview_due:
                     continue
                 ok, frame = cap.retrieve()

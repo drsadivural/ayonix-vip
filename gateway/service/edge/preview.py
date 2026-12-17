@@ -40,7 +40,10 @@ class PreviewSource:
         self.max_width = PREVIEW_SUB_WIDTH if quality == "sub" else PREVIEW_MAX_WIDTH
 
     async def open(self) -> None:
-        self._seen = 0
+        # From the next frame on: the worker may still hold the last one of
+        # an earlier session, minutes old, with its faces.
+        worker = self._worker_for(self.camera_id)
+        self._seen = worker.preview[0] if worker is not None else 0
 
     async def next_frame(self, timeout: float) -> Optional[Frame]:
         deadline = time.monotonic() + timeout

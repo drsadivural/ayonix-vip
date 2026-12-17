@@ -15,6 +15,14 @@ export function cameraState(stats: CameraRunStats | undefined, online: boolean):
   if (stats.state === "running") {
     if (stats.send_error) return { label: `running · sending failed: ${stats.send_error}`, tone: "warn" };
     if (stats.fallback) return { label: `running · ${stats.fallback}`, tone: "warn" };
+    // What the camera sends, when the device says (it caps live view), then
+    // how often faces are looked for. Older agents report only the latter.
+    if (stats.source_fps) {
+      return {
+        label: `running · camera ${stats.source_fps} fps${stats.fps ? ` · ${stats.fps} face searches/s` : ""}`,
+        tone: "ok",
+      };
+    }
     return { label: `running${stats.fps ? ` · ${stats.fps} fps` : ""}`, tone: "ok" };
   }
   if (stats.state === "error") return { label: stats.last_error || "error", tone: "bad" };
