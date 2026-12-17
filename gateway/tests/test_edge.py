@@ -351,7 +351,7 @@ async def test_the_engine_client_sends_the_key_and_reports_an_unset_engine_as_no
 from gateway.service.config import server_relay_url  # noqa: E402
 from gateway.service.edge.preview import PreviewSource  # noqa: E402
 from gateway.service.edge.tracking import Track  # noqa: E402
-from gateway.service.edge.worker import CameraWorker, preview_faces  # noqa: E402
+from gateway.service.edge.worker import CameraWorker, FaceSearch, preview_faces  # noqa: E402
 
 
 async def test_live_view_names_each_face_as_the_server_answered():
@@ -453,3 +453,102 @@ def test_the_relay_is_reached_where_the_server_is():
     assert server_relay_url(None, "https://x/relay") is None
     assert server_relay_url(api, "javascript:alert(1)") is None
     assert server_relay_url(api, "https://x/../etc") is None
+
+
+def test_the_face_search_takes_one_frame_at_a_time_in_its_own_thread():
+    import threading
+    import time as _time
+
+    release = threading.Event()
+    searched = []
+
+    class SlowDetector:
+        def detect(self, frame):
+            searched.append(frame)
+            release.wait(5)
+            return [face()]
+
+    reports, stats = [], {"frames": 0, "faces": 0, "fps": 0.0}
+    s = FaceSearch(SlowDetector(), crop=lambda f, d: {"jpeg": b"x", "from": f}, emit=reports.append,
+                   stats=stats, on_error=lambda m: None)
+    try:
+        assert s.offer("f1", 0.0) is True
+        for _ in range(200):
+            if searched:
+                break
+            _time.sleep(0.01)
+        assert s.offer("f2", 0.1) is False        # still on f1: the camera goes on without it
+        assert not s.idle
+        release.set()
+        assert s.wait_idle(5) and s.idle
+        for frame, at in (("g1", 0.5), ("g2", 1.6)):
+            assert s.offer(frame, at)
+            assert s.wait_idle(5)
+        assert searched == ["f1", "g1", "g2"] and stats["frames"] == 3 and stats["faces"] == 3
+        # The face, seen 1.6 s: reported once, its crop from a frame that was searched.
+        assert len(reports) == 1 and reports[0].payload["from"] in searched
+        assert len(s.tracks()) == 1
+        s.flush(2.0)
+        assert s.tracks() == []
+    finally:
+        s.close()
+
+
+def test_live_view_keeps_its_pace_while_a_slow_face_search_runs(monkeypatch):
+    """On a slow CPU (a Raspberry Pi's) one search takes longer than several
+    frames: the camera's frames, and its live view, must not wait for it."""
+    import sys
+    import time as _time
+
+    class Camera:  # a 25 fps stream, as OpenCV gives it
+        def __init__(self, url, api):
+            self.n = 0
+
+        def isOpened(self):
+            return True
+
+        def set(self, *args):
+            return True
+
+        def get(self, prop):
+            return 0  # a stream: no frame count
+
+        def grab(self):
+            _time.sleep(0.04)
+            self.n += 1
+            return True
+
+        def retrieve(self):
+            return True, f"frame-{self.n}"
+
+        def release(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "cv2", SimpleNamespace(
+        VideoCapture=Camera, CAP_FFMPEG=1900, CAP_PROP_BUFFERSIZE=38, CAP_PROP_FRAME_COUNT=7, CAP_PROP_FPS=5))
+
+    class Slow:
+        def detect(self, frame):
+            _time.sleep(0.25)
+            return [face()]
+
+    previews = []
+    w = CameraWorker("cam", "rtsp://x", on_report=lambda *a: None, detector_factory=Slow,
+                     crop=lambda f, d: {"jpeg": b"x"}, fps=5.0,
+                     encode=lambda frame, width, q: (previews.append(frame) or b"jpeg", 1.0, 640, 360),
+                     label_for=lambda tid: None)
+    w.start()
+    try:
+        end = _time.monotonic() + 2.5
+        while _time.monotonic() < end:
+            w.want_preview()
+            _time.sleep(0.1)
+    finally:
+        w.stop()
+        w.join(5)
+    # About 12 live frames a second; with the search in the camera's loop it was 4.
+    assert len(previews) >= 15, len(previews)
+    assert len(set(previews)) == len(previews)         # each a new frame
+    assert 3 <= w.stats["frames"] <= 11, w.stats       # 0.25 s a search: at most 4 a second
+    assert w.stats["faces"] == w.stats["frames"]
+    assert w.stats["state"] == "stopped" and not w.is_alive()

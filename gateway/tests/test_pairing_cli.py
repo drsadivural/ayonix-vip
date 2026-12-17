@@ -241,6 +241,33 @@ def test_status_reports_pairing_and_a_stopped_service(cloud, home, capsys):
     assert "gateway_token" not in info
 
 
+def test_status_counts_the_cameras_the_server_gave_an_ai_box(cloud, home, monkeypatch, capsys):
+    """An AI box's cameras come from the server: "Cameras: 0" (the gateway's
+    own list) read as if it had none."""
+    assert run("pair", "--key", VALID_KEY, "--api", cloud.api_base, "--config-dir", str(home), "--kind", "aibox") == 0
+    capsys.readouterr()
+    answers = {
+        "/relay/status": {"control_ws": {"connected": True}},
+        "/v1/cameras": [],
+        "/edge/status": {"available": True, "cameras": [
+            {"name": "Door", "role": "detection", "state": "running", "fps": 4.5},
+            {"name": "Yard", "role": "recognition", "state": "error", "last_error": "could not open the stream"},
+        ]},
+    }
+    monkeypatch.setattr(cli, "_service_health", lambda: {"version": "t"})
+    monkeypatch.setattr(cli, "_api_key", lambda d: "k")
+    monkeypatch.setattr(cli, "_local_get", lambda path, key: answers.get(path))
+    assert run("status", "--config-dir", str(home)) == 0
+    out = capsys.readouterr().out
+    assert "Cameras:  2 from the server, 1 running" in out
+    assert "Door: running, 4.5 fps (face detection)" in out
+    assert "Yard: error: could not open the stream (recognition)" in out
+    # None yet: say where they come from.
+    answers["/edge/status"] = {"available": True, "cameras": []}
+    assert run("status", "--config-dir", str(home)) == 0
+    assert "Cameras:  none yet (add them in the console → Gateways)" in capsys.readouterr().out
+
+
 def test_bad_usage_is_64_not_2(home):
     # argparse's own exit code is 2, which would read as "code rejected".
     assert run("pair", "--config-dir", str(home)) == 64

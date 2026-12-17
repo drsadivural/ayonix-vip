@@ -282,12 +282,18 @@ def _status(config_dir: Path, out: "_Output") -> int:
     if health is not None and key:
         relay = _local_get("/relay/status", key)
         cameras = _local_get("/v1/cameras", key)
+        edge = _local_get("/edge/status", key)
         if isinstance(relay, dict):
             info["relay_connected"] = bool((relay.get("control_ws") or {}).get("connected"))
         if isinstance(cameras, list):
             info["cameras"] = len(cameras)
         elif isinstance(cameras, dict) and isinstance(cameras.get("cameras"), list):
             info["cameras"] = len(cameras["cameras"])
+        if isinstance(edge, dict) and isinstance(edge.get("cameras"), list):
+            info["edge_cameras"] = [
+                {k: c.get(k) for k in ("name", "role", "state", "fps", "last_error")}
+                for c in edge["cameras"] if isinstance(c, dict)
+            ]
 
     lines = [f"Ayonix Camera Gateway {VERSION}"]
     lines.append(
@@ -303,12 +309,43 @@ def _status(config_dir: Path, out: "_Output") -> int:
         where = urlparse(cfg.relay_worker_url or "").netloc
         lines.append(f"Live view: {'connected' if info['relay_connected'] else 'not connected'}"
                      + (f" ({where})" if where else ""))
-    if "cameras" in info:
-        lines.append(f"Cameras:  {info['cameras']}")
+    lines += _camera_lines(info, cfg.kind)
     if cfg.engine_url:
         lines.append(f"Engine:   {cfg.engine_url}")
     out.ok("\n".join(lines), **info)
     return EXIT_OK
+
+
+_ROLE_NAMES = {"detection": "face detection", "extraction": "feature extraction", "recognition": "recognition"}
+
+
+def _camera_lines(info: Dict[str, Any], kind: Optional[str]) -> List[str]:
+    """The cameras: those the server gave this device's face processing (an
+    AI box's), each with how it runs, and those the gateway found itself."""
+    edge = info.get("edge_cameras")
+    found = info.get("cameras")
+    if not edge:
+        if found:
+            return [f"Cameras:  {found} found on this network"]
+        if kind in ("aibox", "nvr") or edge is not None:
+            return ["Cameras:  none yet (add them in the console → Gateways)"]
+        return [f"Cameras:  {found}"] if found is not None else []
+    running = sum(1 for c in edge if c.get("state") == "running")
+    head = f"Cameras:  {len(edge)} from the server, {running} running"
+    if found:
+        head += f"; {found} found on this network"
+    lines = [head]
+    for c in edge[:10]:
+        how = c.get("state") or "waiting"
+        if c.get("state") == "running" and c.get("fps"):
+            how += f", {c['fps']} fps"
+        elif c.get("state") == "error" and c.get("last_error"):
+            how += f": {c['last_error']}"
+        role = _ROLE_NAMES.get(c.get("role") or "", c.get("role") or "")
+        lines.append(f"          {c.get('name') or 'camera'}: {how}" + (f" ({role})" if role else ""))
+    if len(edge) > 10:
+        lines.append(f"          and {len(edge) - 10} more")
+    return lines
 
 
 def _unreadable_ca_hint() -> str:
