@@ -168,9 +168,10 @@ try {
 
 if (-not (Test-Path $venvPy)) { Invoke-Native 'making the venv' $python @('-m', 'venv', (Join-Path $Root 'venv')) }
 # netifaces has no Windows build for this Python and is optional (the camera
-# scan falls back to the main network without it).
+# scan falls back to the main network without it); pystray and Pillow are the
+# tray app's, which the agent does not run.
 $wanted = @(Get-Content (Join-Path $Root 'src\requirements.txt'), (Join-Path $Root 'src\requirements-edge.txt') |
-  Where-Object { $_ -notmatch '^\s*(#|$)' -and $_ -notmatch '^\s*netifaces\b' } | ForEach-Object { $_.Trim() })
+  Where-Object { $_ -notmatch '^\s*(#|$)' -and $_ -notmatch '^\s*(netifaces|pystray|Pillow)\b' } | ForEach-Object { $_.Trim() })
 $stamp = Join-Path $Root 'venv\requirements.installed'
 if (-not (Test-Path $stamp) -or (Get-Content -Raw $stamp) -ne ($wanted -join "`n")) {
   'installing the Python packages (a few minutes the first time)'

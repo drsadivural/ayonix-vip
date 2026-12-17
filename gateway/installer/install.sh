@@ -116,11 +116,26 @@ if [ "$MODE" = "source" ]; then
     2>/dev/null || need_pkgs+=(python3-dev)
   command -v gcc >/dev/null || need_pkgs+=(build-essential)
 fi
+# Ubuntu's mirrors are briefly out of step now and then (a package the index
+# lists answers 404): refresh and try again, the second time over IPv4.
+apt_install() {
+  local attempt opts=()
+  for attempt in 1 2 3; do
+    if DEBIAN_FRONTEND=noninteractive apt-get "${opts[@]}" update -qq \
+       && DEBIAN_FRONTEND=noninteractive apt-get "${opts[@]}" install -y -qq --fix-missing "$@" >/dev/null; then
+      return 0
+    fi
+    [ "$attempt" -lt 3 ] || break
+    say "Ubuntu's package server did not have everything; trying again in 15 s"
+    sleep 15
+    opts=(-o Acquire::ForceIPv4=true)
+  done
+  die "Could not install $* from Ubuntu's package servers. Check: sudo apt-get update && sudo apt-get install $*"
+}
 if [ ${#need_pkgs[@]} -gt 0 ]; then
   if command -v apt-get >/dev/null; then
     say "Installing ${need_pkgs[*]}"
-    DEBIAN_FRONTEND=noninteractive apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${need_pkgs[@]}" >/dev/null
+    apt_install "${need_pkgs[@]}"
   else
     die "Please install: ${need_pkgs[*]} (no apt-get on this system)"
   fi
@@ -163,7 +178,12 @@ else
     python3 -m venv "$APP_DIR/venv"
   fi
   "$APP_DIR/venv/bin/python" -m pip install --quiet --upgrade pip
-  "$APP_DIR/venv/bin/python" -m pip install --quiet -r "$APP_DIR/src/requirements.txt"
+  # The service's packages: requirements.txt less the tray app's (pystray,
+  # Pillow), which a service never imports and which have no ready-made
+  # build for the newest Pythons (Ubuntu 26.10's 3.14), only a source build
+  # that needs image libraries.
+  grep -vE '^(pystray|Pillow)([^A-Za-z0-9_.-]|$)' "$APP_DIR/src/requirements.txt" > "$APP_DIR/requirements.service.txt"
+  "$APP_DIR/venv/bin/python" -m pip install --quiet -r "$APP_DIR/requirements.service.txt"
   if [ "$EDGE" = 1 ] || [ -f "$APP_DIR/models/yunet.onnx" ]; then
     # An update of a device that does face processing keeps it.
     [ -f "$APP_DIR/src/requirements-edge.txt" ] || die "This package has no face processing (requirements-edge.txt)."
