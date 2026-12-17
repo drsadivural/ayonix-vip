@@ -32,6 +32,7 @@ import ssl
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -294,8 +295,12 @@ def _status(config_dir: Path, out: "_Output") -> int:
         else "Paired:   no — run: ayonix-gateway pair --code <code from frs.ayonix.com>"
     )
     lines.append(f"Service:  {'running ' + str(info['service_version']) if health else 'not running'}")
+    if cfg.is_paired:
+        lines.append(f"Server:   {urlparse(cfg.cloud_api_base or '').netloc or cfg.cloud_api_base}")
     if "relay_connected" in info:
-        lines.append(f"Cloud:    {'connected' if info['relay_connected'] else 'not connected'}")
+        # The Cloudflare relay for live view through the hosted service; a
+        # self-hosted server does not use it, so "not connected" is normal there.
+        lines.append(f"Relay:    {'connected' if info['relay_connected'] else 'not connected'} (cloud live view only)")
     if "cameras" in info:
         lines.append(f"Cameras:  {info['cameras']}")
     if cfg.engine_url:
