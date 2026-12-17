@@ -38,6 +38,16 @@ whenever it stops (`wsl --shutdown`, a WSL update). It stores no password. Do
 this before the deploy: a deploy takes several minutes, and WSL would stop
 the distro under it.
 
+It also makes the distro's folder (found from the distro's registration, so
+`C:\AyonixFRS` here) private to SYSTEM, Administrators and the account that
+owns the distro. That folder holds the distro's disk, `ext4.vhdx`, which is
+the whole server: the database with the face templates and the sign-in
+password hashes, and the keys. A folder made directly under `C:\` takes the
+drive's permissions, which let every account on the PC read that disk, and
+replace it while the distro is stopped. The engine's folder,
+`C:\AyonixFRS\engine`, keeps the permissions `engine.ps1` gives it. Running
+the script again changes nothing once the folder is private.
+
 ## 3. Deploy, inside the distro
 
 ```powershell
