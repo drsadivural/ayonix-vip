@@ -591,6 +591,25 @@ async def relay_status():
     }
 
 
+@app.get("/edge/status")
+async def edge_status():
+    """The cameras the server gave this device's face processing (an AI box's),
+    and how each runs: what `ayonix-gateway status` shows."""
+    if edge is None:
+        return {"available": False, "detail": _edge_missing, "cameras": []}
+    cams = []
+    for cid, st in (edge.stats().get("cameras") or {}).items():
+        cams.append({
+            "id": cid,
+            "name": (edge.cameras.get(cid) or {}).get("name"),
+            "role": st.get("role"),
+            "state": st.get("state"),
+            "fps": st.get("fps"),
+            "last_error": st.get("last_error"),
+        })
+    return {"available": True, "cameras": cams}
+
+
 # ── Pairing ──────────────────────────────────────────────────
 
 @app.post("/pair")
