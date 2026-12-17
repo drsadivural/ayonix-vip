@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2, WifiOff, AlertTriangle, Radio, Activity, RefreshCcw, Settings2 } from "lucide-react";
+import { Loader2, WifiOff, AlertTriangle, Radio, Activity, RefreshCcw, Settings2, ScanFace } from "lucide-react";
 import {
-  startViewer, stopViewer, fetchRelayState, openViewerSocket, decodeFrame,
-  type RelayState,
+  startViewer, stopViewer, fetchRelayState, openViewerSocket, decodeFrame, frameLatency, parseFaces, drawFaces,
+  getRelayWorkerUrl, type FrameFaces, type RelayState,
 } from "@/lib/relayClient";
 import type { CameraRow } from "@/hooks/useCameras";
 
 /**
- * RelayPlayer — Cloudflare cloud-relay viewer.
+ * RelayPlayer — live view through the relay.
  *
- * Opens a binary WebSocket to the `ayonix-relay-edge` Worker which fans out
- * JPEG frames from the local gateway. Frames are rendered to a <canvas> via
- * `createImageBitmap` (off-main-thread decode). No Supabase Realtime is used.
+ * Opens a binary WebSocket to the relay (the server's own, or the hosted
+ * service's Cloudflare Worker), which fans out JPEG frames from the gateway
+ * or AI box that reaches the camera. Frames are rendered to a <canvas> via
+ * `createImageBitmap` (off-main-thread decode). A camera on an AI box also
+ * sends the faces in each frame: their boxes are drawn over it, with who
+ * each is once recognised.
  */
 export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: {
   cam: CameraRow;
@@ -29,7 +32,13 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
   const [reloadKey, setReloadKey] = useState(0);
   const [diagOpen, setDiagOpen] = useState(false);
 
+  const [showFaces, setShowFaces] = useState(true);
+  const [hasFaces, setHasFaces] = useState(false);
+
   const sessionRef = useRef<{ id: string; cam: string } | null>(null);
+  const facesRef = useRef<FrameFaces | null>(null);
+  const showFacesRef = useRef(true);
+  showFacesRef.current = showFaces;
   const frameCountRef = useRef(0);
   const tickRef = useRef(performance.now());
   const lastSeqRef = useRef(0);
@@ -55,7 +64,11 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
           if (typeof ev.data === "string") {
             try {
               const msg = JSON.parse(ev.data);
-              if (msg.type === "hello" && msg.state) setState(msg.state);
+              if ((msg.type === "hello" || msg.type === "state") && msg.state) setState(msg.state);
+              else if (msg.type === "faces") {
+                facesRef.current = parseFaces(msg);
+                if (facesRef.current) setHasFaces(true);
+              }
             } catch {}
             return;
           }
@@ -65,7 +78,7 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
             setDrops(d => d + (frame.seq - lastSeqRef.current - 1));
           }
           lastSeqRef.current = frame.seq;
-          setLatencyMs(Math.max(0, Date.now() - frame.ts_ms));
+          setLatencyMs(frameLatency(frame.ts_ms));
           try {
             // Copy into a fresh ArrayBuffer-backed Uint8Array (TS lib.dom requires ArrayBuffer, not SharedArrayBuffer)
             const copy = new Uint8Array(frame.jpeg.byteLength);
@@ -79,6 +92,11 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
             const ctx = canvas.getContext("2d");
             ctx?.drawImage(bmp, 0, 0);
             bmp.close?.();
+            // The faces sent ahead of this frame (or of one just before it).
+            const faces = facesRef.current;
+            if (ctx && faces && showFacesRef.current && frame.seq - faces.seq >= 0 && frame.seq - faces.seq <= 2) {
+              drawFaces(ctx, faces, canvas.width, canvas.height);
+            }
             frameCountRef.current++;
             if (phase !== "live") setPhase("live");
           } catch { /* ignore decode errors */ }
@@ -128,6 +146,23 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
   }, [cam.id, quality, reloadKey]);
 
   const live = phase === "live";
+  // What it is waiting for, as the relay tells it.
+  const waitingFor =
+    state?.status === "waiting_device" || state?.device_connected === false
+      ? "The gateway or AI box that reaches this camera is not connected to the server"
+      : state?.last_error?.message
+        ? state.last_error.message
+        : state?.status === "starting"
+          ? "Starting the camera…"
+          : "Waiting for first frame…";
+  const relayHost = (() => {
+    try {
+      const u = new URL(getRelayWorkerUrl());
+      return u.host === window.location.host ? "this server" : u.host;
+    } catch {
+      return "relay";
+    }
+  })();
 
   return (
     <div className="relative w-full h-full bg-background overflow-hidden">
@@ -144,8 +179,8 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
           ) : (
             <>
               <Loader2 className="w-6 h-6 text-primary animate-spin" strokeWidth={1.2} />
-              <span className="text-xs text-muted-foreground">
-                {phase === "connecting" ? "Authorising relay…" : "Waiting for first frame…"}
+              <span className="text-xs text-muted-foreground max-w-[80%] text-center">
+                {phase === "connecting" ? "Authorising relay…" : waitingFor}
               </span>
             </>
           )}
@@ -161,6 +196,17 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
 
       {/* Diagnostics toggle */}
       <div className="absolute top-2 right-2 flex items-center gap-1">
+        {hasFaces && (
+          <button
+            type="button"
+            onClick={() => setShowFaces((v) => !v)}
+            className={`p-1 rounded bg-background/70 backdrop-blur hover:text-foreground ${showFaces ? "text-primary" : "text-muted-foreground"}`}
+            title={showFaces ? "Hide face boxes" : "Show face boxes"}
+            aria-pressed={showFaces}
+          >
+            <ScanFace className="w-3 h-3" strokeWidth={1.5} />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setReloadKey(k => k + 1)}
@@ -181,8 +227,12 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
 
       {(showStatusPanel || diagOpen) && (
         <div className="absolute bottom-2 left-2 right-2 text-10 bg-background/85 backdrop-blur rounded p-2 grid grid-cols-2 gap-x-3 gap-y-0.5">
-          <Row k="Gateway" v={state?.gateway_id ? "ONLINE" : "—"} ok={!!state?.gateway_id} />
-          <Row k="Tunnel" v="cloudflare" ok />
+          <Row
+            k="Device"
+            v={state?.device_connected === undefined ? (state?.gateway_id ? "ONLINE" : "—") : state.device_connected ? "connected" : "not connected"}
+            ok={state?.device_connected ?? !!state?.gateway_id}
+          />
+          <Row k="Relay" v={relayHost} ok />
           <Row k="Relay session" v={(state?.stream_session_id || "—").slice(0, 8)} />
           <Row k="Camera" v={cam.name} />
           <Row k="Codec" v={"mjpeg"} />

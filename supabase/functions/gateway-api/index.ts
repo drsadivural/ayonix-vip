@@ -1,7 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { bearerToken, timingSafeEqual } from "../_shared/timing-safe-equal.ts";
 import {
-  DEVICE_KEY_RE, float32ToBase64, formatCode, generateDeviceKey, matchFloor, normalizeCode,
+  DEVICE_KEY_RE, edgeCameraStatuses, float32ToBase64, formatCode, generateDeviceKey, matchFloor, normalizeCode,
   parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, reportedConfidence,
 } from "../_shared/edge.ts";
 
@@ -42,6 +42,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // How this server's HTTPS is set up (compose.yml): "internal" is a self-signed
 // certificate, whose authority the install command fetches and checks.
 const AYONIX_TLS = Deno.env.get("AYONIX_TLS") || "";
+// Where devices send live view: this server's relay (deploy/tencent/relay),
+// when it runs one. Devices learn it when they pair and with each heartbeat.
+const RELAY_URL = (Deno.env.get("AYONIX_RELAY_URL") || "").replace(/\/+$/, "") || null;
 
 /** Run work after the response has gone out (the edge runtime keeps the worker for it). */
 function background(work: PromiseLike<unknown>, what: string): void {
@@ -351,6 +354,7 @@ Deno.serve(async (req) => {
         name: gw.name,
         kind: gw.kind,
         cloud_api_base: `${publicUrl}/functions/v1/gateway-api`,
+        relay_url: RELAY_URL ?? undefined,
       });
     }
 
@@ -412,7 +416,21 @@ Deno.serve(async (req) => {
         })
         .eq("id", gwAuth.gateway_id);
 
-      return json({ ok: true });
+      // Its cameras (AI boxes, NVRs): online while it reads their streams.
+      // Only those it hosts with a role; a gateway's own cameras come in
+      // through cameras/upsert.
+      const cams = edgeCameraStatuses(body.stats);
+      for (const [status, ids] of [["ONLINE", cams.online], ["ERROR", cams.error]] as const) {
+        if (!ids.length) continue;
+        await sb
+          .from("cameras")
+          .update(status === "ONLINE" ? { status, last_seen_at: new Date().toISOString() } : { status })
+          .in("id", ids)
+          .eq("gateway_id", gwAuth.gateway_id)
+          .not("edge_role", "is", null);
+      }
+
+      return json({ ok: true, relay_url: RELAY_URL ?? undefined });
     }
 
     // ========================

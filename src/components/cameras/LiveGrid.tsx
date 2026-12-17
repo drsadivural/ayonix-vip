@@ -3,6 +3,7 @@ import { Maximize2, Minimize2, X, Loader2, WifiOff, Camera as CameraIcon, Cloud 
 import type { CameraRow } from "@/hooks/useCameras";
 import { getStreamMjpegUrl, isOfflineMode } from "@/lib/offlineMode";
 import { RelayPlayer } from "./RelayPlayer";
+import { isEdgeCamera } from "@/lib/cameraStatus";
 
 type StreamMode = "auto" | "lan" | "relay";
 
@@ -138,9 +139,9 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
   // on-prem mode stays on the local LAN MJPEG endpoint.
   const [mode] = useState<StreamMode>(isOfflineMode ? "lan" : "relay");
 
-  // Streamable cameras only (need RTSP)
+  // Streamable cameras only: an RTSP address, or a device that reads it (an AI box's).
   const streamable = useMemo(
-    () => cameras.filter(c => (c.rtsp_url || (c as any).substream_url) && (c as any).kind !== "NVR"),
+    () => cameras.filter(c => (c.rtsp_url || (c as any).substream_url || isEdgeCamera(c)) && (c as any).kind !== "NVR"),
     [cameras],
   );
 
@@ -185,7 +186,7 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
         <div className="flex items-center gap-2">
           {!isOfflineMode && (
             <div className="flex items-center gap-1 mr-2 px-2 py-1 text-10 border border-border rounded text-muted-foreground">
-              <Cloud className="w-3 h-3" strokeWidth={1.5} /> Cloud Relay
+              <Cloud className="w-3 h-3" strokeWidth={1.5} /> Relay
             </div>
           )}
           {LAYOUTS.map(n => (

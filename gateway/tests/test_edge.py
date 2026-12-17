@@ -344,3 +344,112 @@ async def test_the_engine_client_sends_the_key_and_reports_an_unset_engine_as_no
     assert await client("GET", "/health") == (200, {"ok": True})
     assert seen["token"] == "k-1"
     await client.aclose()
+
+
+# ── live view: the camera as the device sees it ──────────────────────────
+
+from gateway.service.config import server_relay_url  # noqa: E402
+from gateway.service.edge.preview import PreviewSource  # noqa: E402
+from gateway.service.edge.tracking import Track  # noqa: E402
+from gateway.service.edge.worker import CameraWorker, preview_faces  # noqa: E402
+
+
+async def test_live_view_names_each_face_as_the_server_answered():
+    m, server = manager([camera("detection")])
+    await m.refresh_config()
+
+    async def answer(method, path, json=None, params=None, timeout=60.0):
+        server.calls.append((method, path, json, params))
+        if json and json.get("track_id") == 7:
+            return 200, {"matched": True, "person_id": "p1", "display_name": "山田 太郎", "confidence": 0.873}
+        return 200, {"matched": False, "person_id": None, "display_name": None, "confidence": 0}
+
+    m._request = answer
+    assert m.label_for(7) is None                  # nobody has said yet
+    await m.handle(CAM, report(track=7), 1_700_000_000.0)
+    await m.handle(CAM, report(track=8), 1_700_000_000.0)
+    assert m.label_for(7) == ("match", "山田 太郎", 0.873)
+    assert m.label_for(8) == ("unknown", None, None)
+
+
+async def test_live_view_names_a_face_the_device_matched_from_its_gallery():
+    probe = [1.0] + [0.0] * 127
+    m, server = manager([camera("recognition")], engine=FakeEngine(embedding=probe))
+    await m.refresh_config()
+    await m.refresh_engine()
+    server.gallery_pages = [{"templates": [{"person_id": "p-near", "embedding": matching.encode_template([0.95, 0.3] + [0.0] * 126)}],
+                             "persons": [{"id": "p-near", "display_name": "Near"}], "next": None}]
+    await m.refresh_gallery()
+    await m.handle(CAM, report(track=11), 1_700_000_000.0)
+    kind, name, conf = m.label_for(11)
+    assert (kind, name) == ("match", "Near") and conf > 0.99
+
+
+def test_preview_faces_are_in_the_previews_pixels_with_who_they_are():
+    now = 100.0
+    seen = Track(id=1, box=(200.0, 100.0, 80.0, 100.0), first_seen=90.0, last_seen=now)
+    pending = Track(id=2, box=(1000.0, 500.0, 60.0, 60.0), first_seen=99.0, last_seen=now - 0.1)
+    gone = Track(id=3, box=(0.0, 0.0, 10.0, 10.0), first_seen=90.0, last_seen=now - 5)
+    labels = {1: ("match", "Ada", 0.91)}
+    faces = preview_faces([seen, pending, gone], now, 0.5, labels.get)
+    assert faces == [
+        {"box": [100.0, 50.0, 40.0, 50.0], "track": 1, "kind": "match", "name": "Ada", "confidence": 0.91},
+        {"box": [500.0, 250.0, 30.0, 30.0], "track": 2, "kind": "pending"},
+    ]
+
+
+def test_the_worker_keeps_a_preview_only_while_somebody_watches():
+    w = CameraWorker("cam", "rtsp://x", on_report=lambda *a: None, detector_factory=lambda: None,
+                     crop=lambda f, d: None, encode=lambda frame, width, q: (b"jpeg:" + frame, 0.5, 960, 540),
+                     label_for=lambda tid: None)
+    assert not w.previewing
+    w.want_preview()
+    assert w.previewing
+    t = Track(id=5, box=(10.0, 20.0, 30.0, 40.0), first_seen=0.0, last_seen=1.0)
+    w.publish_preview(b"frame", [t], 1.0)
+    number, jpeg, faces = w.preview
+    assert number == 1 and jpeg == b"jpeg:frame"
+    assert faces == {"size": [960, 540], "faces": [{"box": [5.0, 10.0, 15.0, 20.0], "track": 5, "kind": "pending"}]}
+
+
+async def test_the_preview_source_takes_each_new_frame_once_and_keeps_the_preview_on():
+    class W:
+        def __init__(self):
+            self.preview = (0, None, None)
+            self.wanted = 0
+            self.stats = {"state": "error", "last_error": "could not open the stream"}
+
+        def want_preview(self):
+            self.wanted += 1
+
+    w = W()
+    hosted = {"cam": True}
+    src = PreviewSource("cam", worker_for=lambda cid: w, hosted=lambda cid: hosted.get(cid, False))
+    await src.open()
+    assert await src.next_frame(0.05) is None and w.wanted > 0
+    assert "could not open the stream" in src.stalled()
+    w.preview = (1, b"jpeg1", {"size": [2, 2], "faces": []})
+    frame = await src.next_frame(0.5)
+    assert frame.jpeg == b"jpeg1" and frame.faces == {"size": [2, 2], "faces": []}
+    assert await src.next_frame(0.05) is None    # the same frame is not sent twice
+    hosted["cam"] = False                         # moved to another device
+    with pytest.raises(LookupError):
+        await src.next_frame(0.05)
+
+
+async def test_only_a_hosted_camera_has_a_preview_source():
+    m, _ = manager([camera("detection")])
+    await m.refresh_config()
+    assert isinstance(m.preview_source(CAM), PreviewSource)
+    assert m.preview_source("22222222-2222-4222-8222-222222222222") is None
+
+
+def test_the_relay_is_reached_where_the_server_is():
+    api = "https://192.168.3.10:9443/functions/v1/gateway-api"
+    # The server's own name for itself may not resolve from here: its path, our address.
+    assert server_relay_url(api, "https://frs.internal:9443/relay") == "https://192.168.3.10:9443/relay"
+    assert server_relay_url(api, "https://192.168.3.10:9443/relay/") == "https://192.168.3.10:9443/relay"
+    assert server_relay_url(api, None) is None
+    assert server_relay_url(None, "https://x/relay") is None
+    assert server_relay_url(api, "javascript:alert(1)") is None
+    assert server_relay_url(api, "https://x/../etc") is None

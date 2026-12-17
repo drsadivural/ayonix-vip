@@ -212,6 +212,10 @@ rm -rf "$WORK/supabase/functions"
 cp -R "$HERE/supabase/functions/." "$WORK/functions/"
 cp -R "$REPO/supabase/functions/." "$WORK/functions/"
 cp "$REPO"/supabase/migrations/*.sql "$WORK/migrations/"
+# The live view relay (compose.yml, service relay): its program, without
+# what only the tests read.
+mkdir -p "$WORK/relay"
+cp "$HERE/relay/main.ts" "$HERE/relay/relay.ts" "$WORK/relay/"
 # verify_jwt = false in config.toml: these check their callers themselves
 # (API keys, webhook signatures), as on the hosted platform.
 SKIP_JWT="$(awk '/^\[functions\./{n=$0; sub(/^\[functions\./,"",n); sub(/\].*/,"",n); next} /^\[/{n=""} n!="" && /^[[:space:]]*verify_jwt[[:space:]]*=[[:space:]]*false/{print n}' \
@@ -231,6 +235,7 @@ printf '%s\n' "${FRS_ADMIN_PASSWORD:-}" | on_server "${prepare[@]}"
 sync_dir "$WORK/supabase" "$REMOTE_ROOT/supabase"
 sync_dir "$WORK/functions" "$REMOTE_ROOT/functions"
 sync_dir "$WORK/migrations" "$REMOTE_ROOT/migrations"
+sync_dir "$WORK/relay" "$REMOTE_ROOT/relay"
 
 # ── 5. The engine ───────────────────────────────────────────
 # The recogniser this server runs: the one asked for, else the one it has.

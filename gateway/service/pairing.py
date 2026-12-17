@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .config import VERSION
+from .config import VERSION, server_relay_url
 
 # The console's codes are 8 characters from an unambiguous alphabet. Accept a
 # little more than that so a server-side change of length does not strand
@@ -164,6 +164,10 @@ def apply(config, result: Dict[str, Any], api_base: str) -> None:
     config.cloud_api_base = offered or api_base
     if result.get("kind"):
         config.kind = result["kind"]
+    # Live view goes through the server's own relay, where it runs one.
+    relay = server_relay_url(config.cloud_api_base, result.get("relay_url"))
+    if relay:
+        config.relay_worker_url = relay
 
 
 def _error_detail(resp: httpx.Response) -> str:

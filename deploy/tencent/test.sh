@@ -101,6 +101,12 @@ assert "db-data" in data, "the database is not on a named volume"
 for name, svc in c.items():
     seen = {v.get("source") for v in svc.get("volumes") or []}
     assert name == "web" or "caddy-data" not in seen, f"{name} mounts caddy-data, which holds the private key of the certificate authority"
+# Live view: the relay reaches the database through Caddy on the compose
+# network, runs its program read-only, and devices are told where it is.
+relay = c["relay"]
+assert relay["environment"]["SUPABASE_URL"] == "http://web:8000", relay["environment"]["SUPABASE_URL"]
+assert [(v["target"], v.get("read_only")) for v in relay["volumes"]] == [("/app", True)], relay["volumes"]
+assert c["functions"]["environment"]["AYONIX_RELAY_URL"] == public + "/relay", c["functions"]["environment"]["AYONIX_RELAY_URL"]
 print("compose.yml (" + mode + "): the console on " + ", ".join(ports("web")) + ", Studio on the loopback, nothing else published, every image pinned")
 ' "$mode"
 }
@@ -232,12 +238,12 @@ docker network create "$NET" >/dev/null
 # One Caddy answering as every service: it echoes the port it was reached on,
 # the path, the Authorization header and the Host, so the test sees exactly
 # what each would get.
-STUB_CONFIG=':3000, :4000, :5000, :9000, :9999 {
+STUB_CONFIG=':3000, :4000, :5000, :8090, :9000, :9999 {
 	header Content-Type text/plain
 	respond "port={http.request.local.port} path={http.request.uri} auth={http.request.header.Authorization} host={http.request.host} prefix={http.request.header.X-Forwarded-Prefix} proto={http.request.header.X-Forwarded-Proto}"
 }'
 docker run -d --name "$STUB" --network "$NET" -e STUB_CONFIG="$STUB_CONFIG" \
-  --network-alias auth --network-alias rest --network-alias storage --network-alias functions --network-alias realtime \
+  --network-alias auth --network-alias rest --network-alias storage --network-alias functions --network-alias realtime --network-alias relay \
   --entrypoint sh "$WEB_IMAGE" -c 'printf "%s\n" "$STUB_CONFIG" > /tmp/Caddyfile && exec caddy run --config /tmp/Caddyfile --adapter caddyfile' >/dev/null
 
 ANON="anon-$(openssl rand -hex 8)"
@@ -288,6 +294,10 @@ case "$internal_ca" in *"BEGIN CERTIFICATE"*) ;; *) fail "the functions cannot r
 case "$internal_ca" in *"PRIVATE KEY"*) fail "the internal CA route gave out a key";; esac
 echo "ok: the server's own CA, for the functions on the compose network (no key)"
 expect "/env.js points the console here, with the public key" 200 "\"supabaseUrl\": \"same-origin\", \"supabaseAnonKey\": \"$ANON\"" "$B/env.js"
+expect "/env.js names the live view relay" 200 '"relayUrl": "/relay"' "$B/env.js"
+expect "live view: the relay, prefix stripped, the token passed on" 200 "port=8090 path=/v1/viewer/status?camera_id=c auth=Bearer user-token" \
+  -H 'Authorization: Bearer user-token' "$B/relay/v1/viewer/status?camera_id=c"
+expect "live view: a device's socket reaches the relay" 200 "port=8090 path=/v1/gateway/control?token=t" "$B/relay/v1/gateway/control?token=t"
 
 expect "database API: no key, refused" 401 'Invalid API key' "$B/rest/v1/persons"
 expect "database API: a wrong key, refused" 401 'Invalid API key' -H 'apikey: nope' "$B/rest/v1/persons"
@@ -307,6 +317,8 @@ expect "realtime socket: key in the query" 200 "port=4000 path=/socket/websocket
 # The functions and Studio use the same routes, unencrypted, on :8000.
 code="$(docker exec "$WEB" wget -q -O - --header "apikey: $ANON" http://127.0.0.1:8000/rest/v1/x 2>/dev/null || true)"
 case "$code" in *port=3000*) echo "ok: the internal listener on :8000";; *) fail "the internal listener on :8000 answered: $code";; esac
+code="$(docker exec "$WEB" wget -q -O - http://127.0.0.1:8000/relay/health 2>&1 || true)"
+case "$code" in *port=8090*) fail "the internal listener on :8000 serves the relay";; *) echo "ok: the relay is not on the internal listener";; esac
 
 # Behind another web server, which sends the browser's scheme along.
 P=http://frs.test:28780

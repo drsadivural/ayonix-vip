@@ -89,13 +89,22 @@
 	}
 }
 
+# Live view (compose.yml, service `relay`): the gateways' and AI boxes'
+# sockets, and the browsers'. It checks devices and sign-ins itself.
+(relay) {
+	handle_path /relay/* {
+		reverse_proxy relay:8090
+	}
+}
+
 (console) {
 	# This server's settings for the console: the API on the same address,
-	# and this server's public key. The build's public/env.js is the default.
+	# this server's public key, and its live view relay. The build's
+	# public/env.js is the default.
 	handle /env.js {
 		header Content-Type "text/javascript; charset=utf-8"
 		header Cache-Control "no-store"
-		respond `window.__AYONIX_ENV__ = {"supabaseUrl": "same-origin", "supabaseAnonKey": "{$ANON_KEY}"};` 200
+		respond `window.__AYONIX_ENV__ = {"supabaseUrl": "same-origin", "supabaseAnonKey": "{$ANON_KEY}", "relayUrl": "/relay"};` 200
 	}
 	# Edge devices (AI boxes, NVRs): the install scripts, the agent package
 	# and its face detector model (web.Dockerfile), and for a self-signed
@@ -144,6 +153,7 @@
 	encode zstd gzip
 	route {
 		import supabase_api
+		import relay
 		import console
 	}
 }

@@ -15,6 +15,8 @@ interface RuntimeEnv {
   supabaseUrl?: string;
   /** The project's public (anon) API key. */
   supabaseAnonKey?: string;
+  /** The server's live view relay: a path on the console's address ("/relay") or a URL. */
+  relayUrl?: string;
 }
 
 function runtimeEnv(): RuntimeEnv {
@@ -31,6 +33,21 @@ export const SUPABASE_URL: string =
     : runtime.supabaseUrl || import.meta.env.VITE_SUPABASE_URL;
 
 export const SUPABASE_ANON_KEY: string = runtime.supabaseAnonKey || import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+/** The live view relay a self-hosted server runs (deploy/tencent/relay), or null. */
+export function resolveRelayUrl(value: string | undefined, origin: string): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value, origin);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    return url.toString().replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+export const RELAY_URL: string | null =
+  typeof window === "undefined" ? null : resolveRelayUrl(runtime.relayUrl, window.location.origin);
 
 /** An edge function's URL, e.g. functionUrl("verification-api"). */
 export function functionUrl(name: string): string {

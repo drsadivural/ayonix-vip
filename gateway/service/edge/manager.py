@@ -15,6 +15,9 @@ The device's face processing, as the server configures it.
   * The gallery copy (recognition): re-read when its version changes, and
     hourly regardless.
   * The heartbeat carries `capabilities()` and `stats()`.
+  * Live view (relay/control_ws.py): `preview_source(camera_id)` gives the
+    camera's frames as its worker reads them, with the faces it follows and
+    who each was recognised as (`label_for`, from the answers above).
 
 The device's own engine is an Ayonix FRS engine (inference-server) at
 `config.engine_url`: on Windows, the one deploy/windows/engine.ps1 installs.
@@ -43,6 +46,8 @@ GALLERY_FULL_RESYNC = 3600.0
 QUEUE_MAX = 200
 SENDERS = 4
 DEFAULT_FPS = 5.0
+# How long a face's result is kept for live view: longer than a track lasts.
+LABEL_TTL = 300.0
 # What a camera's stream address is made from (GET /config).
 _STREAM_FIELDS = ("stream_url", "rtsp_url", "ip", "port", "xaddr", "vendor", "channel_number", "username", "password")
 
@@ -82,6 +87,9 @@ class EdgeManager:
         self.counters: Dict[str, int] = {"sent": 0, "failed": 0, "dropped": 0, "matched": 0, "no_face": 0}
         self.camera_stats: Dict[str, Dict[str, Any]] = {}
         self.last_config_error: Optional[str] = None
+        # Track id -> (kind, name, confidence, when): what each face being
+        # followed was recognised as, for live view. Read by worker threads.
+        self.labels: Dict[int, Tuple[str, Optional[str], Optional[float], float]] = {}
 
     # ── lifecycle ─────────────────────────────────────────────
     def start(self) -> None:
@@ -219,6 +227,36 @@ class EdgeManager:
             "dim": rec.get("dim"),
         }
 
+    # ── live view ─────────────────────────────────────────────
+    def preview_source(self, camera_id: str):
+        """The camera's frames for live view, when this device hosts it; else None."""
+        if camera_id not in self.cameras:
+            return None
+        from .preview import PreviewSource
+
+        return PreviewSource(
+            camera_id,
+            worker_for=lambda cid: (self.workers.get(cid) or (None,))[0],
+            hosted=lambda cid: cid in self.cameras,
+        )
+
+    def label_for(self, track_id: int) -> Optional[Tuple[str, Optional[str], Optional[float]]]:
+        """What the face of this track was recognised as: ("match", name,
+        confidence) or ("unknown", None, None); None while nobody has said."""
+        label = self.labels.get(track_id)
+        return label[:3] if label else None
+
+    def _label(self, report: Report, matched: bool, name: Optional[str], confidence: Any) -> None:
+        now = time.monotonic()
+        try:
+            conf = float(confidence) if matched and confidence is not None else None
+        except (TypeError, ValueError):
+            conf = None
+        self.labels[report.track_id] = ("match" if matched else "unknown", (name or None) if matched else None, conf, now)
+        if len(self.labels) > 2000:
+            for tid in [t for t, v in self.labels.items() if now - v[3] > LABEL_TTL]:
+                self.labels.pop(tid, None)
+
     def effective_role(self, role: str) -> Tuple[str, Optional[str]]:
         """The role this camera can have here now, and why it is lower if it is."""
         if role == "detection":
@@ -288,7 +326,9 @@ class EdgeManager:
 
         if role == "detection":
             status, body = await self._request("POST", f"/gateways/{gid}/faces", json=common)
-            return self._after(camera_id, status, body)
+            out = self._after(camera_id, status, body)
+            self._label_from_server(report, status, body)
+            return out
 
         extracted = await self._extract(image)
         if extracted is None:
@@ -303,11 +343,15 @@ class EdgeManager:
                 "model_version": mv,
                 "calibration": cal,
             })
-            return self._after(camera_id, status, body)
+            out = self._after(camera_id, status, body)
+            self._label_from_server(report, status, body)
+            return out
 
         person, cosine = self.gallery.best(emb)
         floor = matching.match_floor(cal, self.match["confidence"], self.match["raw_threshold"])
         matched = person is not None and cosine >= floor
+        self._label(report, matched, self.gallery.names.get(person) if matched else None,
+                    matching.reported_confidence(cal, cosine) if matched else None)
         status, body = await self._request("POST", f"/gateways/{gid}/events", json={
             **common,
             "person_id": person if matched else None,
@@ -318,6 +362,11 @@ class EdgeManager:
         out = self._after(camera_id, status, body)
         out.update({"matched": matched, "person_id": person if matched else None})
         return out
+
+    def _label_from_server(self, report: Report, status: int, body: Any) -> None:
+        """The server matched it (/faces, /embeddings): remember the answer for live view."""
+        if status == 200 and isinstance(body, dict) and "matched" in body:
+            self._label(report, bool(body.get("matched")), body.get("display_name"), body.get("confidence"))
 
     def _after(self, camera_id: str, status: int, body: Any) -> Dict[str, Any]:
         st = self.camera_stats.setdefault(camera_id, {})
@@ -400,7 +449,7 @@ class EdgeManager:
         return detector_status()
 
     def _default_worker(self, camera_id: str, url: str, fps: float, label: str):  # pragma: no cover - device
-        from .vision import YuNet, crop_face, find_model
+        from .vision import YuNet, crop_face, encode_preview, find_model
         from .worker import CameraWorker
 
         def detector():
@@ -410,4 +459,5 @@ class EdgeManager:
             return YuNet(model)
 
         return CameraWorker(camera_id, url, on_report=self.enqueue, detector_factory=detector,
-                            crop=crop_face, fps=fps, label=label)
+                            crop=crop_face, fps=fps, label=label,
+                            encode=encode_preview, label_for=self.label_for)
