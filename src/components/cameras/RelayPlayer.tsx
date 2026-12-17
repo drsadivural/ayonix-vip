@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2, WifiOff, AlertTriangle, Radio, Activity, RefreshCcw, Settings2, ScanFace } from "lucide-react";
 import {
-  startViewer, stopViewer, fetchRelayState, openViewerSocket, decodeFrame, parseFaces, drawFaces,
+  startViewer, stopViewer, fetchRelayState, openViewerSocket, decodeFrame, frameLatency, parseFaces, drawFaces,
   getRelayWorkerUrl, type FrameFaces, type RelayState,
 } from "@/lib/relayClient";
 import type { CameraRow } from "@/hooks/useCameras";
@@ -78,7 +78,7 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
             setDrops(d => d + (frame.seq - lastSeqRef.current - 1));
           }
           lastSeqRef.current = frame.seq;
-          setLatencyMs(Math.max(0, Date.now() - frame.ts_ms));
+          setLatencyMs(frameLatency(frame.ts_ms));
           try {
             // Copy into a fresh ArrayBuffer-backed Uint8Array (TS lib.dom requires ArrayBuffer, not SharedArrayBuffer)
             const copy = new Uint8Array(frame.jpeg.byteLength);

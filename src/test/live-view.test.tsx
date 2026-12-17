@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { resolveRelayUrl } from "@/lib/backend";
 import { EDGE_STALE_MS, isEdgeCamera, liveStatus } from "@/lib/cameraStatus";
-import { drawFaces, faceLabel, parseFaces } from "@/lib/relayClient";
+import { drawFaces, faceLabel, frameLatency, parseFaces } from "@/lib/relayClient";
 import { mapFace, photoUrl, type CameraFace } from "@/hooks/useCameraFaces";
 
 vi.mock("@/hooks/useCameraFaces", async (importOriginal) => {
@@ -24,6 +24,20 @@ describe("where the relay is", () => {
     expect(resolveRelayUrl("https://relay.example.com/", "https://frs.example.com")).toBe("https://relay.example.com");
     expect(resolveRelayUrl(undefined, "https://frs.example.com")).toBeNull();
     expect(resolveRelayUrl("javascript:alert(1)", "https://frs.example.com")).toBeNull();
+  });
+});
+
+describe("a frame's age", () => {
+  it("is read from its 32-bit stamp, and not shown when the clocks disagree", () => {
+    const now = Date.parse("2026-12-17T10:00:00Z");
+    const stamp = (now - 180) % 2 ** 32; // as the device writes it
+    expect(frameLatency(stamp, now)).toBe(180);
+    // Across the 32-bit wrap.
+    const later = 2 ** 32 * 418 + 40;
+    expect(frameLatency(2 ** 32 - 60, later)).toBe(100);
+    // The device's clock ahead of the browser's, or far behind: unknown.
+    expect(frameLatency((now + 500) % 2 ** 32, now)).toBeNull();
+    expect(frameLatency((now - 120_000) % 2 ** 32, now)).toBeNull();
   });
 });
 

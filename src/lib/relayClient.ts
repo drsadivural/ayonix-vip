@@ -111,6 +111,17 @@ export function decodeFrame(buf: ArrayBuffer): DecodedFrame | null {
   return { ts_ms, seq, fps, codec, jpeg };
 }
 
+/**
+ * How old a frame is, in ms. Its stamp is the sender's clock in ms, cut to
+ * 32 bits (the envelope's u32), so it is compared on the same terms; null
+ * when the two clocks disagree too much for the answer to mean anything.
+ */
+export function frameLatency(tsMs: number, now = Date.now()): number | null {
+  const wrap = 2 ** 32;
+  const age = (((now % wrap) - tsMs) % wrap + wrap) % wrap;
+  return age < 60_000 ? age : null;
+}
+
 /** Open the viewer WSS. Caller is responsible for `socket.close()` on cleanup. */
 export function openViewerSocket(ws_path: string): WebSocket {
   const base = getRelayWorkerUrl().replace(/^https:/, "wss:").replace(/^http:/, "ws:");
