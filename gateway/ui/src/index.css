@@ -3,67 +3,64 @@
 @tailwind utilities;
 
 @layer base {
-  /* Light theme (default). Values mirror the main console so the two apps
-     read as one product. The dark block below is the palette this console
-     shipped with, moved out of :root so it can be toggled rather than being
-     the only option. */
+  /* Light theme (default) and dark theme, both in the Ayonix logo's blues.
+     Values mirror the main console (src/index.css, where the reasoning and
+     contrast notes live) so the two apps read as one product. */
   :root {
     color-scheme: light;
 
-    --background: 40 20% 98%;
-    --foreground: 0 0% 12%;
+    --background: 205 60% 97%;
+    --foreground: 224 45% 14%;
     --card: 0 0% 100%;
-    --card-foreground: 0 0% 12%;
-    --primary: 40 48% 44%;
+    --card-foreground: 224 45% 14%;
+    --primary: 203 97% 35%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 40 15% 94%;
-    --secondary-foreground: 0 0% 20%;
-    --muted: 40 12% 93%;
-    --muted-foreground: 0 0% 42%;
-    --accent: 40 20% 92%;
-    --accent-foreground: 0 0% 12%;
+    --secondary: 205 55% 93%;
+    --secondary-foreground: 224 40% 22%;
+    --muted: 206 45% 93%;
+    --muted-foreground: 216 20% 38%;
+    --accent: 202 85% 92%;
+    --accent-foreground: 224 45% 14%;
     --destructive: 0 62% 46%;
-    --border: 40 12% 86%;
-    --input: 40 12% 86%;
-    --ring: 40 48% 44%;
-    --gold: 40 48% 44%;
-    --gold-muted: 40 35% 55%;
-    --surface: 40 20% 97%;
+    --border: 207 35% 85%;
+    --input: 207 35% 85%;
+    --ring: 203 97% 42%;
+    --brand: 203 97% 35%;
+    --surface: 205 50% 96%;
     --surface-elevated: 0 0% 100%;
     --success: 145 45% 38%;
     --warning: 35 85% 45%;
-    --sidebar-background: 40 22% 96%;
-    --sidebar-foreground: 0 0% 28%;
+    --sidebar-background: 206 55% 95%;
+    --sidebar-foreground: 222 25% 30%;
     font-family: "Inter", sans-serif;
   }
 
   .dark {
     color-scheme: dark;
 
-    --background: 0 0% 7%;
-    --foreground: 0 0% 90%;
-    --card: 0 0% 10%;
-    --card-foreground: 0 0% 90%;
-    --primary: 40 45% 55%;
-    --primary-foreground: 0 0% 7%;
-    --secondary: 0 0% 14%;
-    --secondary-foreground: 0 0% 80%;
-    --muted: 0 0% 14%;
-    --muted-foreground: 0 0% 50%;
-    --accent: 0 0% 16%;
-    --accent-foreground: 0 0% 90%;
+    --background: 224 45% 7%;
+    --foreground: 210 40% 92%;
+    --card: 224 40% 10%;
+    --card-foreground: 210 40% 92%;
+    --primary: 199 98% 49%;
+    --primary-foreground: 226 60% 9%;
+    --secondary: 222 32% 15%;
+    --secondary-foreground: 210 30% 82%;
+    --muted: 222 32% 15%;
+    --muted-foreground: 215 20% 62%;
+    --accent: 220 34% 17%;
+    --accent-foreground: 210 40% 92%;
     --destructive: 0 50% 45%;
-    --border: 0 0% 16%;
-    --input: 0 0% 16%;
-    --ring: 40 45% 55%;
-    --gold: 40 45% 55%;
-    --gold-muted: 40 30% 40%;
-    --surface: 0 0% 9%;
-    --surface-elevated: 0 0% 12%;
+    --border: 222 30% 18%;
+    --input: 222 30% 18%;
+    --ring: 199 98% 49%;
+    --brand: 199 98% 49%;
+    --surface: 224 42% 9%;
+    --surface-elevated: 222 36% 12%;
     --success: 145 40% 45%;
     --warning: 35 80% 55%;
-    --sidebar-background: 0 0% 5%;
-    --sidebar-foreground: 0 0% 70%;
+    --sidebar-background: 225 50% 5%;
+    --sidebar-foreground: 214 25% 72%;
   }
 
   * { border-color: hsl(var(--border)); }
@@ -81,5 +78,5 @@
 @layer utilities {
   .font-display { font-family: "Cormorant Garamond", serif; }
   .font-body { font-family: "Inter", sans-serif; }
-  .text-gold { color: hsl(var(--gold)); }
+  .text-brand { color: hsl(var(--brand)); }
 }

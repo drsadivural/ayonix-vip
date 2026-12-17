@@ -13,9 +13,9 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
         position="bottom-right"
         toastOptions={{
           style: {
-            background: "hsl(0 0% 10%)",
-            border: "1px solid hsl(0 0% 16%)",
-            color: "hsl(0 0% 90%)",
+            background: "hsl(var(--card))",
+            border: "1px solid hsl(var(--border))",
+            color: "hsl(var(--card-foreground))",
           },
         }}
       />
