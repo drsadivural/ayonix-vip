@@ -28,9 +28,13 @@ const FACE_OVAL = [
 const MIN_STRICT_INSET = 0.965;
 const MAX_EDGE_RATIO = 0.22;
 const POINT_RADIUS = 1.9;
-const MESH_LINE_COLOR = "rgba(138, 43, 226, 0.42)";
+// The Ayonix logo is itself a face mesh: sky-blue lines (#03A7F6) with
+// lighter sky-blue nodes (#5DC2F4). Drawn over live video, so these are fixed
+// colours rather than theme tokens; blue also stands off skin tones better
+// than the orange this used before.
+const MESH_LINE_COLOR = "rgba(3, 167, 246, 0.5)";
 const MESH_LINE_WIDTH = 0.75;
-const POINT_COLOR = "rgba(255, 180, 72, 0.92)";
+const POINT_COLOR = "rgba(93, 194, 244, 0.95)";
 
 function finitePoint(p: NormalizedPoint | undefined): p is NormalizedPoint {
   return !!p && Number.isFinite(p.x) && Number.isFinite(p.y);

@@ -139,11 +139,11 @@ const Evaluation = () => {
               <div className="h-48">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={rocData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="hsl(0 0% 16%)" />
-                    <XAxis dataKey="far" tick={{ fill: "hsl(0 0% 50%)", fontSize: scaledPx(10) }} />
-                    <YAxis tick={{ fill: "hsl(0 0% 50%)", fontSize: scaledPx(10) }} domain={[90, 100]} />
-                    <Tooltip contentStyle={{ background: "hsl(0 0% 10%)", border: "1px solid hsl(0 0% 16%)", borderRadius: 4, fontSize: scaledPx(11), color: "hsl(0 0% 90%)" }} />
-                    <Area type="monotone" dataKey="tarNum" stroke="hsl(40 45% 55%)" fill="hsl(40 45% 55% / 0.1)" strokeWidth={1.5} name="TAR %" />
+                    <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                    <XAxis dataKey="far" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: scaledPx(10) }} />
+                    <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: scaledPx(10) }} domain={[90, 100]} />
+                    <Tooltip contentStyle={{ background: "hsl(var(--popover))", border: "1px solid hsl(var(--border))", borderRadius: 4, fontSize: scaledPx(11), color: "hsl(var(--popover-foreground))" }} />
+                    <Area type="monotone" dataKey="tarNum" stroke="hsl(var(--brand))" fill="hsl(var(--brand) / 0.1)" strokeWidth={1.5} name="TAR %" />
                   </AreaChart>
                 </ResponsiveContainer>
               </div>
@@ -170,11 +170,11 @@ const Evaluation = () => {
               <div className="h-48">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={cmcData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="hsl(0 0% 16%)" />
-                    <XAxis dataKey="rank" tick={{ fill: "hsl(0 0% 50%)", fontSize: scaledPx(10) }} />
-                    <YAxis tick={{ fill: "hsl(0 0% 50%)", fontSize: scaledPx(10) }} domain={[90, 100]} />
-                    <Tooltip contentStyle={{ background: "hsl(0 0% 10%)", border: "1px solid hsl(0 0% 16%)", borderRadius: 4, fontSize: scaledPx(11), color: "hsl(0 0% 90%)" }} />
-                    <Line type="monotone" dataKey="rate" stroke="hsl(40 45% 55%)" strokeWidth={1.5} dot={false} name="ID Rate %" />
+                    <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                    <XAxis dataKey="rank" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: scaledPx(10) }} />
+                    <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: scaledPx(10) }} domain={[90, 100]} />
+                    <Tooltip contentStyle={{ background: "hsl(var(--popover))", border: "1px solid hsl(var(--border))", borderRadius: 4, fontSize: scaledPx(11), color: "hsl(var(--popover-foreground))" }} />
+                    <Line type="monotone" dataKey="rate" stroke="hsl(var(--brand))" strokeWidth={1.5} dot={false} name="ID Rate %" />
                   </LineChart>
                 </ResponsiveContainer>
               </div>

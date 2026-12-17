@@ -66,7 +66,7 @@ export default function Dashboard() {
         <GlassCard delay={400} className="p-6 border-warning/20">
           <p className="text-sm text-foreground">Gateway not paired</p>
           <p className="text-xs text-muted-foreground mt-1">
-            Go to <span className="text-gold">Settings</span> to pair this
+            Go to <span className="text-brand">Settings</span> to pair this
             gateway with your Ayonix FRS tenant.
           </p>
         </GlassCard>

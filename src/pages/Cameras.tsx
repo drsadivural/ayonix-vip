@@ -265,7 +265,7 @@ const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: s
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <span className="text-sm text-foreground">{cam.name}</span>
-          {cam.gateway_id && <span className="text-9 px-1.5 py-0.5 rounded bg-primary/10 text-gold border border-primary/20 uppercase tracking-wider">Gateway</span>}
+          {cam.gateway_id && <span className="text-9 px-1.5 py-0.5 rounded bg-primary/10 text-brand border border-primary/20 uppercase tracking-wider">Gateway</span>}
           {cam.edge_role && <span title="What the device that reads it does with its faces" className="text-9 px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">{EDGE_ROLE_LABEL[cam.edge_role] ?? cam.edge_role}</span>}
           {(cam as any).channel_number != null && <span className="text-9 px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">CH {(cam as any).channel_number}</span>}
           {cam.discovered_ip && cam.discovered_ip !== cam.ip && (
@@ -1083,7 +1083,7 @@ const Cameras = () => {
       {!isOfflineMode && onlineGateways.length === 0 && (
         <div className="glass-card rounded p-6 border-warning/20 opacity-0 animate-fade-in">
           <p className="text-sm text-foreground">No online gateways</p>
-          <p className="text-xs text-muted-foreground mt-1">Install and pair a Camera Gateway from the <a href="/gateway" className="text-gold hover:underline">Gateway</a> page to enable ONVIF discovery and RTSP testing.</p>
+          <p className="text-xs text-muted-foreground mt-1">Install and pair a Camera Gateway from the <a href="/gateway" className="text-brand hover:underline">Gateway</a> page to enable ONVIF discovery and RTSP testing.</p>
         </div>
       )}
 
@@ -1628,7 +1628,7 @@ const Cameras = () => {
                   className="w-full flex items-center justify-between p-4 hover:bg-accent/20 transition-colors">
                   <div className="flex items-center gap-3">
                     <ChevronRight className={`w-4 h-4 text-muted-foreground transition-transform ${collapsed ? "" : "rotate-90"}`} strokeWidth={1.5} />
-                    <Server className="w-5 h-5 text-gold" strokeWidth={1.5} />
+                    <Server className="w-5 h-5 text-brand" strokeWidth={1.5} />
                     <div className="text-left">
                       <p className="text-sm text-foreground">{nvr.name}</p>
                       <p className="text-xs text-muted-foreground font-mono">

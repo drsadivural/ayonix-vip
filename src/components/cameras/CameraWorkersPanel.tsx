@@ -69,7 +69,7 @@ export default function CameraWorkersPanel() {
   return (
     <div className="glass-card rounded p-4 space-y-3">
       <div className="flex items-center gap-2 text-sm text-foreground">
-        <Activity className="w-4 h-4 text-gold" strokeWidth={1.5} />
+        <Activity className="w-4 h-4 text-brand" strokeWidth={1.5} />
         <span className="font-medium">Always-On Recognition Workers</span>
         <span className="text-xs text-muted-foreground ml-auto">
           {rows.filter((r) => r.running).length}/{rows.length} running

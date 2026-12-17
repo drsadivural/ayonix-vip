@@ -52,8 +52,11 @@ export default {
         ring: "hsl(var(--ring))",
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
-        gold: "hsl(var(--gold))",
-        "gold-muted": "hsl(var(--gold-muted))",
+        // The Ayonix blue for accent text and icons; see src/index.css.
+        brand: {
+          DEFAULT: "hsl(var(--brand))",
+          bright: "hsl(var(--brand-bright))",
+        },
         surface: "hsl(var(--surface))",
         "surface-elevated": "hsl(var(--surface-elevated))",
         success: "hsl(var(--success))",

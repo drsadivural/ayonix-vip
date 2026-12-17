@@ -23,7 +23,7 @@ export default {
         ring: "hsl(var(--ring))",
         success: "hsl(var(--success))",
         warning: "hsl(var(--warning))",
-        gold: "hsl(var(--gold))",
+        brand: "hsl(var(--brand))",
       },
       fontFamily: {
         display: ["Cormorant Garamond", "serif"],

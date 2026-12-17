@@ -8,7 +8,18 @@
 
 @layer base {
   /* Light theme (default). Dark theme lives in the .dark block below and is toggled
-     by next-themes (attribute="class"). Both keep the Ayonix gold accent. */
+     by next-themes (attribute="class").
+
+     Both are drawn from the Ayonix logo (public/ayonix-logo.png): sky blue
+     #03A7F6 (the face mesh), navy #021A7C (the profile line), mid blue
+     #1357BB (the wordmark's deep end) and the pale blue of its disc.
+       light  pale-blue page like the logo's disc, navy text, and the sky
+              blue deepened to #036DB0 so white button text and blue links
+              keep 4.5:1 or better (the logo's own sky is 2.7:1 on white).
+       dark   navy-black page, and the logo's sky blue as-is for the accent,
+              with navy text on sky-blue buttons.
+     src/test/theme.test.ts recomputes those contrast ratios from the values
+     below, so a tweak that breaks readability fails the build. */
   :root {
     /* Tells the browser to render native UI — scrollbars, form controls, the
        canvas behind the page, spellcheck underlines — in the matching scheme.
@@ -23,49 +34,55 @@
     --font-scale: 1.2;
     --font-min: 12px;
 
-    --background: 40 20% 98%;
-    --foreground: 0 0% 12%;
+    --background: 205 60% 97%;
+    --foreground: 224 45% 14%;
 
     --card: 0 0% 100%;
-    --card-foreground: 0 0% 12%;
+    --card-foreground: 224 45% 14%;
 
     --popover: 0 0% 100%;
-    --popover-foreground: 0 0% 12%;
+    --popover-foreground: 224 45% 14%;
 
-    --primary: 40 48% 44%;
+    --primary: 203 97% 35%;
     --primary-foreground: 0 0% 100%;
 
-    --secondary: 40 15% 94%;
-    --secondary-foreground: 0 0% 20%;
+    --secondary: 205 55% 93%;
+    --secondary-foreground: 224 40% 22%;
 
-    --muted: 40 12% 93%;
-    --muted-foreground: 0 0% 42%;
+    --muted: 206 45% 93%;
+    --muted-foreground: 216 20% 38%;
 
-    --accent: 40 20% 92%;
-    --accent-foreground: 0 0% 12%;
+    --accent: 202 85% 92%;
+    --accent-foreground: 224 45% 14%;
 
     --destructive: 0 62% 46%;
     --destructive-foreground: 0 0% 100%;
 
-    --border: 40 12% 86%;
-    --input: 40 12% 86%;
-    --ring: 40 48% 44%;
+    --border: 207 35% 85%;
+    --input: 207 35% 85%;
+    --ring: 203 97% 42%;
 
     --radius: 0.25rem;
 
-    --sidebar-background: 40 22% 96%;
-    --sidebar-foreground: 0 0% 28%;
-    --sidebar-primary: 40 48% 44%;
+    --sidebar-background: 206 55% 95%;
+    --sidebar-foreground: 222 25% 30%;
+    --sidebar-primary: 203 97% 35%;
     --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 40 18% 90%;
-    --sidebar-accent-foreground: 0 0% 12%;
-    --sidebar-border: 40 12% 86%;
-    --sidebar-ring: 40 48% 44%;
+    --sidebar-accent: 204 70% 90%;
+    --sidebar-accent-foreground: 224 45% 14%;
+    --sidebar-border: 207 35% 86%;
+    --sidebar-ring: 203 97% 42%;
 
-    /* Custom tokens */
-    --gold: 40 48% 44%;
-    --gold-muted: 40 35% 55%;
-    --surface: 40 20% 97%;
+    /* Custom tokens.
+         --brand         the Ayonix blue for accent text and icons (text-brand).
+         --brand-bright  the logo's own sky blue, for the bright end of
+                         gradients and glows; never for text on light.
+         --brand-alt     the far stop of filled brand gradients, chosen so
+                         --primary-foreground stays readable across them. */
+    --brand: 203 97% 35%;
+    --brand-bright: 199 98% 48%;
+    --brand-alt: 216 82% 40%;
+    --surface: 205 50% 96%;
     --surface-elevated: 0 0% 100%;
     --success: 145 45% 38%;
     --warning: 35 85% 45%;
@@ -80,9 +97,9 @@
          --inspector-well   a complete colour (not a triple) for recessed bars,
                             which have to darken on light and on dark alike and
                             so cannot be expressed by flipping ink. */
-    --inspector-surface: 40 20% 99%;
-    --inspector-ink: 0 0% 8%;
-    --inspector-well: hsl(40 14% 94%);
+    --inspector-surface: 205 60% 99%;
+    --inspector-ink: 224 45% 10%;
+    --inspector-well: hsl(206 45% 93%);
     --inspector-shadow-card: 0 20px 60px rgba(0, 0, 0, 0.12);
     --inspector-shadow-modal: 0 40px 100px rgba(0, 0, 0, 0.22);
 
@@ -92,51 +109,52 @@
   .dark {
     color-scheme: dark;
 
-    --background: 0 0% 7%;
-    --foreground: 0 0% 90%;
+    --background: 224 45% 7%;
+    --foreground: 210 40% 92%;
 
-    --card: 0 0% 10%;
-    --card-foreground: 0 0% 90%;
+    --card: 224 40% 10%;
+    --card-foreground: 210 40% 92%;
 
-    --popover: 0 0% 10%;
-    --popover-foreground: 0 0% 90%;
+    --popover: 224 40% 10%;
+    --popover-foreground: 210 40% 92%;
 
-    --primary: 40 45% 55%;
-    --primary-foreground: 0 0% 7%;
+    --primary: 199 98% 49%;
+    --primary-foreground: 226 60% 9%;
 
-    --secondary: 0 0% 14%;
-    --secondary-foreground: 0 0% 80%;
+    --secondary: 222 32% 15%;
+    --secondary-foreground: 210 30% 82%;
 
-    --muted: 0 0% 14%;
-    --muted-foreground: 0 0% 50%;
+    --muted: 222 32% 15%;
+    --muted-foreground: 215 20% 62%;
 
-    --accent: 0 0% 16%;
-    --accent-foreground: 0 0% 90%;
+    --accent: 220 34% 17%;
+    --accent-foreground: 210 40% 92%;
 
     --destructive: 0 50% 45%;
     --destructive-foreground: 0 0% 95%;
 
-    --border: 0 0% 16%;
-    --input: 0 0% 16%;
-    --ring: 40 45% 55%;
+    --border: 222 30% 18%;
+    --input: 222 30% 18%;
+    --ring: 199 98% 49%;
 
-    --sidebar-background: 0 0% 5%;
-    --sidebar-foreground: 0 0% 70%;
-    --sidebar-primary: 40 45% 55%;
-    --sidebar-primary-foreground: 0 0% 7%;
-    --sidebar-accent: 0 0% 12%;
-    --sidebar-accent-foreground: 0 0% 90%;
-    --sidebar-border: 0 0% 12%;
-    --sidebar-ring: 40 45% 55%;
+    --sidebar-background: 225 50% 5%;
+    --sidebar-foreground: 214 25% 72%;
+    --sidebar-primary: 199 98% 49%;
+    --sidebar-primary-foreground: 226 60% 9%;
+    --sidebar-accent: 222 35% 12%;
+    --sidebar-accent-foreground: 210 40% 92%;
+    --sidebar-border: 222 35% 12%;
+    --sidebar-ring: 199 98% 49%;
 
-    --gold: 40 45% 55%;
-    --gold-muted: 40 30% 40%;
-    --surface: 0 0% 9%;
-    --surface-elevated: 0 0% 12%;
+    --brand: 199 98% 49%;
+    --brand-bright: 199 92% 68%;
+    --brand-alt: 199 92% 62%;
+    --surface: 224 42% 9%;
+    --surface-elevated: 222 36% 12%;
     --success: 145 40% 45%;
     --warning: 35 80% 55%;
 
-    --inspector-surface: 240 4% 4%;
+    --inspector-surface: 226 50% 4%;
     --inspector-ink: 0 0% 100%;
     --inspector-well: rgba(0, 0, 0, 0.3);
     --inspector-shadow-card: 0 20px 60px rgba(0, 0, 0, 0.6);
@@ -214,10 +232,6 @@
 
   .font-body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  }
-
-  .text-gold {
-    color: hsl(var(--gold));
   }
 }
 

@@ -54,7 +54,7 @@ export default function AddCamera() {
             <div className="flex gap-2">
               {(["RTSP", "ONVIF", "WEBCAM"] as const).map(tp => (
                 <button key={tp} type="button" onClick={() => setForm(f => ({ ...f, type: tp }))}
-                  className={`px-4 py-2 text-xs rounded border transition-all ${form.type === tp ? "border-primary bg-primary/5 text-gold" : "border-border text-muted-foreground hover:border-primary/30"}`}>
+                  className={`px-4 py-2 text-xs rounded border transition-all ${form.type === tp ? "border-primary bg-primary/5 text-brand" : "border-border text-muted-foreground hover:border-primary/30"}`}>
                   {tp}
                 </button>
               ))}
