@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 
 from ..relay.ingest_ws import Frame
 
-POLL_SEC = 0.02
+POLL_SEC = 0.01
 
 
 class PreviewSource:
@@ -28,10 +28,22 @@ class PreviewSource:
         self._worker_for = worker_for
         self._hosted = hosted
         self._seen = 0
-        self.fps = 10
+        self.fps = 25
+        # The frame width to ask the worker for (None: its own default).
+        self.max_width: Optional[int] = None
+
+    def set_quality(self, quality: str) -> None:
+        """What the viewer asked for: "sub" (a grid cell) gets smaller frames,
+        cheaper to make and to send; "main" (one camera) the full preview."""
+        from .worker import PREVIEW_MAX_WIDTH, PREVIEW_SUB_WIDTH
+
+        self.max_width = PREVIEW_SUB_WIDTH if quality == "sub" else PREVIEW_MAX_WIDTH
 
     async def open(self) -> None:
-        self._seen = 0
+        # From the next frame on: the worker may still hold the last one of
+        # an earlier session, minutes old, with its faces.
+        worker = self._worker_for(self.camera_id)
+        self._seen = worker.preview[0] if worker is not None else 0
 
     async def next_frame(self, timeout: float) -> Optional[Frame]:
         deadline = time.monotonic() + timeout
@@ -40,7 +52,10 @@ class PreviewSource:
                 raise LookupError("this device no longer hosts the camera")
             worker = self._worker_for(self.camera_id)
             if worker is not None:
-                worker.want_preview()
+                if self.max_width:
+                    worker.want_preview(self.max_width)
+                else:
+                    worker.want_preview()
                 number, jpeg, faces = worker.preview
                 if number != self._seen and jpeg:
                     self._seen = number

@@ -641,6 +641,22 @@ const ar: Record<string, string> = {
   "users.resetPassword": "إعادة تعيين كلمة المرور",
   "users.deactivate": "إلغاء التنشيط",
   "users.activate": "تنشيط",
+
+  // Match alerts (MatchAlertsBell, MatchAlertToast)
+  "alerts.title": "تنبيهات المطابقة",
+  "alerts.live": "مباشر",
+  "alerts.empty": "لا توجد مطابقات بعد. عندما تتعرف كاميرا على شخص من المعرض، يظهر هنا.",
+  "alerts.markAllRead": "تعليم الكل كمقروء",
+  "alerts.viewEvents": "كل الأحداث",
+  "alerts.view": "عرض الأحداث",
+  "alerts.dismiss": "إغلاق",
+  "alerts.match": "مطابقة",
+  "alerts.watchlistMatch": "مطابقة من قائمة المراقبة",
+  "alerts.popups": "تنبيهات منبثقة",
+  "alerts.sound": "الصوت",
+  "alerts.desktop": "إشعارات سطح المكتب",
+  "alerts.desktopBlocked": "يحظر المتصفح الإشعارات لهذا الموقع. اسمح بها في إعدادات الموقع، ثم شغّل هذا الخيار مرة أخرى.",
+  "alerts.desktopUnsupported": "لا يدعم هذا المتصفح إشعارات سطح المكتب.",
 };
 
 export default ar;

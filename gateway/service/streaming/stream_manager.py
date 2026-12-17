@@ -20,9 +20,11 @@ _workers: Dict[Tuple[str, str], FFmpegWorker] = {}
 _lock = asyncio.Lock()
 
 
-_FPS_BY_QUALITY = {"sub": 10, "main": 20, "low": 5}
-# main = native camera resolution. Only low/sub are intentionally capped.
-_SCALE_BY_QUALITY = {"sub": "640:-2", "main": None, "low": "320:-2"}
+_FPS_BY_QUALITY = {"sub": 15, "main": 25, "low": 5}
+# Live view sizes. main is the camera's own resolution up to 1280 wide: a 4K
+# camera's full frames as JPEG are megabytes each, too heavy to play smoothly
+# through the relay; smaller cameras are not scaled up.
+_SCALE_BY_QUALITY = {"sub": "'min(640,iw)':-2", "main": "'min(1280,iw)':-2", "low": "'min(320,iw)':-2"}
 
 
 async def get_or_create(camera_id: str, rtsp_url: str, quality: str = "sub") -> FFmpegWorker:

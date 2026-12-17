@@ -16,6 +16,10 @@ from .tracking import FaceDet
 # Frames are searched at most this size (the longer side): enough for faces
 # about 20 px wide in a 1080p frame, and far cheaper than full resolution.
 DETECT_MAX_SIDE = 960
+# The detector reports faces down to this score. Those under the tracker's
+# own bar (FaceTracker.high_score, 0.75) only keep an existing track going
+# through blur or partial cover: they start no track and send no view.
+DETECT_LOW_SCORE = 0.5
 
 
 def model_candidates() -> List[Path]:
@@ -56,7 +60,7 @@ def detector_status() -> Dict[str, Any]:
 
 
 class YuNet:
-    def __init__(self, model_path: str, score_threshold: float = 0.75, nms_threshold: float = 0.3, top_k: int = 100):
+    def __init__(self, model_path: str, score_threshold: float = DETECT_LOW_SCORE, nms_threshold: float = 0.3, top_k: int = 100):
         import cv2
 
         self._cv2 = cv2

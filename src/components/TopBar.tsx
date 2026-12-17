@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { useI18n } from "@/contexts/I18nContext";
 import { LogOut, User, Settings, UserCircle } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { MatchAlertsBell } from "@/components/MatchAlertsBell";
 
 export function TopBar() {
   const { user, currentRole, logout } = useAuth();
@@ -23,6 +24,7 @@ export function TopBar() {
   return (
     <header className="h-14 border-b border-border/50 bg-surface flex items-center justify-end px-8 sticky top-0 z-40">
       <div className="flex items-center gap-6">
+        <MatchAlertsBell />
         <ThemeToggle />
         <span className="text-10 text-muted-foreground tracking-widest uppercase">{currentRole}</span>
 

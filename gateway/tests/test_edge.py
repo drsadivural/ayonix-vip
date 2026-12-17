@@ -36,7 +36,8 @@ def test_a_frontal_bigger_view_is_better_than_a_turned_or_small_one():
 
 
 def test_a_face_is_reported_once_soon_after_it_appears_then_when_it_leaves():
-    t = FaceTracker(first_report_after=1.0, re_report_every=30.0, max_age=0.5)
+    # No view is good enough to send early here: the first report waits for 1 s.
+    t = FaceTracker(first_report_after=1.0, re_report_every=30.0, max_age=0.5, early_quality=1.1)
     captured = []
 
     def capture(d):
@@ -71,6 +72,203 @@ def test_two_faces_are_two_tracks():
     for i in range(4):
         out += t.update([a, b], i * 0.1, lambda d: {"x": d.box[0]})
     assert sorted(r.payload["x"] for r in out) == [100.0, 400.0]
+
+
+def test_a_good_view_is_sent_as_soon_as_the_face_is_confirmed():
+    t = FaceTracker(first_report_after=1.5)
+    big = face(eye_dist=60)                              # frontal, eyes 60 px apart
+    assert t.update([big], 0.0, lambda d: {"jpeg": b"x"}) == []     # seen once: not yet a face
+    out = t.update([big], 0.3, lambda d: {"jpeg": b"x"})
+    assert len(out) == 1 and out[0].quality >= t.early_quality
+
+
+def walker(i, speed=2.0, dt=0.4, x0=100.0, y=100.0, size=80.0, score=0.9):
+    """The i-th search of a face walking right at `speed` face widths a second."""
+    x = x0 + speed * size * dt * i
+    eye = size * 0.5
+    left, right = (x + size * 0.25, y + size * 0.4), (x + size * 0.25 + eye, y + size * 0.4)
+    nose = ((left[0] + right[0]) / 2, y + size * 0.6)
+    return FaceDet(box=(x, y, size, size), landmarks=[left, right, nose, (x + 20, y + 60), (x + 60, y + 60)], score=score)
+
+
+def test_a_face_crossing_the_frame_between_slow_searches_stays_one_track():
+    """A Raspberry Pi searches a frame every ~0.4 s; a walking face moves most
+    of its width in that time. Overlap with where it was is not enough (the
+    rule before lost it every search); overlap with where it is going is."""
+    from gateway.service.edge.tracking import iou
+
+    assert iou(walker(0).box, walker(1).box) < 0.3        # the old rule would start a new track
+    t = FaceTracker()
+    ids = set()
+    for i in range(10):
+        t.update([walker(i)], i * 0.4, lambda d: {"jpeg": b"x"})
+        assert len(t.tracks) == 1
+        ids.add(t.tracks[0].id)
+    assert len(ids) == 1
+    # Between two searches, the box is where the face is by then.
+    tr = t.tracks[0]
+    x_mid = walker(9.5).box[0]
+    assert abs(tr.box_at(9.5 * 0.4)[0] - x_mid) < 0.25 * 80
+
+
+def test_the_box_is_steadier_than_the_detector():
+    import random
+
+    rnd = random.Random(7)
+    t = FaceTracker()
+    raw, smooth = [], []
+    for i in range(30):
+        jitter = rnd.uniform(-4, 4)
+        d = face(x=200 + jitter)
+        t.update([d], i * 0.2, lambda d: {"jpeg": b"x"})
+        raw.append(d.box[0])
+        smooth.append(t.tracks[0].box[0])
+    import statistics
+
+    assert statistics.pstdev(smooth[10:]) < 0.8 * statistics.pstdev(raw[10:])
+
+
+def test_a_blurred_less_sure_face_keeps_its_track_but_starts_none_and_sends_no_view():
+    t = FaceTracker(first_report_after=99, early_quality=1.1)
+    captured = []
+
+    def capture(d):
+        captured.append(d)
+        return {"jpeg": b"x"}
+
+    for i in range(3):
+        t.update([face(x=100 + i)], i * 0.2, capture)
+    track = t.tracks[0]
+    n = len(captured)
+    t.update([face(x=104, score=0.6), face(x=600, score=0.6)], 0.6, capture)
+    assert [tr.id for tr in t.tracks] == [track.id]       # the blurred one kept it; the far one started nothing
+    assert track.missed == 0 and track.hits == 4
+    assert len(captured) == n                             # a less sure view is not one to send
+
+
+def test_a_face_hidden_for_a_moment_comes_back_as_the_same_track():
+    t = FaceTracker()
+    for i in range(3):
+        t.update([face(x=100)], i * 0.2, lambda d: {"jpeg": b"x"})
+    first = t.tracks[0].id
+    for k in range(1, 4):                                  # 1.2 s behind somebody
+        t.update([], 0.4 + k * 0.4, lambda d: {"jpeg": b"x"})
+    assert t.tracks and t.tracks[0].missed == 3
+    t.update([face(x=104)], 2.0, lambda d: {"jpeg": b"x"})
+    assert [tr.id for tr in t.tracks] == [first]
+
+
+def test_faces_passing_each_other_keep_their_own_tracks():
+    t = FaceTracker()
+    for i in range(10):
+        a = walker(i, speed=1.5, x0=100.0, y=100.0)
+        b = walker(i, speed=-1.5, x0=600.0, y=140.0)       # half a face lower, walking the other way
+        t.update([a, b], i * 0.4, lambda d: {"jpeg": b"x"})
+        if i == 0:
+            id_a, id_b = (tr.id for tr in sorted(t.tracks, key=lambda tr: tr.box[0]))
+    by_id = {tr.id: tr for tr in t.tracks}
+    assert set(by_id) == {id_a, id_b}
+    assert by_id[id_a].box[0] > by_id[id_b].box[0]       # a went right, b went left: they crossed
+
+
+def test_an_unrecognised_face_is_tried_again_with_a_clearly_better_view():
+    t = FaceTracker(early_quality=0.0, retry_every=1.0, max_retries=2)
+    known = {"value": False}
+    sent = []
+    sizes = [24, 24, 30, 40, 50, 60, 60, 60, 60, 60]       # walking towards the camera
+    for i, eye in enumerate(sizes):
+        sent += t.update([face(x=100, eye_dist=eye)], i * 0.5, lambda d: {"eye": d.landmarks[1][0] - d.landmarks[0][0]},
+                         identified=lambda tid: known["value"])
+    eyes = [r.payload["eye"] for r in sent]
+    assert len(sent) == 3 and eyes[0] == 24 and eyes[-1] == 60   # the first view, then two better ones
+    assert t.tracks[0].retries == 2
+
+    # Once recognised, it is not sent again until the half minute is up.
+    t2 = FaceTracker(early_quality=0.0, retry_every=1.0)
+    sent2 = []
+    for i, eye in enumerate(sizes):
+        sent2 += t2.update([face(x=100, eye_dist=eye)], i * 0.5, lambda d: {"jpeg": b"x"}, identified=lambda tid: True)
+    assert len(sent2) == 1
+
+
+def test_a_face_far_from_every_track_starts_its_own_instead_of_taking_one():
+    t = FaceTracker()
+    for i in range(4):
+        t.update([walker(i, speed=1.5)], i * 0.4, lambda d: {"jpeg": b"x"})
+    a = t.tracks[0].id
+    stranger = walker(0, x0=900.0, y=300.0)               # somebody else, four faces away
+    t.update([stranger], 1.6, lambda d: {"jpeg": b"x"})     # the first face missed in this search
+    ids = {tr.id for tr in t.tracks}
+    assert a in ids and len(ids) == 2
+    assert next(tr for tr in t.tracks if tr.id == a).box[0] < 500
+
+
+def people_walking(seed, rate, seconds=12.0):
+    """Three people crossing a 1080p frame at 0.5-2.5 face widths a second,
+    searched `rate` times a second by a detector that misses 15% of faces,
+    is unsure of 12% (blur), and jitters by 3%."""
+    import random
+
+    rnd = random.Random(seed)
+    people = []
+    for k in range(3):
+        size = rnd.uniform(50, 110)
+        people.append((rnd.uniform(0, 300) + 450 * k, rnd.uniform(100, 500), size,
+                       rnd.choice([-1, 1]) * rnd.uniform(0.5, 2.5) * size, rnd.uniform(-0.3, 0.3) * size))
+    for i in range(int(seconds * rate)):
+        at = i / rate
+        dets = []
+        for who, (x0, y0, size, vx, vy) in enumerate(people):
+            x, y = x0 + vx * at, y0 + vy * at
+            if not (-size < x < 1920 and -size < y < 1080):
+                continue
+            r = rnd.random()
+            if r < 0.15:
+                continue
+            score = rnd.uniform(0.5, 0.74) if r < 0.27 else rnd.uniform(0.8, 0.98)
+            bx, by, bs = x + rnd.gauss(0, 0.03 * size), y + rnd.gauss(0, 0.03 * size), size * (1 + rnd.gauss(0, 0.03))
+            eye = bs * 0.45
+            lm = [(bx + bs * 0.27, by + bs * 0.4), (bx + bs * 0.27 + eye, by + bs * 0.4), (bx + bs * 0.5, by + bs * 0.6),
+                  (bx + bs * 0.3, by + bs * 0.8), (bx + bs * 0.7, by + bs * 0.8)]
+            dets.append((who, FaceDet(box=(bx, by, bs, bs), landmarks=lm, score=score)))
+        yield at, dets
+
+
+def test_people_walking_past_a_slow_device_keep_one_track_each():
+    """What a Raspberry Pi sees (2.5 searches a second): before the motion
+    model this came to about nine tracks per person, each a new event and
+    a new 'pending' box; now about one, and nobody takes another's."""
+    tracks_per_person, swaps = [], 0
+    for seed in range(10):
+        t = FaceTracker()
+        owner, ids = {}, {}
+        for at, dets in people_walking(seed, 2.5):
+            t.update([d for _, d in dets], at, lambda d: {"jpeg": b"x"})
+            for who, d in dets:
+                cx, cy = d.box[0] + d.box[2] / 2, d.box[1] + d.box[3] / 2
+                near = [(abs(tr.box[0] + tr.box[2] / 2 - cx) + abs(tr.box[1] + tr.box[3] / 2 - cy), tr.id)
+                        for tr in t.tracks if tr.last_seen == at]
+                if not near or min(near)[0] > d.box[2] / 2:
+                    continue
+                tid = min(near)[1]
+                if owner.setdefault(tid, who) != who:
+                    swaps += 1
+                ids.setdefault(who, set()).add(tid)
+        tracks_per_person.append(sum(len(v) for v in ids.values()) / len(ids))
+    assert sum(tracks_per_person) / len(tracks_per_person) <= 1.2, tracks_per_person
+    assert swaps <= 1
+
+
+def test_assignment_finds_the_best_pairing_overall():
+    from gateway.service.edge.tracking import assign
+
+    # Greedy would take the cheapest pair first (0.1) and then be left with 0.9.
+    assert assign([[0.1, 0.2], [0.15, 0.9]]) == [(0, 1), (1, 0)]
+    # More columns than rows and the other way round; pairs at the limit are left out.
+    assert assign([[0.5, 0.2, 0.9]]) == [(0, 1)]
+    assert assign([[0.3], [0.1], [0.7]]) == [(1, 0)]
+    assert assign([[1.0, 2.0]], limit=1.0) == []
+    assert assign([]) == []
 
 
 def test_a_recording_plays_at_its_own_rate_and_a_camera_stream_as_it_comes():
@@ -372,6 +570,22 @@ async def test_live_view_names_each_face_as_the_server_answered():
     assert m.label_for(8) == ("unknown", None, None)
 
 
+async def test_a_recognised_face_keeps_its_name_and_only_a_surer_answer_replaces_it():
+    m, _ = manager([camera("detection")])
+    m._label(report(track=21), True, "Ada", 0.71, "p-ada")
+    m._label(report(track=21), False, None, None)              # a poorer view, later: nobody
+    assert m.label_for(21) == ("match", "Ada", 0.71)
+    m._label(report(track=21), True, "Ada", 0.93, "p-ada")     # the same person, surer
+    assert m.label_for(21) == ("match", "Ada", 0.93)
+    m._label(report(track=21), True, "Bob", 0.60, "p-bob")     # somebody else, less sure: ignored
+    assert m.label_for(21) == ("match", "Ada", 0.93)
+    m._label(report(track=21), True, "Bob", 0.97, "p-bob")     # surer than Ada: Bob
+    assert m.label_for(21) == ("match", "Bob", 0.97)
+    m._label(report(track=22), False, None, None)
+    m._label(report(track=22), True, "Cy", 0.8, "p-cy")         # unknown first, then recognised
+    assert m.label_for(22) == ("match", "Cy", 0.8)
+
+
 async def test_live_view_names_a_face_the_device_matched_from_its_gallery():
     probe = [1.0] + [0.0] * 127
     m, server = manager([camera("recognition")], engine=FakeEngine(embedding=probe))
@@ -387,29 +601,109 @@ async def test_live_view_names_a_face_the_device_matched_from_its_gallery():
 
 def test_preview_faces_are_in_the_previews_pixels_with_who_they_are():
     now = 100.0
-    seen = Track(id=1, box=(200.0, 100.0, 80.0, 100.0), first_seen=90.0, last_seen=now)
-    pending = Track(id=2, box=(1000.0, 500.0, 60.0, 60.0), first_seen=99.0, last_seen=now - 0.1)
-    gone = Track(id=3, box=(0.0, 0.0, 10.0, 10.0), first_seen=90.0, last_seen=now - 5)
+    seen = Track(id=1, box=(200.0, 100.0, 80.0, 100.0), first_seen=90.0, last_seen=now, confirmed=True)
+    pending = Track(id=2, box=(1000.0, 500.0, 60.0, 60.0), first_seen=99.0, last_seen=now - 0.1, confirmed=True)
+    gone = Track(id=3, box=(0.0, 0.0, 10.0, 10.0), first_seen=90.0, last_seen=now - 5, confirmed=True, missed=4)
+    once = Track(id=4, box=(300.0, 300.0, 50.0, 50.0), first_seen=now, last_seen=now)   # seen once: not drawn
     labels = {1: ("match", "Ada", 0.91)}
-    faces = preview_faces([seen, pending, gone], now, 0.5, labels.get)
+    faces = preview_faces([seen, pending, gone, once], now, 0.5, labels.get)
     assert faces == [
         {"box": [100.0, 50.0, 40.0, 50.0], "track": 1, "kind": "match", "name": "Ada", "confidence": 0.91},
         {"box": [500.0, 250.0, 30.0, 30.0], "track": 2, "kind": "pending"},
     ]
 
 
+def test_live_view_draws_a_moving_face_where_it_is_between_searches():
+    t = FaceTracker()
+    for i in range(6):                                     # searched every 0.4 s
+        t.update([walker(i)], i * 0.4, lambda d: {"jpeg": b"x"})
+    track = t.tracks[0]
+    # Four live frames between the last search (2.0 s) and the next one.
+    for k, now in enumerate((2.1, 2.2, 2.3)):
+        (f,) = preview_faces([track], now, 1.0, None)
+        true_x = walker(now / 0.4).box[0]
+        assert abs(f["box"][0] - true_x) < 0.2 * 80, (now, f["box"][0], true_x)
+
+
+def test_a_drawn_box_glides_to_a_correction_instead_of_jumping():
+    drawn = {}
+    a = Track(id=9, box=(100.0, 100.0, 80.0, 80.0), first_seen=0.0, last_seen=1.0, confirmed=True)
+    (f0,) = preview_faces([a], 1.0, 1.0, None, drawn)
+    assert f0["box"][0] == 100.0
+    a.box = (140.0, 100.0, 80.0, 80.0)                     # a search moved it 40 px
+    (f1,) = preview_faces([a], 1.04, 1.0, None, drawn)       # the next frame, 40 ms on
+    assert 100.0 < f1["box"][0] < 140.0
+    later = None
+    for k in range(2, 12):
+        (later,) = preview_faces([a], 1.0 + 0.04 * k, 1.0, None, drawn)
+    assert abs(later["box"][0] - 140.0) < 1.0
+
+
 def test_the_worker_keeps_a_preview_only_while_somebody_watches():
+    widths = []
     w = CameraWorker("cam", "rtsp://x", on_report=lambda *a: None, detector_factory=lambda: None,
-                     crop=lambda f, d: None, encode=lambda frame, width, q: (b"jpeg:" + frame, 0.5, 960, 540),
+                     crop=lambda f, d: None,
+                     encode=lambda frame, width, q: (widths.append(width) or b"jpeg:" + frame, 0.5, 960, 540),
                      label_for=lambda tid: None)
     assert not w.previewing
     w.want_preview()
     assert w.previewing
-    t = Track(id=5, box=(10.0, 20.0, 30.0, 40.0), first_seen=0.0, last_seen=1.0)
+    t = Track(id=5, box=(10.0, 20.0, 30.0, 40.0), first_seen=0.0, last_seen=1.0, confirmed=True)
     w.publish_preview(b"frame", [t], 1.0)
     number, jpeg, faces = w.preview
     assert number == 1 and jpeg == b"jpeg:frame"
     assert faces == {"size": [960, 540], "faces": [{"box": [5.0, 10.0, 15.0, 20.0], "track": 5, "kind": "pending"}]}
+    assert widths == [960]
+
+
+def test_a_grid_cell_gets_smaller_frames_unless_somebody_watches_the_camera_alone():
+    from gateway.service.edge.worker import PREVIEW_MAX_WIDTH, PREVIEW_SUB_WIDTH
+
+    w = CameraWorker("cam", "rtsp://x", on_report=lambda *a: None, detector_factory=lambda: None,
+                     crop=lambda f, d: None)
+    w.want_preview(PREVIEW_SUB_WIDTH)
+    assert w.preview_width() == PREVIEW_SUB_WIDTH
+    w.want_preview(PREVIEW_MAX_WIDTH)
+    assert w.preview_width() == PREVIEW_MAX_WIDTH
+
+    asked = []
+    src = PreviewSource("cam", worker_for=lambda cid: SimpleNamespace(
+        want_preview=lambda width=None: asked.append(width), preview=(0, None, None), stats={}), hosted=lambda cid: True)
+    src.set_quality("sub")
+    assert src.max_width == PREVIEW_SUB_WIDTH
+
+
+def test_the_live_view_encoder_takes_the_newest_frame_and_never_holds_up_the_camera():
+    import threading
+    import time as _time
+
+    from gateway.service.edge.worker import PreviewEncoder
+
+    published = []
+    gate = threading.Event()
+
+    def publish(frame, at):
+        published.append(frame)
+        gate.wait(5)                                       # a slow device: each frame takes a while
+
+    enc = PreviewEncoder(publish, max_fps=100)
+    try:
+        enc.offer(1, 0.0)
+        for _ in range(200):
+            if published:
+                break
+            _time.sleep(0.005)
+        start = _time.monotonic()
+        assert not enc.waiting
+        for n in range(2, 7):                              # the camera goes on while frame 1 is encoded
+            enc.offer(n, 0.0)
+        assert _time.monotonic() - start < 0.05
+        assert enc.waiting                                 # one frame ready for when 1 is done
+        gate.set()
+        assert enc.wait_idle(5)
+        assert published == [1, 6]                         # 2..5 were overtaken by 6: never an old frame
+    finally:
+        enc.close()
 
 
 async def test_the_preview_source_takes_each_new_frame_once_and_keeps_the_preview_on():
@@ -435,6 +729,24 @@ async def test_the_preview_source_takes_each_new_frame_once_and_keeps_the_previe
     hosted["cam"] = False                         # moved to another device
     with pytest.raises(LookupError):
         await src.next_frame(0.05)
+
+
+async def test_a_new_live_view_starts_from_the_next_frame_not_one_left_from_before():
+    class W:
+        def __init__(self):
+            self.preview = (5, b"minutes-old", {"size": [2, 2], "faces": [{"box": [0, 0, 1, 1], "kind": "match"}]})
+            self.stats = {}
+
+        def want_preview(self, width=None):
+            pass
+
+    w = W()
+    src = PreviewSource("cam", worker_for=lambda cid: w, hosted=lambda cid: True)
+    await src.open()
+    assert await src.next_frame(0.05) is None            # the leftover is not sent
+    w.preview = (6, b"now", {"size": [2, 2], "faces": []})
+    frame = await src.next_frame(0.5)
+    assert frame.jpeg == b"now"
 
 
 async def test_only_a_hosted_camera_has_a_preview_source():
@@ -551,4 +863,7 @@ def test_live_view_keeps_its_pace_while_a_slow_face_search_runs(monkeypatch):
     assert len(set(previews)) == len(previews)         # each a new frame
     assert 3 <= w.stats["frames"] <= 11, w.stats       # 0.25 s a search: at most 4 a second
     assert w.stats["faces"] == w.stats["frames"]
+    # What the camera sends, and what live view made of it, for the console.
+    assert 18 <= w.stats["source_fps"] <= 30, w.stats
+    assert w.stats["preview_fps"] >= 8, w.stats
     assert w.stats["state"] == "stopped" and not w.is_alive()

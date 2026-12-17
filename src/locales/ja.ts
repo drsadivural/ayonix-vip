@@ -642,6 +642,22 @@ const ja: Record<string, string> = {
   "users.resetPassword": "パスワードをリセット",
   "users.deactivate": "無効にする",
   "users.activate": "有効にする",
+
+  // Match alerts (MatchAlertsBell, MatchAlertToast)
+  "alerts.title": "照合アラート",
+  "alerts.live": "ライブ",
+  "alerts.empty": "まだ照合はありません。カメラがギャラリーの人物を認識すると、ここに表示されます。",
+  "alerts.markAllRead": "すべて既読にする",
+  "alerts.viewEvents": "すべてのイベント",
+  "alerts.view": "イベントを見る",
+  "alerts.dismiss": "閉じる",
+  "alerts.match": "一致",
+  "alerts.watchlistMatch": "ウォッチリスト一致",
+  "alerts.popups": "ポップアップ通知",
+  "alerts.sound": "サウンド",
+  "alerts.desktop": "デスクトップ通知",
+  "alerts.desktopBlocked": "ブラウザがこのサイトの通知をブロックしています。サイトの設定で許可してから、もう一度オンにしてください。",
+  "alerts.desktopUnsupported": "このブラウザはデスクトップ通知に対応していません。",
 };
 
 export default ja;
