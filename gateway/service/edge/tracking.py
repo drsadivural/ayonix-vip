@@ -1,12 +1,34 @@
 """
-Face tracks: the same face over consecutive frames, and its best view.
+Face tracks: the same face over consecutive frames, where it is between
+detections, and its best view.
 
 A camera sees a passing face in many frames. Sending every one would flood
 the server and record the same person dozens of times, so each face is
-followed from frame to frame (by how much its box overlaps the last one) and
-only its best view is reported: once soon after it appears, so an alert is
-not held back until the person leaves, again every half minute while they
-stay, and when the track ends if a better view came after the last report.
+followed from frame to frame and only its best view is reported: as soon as a
+good one is seen (or after `first_report_after` with the best so far), so an
+alert is not held back until the person leaves; again while nobody has
+recognised it and a clearly better view comes; every half minute while they
+stay; and when the track ends if a better view came after the last report.
+
+Following a face is what makes the rest work, and on a slow device (a
+Raspberry Pi searches a few frames a second) a walking face moves most of its
+own width between two searches. So each track has:
+
+  * Motion: a constant-velocity Kalman filter on the box's centre and size.
+    It smooths the detector's jitter, and says where the face should be now:
+    that is where a new detection is looked for, and where live view draws
+    the box between searches.
+  * Assignment: faces go to tracks by the best overall pairing (Hungarian
+    method), on how much each face overlaps where a track is expected, or,
+    for a face that moved further than that, how near its centre is.
+  * Two passes, as ByteTrack does: detections the detector is sure of
+    (`high_score`) first; then the less sure ones, only to keep an existing
+    track going through blur or partial cover. Only a sure detection starts a
+    track or gives a view to report.
+  * Confirmation: a track counts once seen `min_hits` times (a face seen in
+    one frame is usually not a face). Unconfirmed, it ends at its first
+    longer gap; confirmed, it is kept `max_age` seconds without a sighting,
+    so a face that is briefly hidden comes back as the same track.
 
 No OpenCV or numpy here: the caller passes in how good a view is and how to
 capture it, so this is plain logic and tested as such.
@@ -61,23 +83,225 @@ def view_quality(det: FaceDet) -> float:
     return max(0.0, min(1.0, det.score)) * (0.25 + 0.75 * frontal) * (0.2 + 0.8 * size)
 
 
+# ── motion ────────────────────────────────────────────────────────────────
+
+class Motion:
+    """A box's centre and size, each followed by a constant-velocity Kalman
+    filter of its own (position and velocity), in seconds rather than frames:
+    a device searches at an uneven rate.
+
+    The noise is relative to the face's size, so the same settings hold for a
+    face 30 px wide and one 300 px wide.
+
+    It adapts: while sightings land where the face was expected, its motion
+    is taken to be steady and the detector's jitter is smoothed out; one far
+    from it (the face started, stopped or turned) lets the motion change
+    freely at once, and calm returns gradually.
+    """
+
+    # Detector jitter, as a share of the face's size: centre, then size.
+    MEASURE_CENTRE = 0.06
+    MEASURE_SIZE = 0.08
+    # How freely the motion may change (white-noise acceleration, in face
+    # sizes per second squared): from steady to changing course; a face's
+    # size changes more slowly.
+    ACCEL_STEADY = 0.25
+    ACCEL_TURNING = 4.0
+    ACCEL_SIZE = 0.6
+    # A new track's speed is unknown: up to about this many face sizes a second.
+    INITIAL_SPEED = 2.0
+    # Extrapolate at most this far past a sighting (dt is capped too).
+    MAX_DT = 2.0
+
+    def __init__(self, box: Box, at: float):
+        x, y, w, h = box
+        self.t = at
+        self.x = [x + w / 2.0, y + h / 2.0, max(w, 1.0), max(h, 1.0)]
+        self.v = [0.0, 0.0, 0.0, 0.0]
+        # 0: moving steadily (smooth hard) .. 1: changing course (follow).
+        self.agility = 1.0
+        s = self._size()
+        self.p = []  # per coordinate: [pp, pv, vv]
+        for i in range(4):
+            m = (self.MEASURE_CENTRE if i < 2 else self.MEASURE_SIZE) * s
+            self.p.append([m * m, 0.0, (self.INITIAL_SPEED * s) ** 2])
+        # What other threads read (live view): replaced whole, never mutated.
+        self.snapshot: Tuple[float, Tuple[float, ...], Tuple[float, ...]] = (self.t, tuple(self.x), tuple(self.v))
+
+    def _size(self) -> float:
+        return max(self.x[2], self.x[3], 1.0)
+
+    def _advance(self, at: float) -> None:
+        dt = min(max(0.0, at - self.t), self.MAX_DT)
+        if dt > 0:
+            s = self._size()
+            accel = self.ACCEL_STEADY + (self.ACCEL_TURNING - self.ACCEL_STEADY) * self.agility
+            for i in range(4):
+                q = ((accel if i < 2 else self.ACCEL_SIZE) * s) ** 2
+                pp, pv, vv = self.p[i]
+                self.x[i] += self.v[i] * dt
+                self.p[i] = [
+                    pp + 2.0 * dt * pv + dt * dt * vv + q * dt ** 3 / 3.0,
+                    pv + dt * vv + q * dt * dt / 2.0,
+                    vv + q * dt,
+                ]
+            self.x[2] = max(self.x[2], 1.0)
+            self.x[3] = max(self.x[3], 1.0)
+        self.t = max(self.t, at)
+
+    def update(self, box: Box, at: float) -> Box:
+        """A sighting at `at`: move the estimate towards it. Returns the smoothed box."""
+        self._advance(at)
+        x, y, w, h = box
+        z = (x + w / 2.0, y + h / 2.0, max(w, 1.0), max(h, 1.0))
+        s = max(self._size(), z[2], z[3])
+        surprise = 0.0  # how far from expected, in standard deviations squared (centre)
+        for i in range(4):
+            r = ((self.MEASURE_CENTRE if i < 2 else self.MEASURE_SIZE) * s) ** 2
+            pp, pv, vv = self.p[i]
+            denom = pp + r
+            kp, kv = pp / denom, pv / denom
+            err = z[i] - self.x[i]
+            if i < 2:
+                surprise += err * err / denom
+            self.x[i] += kp * err
+            self.v[i] += kv * err
+            self.p[i] = [(1.0 - kp) * pp, (1.0 - kp) * pv, vv - kv * pv]
+        # About 1 per coordinate when the motion is as expected; much more
+        # when it changed. Follow a change at once; calm down gradually.
+        target = min(1.0, max(0.0, (surprise / 2.0 - 1.0) / 6.0))
+        self.agility = target if target > self.agility else 0.6 * self.agility + 0.4 * target
+        self.x[2] = max(self.x[2], 1.0)
+        self.x[3] = max(self.x[3], 1.0)
+        self.snapshot = (self.t, tuple(self.x), tuple(self.v))
+        return self.box()
+
+    def box(self) -> Box:
+        cx, cy, w, h = self.x
+        return (cx - w / 2.0, cy - h / 2.0, w, h)
+
+    def distance(self, box: Box, at: float) -> float:
+        """How far `box`'s centre is from where this face is expected at `at`,
+        in standard deviations squared (two degrees of freedom): the longer
+        since the last sighting, and the less sure the motion, the further a
+        face may have gone. Read-only."""
+        dt = min(max(0.0, at - self.t), self.MAX_DT)
+        s = self._size()
+        accel = self.ACCEL_STEADY + (self.ACCEL_TURNING - self.ACCEL_STEADY) * self.agility
+        q = (accel * s) ** 2
+        x, y, w, h = box
+        z = (x + w / 2.0, y + h / 2.0)
+        r = (self.MEASURE_CENTRE * max(s, w, h)) ** 2
+        d2 = 0.0
+        for i in range(2):
+            pp, pv, vv = self.p[i]
+            var = pp + 2.0 * dt * pv + dt * dt * vv + q * dt ** 3 / 3.0 + r
+            err = z[i] - (self.x[i] + self.v[i] * dt)
+            d2 += err * err / var
+        return d2
+
+    def box_at(self, at: float, horizon: float) -> Box:
+        """Where the box is expected at `at`, carried along its motion for at
+        most `horizon` seconds past the last sighting. Safe to call from
+        another thread: it reads one snapshot."""
+        t, x, v = self.snapshot
+        dt = min(max(0.0, at - t), horizon)
+        cx, cy = x[0] + v[0] * dt, x[1] + v[1] * dt
+        w, h = max(1.0, x[2] + v[2] * dt), max(1.0, x[3] + v[3] * dt)
+        return (cx - w / 2.0, cy - h / 2.0, w, h)
+
+
+# ── assignment ────────────────────────────────────────────────────────────
+
+_FAR = 1e6  # the cost of a pairing that is not allowed
+
+
+def assign(cost: Sequence[Sequence[float]], limit: float = 1.0) -> List[Tuple[int, int]]:
+    """The pairing of rows to columns with the least total cost (Hungarian
+    method, O(n^3), fine for the handful of faces in a frame); pairs costing
+    `limit` or more are left out."""
+    rows = len(cost)
+    cols = len(cost[0]) if rows else 0
+    if rows == 0 or cols == 0:
+        return []
+    flip = rows > cols
+    a = [list(r) for r in zip(*cost)] if flip else [list(r) for r in cost]
+    n, m = len(a), len(a[0])
+    inf = float("inf")
+    u = [0.0] * (n + 1)
+    v = [0.0] * (m + 1)
+    p = [0] * (m + 1)       # p[j]: the row given column j (1-based, 0 = none)
+    way = [0] * (m + 1)
+    for i in range(1, n + 1):
+        p[0] = i
+        j0 = 0
+        minv = [inf] * (m + 1)
+        used = [False] * (m + 1)
+        while True:
+            used[j0] = True
+            i0, delta, j1 = p[j0], inf, 0
+            for j in range(1, m + 1):
+                if not used[j]:
+                    cur = a[i0 - 1][j - 1] - u[i0] - v[j]
+                    if cur < minv[j]:
+                        minv[j], way[j] = cur, j0
+                    if minv[j] < delta:
+                        delta, j1 = minv[j], j
+            for j in range(m + 1):
+                if used[j]:
+                    u[p[j]] += delta
+                    v[j] -= delta
+                else:
+                    minv[j] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while True:
+            j1 = way[j0]
+            p[j0] = p[j1]
+            j0 = j1
+            if j0 == 0:
+                break
+    out: List[Tuple[int, int]] = []
+    for j in range(1, m + 1):
+        if p[j]:
+            i = p[j] - 1
+            r, c = (j - 1, i) if flip else (i, j - 1)
+            if cost[r][c] < limit:
+                out.append((r, c))
+    return sorted(out)
+
+
+# ── tracks ────────────────────────────────────────────────────────────────
+
 _ids = itertools.count(1)
 
 
 @dataclass
 class Track:
     id: int
+    # The smoothed box at the last sighting.
     box: Box
     first_seen: float
     last_seen: float
     hits: int = 0
+    confirmed: bool = False
+    # Searches in a row this track was not found in (0: found in the latest).
+    missed: int = 0
     # The best view since the last report: what `capture` returned for it.
     best: Optional[Any] = None
     best_det: Optional[FaceDet] = None
     best_quality: float = -1.0
     best_at: float = 0.0
     reported_at: Optional[float] = None
+    reported_quality: float = -1.0
     reports: int = 0
+    retries: int = 0
+    motion: Optional[Motion] = field(default=None, repr=False, compare=False)
+
+    def box_at(self, at: float, horizon: float = 0.5) -> Box:
+        """Where the face is expected at `at` (live view draws it there)."""
+        return self.motion.box_at(at, horizon) if self.motion is not None else self.box
 
 
 @dataclass
@@ -94,14 +318,41 @@ class Report:
 
 @dataclass
 class FaceTracker:
-    iou_threshold: float = 0.3
-    # Gone this long (seconds): the track ends.
-    max_age: float = 1.0
-    # Frames a face must be seen in before it is reported (one-frame false
-    # detections are the common kind).
+    # A face goes to a track when it overlaps where the track is expected (or
+    # where it was last seen: it may have stopped) by at least this much, or,
+    # failing that, when its centre is within `centre_gate` face sizes of
+    # either, or within `motion_gate` of where the motion puts it, counting
+    # how unsure that is (squared standard deviations, two degrees of
+    # freedom: 13.8 lets 99.9% of genuine sightings through). A new track's
+    # speed is unknown, so its next sighting may be far off; a steady one's
+    # must be close.
+    iou_threshold: float = 0.15
+    centre_gate: float = 0.8
+    motion_gate: float = 13.8
+    # Detections this sure or surer start tracks and give views to report;
+    # less sure ones only keep an existing track going, and must overlap it
+    # by `low_iou`.
+    high_score: float = 0.75
+    low_iou: float = 0.3
+    # Seen this many times: a track (one-frame false detections are the
+    # common kind). Unconfirmed, it ends after `tentative_age` unseen;
+    # confirmed, after `max_age`.
     min_hits: int = 2
+    tentative_age: float = 0.8
+    max_age: float = 2.0
+    # The first report: a view at least this good, or the best one so far
+    # once the track is this old.
+    early_quality: float = 0.6
     first_report_after: float = 1.5
+    # While nobody has recognised the face: another report when a view
+    # `retry_gain` better comes, `retry_every` apart, at most `max_retries`.
+    retry_every: float = 2.0
+    retry_gain: float = 0.1
+    max_retries: int = 3
     re_report_every: float = 30.0
+    # Where a track is looked for: carried along its motion this long at
+    # most past its last sighting (live view draws it for less, PREVIEW_FACE_AGE).
+    predict_horizon: float = 1.0
     tracks: List[Track] = field(default_factory=list)
 
     def update(
@@ -110,49 +361,59 @@ class FaceTracker:
         now: float,
         capture: Callable[[FaceDet], Any],
         quality: Callable[[FaceDet], float] = view_quality,
+        identified: Optional[Callable[[int], bool]] = None,
     ) -> List[Report]:
         """Take one frame's faces; return the views due to be reported now.
 
-        `capture` is called only for a view better than its track's best so
-        far, so the costly crop and encode runs a handful of times per track.
+        `capture` is called only for a sure view better than its track's best
+        so far, so the costly crop and encode runs a handful of times per
+        track. `identified(track id)` says whether the face has been
+        recognised; while it has not, better views are reported again.
         """
-        unmatched = list(range(len(dets)))
-        pairs = sorted(
-            ((iou(t.box, dets[j].box), i, j) for i, t in enumerate(self.tracks) for j in unmatched),
-            reverse=True,
-        )
-        used_tracks: set = set()
-        used_dets: set = set()
-        for overlap, i, j in pairs:
-            if overlap < self.iou_threshold:
-                break
-            if i in used_tracks or j in used_dets:
-                continue
-            used_tracks.add(i)
-            used_dets.add(j)
-            self._see(self.tracks[i], dets[j], now, capture, quality)
-        for j in unmatched:
-            if j not in used_dets:
-                t = Track(id=next(_ids), box=dets[j].box, first_seen=now, last_seen=now)
+        high = [d for d in dets if d.score >= self.high_score]
+        low = [d for d in dets if d.score < self.high_score]
+        expected = [t.box_at(now, self.predict_horizon) for t in self.tracks]
+        matched: set = set()
+
+        # 1. Sure detections, against every track.
+        pairs = assign([[self._cost(t, e, d.box, now) for d in high]
+                        for t, e in zip(self.tracks, expected)]) if high else []
+        used_high = set()
+        for ti, di in pairs:
+            matched.add(ti)
+            used_high.add(di)
+            self._see(self.tracks[ti], high[di], now, capture, quality, sure=True)
+
+        # 2. The less sure ones, only for confirmed tracks still unmatched.
+        left = [ti for ti, t in enumerate(self.tracks) if ti not in matched and t.confirmed]
+        if left and low:
+            cost = [[(1.0 - iou(expected[ti], d.box)) if iou(expected[ti], d.box) >= self.low_iou else _FAR for d in low]
+                    for ti in left]
+            for r, di in assign(cost):
+                ti = left[r]
+                matched.add(ti)
+                self._see(self.tracks[ti], low[di], now, capture, quality, sure=False)
+
+        for ti, t in enumerate(self.tracks):
+            if ti not in matched:
+                t.missed += 1
+
+        # 3. New tracks from the sure detections left.
+        for di, d in enumerate(high):
+            if di not in used_high:
+                t = Track(id=next(_ids), box=d.box, first_seen=now, last_seen=now, motion=Motion(d.box, now))
                 self.tracks.append(t)
-                self._see(t, dets[j], now, capture, quality)
+                self._see(t, d, now, capture, quality, sure=True, new=True)
 
         reports: List[Report] = []
         alive: List[Track] = []
         for t in self.tracks:
-            ended = now - t.last_seen > self.max_age
-            if t.hits >= self.min_hits and t.best is not None:
-                due = (
-                    ended  # gone: its best view since the last report, if any
-                    or (t.reported_at is None and now - t.first_seen >= self.first_report_after)
-                    or (t.reported_at is not None and now - t.reported_at >= self.re_report_every)
-                )
-                if due:
-                    reports.append(Report(t.id, t.best, t.best_det, t.best_quality, t.best_at, final=ended))
-                    t.reported_at = now
-                    t.reports += 1
-                    # The next report is the best view after this one.
-                    t.best, t.best_det, t.best_quality = None, None, -1.0
+            gone = now - t.last_seen
+            ended = gone > (self.max_age if t.confirmed else self.tentative_age)
+            if t.confirmed and t.best is not None:
+                report = self._due(t, now, ended, identified)
+                if report:
+                    reports.append(report)
             if not ended:
                 alive.append(t)
         self.tracks = alive
@@ -163,16 +424,72 @@ class FaceTracker:
         out = [
             Report(t.id, t.best, t.best_det, t.best_quality, t.best_at, final=True)
             for t in self.tracks
-            if t.hits >= self.min_hits and t.best is not None
+            if t.confirmed and t.best is not None
         ]
         self.tracks = []
         return out
 
-    @staticmethod
-    def _see(t: Track, det: FaceDet, now: float, capture, quality) -> None:
-        t.box = det.box
+    def _cost(self, t: Track, expected: Box, box: Box, now: float) -> float:
+        """How poorly a face fits a track: 0 (where it was expected) to under
+        1; _FAR when it cannot be that track's face."""
+        overlap = max(iou(expected, box), iou(t.box, box) - 0.05)
+        if overlap >= self.iou_threshold:
+            return 1.0 - overlap                       # 0 .. 0.85
+        bx, by, bw, bh = box
+        ratio = max(bw, bh, 1.0) / max(t.box[2], t.box[3], 1.0)
+        if not 0.6 <= ratio <= 1.0 / 0.6:
+            return _FAR                                # a face does not change size like that
+        near = math.inf  # in units of each gate: 1 is at its edge
+        for ex, ey, ew, eh in (expected, t.box):
+            size = max(ew, eh, bw, bh, 1.0)
+            dist = math.hypot((ex + ew / 2) - (bx + bw / 2), (ey + eh / 2) - (by + bh / 2)) / size
+            near = min(near, dist / self.centre_gate)
+        if t.motion is not None:
+            near = min(near, t.motion.distance(box, now) / self.motion_gate)
+        return 0.86 + 0.1 * near if near <= 1.0 else _FAR   # after any overlap
+
+    def _due(self, t: Track, now: float, ended: bool, identified: Optional[Callable[[int], bool]]) -> Optional[Report]:
+        retry = False
+        if ended:
+            due = True  # gone: its best view since the last report
+        elif t.reported_at is None:
+            due = t.best_quality >= self.early_quality or now - t.first_seen >= self.first_report_after
+        elif now - t.reported_at >= self.re_report_every:
+            due = True
+        else:
+            retry = (
+                identified is not None
+                and t.retries < self.max_retries
+                and now - t.reported_at >= self.retry_every
+                and t.best_quality >= t.reported_quality + self.retry_gain
+                and not identified(t.id)
+            )
+            due = retry
+        if not due:
+            return None
+        report = Report(t.id, t.best, t.best_det, t.best_quality, t.best_at, final=ended)
+        t.reported_at = now
+        t.reported_quality = max(t.reported_quality, t.best_quality)
+        t.reports += 1
+        if retry:
+            t.retries += 1
+        # The next report is the best view after this one.
+        t.best, t.best_det, t.best_quality = None, None, -1.0
+        return report
+
+    def _see(self, t: Track, det: FaceDet, now: float, capture, quality, sure: bool, new: bool = False) -> None:
+        if t.motion is None:
+            t.motion = Motion(det.box, now)
+            t.box = det.box
+        elif not new:
+            t.box = t.motion.update(det.box, now)
         t.last_seen = now
+        t.missed = 0
         t.hits += 1
+        if t.hits >= self.min_hits:
+            t.confirmed = True
+        if not sure:
+            return  # it keeps the track going; its view is not one to send
         q = quality(det)
         if q > t.best_quality:
             payload = capture(det)

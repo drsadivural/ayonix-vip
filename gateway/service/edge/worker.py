@@ -14,12 +14,20 @@ stream does not) is played in real time instead, as a camera would show it,
 and starts again at its end: for trying a role out on recorded video.
 
 While somebody watches the camera (live view, edge/preview.py), the worker
-also keeps its newest frame as JPEG, PREVIEW_FPS times a second, with the
-faces it is following and what each was recognised as so far.
+also keeps its newest frame as JPEG, up to PREVIEW_FPS times a second, with
+the faces it is following and what each was recognised as so far. That is a
+third thread (PreviewEncoder): encoding a frame takes a Raspberry Pi tens of
+milliseconds, and the camera's stream must be read on time regardless, or
+its frames back up and the picture falls behind. The encoder always takes the
+newest frame, so a slow device shows fewer frames, never older ones. Each
+face is drawn where its track's motion says it is at that frame's moment, so
+the boxes move with the faces between two searches.
 """
 from __future__ import annotations
 
 import logging
+import math
+import os
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -29,28 +37,64 @@ from .tracking import FaceTracker, Report, Track
 logger = logging.getLogger("ayonix.edge.worker")
 
 # Live view: a request keeps the preview on this long (the viewer's socket
-# asks again with each frame it takes); frames a second, and their size.
+# asks again with each frame it takes); frames a second at most (the camera's
+# own rate and the device's speed decide the rest), and their size: a single
+# view's, and a grid cell's (the viewer asked for "sub").
 PREVIEW_HOLD = 5.0
-PREVIEW_FPS = 10.0
+
+
+def _env_fps(name: str, default: float) -> float:
+    try:
+        return max(1.0, min(30.0, float(os.environ.get(name, default))))
+    except ValueError:
+        return default
+
+
+# AYONIX_EDGE_PREVIEW_FPS lowers it on a device that needs its CPU for faces.
+PREVIEW_FPS = _env_fps("AYONIX_EDGE_PREVIEW_FPS", 25.0)
 PREVIEW_MAX_WIDTH = 960
+PREVIEW_SUB_WIDTH = 640
 PREVIEW_QUALITY = 70
-# A face not seen for this long is no longer drawn.
+# A face missing from the latest search is drawn this long after it was last
+# seen (one found in the latest search, until the next one says otherwise,
+# but never longer than PREVIEW_STALE); its box moves on with it for at most
+# PREVIEW_HORIZON seconds.
 PREVIEW_FACE_AGE = 0.6
+PREVIEW_STALE = 2.0
+PREVIEW_HORIZON = 0.5
+# A drawn box eases towards where its track says the face is over about this
+# long, so a new search's correction glides rather than jumps.
+PREVIEW_EASE = 0.08
 
 
 def preview_faces(
     tracks: List[Track], now: float, scale: float,
     label_for: Optional[Callable[[int], Optional[Tuple[str, Optional[str], Optional[float]]]]],
+    drawn: Optional[Dict[int, Tuple[Tuple[float, ...], float]]] = None,
 ) -> List[Dict[str, Any]]:
-    """The faces to draw on a preview frame: each followed face's box (in the
-    preview's pixels) and, once the server or the gallery has answered, who
-    it is ("match", with the name and confidence) or that nobody matched
-    ("unknown"). Until then it is "pending"."""
+    """The faces to draw on a preview frame: each confirmed face's box where
+    its motion puts it at `now` (in the preview's pixels) and, once the server
+    or the gallery has answered, who it is ("match", with the name and
+    confidence) or that nobody matched ("unknown"). Until then it is
+    "pending". A face seen once is not drawn: it is usually not a face.
+
+    `drawn` (track id -> box in the frame's pixels, when) is where each face
+    was drawn on the previous frame: the box eases on from there."""
     out: List[Dict[str, Any]] = []
+    seen: Dict[int, Tuple[Tuple[float, ...], float]] = {}
     for t in tracks:
-        if now - t.last_seen > PREVIEW_FACE_AGE:
+        if not t.confirmed:
             continue
-        x, y, w, h = t.box
+        if now - t.last_seen > (PREVIEW_FACE_AGE if t.missed else PREVIEW_STALE):
+            continue
+        box: Tuple[float, ...] = tuple(t.box_at(now, PREVIEW_HORIZON))
+        if drawn is not None:
+            prev = drawn.get(t.id)
+            if prev is not None and 0.0 <= now - prev[1] < 0.5:
+                k = 1.0 - math.exp(-(now - prev[1]) / PREVIEW_EASE)
+                box = tuple(p + (b - p) * k for p, b in zip(prev[0], box))
+            seen[t.id] = (box, now)
+        x, y, w, h = box
         face: Dict[str, Any] = {
             "box": [round(x * scale, 1), round(y * scale, 1), round(w * scale, 1), round(h * scale, 1)],
             "track": t.id,
@@ -65,6 +109,9 @@ def preview_faces(
             if confidence is not None:
                 face["confidence"] = round(float(confidence), 3)
         out.append(face)
+    if drawn is not None:
+        drawn.clear()
+        drawn.update(seen)
     return out
 
 
@@ -98,12 +145,16 @@ class FaceSearch:
         stats: Dict[str, Any],
         on_error: Callable[[str], None],
         name: str = "edge-search",
+        identified: Optional[Callable[[int], bool]] = None,
     ):
         self._detector = detector
         self._crop = crop
         self._emit = emit
         self._stats = stats
         self._on_error = on_error
+        # Whether a track's face has been recognised: until it is, better
+        # views of it are sent again (FaceTracker.retry_*).
+        self._identified = identified
         self.tracker = FaceTracker()
         self._lock = threading.Lock()          # the tracker
         self._cv = threading.Condition()       # the job below
@@ -180,11 +231,87 @@ class FaceSearch:
         except Exception as exc:
             self._on_error(f"detector: {exc}")
             return
-        stats["faces"] += len(dets)
+        # The detector also returns less sure faces, which only keep a track
+        # going: the count is of the sure ones, as before.
+        stats["faces"] += sum(1 for d in dets if d.score >= self.tracker.high_score)
         with self._lock:
-            reports = self.tracker.update(dets, at, capture=lambda d: self._crop(frame, d))
+            reports = self.tracker.update(dets, at, capture=lambda d: self._crop(frame, d),
+                                          identified=self._identified)
         for r in reports:
             self._emit(r)
+
+
+class PreviewEncoder:
+    """Live view frames encoded in a thread of their own. The camera's loop
+    hands over a frame and goes straight back to reading the stream; while a
+    frame is being encoded a newer one replaces any still waiting, so what is
+    sent is always the newest the device could manage, at most `max_fps` a
+    second."""
+
+    def __init__(self, publish: Callable[[Any, float], None], max_fps: float = PREVIEW_FPS,
+                 name: str = "edge-preview"):
+        self._publish = publish
+        self._interval = 1.0 / max(1.0, float(max_fps))
+        self._cv = threading.Condition()
+        self._job: Optional[Tuple[Any, float]] = None
+        self._busy = False
+        self._closed = False
+        self.encoded = 0
+        self._thread = threading.Thread(target=self._run, daemon=True, name=name)
+        self._thread.start()
+
+    @property
+    def idle(self) -> bool:
+        return not self._busy and self._job is None
+
+    def offer(self, frame: Any, at: float) -> None:
+        """Encode this frame (seen at `at`) next, in place of any still waiting."""
+        with self._cv:
+            if self._closed:
+                return
+            self._job = (frame, at)
+            self._cv.notify_all()
+
+    def wait_idle(self, timeout: float = 5.0) -> bool:
+        with self._cv:
+            return self._cv.wait_for(lambda: not self._busy and self._job is None, timeout)
+
+    def close(self, timeout: float = 5.0) -> None:
+        with self._cv:
+            self._closed = True
+            self._job = None
+            self._cv.notify_all()
+        self._thread.join(timeout)
+
+    def _run(self) -> None:
+        next_at = 0.0
+        while True:
+            with self._cv:
+                self._cv.wait_for(lambda: self._job is not None or self._closed)
+                if self._closed:
+                    return
+                wait = next_at - time.monotonic()
+                if wait > 0:
+                    # Too soon after the last: wait, and take whatever is newest then.
+                    self._cv.wait(wait)
+                    if self._closed:
+                        return
+                    if self._job is None:
+                        continue
+                frame, at = self._job
+                self._job = None
+                self._busy = True
+            started = time.monotonic()
+            try:
+                self._publish(frame, at)
+                self.encoded += 1
+            except Exception:  # pragma: no cover - publish reports its own errors
+                logger.debug("live view frame dropped", exc_info=True)
+            finally:
+                next_at = started + self._interval
+                with self._cv:
+                    self._busy = False
+                    self._cv.notify_all()
 
 
 class CameraWorker(threading.Thread):
@@ -215,6 +342,10 @@ class CameraWorker(threading.Thread):
         self._encode = encode
         self._label_for = label_for
         self._preview_until = 0.0
+        # The frame width each kind of viewer asked for, and until when.
+        self._preview_widths: Dict[int, float] = {}
+        # Where each face was drawn on the last live frame (preview_faces).
+        self._drawn: Dict[int, Tuple[Tuple[float, ...], float]] = {}
         # (number, jpeg, faces): the number goes up with each new frame.
         self.preview: Tuple[int, Optional[bytes], Optional[Dict[str, Any]]] = (0, None, None)
         self.stats: Dict[str, Any] = {
@@ -225,9 +356,18 @@ class CameraWorker(threading.Thread):
     def stop(self) -> None:
         self._stop_event.set()
 
-    def want_preview(self) -> None:
-        """Somebody is watching: keep a preview for the next PREVIEW_HOLD seconds."""
-        self._preview_until = time.monotonic() + PREVIEW_HOLD
+    def want_preview(self, width: Optional[int] = None) -> None:
+        """Somebody is watching: keep a preview for the next PREVIEW_HOLD
+        seconds, `width` pixels wide at most (a grid cell asks for less)."""
+        until = time.monotonic() + PREVIEW_HOLD
+        self._preview_until = until
+        self._preview_widths[int(width or PREVIEW_MAX_WIDTH)] = until
+
+    def preview_width(self) -> int:
+        """The widest frame anybody watching asked for."""
+        now = time.monotonic()
+        wanted = [w for w, until in list(self._preview_widths.items()) if until > now]
+        return max(wanted) if wanted else PREVIEW_MAX_WIDTH
 
     @property
     def previewing(self) -> bool:
@@ -238,14 +378,14 @@ class CameraWorker(threading.Thread):
         if self._encode is None:
             return
         try:
-            encoded = self._encode(frame, PREVIEW_MAX_WIDTH, PREVIEW_QUALITY)
+            encoded = self._encode(frame, self.preview_width(), PREVIEW_QUALITY)
         except Exception as exc:  # pragma: no cover - depends on OpenCV
             self._set(last_error=f"preview: {exc}")
             return
         if not encoded:
             return
         jpeg, scale, width, height = encoded
-        faces = {"size": [width, height], "faces": preview_faces(tracks, now, scale, self._label_for)}
+        faces = {"size": [width, height], "faces": preview_faces(tracks, now, scale, self._label_for, self._drawn)}
         self.preview = (self.preview[0] + 1, jpeg, faces)
 
     @property
@@ -266,16 +406,21 @@ class CameraWorker(threading.Thread):
         except Exception as exc:
             self._set(state="error", last_error=f"face detector: {exc}")
             return
+        label_for = self._label_for
+        identified = (lambda tid: (label_for(tid) or ("",))[0] == "match") if label_for else None
         search = FaceSearch(detector, self._crop, self._emit, self.stats,
                             on_error=lambda m: self._set(last_error=m),
-                            name=f"edge-search-{self.camera_id[:8]}")
+                            name=f"edge-search-{self.camera_id[:8]}", identified=identified)
+        encoder = PreviewEncoder(lambda frame, at: self.publish_preview(frame, search.tracks(), at),
+                                 name=f"edge-preview-{self.camera_id[:8]}")
         try:
-            self._read(cv2, search)
+            self._read(cv2, search, encoder)
         finally:
+            encoder.close()
             search.close()
         self._set(state="stopped")
 
-    def _read(self, cv2: Any, search: FaceSearch) -> None:  # pragma: no cover - needs a stream
+    def _read(self, cv2: Any, search: FaceSearch, encoder: PreviewEncoder) -> None:  # pragma: no cover - needs a stream
         backoff = 2.0
         while not self._stop_event.is_set():
             self._set(state="connecting")
@@ -319,10 +464,11 @@ class CameraWorker(threading.Thread):
                 played += 1
                 now = time.monotonic()
                 # Faces are looked for up to `fps` times a second, when the
-                # search is free; while somebody watches, frames are also kept
-                # for them, more often, whatever the search is doing.
+                # search is free; while somebody watches, frames also go to
+                # the live view's encoder, more often, when it is free:
+                # neither holds up reading the stream.
                 search_due = now >= next_at and search.idle
-                preview_due = now < self._preview_until and now >= next_preview_at
+                preview_due = now < self._preview_until and now >= next_preview_at and encoder.idle
                 if not search_due and not preview_due:
                     continue
                 ok, frame = cap.retrieve()
@@ -332,9 +478,9 @@ class CameraWorker(threading.Thread):
                     next_at = now + interval
                 if preview_due:
                     # A little under the interval: a frame that comes a hair
-                    # early (a 10 fps camera's next one) is not skipped.
+                    # early (a 25 fps camera's next one) is not skipped.
                     next_preview_at = now + 0.8 / PREVIEW_FPS
-                    self.publish_preview(frame, search.tracks(), now)
+                    encoder.offer(frame, now)
             search.flush(time.monotonic())
             cap.release()
             if replay:

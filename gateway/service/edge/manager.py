@@ -246,13 +246,31 @@ class EdgeManager:
         label = self.labels.get(track_id)
         return label[:3] if label else None
 
-    def _label(self, report: Report, matched: bool, name: Optional[str], confidence: Any) -> None:
+    def _label(self, report: Report, matched: bool, name: Optional[str], confidence: Any,
+               person_id: Optional[str] = None) -> None:
+        """Remember what a track's face was recognised as. A track is one
+        person, so once recognised it keeps that name: a later, poorer view
+        that matched nobody does not undo it, and another person replaces it
+        only with a surer answer."""
         now = time.monotonic()
         try:
             conf = float(confidence) if matched and confidence is not None else None
         except (TypeError, ValueError):
             conf = None
-        self.labels[report.track_id] = ("match" if matched else "unknown", (name or None) if matched else None, conf, now)
+        # (kind, name, confidence, when, person id)
+        label = ("match", name or None, conf, now, person_id) if matched else ("unknown", None, None, now, None)
+        prev = self.labels.get(report.track_id)
+        if prev is not None and prev[0] == "match":
+            if not matched:
+                label = (*prev[:3], now, prev[4])
+            else:
+                same = prev[4] == person_id if (prev[4] and person_id) else prev[1] == (name or None)
+                if same:
+                    surest = max((c for c in (conf, prev[2]) if c is not None), default=None)
+                    label = ("match", name or prev[1], surest, now, prev[4] or person_id)
+                elif (conf or 0.0) <= (prev[2] or 0.0):
+                    label = (*prev[:3], now, prev[4])
+        self.labels[report.track_id] = label
         if len(self.labels) > 2000:
             for tid in [t for t, v in self.labels.items() if now - v[3] > LABEL_TTL]:
                 self.labels.pop(tid, None)
@@ -351,7 +369,8 @@ class EdgeManager:
         floor = matching.match_floor(cal, self.match["confidence"], self.match["raw_threshold"])
         matched = person is not None and cosine >= floor
         self._label(report, matched, self.gallery.names.get(person) if matched else None,
-                    matching.reported_confidence(cal, cosine) if matched else None)
+                    matching.reported_confidence(cal, cosine) if matched else None,
+                    person if matched else None)
         status, body = await self._request("POST", f"/gateways/{gid}/events", json={
             **common,
             "person_id": person if matched else None,
@@ -366,7 +385,8 @@ class EdgeManager:
     def _label_from_server(self, report: Report, status: int, body: Any) -> None:
         """The server matched it (/faces, /embeddings): remember the answer for live view."""
         if status == 200 and isinstance(body, dict) and "matched" in body:
-            self._label(report, bool(body.get("matched")), body.get("display_name"), body.get("confidence"))
+            self._label(report, bool(body.get("matched")), body.get("display_name"), body.get("confidence"),
+                        body.get("person_id"))
 
     def _after(self, camera_id: str, status: int, body: Any) -> Dict[str, Any]:
         st = self.camera_stats.setdefault(camera_id, {})

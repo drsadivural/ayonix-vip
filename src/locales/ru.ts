@@ -314,6 +314,22 @@ const ru: Record<string, string> = {
   "users.editUser": "Редактировать пользователя", "users.fullName": "Полное имя", "users.email": "Эл. почта",
   "users.role": "Роль", "users.status": "Статус", "users.tenant": "Арендатор", "users.lastLogin": "Последний вход",
   "users.resetPassword": "Сбросить пароль", "users.deactivate": "Деактивировать", "users.activate": "Активировать",
+
+  // Match alerts (MatchAlertsBell, MatchAlertToast)
+  "alerts.title": "Оповещения о совпадениях",
+  "alerts.live": "В эфире",
+  "alerts.empty": "Совпадений пока нет. Когда камера узнает человека из галереи, он появится здесь.",
+  "alerts.markAllRead": "Отметить все как прочитанные",
+  "alerts.viewEvents": "Все события",
+  "alerts.view": "Открыть события",
+  "alerts.dismiss": "Закрыть",
+  "alerts.match": "Совпадение",
+  "alerts.watchlistMatch": "Совпадение из списка наблюдения",
+  "alerts.popups": "Всплывающие оповещения",
+  "alerts.sound": "Звук",
+  "alerts.desktop": "Уведомления на рабочем столе",
+  "alerts.desktopBlocked": "Браузер блокирует уведомления этого сайта. Разрешите их в настройках сайта и включите снова.",
+  "alerts.desktopUnsupported": "Этот браузер не может показывать уведомления на рабочем столе.",
 };
 
 export default ru;

@@ -12,6 +12,7 @@ import {
   CLOSE_REPLACED,
   CLOSE_REVOKED,
   type Device,
+  FIRST_FRAME_MS,
   GRACE_MS,
   MAX_BUFFERED,
   OPEN,
@@ -133,12 +134,40 @@ describe("live view relay", () => {
     expect(v.sock.binary()).toBe(2);
     expect(v.sock.json().at(-1)).toMatchObject({ type: "state", state: { status: "frames_decoded" } });
 
-    // A second viewer joins the running stream: the device is not asked again.
+    // A second viewer joins the running stream: the device is not asked again,
+    // and the newest frame is there at once, before the camera's next one.
     const w = await startWatching();
     expect((w.body as unknown as { first_viewer: boolean }).first_viewer).toBe(false);
-    ingest.h.message(frame(3));
     expect(w.sock.binary()).toBe(1);
+    ingest.h.message(frame(3));
+    expect(w.sock.binary()).toBe(2);
     expect(box.sock.json()).toHaveLength(1);
+  });
+
+  it("shows a viewer who joins a live camera its newest frame and faces at once, never a stale one", async () => {
+    await connectBox();
+    const v = await startWatching();
+    const ingest = await openIngest(v.body.stream_session_id);
+    const faces = JSON.stringify({ type: "faces", seq: 7, size: [960, 540], faces: [{ box: [1, 2, 3, 4], kind: "match", name: "Ada" }] });
+    ingest.h.message(faces);
+    ingest.h.message(frame(7));
+
+    const w = await startWatching();
+    const sent = w.sock.sent.filter((m) => typeof m !== "string" || !m.startsWith('{"type":"state"'));
+    expect(JSON.parse(sent[0] as string).type).toBe("hello");
+    expect(sent[1]).toBe(faces);
+    expect(new DataView((sent[2] as Uint8Array).buffer).getUint32(4, true)).toBe(7);
+
+    // Seconds without a frame: what the relay has is too old to show.
+    clock += FIRST_FRAME_MS + 1;
+    const late = await startWatching();
+    expect(late.sock.binary()).toBe(0);
+
+    // The stream restarted: nothing from before it.
+    ingest.h.close();
+    clock -= FIRST_FRAME_MS + 1;
+    const after = await startWatching();
+    expect(after.sock.binary()).toBe(0);
   });
 
   it("stops the device a grace period after the last viewer leaves, and not before", async () => {

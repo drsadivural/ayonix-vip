@@ -5,16 +5,22 @@ import {
   getRelayWorkerUrl, type FrameFaces, type RelayState,
 } from "@/lib/relayClient";
 import type { CameraRow } from "@/hooks/useCameras";
+import { LatestFrameRenderer } from "@/lib/frameRenderer";
 
 /**
  * RelayPlayer — live view through the relay.
  *
  * Opens a binary WebSocket to the relay (the server's own, or the hosted
  * service's Cloudflare Worker), which fans out JPEG frames from the gateway
- * or AI box that reaches the camera. Frames are rendered to a <canvas> via
- * `createImageBitmap` (off-main-thread decode). A camera on an AI box also
- * sends the faces in each frame: their boxes are drawn over it, with who
- * each is once recognised.
+ * or AI box that reaches the camera. Frames are drawn on a <canvas> by a
+ * LatestFrameRenderer: one decode at a time, always of the newest frame, on
+ * the screen's refresh, so the picture keeps the camera's pace and never
+ * falls behind. A camera on an AI box also sends the faces in each frame:
+ * their boxes are drawn over it, with who each is once recognised.
+ *
+ * Per-frame numbers (fps, age, drops) are kept in refs and shown once a
+ * second: setting React state for every frame re-rendered the player 25
+ * times a second for nothing.
  */
 export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: {
   cam: CameraRow;
@@ -39,15 +45,36 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
   const facesRef = useRef<FrameFaces | null>(null);
   const showFacesRef = useRef(true);
   showFacesRef.current = showFaces;
-  const frameCountRef = useRef(0);
-  const tickRef = useRef(performance.now());
   const lastSeqRef = useRef(0);
+  const latencyRef = useRef<number | null>(null);
+  const dropsRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
     let socket: WebSocket | null = null;
     let stateTimer: ReturnType<typeof setInterval> | null = null;
     let fpsTimer: ReturnType<typeof setInterval> | null = null;
+    let isLive = false;
+    let sawFaces = false;
+    lastSeqRef.current = 0;
+    latencyRef.current = null;
+    dropsRef.current = 0;
+    const renderer = new LatestFrameRenderer((bmp, frame) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      if (canvas.width !== bmp.width) canvas.width = bmp.width;
+      if (canvas.height !== bmp.height) canvas.height = bmp.height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(bmp, 0, 0);
+      if (frame.faces && showFacesRef.current) drawFaces(ctx, frame.faces, canvas.width, canvas.height);
+      if (!isLive) {
+        isLive = true;
+        setPhase("live");
+      }
+    });
+    const onVisible = () => renderer.resume();
+    document.addEventListener("visibilitychange", onVisible);
 
     (async () => {
       try {
@@ -60,46 +87,36 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
         socket = openViewerSocket(r.ws_path);
         socket.binaryType = "arraybuffer";
 
-        socket.onmessage = async (ev) => {
+        socket.onmessage = (ev) => {
           if (typeof ev.data === "string") {
             try {
               const msg = JSON.parse(ev.data);
               if ((msg.type === "hello" || msg.type === "state") && msg.state) setState(msg.state);
               else if (msg.type === "faces") {
                 facesRef.current = parseFaces(msg);
-                if (facesRef.current) setHasFaces(true);
+                if (facesRef.current && !sawFaces) {
+                  sawFaces = true;
+                  setHasFaces(true);
+                }
               }
             } catch {}
             return;
           }
           const frame = decodeFrame(ev.data as ArrayBuffer);
           if (!frame) return;
-          if (frame.seq !== lastSeqRef.current + 1 && lastSeqRef.current !== 0) {
-            setDrops(d => d + (frame.seq - lastSeqRef.current - 1));
-          }
+          const gap = frame.seq - lastSeqRef.current - 1;
+          // Frames the relay or the network skipped (a restarted stream counts from 1 again).
+          if (lastSeqRef.current !== 0 && gap > 0 && gap < 10_000) dropsRef.current += gap;
           lastSeqRef.current = frame.seq;
-          setLatencyMs(frameLatency(frame.ts_ms));
-          try {
-            // Copy into a fresh ArrayBuffer-backed Uint8Array (TS lib.dom requires ArrayBuffer, not SharedArrayBuffer)
-            const copy = new Uint8Array(frame.jpeg.byteLength);
-            copy.set(frame.jpeg);
-            const blob = new Blob([copy], { type: "image/jpeg" });
-            const bmp = await createImageBitmap(blob);
-            const canvas = canvasRef.current;
-            if (!canvas) return;
-            if (canvas.width !== bmp.width) canvas.width = bmp.width;
-            if (canvas.height !== bmp.height) canvas.height = bmp.height;
-            const ctx = canvas.getContext("2d");
-            ctx?.drawImage(bmp, 0, 0);
-            bmp.close?.();
-            // The faces sent ahead of this frame (or of one just before it).
-            const faces = facesRef.current;
-            if (ctx && faces && showFacesRef.current && frame.seq - faces.seq >= 0 && frame.seq - faces.seq <= 2) {
-              drawFaces(ctx, faces, canvas.width, canvas.height);
-            }
-            frameCountRef.current++;
-            if (phase !== "live") setPhase("live");
-          } catch { /* ignore decode errors */ }
+          latencyRef.current = frameLatency(frame.ts_ms);
+          // The faces sent ahead of this frame (or of one just before it).
+          const faces = facesRef.current;
+          renderer.push({
+            seq: frame.seq,
+            tsMs: frame.ts_ms,
+            jpeg: frame.jpeg,
+            faces: faces && frame.seq - faces.seq >= 0 && frame.seq - faces.seq <= 2 ? faces : null,
+          });
         };
         socket.onclose = (ev) => {
           if (cancelled) return;
@@ -119,12 +136,16 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
         };
         refresh();
         stateTimer = setInterval(refresh, 5000);
+        let drawnBefore = 0;
+        let tick = performance.now();
         fpsTimer = setInterval(() => {
           const now = performance.now();
-          const dt = (now - tickRef.current) / 1000;
-          if (dt > 0) setBrowserFps(Math.round(frameCountRef.current / dt));
-          frameCountRef.current = 0;
-          tickRef.current = now;
+          const dt = (now - tick) / 1000;
+          if (dt > 0) setBrowserFps(Math.round((renderer.drawn - drawnBefore) / dt));
+          drawnBefore = renderer.drawn;
+          tick = now;
+          setLatencyMs(latencyRef.current);
+          setDrops(dropsRef.current);
         }, 1000);
       } catch (e) {
         if (!cancelled) {
@@ -136,13 +157,14 @@ export function RelayPlayer({ cam, quality = "main", showStatusPanel = false }: 
 
     return () => {
       cancelled = true;
+      renderer.close();
+      document.removeEventListener("visibilitychange", onVisible);
       if (socket) try { socket.close(1000, "client_unmount"); } catch {}
       if (stateTimer) clearInterval(stateTimer);
       if (fpsTimer) clearInterval(fpsTimer);
       const s = sessionRef.current;
       if (s) stopViewer(s.id, s.cam);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cam.id, quality, reloadKey]);
 
   const live = phase === "live";

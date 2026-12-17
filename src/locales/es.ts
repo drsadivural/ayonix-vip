@@ -307,6 +307,22 @@ const es: Record<string, string> = {
   "users.fullName": "Nombre completo", "users.email": "Correo", "users.role": "Rol", "users.status": "Estado",
   "users.tenant": "Inquilino", "users.lastLogin": "Último acceso", "users.resetPassword": "Restablecer contraseña",
   "users.deactivate": "Desactivar", "users.activate": "Activar",
+
+  // Match alerts (MatchAlertsBell, MatchAlertToast)
+  "alerts.title": "Alertas de coincidencia",
+  "alerts.live": "En vivo",
+  "alerts.empty": "Aún no hay coincidencias. Cuando una cámara reconozca a alguien de la galería, aparecerá aquí.",
+  "alerts.markAllRead": "Marcar todo como leído",
+  "alerts.viewEvents": "Todos los eventos",
+  "alerts.view": "Ver eventos",
+  "alerts.dismiss": "Cerrar",
+  "alerts.match": "Coincidencia",
+  "alerts.watchlistMatch": "Coincidencia en lista de vigilancia",
+  "alerts.popups": "Avisos emergentes",
+  "alerts.sound": "Sonido",
+  "alerts.desktop": "Notificaciones de escritorio",
+  "alerts.desktopBlocked": "El navegador bloquea las notificaciones de este sitio. Permítelas en la configuración del sitio y vuelve a activar esta opción.",
+  "alerts.desktopUnsupported": "Este navegador no puede mostrar notificaciones de escritorio.",
 };
 
 export default es;

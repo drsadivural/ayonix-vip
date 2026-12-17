@@ -646,6 +646,22 @@ const en: Record<string, string> = {
   "users.resetPassword": "Reset Password",
   "users.deactivate": "Deactivate",
   "users.activate": "Activate",
+
+  // Match alerts (MatchAlertsBell, MatchAlertToast)
+  "alerts.title": "Match alerts",
+  "alerts.live": "Live",
+  "alerts.empty": "No matches yet. When a camera recognises somebody in the gallery, they appear here.",
+  "alerts.markAllRead": "Mark all as read",
+  "alerts.viewEvents": "All events",
+  "alerts.view": "View events",
+  "alerts.dismiss": "Dismiss",
+  "alerts.match": "Match",
+  "alerts.watchlistMatch": "Watchlist match",
+  "alerts.popups": "Pop-up alerts",
+  "alerts.sound": "Sound",
+  "alerts.desktop": "Desktop notifications",
+  "alerts.desktopBlocked": "The browser blocks notifications for this site. Allow them in the site settings, then turn this on again.",
+  "alerts.desktopUnsupported": "This browser cannot show desktop notifications.",
 };
 
 export default en;

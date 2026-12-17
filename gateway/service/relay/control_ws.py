@@ -87,6 +87,8 @@ async def handle_stream_start(params: Dict[str, Any], *, config) -> Dict[str, An
     if not camera_id or not session_id:
         return {"ok": False, "error": "bad_request", "message": "camera_id and session_id required"}
     source = _edge_preview(camera_id) if _edge_preview else None
+    if source is not None and hasattr(source, "set_quality"):
+        source.set_quality(quality)
     if source is None:
         # Needs the real RTSP credentials to open the stream.
         cam = camera_registry.get_camera_with_secrets(camera_id)

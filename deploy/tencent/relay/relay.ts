@@ -124,6 +124,8 @@ export const TOKEN_TTL_S = 60;
 export const MAX_VIEWERS = 32;
 /** A viewer this far behind misses frames until it catches up. */
 export const MAX_BUFFERED = 1_000_000;
+/** A new viewer is sent the camera's last frame if it is this fresh. */
+export const FIRST_FRAME_MS = 3_000;
 export const MAX_FRAME = 4 * 1024 * 1024;
 /** Close codes the agent takes as final: it does not reconnect. */
 export const CLOSE_REPLACED = 4000;
@@ -166,6 +168,10 @@ interface Cam {
   frames: number;
   fps_since: number;
   last_frame_at: number;
+  /** The newest frame, and the faces sent with it: a viewer who arrives
+   *  while the camera is live sees it at once rather than at the next one. */
+  last_frame: ArrayBuffer | Uint8Array | null;
+  last_faces: string | null;
   viewers: Map<string, Viewer>;
   /** Viewers let in that have not opened their socket yet: id → until, user. */
   pending: Map<string, { until: number; user_id: string }>;
@@ -341,6 +347,7 @@ export class Relay {
       } else if (msg?.type === "faces") {
         // The faces in the frame that follows (an AI box's camera): passed
         // on as they came, to whoever gets that frame.
+        cam.last_faces = data;
         this.fanOut(cam, data);
       }
       return;
@@ -349,6 +356,7 @@ export class Relay {
     if (size < 12 || size > MAX_FRAME) return;
     const now = this.now();
     cam.last_frame_at = now;
+    cam.last_frame = data;
     cam.frames++;
     if (now - cam.fps_since >= 1000) {
       cam.fps = Math.round((cam.frames * 1000) / (now - cam.fps_since));
@@ -379,6 +387,8 @@ export class Relay {
     if (cam.ingest !== sock) return;
     cam.ingest = null;
     cam.fps = 0;
+    cam.last_frame = null;
+    cam.last_faces = null;
     if (!this.wanted(cam)) {
       this.setStatus(cam, "idle", null);
       return;
@@ -466,6 +476,11 @@ export class Relay {
     cam.stop_at = null;
     try {
       sock.send(JSON.stringify({ type: "hello", state: this.snapshot(cam) }));
+      // Already live: the newest frame now, not at the camera's next one.
+      if (cam.ingest && cam.last_frame && this.now() - cam.last_frame_at <= FIRST_FRAME_MS) {
+        if (cam.last_faces) sock.send(cam.last_faces);
+        sock.send(cam.last_frame);
+      }
     } catch {
       // its close event removes it
     }
@@ -612,6 +627,8 @@ export class Relay {
         frames: 0,
         fps_since: 0,
         last_frame_at: 0,
+        last_frame: null,
+        last_faces: null,
         viewers: new Map(),
         pending: new Map(),
         stop_at: null,
