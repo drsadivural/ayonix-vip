@@ -229,7 +229,9 @@ class CameraWorker(threading.Thread):
                         for r in tracker.update(dets, now, capture=lambda d, f=frame: self._crop(f, d)):
                             self._emit(r)
                 if preview_due:
-                    next_preview_at = now + 1.0 / PREVIEW_FPS
+                    # A little under the interval: a frame that comes a hair
+                    # early (a 10 fps camera's next one) is not skipped.
+                    next_preview_at = now + 0.8 / PREVIEW_FPS
                     self.publish_preview(frame, tracker.tracks, now)
             for r in tracker.flush(time.monotonic()):
                 self._emit(r)
