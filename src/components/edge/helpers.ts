@@ -113,7 +113,7 @@ export function checkError(cmd: GatewayCommand | undefined): string | null {
 }
 
 /** Whether the job is over, for the caller's buttons: done well, or not. */
-export function installOutcome(action: InstallAction, job: InstallJob | undefined, startError: string | null): "running" | "done" | "failed" {
+export function installOutcome(action: InstallAction, job: InstallJob | null | undefined, startError: string | null): "running" | "done" | "failed" {
   if (startError || job?.state === "failed") return "failed";
   if (!job || job.state !== "succeeded") return "running";
   if (action === "install" && job.kept_pairing) return "failed";
@@ -122,7 +122,7 @@ export function installOutcome(action: InstallAction, job: InstallJob | undefine
 }
 
 /** Why an install did not add its device, in words. */
-export function installProblem(job: InstallJob | undefined, startError: string | null): string | null {
+export function installProblem(job: InstallJob | null | undefined, startError: string | null): string | null {
   if (startError) return startError;
   if (job?.error) return job.error;
   if (job?.kept_pairing) {

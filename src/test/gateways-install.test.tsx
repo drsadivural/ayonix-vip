@@ -21,8 +21,6 @@ vi.mock("@/hooks/useGateways", () => ({
   }),
   // This server cannot reach the devices: adding is by the install command.
   useInstallerAvailable: () => ({ data: { available: false } }),
-  useStartDeviceInstall: () => ({ mutate: vi.fn(), isPending: false }),
-  useDeviceInstall: () => ({ data: undefined }),
   useUpdateGateway: () => ({ mutate: vi.fn(), isPending: false }),
   useRemoveGateway: () => ({ mutate: vi.fn(), isPending: false }),
   useStartCheck: () => vi.fn(),
@@ -33,6 +31,10 @@ vi.mock("@/hooks/useGateways", () => ({
   useAgentRelease: () => ({ data: null }),
   useAgentUpdatePending: () => ({}),
   useAgentUpdate: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+vi.mock("@/hooks/useDeviceInstall", () => ({
+  useStartDeviceInstall: () => ({ mutate: vi.fn(), isPending: false }),
+  useDeviceInstall: () => ({ data: undefined }),
 }));
 vi.mock("@/hooks/useCameras", () => ({ useCameras: () => ({ data: [] }), useDeleteCamera: () => ({ mutate: vi.fn() }) }));
 vi.mock("@/contexts/TenantContext", () => ({ useTenant: () => ({ currentTenant: { company_name: "Acme" } }) }));

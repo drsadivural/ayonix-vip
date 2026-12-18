@@ -246,6 +246,7 @@ const ar: Record<string, string> = {
   "events.timestamp": "الطابع الزمني",
   "events.camera": "الكاميرا",
   "events.identity": "الهوية",
+  "events.category": "الفئة",
   "events.confidence": "الثقة",
   "events.type": "النوع",
   "events.fullTimestamp": "الطابع الزمني الكامل",

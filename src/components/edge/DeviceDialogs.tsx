@@ -13,14 +13,17 @@ import { Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
-  useDeviceInstall,
+  ApiError,
+  useAgentRelease,
   useInstallerAvailable,
   useRemoveGateway,
-  useStartDeviceInstall,
   useUpdateGateway,
   type Gateway,
+  type InstallJob,
 } from "@/hooks/useGateways";
+import { useDeviceInstall, useStartDeviceInstall } from "@/hooks/useDeviceInstall";
 import type { CameraRow } from "@/hooks/useCameras";
+import { newJobId } from "@/lib/deviceJobs";
 import { KIND_LABEL, type EdgeKind } from "@/lib/edgeInstall";
 import { InstallProgress } from "./InstallProgress";
 import { installOutcome } from "./helpers";
@@ -28,29 +31,43 @@ import { installOutcome } from "./helpers";
 const field = "w-full bg-background border border-border rounded px-3 py-2 text-sm text-foreground";
 const KINDS: EdgeKind[] = ["aibox", "nvr", "gateway"];
 
-/** Starting a job and following it, for the dialogs. */
-function useJob(action: "update" | "uninstall") {
+/**
+ * Starting a job and following it, for the dialogs. The job's id is made here,
+ * so each step shows as it comes, signing in included; an update is followed
+ * until the device is back on the agent this server installs (`expected`).
+ */
+function useJob(action: "update" | "uninstall", expected?: string | null) {
   const start = useStartDeviceInstall();
-  const [attempt, setAttempt] = useState<{ host: string; jobId: string | null; pairingId: string | null } | null>(null);
+  const [attempt, setAttempt] = useState<{ host: string; jobId: string | null; pairingId: string | null; signedIn: boolean } | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
-  const { data: job } = useDeviceInstall(attempt?.jobId ?? null, attempt?.pairingId ?? null);
+  const [failedIn, setFailedIn] = useState<InstallJob["state"] | null>(null);
+  const { data: job } = useDeviceInstall(attempt?.jobId ?? null, attempt?.pairingId ?? null, action === "update" ? { expected } : undefined);
   const outcome = attempt ? installOutcome(action, job, startError) : null;
   const run = (req: { gateway_id: string; host: string; port: number; username: string; password: string }) => {
+    const jobId = newJobId();
     setStartError(null);
-    setAttempt({ host: req.host, jobId: null, pairingId: null });
+    setFailedIn(null);
+    setAttempt({ host: req.host, jobId, pairingId: null, signedIn: false });
     start.mutate(
-      { action, ...req },
+      { action, job_id: jobId, ...req },
       {
-        onSuccess: (r) => setAttempt({ host: req.host, jobId: r.id, pairingId: r.pairing_id }),
-        onError: (e) => setStartError(e.message),
+        onSuccess: (r) => setAttempt({ host: req.host, jobId: r.id, pairingId: r.pairing_id, signedIn: true }),
+        onError: (e) => {
+          setStartError(e.message);
+          const where = e instanceof ApiError ? e.data?.failed_in : null;
+          setFailedIn(typeof where === "string" ? (where as InstallJob["state"]) : null);
+          // The refusal says where it stopped: nothing more to follow.
+          setAttempt((a) => (a ? { ...a, jobId: null } : a));
+        },
       },
     );
   };
   const reset = () => {
     setAttempt(null);
     setStartError(null);
+    setFailedIn(null);
   };
-  return { run, reset, attempt, job, outcome, startError, starting: start.isPending };
+  return { run, reset, attempt, job, outcome, startError, failedIn };
 }
 
 export function DeviceSettingsDialog({ device, forUpdate = false, onClose }: {
@@ -62,7 +79,8 @@ export function DeviceSettingsDialog({ device, forUpdate = false, onClose }: {
 }) {
   const update = useUpdateGateway();
   const installer = useInstallerAvailable();
-  const job = useJob("update");
+  const { data: release } = useAgentRelease();
+  const job = useJob("update", release?.agent ?? null);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<EdgeKind>("aibox");
   const [address, setAddress] = useState("");
@@ -178,8 +196,8 @@ export function DeviceSettingsDialog({ device, forUpdate = false, onClose }: {
             </p>
           )}
           {job.attempt && (
-            <InstallProgress action="update" host={job.attempt.host} starting={job.starting} startError={job.startError} job={job.job}
-              showHostKey={false} />
+            <InstallProgress action="update" host={job.attempt.host} startError={job.startError} job={job.job} showHostKey={false}
+              signedIn={job.attempt.signedIn} failedIn={job.failedIn} deviceName={device.name} expectedVersion={release?.agent ?? null} />
           )}
         </div>
 
@@ -306,7 +324,8 @@ export function RemoveDeviceDialog({ device, cameras, onClose }: { device: Gatew
             </div>
           )}
           {job.attempt && (
-            <InstallProgress action="uninstall" host={job.attempt.host} starting={job.starting} startError={job.startError} job={job.job} />
+            <InstallProgress action="uninstall" host={job.attempt.host} startError={job.startError} job={job.job}
+              signedIn={job.attempt.signedIn} failedIn={job.failedIn} />
           )}
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         </div>

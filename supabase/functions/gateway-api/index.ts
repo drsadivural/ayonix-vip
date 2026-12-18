@@ -921,6 +921,8 @@ Deno.serve(async (req) => {
         pairingId = pc.id;
       }
 
+      // The console's id for the job: it follows the job by it (GET below) while the installer signs in.
+      const jobId = typeof body.job_id === "string" && UUID_RE.test(body.job_id) ? body.job_id.toLowerCase() : undefined;
       const r = await installerCall("/jobs", {
         method: "POST",
         body: JSON.stringify({
@@ -933,12 +935,18 @@ Deno.serve(async (req) => {
           key,
           server: action === "uninstall" ? undefined : await serverInfo(),
           expected_host_key: expected,
+          id: jobId,
         }),
       });
       if (r.status !== 200) {
         if (pairingId) await sb.from("pairing_codes").update({ expires_at: new Date().toISOString() }).eq("id", pairingId);
         const status = r.status === 422 || r.status === 409 || r.status === 400 ? r.status : r.status === 501 ? 501 : 503;
-        return json({ error: r.body?.error ?? `The installer answered ${r.status}`, unavailable: status === 501 || status === 503 }, status);
+        return json({
+          error: r.body?.error ?? `The installer answered ${r.status}`,
+          unavailable: status === 501 || status === 503,
+          // Where it stopped: connecting, signing_in or checking.
+          failed_in: typeof r.body?.failed_in === "string" ? r.body.failed_in : null,
+        }, status);
       }
       const hostKey = typeof r.body.host_key === "string" ? r.body.host_key : null;
       if (pairingId && hostKey) await sb.from("pairing_codes").update({ ssh_host_key: hostKey }).eq("id", pairingId);

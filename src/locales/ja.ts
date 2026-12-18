@@ -247,6 +247,7 @@ const ja: Record<string, string> = {
   "events.timestamp": "タイムスタンプ",
   "events.camera": "カメラ",
   "events.identity": "身元",
+  "events.category": "カテゴリー",
   "events.confidence": "信頼度",
   "events.type": "種別",
   "events.fullTimestamp": "完全タイムスタンプ",
