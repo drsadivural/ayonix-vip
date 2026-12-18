@@ -55,7 +55,8 @@ function useJob(action: "update" | "uninstall") {
 
 export function DeviceSettingsDialog({ device, forUpdate = false, onClose }: {
   device: Gateway | null;
-  /** Opened by the device's update icon: its agent is too old to update itself, so it is updated here once. */
+  /** Opened by the device's update icon: its agent is too old to update itself, so it is updated here once
+   * (the password field has the focus). */
   forUpdate?: boolean;
   onClose: () => void;
 }) {
@@ -112,20 +113,23 @@ export function DeviceSettingsDialog({ device, forUpdate = false, onClose }: {
 
   return (
     <Dialog open={!!device} onOpenChange={(o) => !o && !updating && onClose()}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+      {/* Wide enough for its text (the console's text is 1.2 times its design size, its widths are not), and
+          one column never wider than the dialog: long text wraps rather than push Save out of sight. On a
+          screen too short for it all, the fields scroll and Cancel and Save stay in view. */}
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto grid-cols-[minmax(0,1fr)] gap-3">
         <DialogHeader>
           <DialogTitle>Modify {device.name}</DialogTitle>
           <DialogDescription>Its name and type, and where and how this server signs in to it.</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
-          <label className="block space-y-1.5">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block min-w-0 space-y-1.5">
             <span className="text-xs text-muted-foreground">Name</span>
             <input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} className={field} />
           </label>
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5">
             <span className="text-xs text-muted-foreground">Type</span>
-            <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Type">
+            <div className="flex flex-wrap gap-2 pt-0.5" role="radiogroup" aria-label="Type">
               {KINDS.map((k) => (
                 <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => setKind(k)}
                   className={`rounded-full border px-3 py-1 text-xs ${kind === k ? "border-primary bg-primary/10 text-foreground" : "border-border/50 text-muted-foreground hover:bg-accent/30"}`}>
@@ -134,69 +138,57 @@ export function DeviceSettingsDialog({ device, forUpdate = false, onClose }: {
               ))}
             </div>
           </div>
-          <div className="grid grid-cols-[1fr_6rem] gap-3">
-            <label className="block space-y-1.5">
-              <span className="text-xs text-muted-foreground">IP address</span>
-              <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="192.168.1.50" spellCheck={false}
-                className={`${field} font-mono`} />
-            </label>
-            <label className="block space-y-1.5">
-              <span className="text-xs text-muted-foreground">SSH port</span>
-              <input value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, "").slice(0, 5))} inputMode="numeric"
-                className={`${field} font-mono`} />
-            </label>
-          </div>
-          <label className="block space-y-1.5">
+        </div>
+
+        {/* How this server signs in to it: address, login, password (for the update only), port. */}
+        <div className="grid gap-3 border-t border-border/30 pt-4 sm:grid-cols-2" data-testid="device-login">
+          <label className="block min-w-0 space-y-1.5">
+            <span className="text-xs text-muted-foreground">IP address</span>
+            <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="192.168.1.50" spellCheck={false}
+              className={`${field} font-mono`} />
+          </label>
+          <label className="block min-w-0 space-y-1.5">
             <span className="text-xs text-muted-foreground">Username</span>
             <input value={user} onChange={(e) => setUser(e.target.value)} placeholder="e.g. pi" spellCheck={false} autoComplete="off" className={field} />
           </label>
-          {device.ssh_host_key && (
-            <p className="text-xs text-muted-foreground">SSH key: {device.ssh_host_key}. Changing the address forgets it.</p>
+          {installer.data?.available && (
+            <label className="block min-w-0 space-y-1.5">
+              <span className="text-xs text-muted-foreground">Password</span>
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password"
+                disabled={updating} autoFocus={forUpdate} className={field} />
+            </label>
           )}
+          <label className="block min-w-0 space-y-1.5">
+            <span className="text-xs text-muted-foreground">SSH port</span>
+            <input value={port} onChange={(e) => setPort(e.target.value.replace(/\D/g, "").slice(0, 5))} inputMode="numeric"
+              className={`${field} font-mono`} />
+          </label>
         </div>
 
-        <div className={`space-y-3 border-t border-border/30 pt-4 ${forUpdate ? "rounded ring-1 ring-primary/40 px-3 pb-3" : ""}`}
-          data-testid="update-the-agent">
-          <p className="text-sm text-foreground">Update the agent</p>
-          {forUpdate && (
-            <p className="text-xs text-foreground">
-              This device's agent{device.version ? ` (${device.version})` : ""} cannot update itself yet. Update it here
-              once with its password; from then on, its update icon updates it in one click.
-            </p>
-          )}
-          <p className="text-xs text-muted-foreground">
-            Signs in to the device and runs the install again: it gets the agent this server has now, and keeps its
-            pairing and cameras.
-          </p>
+        <div className="space-y-3" data-testid="update-the-agent">
           {installer.data?.available ? (
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="block flex-1 space-y-1.5">
-                <span className="text-xs text-muted-foreground">Password for {user.trim() || "the login"}</span>
-                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password"
-                  disabled={updating} autoFocus={forUpdate} className={field} />
-              </label>
-              <button type="button" onClick={runUpdate} disabled={updating || !address.trim() || !user.trim() || !password}
-                className="flex items-center gap-2 rounded border border-border px-4 py-2 text-sm hover:bg-accent disabled:opacity-50">
-                {updating && <Loader2 className="h-4 w-4 animate-spin" />}
-                Update the agent
-              </button>
-            </div>
+            <button type="button" onClick={runUpdate} disabled={updating || !address.trim() || !user.trim() || !password}
+              className="flex items-center gap-2 rounded border border-border px-4 py-2 text-sm hover:bg-accent disabled:opacity-50">
+              {updating && <Loader2 className="h-4 w-4 animate-spin" />}
+              Update the agent
+            </button>
           ) : (
             <p className="text-xs text-muted-foreground">
               This server cannot sign in to devices by itself: run the install command on the device again instead.
             </p>
           )}
           {job.attempt && (
-            <InstallProgress action="update" host={job.attempt.host} starting={job.starting} startError={job.startError} job={job.job} />
+            <InstallProgress action="update" host={job.attempt.host} starting={job.starting} startError={job.startError} job={job.job}
+              showHostKey={false} />
           )}
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="sticky -bottom-6 -mx-6 -mb-6 mt-1 gap-2 border-t border-border/30 bg-background px-6 py-4">
           <button type="button" onClick={onClose} disabled={updating} className="rounded border border-border px-4 py-2 text-sm hover:bg-accent disabled:opacity-50">
             {job.outcome === "done" ? "Close" : "Cancel"}
           </button>
           <button type="button" onClick={save} disabled={update.isPending || updating || !name.trim()}
-            className="flex items-center gap-2 rounded bg-primary px-4 py-2 text-sm text-primary-foreground hover:opacity-90 disabled:opacity-50">
+            className="flex items-center justify-center gap-2 rounded bg-primary px-4 py-2 text-sm text-primary-foreground hover:opacity-90 disabled:opacity-50">
             {update.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
             Save
           </button>
@@ -263,7 +255,7 @@ export function RemoveDeviceDialog({ device, cameras, onClose }: { device: Gatew
 
   return (
     <Dialog open={!!device} onOpenChange={(o) => !o && !working && onClose()}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto grid-cols-[minmax(0,1fr)]">
         <DialogHeader>
           <DialogTitle>Remove {device.name}?</DialogTitle>
           <DialogDescription>

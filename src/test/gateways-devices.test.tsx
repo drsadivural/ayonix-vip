@@ -250,9 +250,33 @@ describe("a device and its cameras, once added", () => {
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "Modify" }));
     const dialog = screen.getByRole("dialog");
-    fireEvent.change(within(dialog).getByLabelText("Password for pi"), { target: { value: "raspberry" } });
+    fireEvent.change(within(dialog).getByLabelText("Password"), { target: { value: "raspberry" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Update the agent" }));
     expect(h.startCalls).toEqual([{ action: "update", gateway_id: BOX, host: "192.168.1.50", port: 22, username: "pi", password: "raspberry" }]);
+  });
+
+  it("asks for the address, username, password and port, in that order, then updates and shows how it goes", () => {
+    h.start = { ok: true, value: { id: "job-2", pairing_id: "pc-2", host_key: "SHA256:P722VzBVjxJO8T0pF0wUq4AHdJQ0VpwR/C8+WvA/bx0", device: null } };
+    h.job = job({ state: "installing", step: "Installing face processing", host_key: "SHA256:P722VzBVjxJO8T0pF0wUq4AHdJQ0VpwR/C8+WvA/bx0" });
+    h.devices = [{ ...(h.devices[0] as object), ssh_host_key: "SHA256:P722VzBVjxJO8T0pF0wUq4AHdJQ0VpwR/C8+WvA/bx0" }];
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Modify" }));
+    const dialog = screen.getByRole("dialog");
+    const login = within(dialog).getByTestId("device-login");
+    expect(Array.from(login.querySelectorAll("label > span")).map((x) => x.textContent)).toEqual(["IP address", "Username", "Password", "SSH port"]);
+    // Neither the device's SSH key nor the long explanations.
+    expect(dialog).not.toHaveTextContent("SSH key");
+    expect(dialog).not.toHaveTextContent("Signs in to the device");
+    expect(dialog).not.toHaveTextContent("cannot update itself yet");
+
+    fireEvent.change(within(dialog).getByLabelText("Password"), { target: { value: "raspberry" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update the agent" }));
+    // The button, then how the update goes, after the fields.
+    const update = within(dialog).getByTestId("update-the-agent");
+    expect(login.compareDocumentPosition(update) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(update).getByTestId("install-progress")).toHaveTextContent("Installing face processing");
+    expect(dialog).not.toHaveTextContent("SSH key");
+    expect(dialog).not.toHaveTextContent("later sign-ins");
   });
 
   it("removes the device with its cameras, or keeps them", () => {
@@ -477,9 +501,8 @@ describe("the update icon of a connected device", () => {
     fireEvent.click(screen.getByRole("button", { name: "Update Gate box to agent 1.0.97" }));
     expect(h.agentUpdates).toEqual([]);
     const dialog = screen.getByRole("dialog");
-    const section = within(dialog).getByTestId("update-the-agent");
-    expect(section).toHaveTextContent("This device's agent (1.0.95) cannot update itself yet");
-    expect(within(dialog).getByLabelText("Password for pi")).toHaveFocus();
+    expect(within(dialog).getByRole("button", { name: "Update the agent" })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Password")).toHaveFocus();
   });
 
   it("opens Modify the same way when the server says the agent needs its password", () => {
@@ -487,7 +510,7 @@ describe("the update icon of a connected device", () => {
     h.agentUpdateError = new ApiError("Gate box's agent cannot update itself yet", 409, { needs_password: true });
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "Update Gate box to agent 1.0.97" }));
-    expect(within(screen.getByRole("dialog")).getByTestId("update-the-agent")).toHaveTextContent("cannot update itself yet");
+    expect(within(screen.getByRole("dialog")).getByLabelText("Password")).toHaveFocus();
   });
 
   it("opens Modify for the update when another page sent the device here", async () => {
@@ -496,7 +519,7 @@ describe("the update icon of a connected device", () => {
     h.devices = [device({ version: "1.0.95", capabilities: { roles: ["detection"] } })];
     renderAt(`/gateway?device=${BOX}&update=1`);
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByTestId("update-the-agent")).toHaveTextContent("cannot update itself yet");
+    expect(within(dialog).getByLabelText("Password")).toHaveFocus();
   });
 });
 

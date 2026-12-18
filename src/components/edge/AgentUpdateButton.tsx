@@ -53,10 +53,8 @@ export function AgentUpdateButton({ device, showLabel = false, onNeedsPassword, 
     );
   }
 
+  // Modify, ready for the device's password (the icon's tooltip says why).
   const withPassword = () => {
-    toast.info(
-      `${device.name}'s agent${view.from ? ` (${view.from})` : ""} cannot update itself yet: update it once with its password. After that, the update button is enough.`,
-    );
     if (onNeedsPassword) onNeedsPassword(device);
     else navigate(`/gateway?device=${device.id}&update=1`);
   };
