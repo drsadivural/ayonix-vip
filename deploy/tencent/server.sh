@@ -78,6 +78,7 @@
 #   functions/ migrations/           the edge functions and the database
 #                                    schema, shipped by deploy.sh
 #   relay/                           the live view relay, shipped by deploy.sh
+#   installer/                       the device installer, shipped by deploy.sh
 #   .env                             the secrets and settings; deploys keep it
 #   admin-login                      the administrator's email and password
 #   models/ayonix_frs_1n/            the Ayonix engine package
@@ -209,7 +210,7 @@ cmd_prepare() {
   [ -z "$password" ] || [ "${#password}" -ge 8 ] || die "the administrator's password needs at least 8 characters"
 
   install_packages
-  mkdir -p "$ROOT"/{bin,models/arcface,images,incoming,backups,functions,migrations,relay}
+  mkdir -p "$ROOT"/{bin,models/arcface,images,incoming,backups,functions,migrations,relay,installer}
   chmod 700 "$ROOT/incoming" "$ROOT/backups"
   ln -sf "$ROOT/bin/server.sh" /usr/local/bin/ayonix-frs
 
@@ -919,8 +920,9 @@ cmd_activate() {
 
   say "starting $tag on $public_url"
   compose "${up[@]}"
-  # The functions and the relay are files on disk, read when they start.
-  [ -n "$recreate" ] || compose restart functions relay >/dev/null
+  # The functions, the relay and the installer are files on disk, read when
+  # they start.
+  [ -n "$recreate" ] || compose restart functions relay installer >/dev/null
   say "waiting for the engine to load"
   if ! wait_stack 480 ayonix-functions ayonix-web ayonix-realtime ayonix-relay \
        || ! cmd_admin || ! check_console; then

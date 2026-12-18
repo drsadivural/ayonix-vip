@@ -3,7 +3,7 @@
  * device, the Devices tree's nodes, and reading a scan's result.
  */
 import { Cpu, HardDrive, Router } from "lucide-react";
-import type { Gateway } from "@/hooks/useGateways";
+import type { CameraProbe, Gateway, GatewayCommand, InstallAction, InstallJob } from "@/hooks/useGateways";
 import type { CameraRow } from "@/hooks/useCameras";
 import type { CameraRunStats, EdgeKind } from "@/lib/edgeInstall";
 
@@ -80,3 +80,54 @@ export function cameraName(d: FoundDevice): string {
   return `${label} ${d.ip}`.slice(0, 100);
 }
 
+
+// ── Device jobs and camera checks (InstallProgress, CameraCheck) ─────
+
+export type CheckStatus = "checking" | "ok" | "failed";
+
+/** The probe's numbers as words: picture, frame rate, bitrate, time to answer. */
+export function describeProbe(p: CameraProbe): { label: string; value: string }[] {
+  const out: { label: string; value: string }[] = [];
+  if (p.width && p.height) out.push({ label: "Picture", value: `${p.width} × ${p.height}${p.codec ? ` · ${p.codec}` : ""}` });
+  if (p.fps) {
+    let v = `${p.fps} fps`;
+    if (p.declared_fps && Math.abs(p.declared_fps - p.fps) >= 1) v += ` (set to ${p.declared_fps})`;
+    if (p.fps_source === "decoded") v += ", as the device reads it";
+    out.push({ label: "Frame rate", value: v });
+  }
+  if (p.bitrate_kbps) {
+    out.push({ label: "Bitrate", value: p.bitrate_kbps >= 1000 ? `${(p.bitrate_kbps / 1000).toFixed(1)} Mbit/s` : `${p.bitrate_kbps} kbit/s` });
+  }
+  if (typeof p.connect_ms === "number") out.push({ label: "Answers in", value: `${(p.connect_ms / 1000).toFixed(1)} s` });
+  return out;
+}
+
+/** Why a check failed, in words (an agent too old for the check says so). */
+export function checkError(cmd: GatewayCommand | undefined): string | null {
+  if (!cmd || cmd.status !== "ERROR") return null;
+  const e = cmd.error || "The check failed";
+  if (/unknown command type/i.test(e)) {
+    return "This device's agent is too old to check cameras: update it (Modify → Update the agent), then check again.";
+  }
+  return e;
+}
+
+/** Whether the job is over, for the caller's buttons: done well, or not. */
+export function installOutcome(action: InstallAction, job: InstallJob | undefined, startError: string | null): "running" | "done" | "failed" {
+  if (startError || job?.state === "failed") return "failed";
+  if (!job || job.state !== "succeeded") return "running";
+  if (action === "install" && job.kept_pairing) return "failed";
+  if (action === "install" && job.gateway?.status !== "ONLINE") return "running";
+  return "done";
+}
+
+/** Why an install did not add its device, in words. */
+export function installProblem(job: InstallJob | undefined, startError: string | null): string | null {
+  if (startError) return startError;
+  if (job?.error) return job.error;
+  if (job?.kept_pairing) {
+    return `The agent is installed, but ${job.host} was already paired with a server and kept that pairing. ` +
+      "If it is not in your list, sign in to it and run sudo ayonix-gateway unpair, then add it again.";
+  }
+  return null;
+}

@@ -1,12 +1,15 @@
 /**
- * Gateways → Add NVR / AI box: pick what it is and its operating system,
+ * Gateways → Add NVR / AI box: pick what it is, then either give its address
+ * and login and let this server install the agent on it (Add automatically,
+ * where the server is on the devices' network), or pick its operating system,
  * make a connection code, and get the command (Linux, Mac) or the installer
- * (Windows) that installs the agent on it and connects it to this server.
+ * (Windows) to run on it.
  */
 import { useState } from "react";
 import { Check, Copy, Download, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { useCreateConnectionCode } from "@/hooks/useGateways";
+import { useCreateConnectionCode, useInstallerAvailable } from "@/hooks/useGateways";
+import { AutoAddDevice } from "./AutoAddDevice";
 import { SUPABASE_URL } from "@/lib/backend";
 import {
   KIND_LABEL,
@@ -63,8 +66,13 @@ function useCopy() {
   return { copied, copy };
 }
 
-export function AddEdgeDeviceCard() {
+export function AddEdgeDeviceCard({ onAddCameras }: { onAddCameras?: (gatewayId: string) => void } = {}) {
   const create = useCreateConnectionCode();
+  const installer = useInstallerAvailable();
+  const canAuto = installer.data?.available === true;
+  const [mode, setMode] = useState<"auto" | "command" | null>(null);
+  // Automatic where the server can reach the devices; the command elsewhere.
+  const shown = mode ?? (canAuto ? "auto" : "command");
   const [kind, setKind] = useState<EdgeKind>("aibox");
   const [platform, setPlatform] = useState<EdgePlatform>("linux");
   const [name, setName] = useState("");
@@ -141,6 +149,26 @@ export function AddEdgeDeviceCard() {
           ))}
         </div>
 
+        <div className="flex flex-wrap gap-2 border-b border-border/30 pb-3" role="tablist" aria-label="How to add it">
+          <button type="button" role="tab" aria-selected={shown === "auto"} className={pill(shown === "auto")} onClick={() => setMode("auto")}
+            disabled={!canAuto} title={canAuto ? undefined : "This server cannot reach your devices by itself: use the install command"}>
+            Add automatically
+          </button>
+          <button type="button" role="tab" aria-selected={shown === "command"} className={pill(shown === "command")} onClick={() => setMode("command")}>
+            Install command
+          </button>
+        </div>
+
+        {shown === "auto" ? (
+          <AutoAddDevice kind={kind} onAddCameras={onAddCameras} onUseCommand={() => setMode("command")} />
+        ) : (
+        <>
+        {installer.data && !canAuto && (
+          <p className="text-xs text-muted-foreground">
+            Adding by address and login needs a server on your devices' network ({installer.data.reason ?? "not available here"}):
+            run the command on the device instead.
+          </p>
+        )}
         <div className="flex flex-wrap gap-2" role="tablist" aria-label="Operating system">
           {PLATFORMS.map((p) => (
             <button key={p} type="button" role="tab" aria-selected={platform === p} className={pill(platform === p)} onClick={() => setPlatform(p)}>
@@ -232,6 +260,8 @@ export function AddEdgeDeviceCard() {
               ))}
             </ol>
           </div>
+        )}
+        </>
         )}
       </div>
     </div>

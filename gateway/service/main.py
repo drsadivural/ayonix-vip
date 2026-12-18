@@ -247,6 +247,11 @@ async def _discover_and_register(params: Dict[str, Any]) -> Dict[str, Any]:
 async def handle_command(command_type: str, params: Dict[str, Any]) -> Dict[str, Any]:
     if command_type == "ONVIF_DISCOVER":
         return await _discover_and_register(params)
+    if command_type == "CAMERA_PROBE":
+        # The console's camera check: a snapshot, the frame rate and bitrate.
+        from .edge.probe import probe_camera
+
+        return await probe_camera(params, edge)
     if command_type == "HYBRID_SCAN":
         return await _hybrid_scan(params)
     if command_type == "NVR_ENUMERATE":

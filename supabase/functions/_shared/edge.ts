@@ -178,3 +178,18 @@ export function edgeCameraStatuses(stats: unknown): { online: string[]; error: s
   }
   return out;
 }
+
+/**
+ * A command's parameters without what must not stay in the database once the
+ * device has used them (gateway_commands): passwords and tokens go, and a
+ * stream address keeps its host and path but not its login.
+ */
+export function scrubSecrets(params: unknown): unknown {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return params;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(params as Record<string, unknown>)) {
+    if (/pass(word)?|secret|token|^key$/i.test(k)) continue;
+    out[k] = typeof v === "string" ? v.replace(/:\/\/([^:/@\s]+):([^@\s]*)@/, "://***:***@") : v;
+  }
+  return out;
+}

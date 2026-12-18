@@ -22,11 +22,18 @@ async function getHeaders() {
   return base;
 }
 
+/** A refusal from gateway-api: its words, its HTTP status and its body. */
+export class ApiError extends Error {
+  constructor(message: string, public status: number, public data: Record<string, unknown>) {
+    super(message);
+  }
+}
+
 async function api(path: string, opts: RequestInit = {}) {
   const hdrs = await getHeaders();
   const res = await fetch(`${API_BASE}${path}`, { ...opts, headers: { ...hdrs, ...(opts.headers || {}) } });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Request failed");
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(data.error || "Request failed", res.status, data);
   return data;
 }
 
@@ -45,6 +52,11 @@ export interface Gateway {
   hostname?: string | null;
   capabilities?: DeviceCapabilities | null;
   stats?: DeviceStats | null;
+  /** Where the console's installer signs in to it (migration 20261218100000_device_logins). */
+  address?: string | null;
+  ssh_port?: number | null;
+  ssh_user?: string | null;
+  ssh_host_key?: string | null;
 }
 
 export interface GatewayCommand {
@@ -97,35 +109,6 @@ export function usePairingCodes() {
     queryKey: ["pairing-codes", tenantId],
     queryFn: () => api(`/pairing-codes?tenant_id=${tenantId}`),
     enabled: !!tenantId,
-  });
-}
-
-export function useRenameGateway() {
-  const qc = useQueryClient();
-  const { currentTenant } = useTenant();
-  const tenantId = currentTenant?.id ?? "";
-  return useMutation({
-    mutationFn: ({ id, name }: { id: string; name: string }) =>
-      api(`/gateways/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["gateways", tenantId] });
-      toast.success("Gateway renamed");
-    },
-    onError: (e: Error) => toast.error(e.message),
-  });
-}
-
-export function useRevokeGateway() {
-  const qc = useQueryClient();
-  const { currentTenant } = useTenant();
-  const tenantId = currentTenant?.id ?? "";
-  return useMutation({
-    mutationFn: (id: string) => api(`/gateways/${id}/revoke`, { method: "POST" }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["gateways", tenantId] });
-      toast.success("Gateway revoked");
-    },
-    onError: (e: Error) => toast.error(e.message),
   });
 }
 
@@ -206,4 +189,169 @@ export function useUpdateEdgeCamera() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["cameras", tenantId] }),
     onError: (e: Error) => toast.error(e.message),
   });
+}
+
+// ── Adding a device by its address and login (the server's installer) ──
+
+export type InstallAction = "install" | "update" | "uninstall";
+
+/** A job of the server's installer (deploy/tencent/installer), as gateway-api relays it. */
+export interface InstallJob {
+  id: string;
+  action: "install" | "uninstall";
+  host: string;
+  port: number;
+  username: string;
+  state: "connecting" | "checking" | "installing" | "uninstalling" | "succeeded" | "failed";
+  /** The install's latest "→ …" line. */
+  step: string | null;
+  log: string[];
+  error: string | null;
+  host_key: string | null;
+  device: { os: string; arch: string } | null;
+  exit_code: number | null;
+  started_at: string;
+  finished_at: string | null;
+  /** The device the install paired, once it has. */
+  gateway: { id: string; name: string; status: string; version: string | null; last_seen_at: string | null } | null;
+  /** The install ended without pairing: the device was paired already, and kept that. */
+  kept_pairing?: boolean;
+}
+
+/** What POST /device-installs answers once it has signed in to the device and checked it. */
+export interface InstallStart {
+  id: string;
+  pairing_id: string | null;
+  host_key: string | null;
+  device: { os: string; arch: string } | null;
+}
+
+export interface InstallRequest {
+  action: InstallAction;
+  gateway_id?: string;
+  host?: string;
+  port?: number;
+  username?: string;
+  password: string;
+  name?: string;
+  kind?: EdgeKind;
+}
+
+/** Whether this server can add devices itself (it is on their network and runs the installer). */
+export function useInstallerAvailable() {
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+  return useQuery({
+    queryKey: ["device-installer", tenantId],
+    queryFn: () => api(`/device-installs/available?tenant_id=${tenantId}`) as Promise<{ available: boolean; reason?: string }>,
+    enabled: !!tenantId,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+/** Signs in to the device and starts the job; refusals (wrong password, ...) come back as ApiError. */
+export function useStartDeviceInstall() {
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+  return useMutation({
+    mutationFn: (req: InstallRequest) =>
+      api("/device-installs", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, ...req }) }) as Promise<InstallStart>,
+  });
+}
+
+/** Follows a job to its end, and an install until its device is online. */
+export function useDeviceInstall(jobId: string | null, pairingId: string | null) {
+  const qc = useQueryClient();
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+  return useQuery({
+    queryKey: ["device-install", jobId],
+    queryFn: async () => {
+      const job = (await api(
+        `/device-installs/${jobId}?tenant_id=${tenantId}${pairingId ? `&pairing_id=${pairingId}` : ""}`,
+      )) as InstallJob;
+      if (job.state === "succeeded" || job.gateway) qc.invalidateQueries({ queryKey: ["gateways", tenantId] });
+      return job;
+    },
+    enabled: !!jobId && !!tenantId,
+    refetchInterval: (query) => {
+      const job = query.state.data;
+      if (!job) return 1500;
+      if (job.state === "failed" || job.kept_pairing) return false;
+      if (job.state === "succeeded" && (!pairingId || job.gateway?.status === "ONLINE")) return false;
+      return 1500;
+    },
+  });
+}
+
+/** A device's name, kind, address and login (not its password). */
+export function useUpdateGateway() {
+  const qc = useQueryClient();
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+  return useMutation({
+    mutationFn: ({ id, ...changes }: { id: string; name?: string; kind?: EdgeKind; address?: string | null; ssh_port?: number | null; ssh_user?: string | null }) =>
+      api(`/gateways/${id}`, { method: "PATCH", body: JSON.stringify(changes) }) as Promise<Gateway>,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["gateways", tenantId] }),
+  });
+}
+
+/** Removes a device from the console: its key stops working; its cameras go too, or stay without a host. */
+export function useRemoveGateway() {
+  const qc = useQueryClient();
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+  return useMutation({
+    mutationFn: ({ id, removeCameras }: { id: string; removeCameras: boolean }) =>
+      api(`/gateways/${id}?tenant_id=${tenantId}&cameras=${removeCameras ? "remove" : "keep"}`, { method: "DELETE" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["gateways", tenantId] });
+      qc.invalidateQueries({ queryKey: ["cameras", tenantId] });
+    },
+  });
+}
+
+// ── Checking a camera: a snapshot, its frame rate and bitrate ─────────
+
+/** What a device's CAMERA_PROBE command answers (gateway/service/edge/probe.py). */
+export interface CameraProbe {
+  snapshot?: string;
+  width?: number;
+  height?: number;
+  codec?: string | null;
+  /** How long the stream took to give its first picture. */
+  connect_ms?: number;
+  fps?: number | null;
+  /** "stream": the camera's own rate (its packets); "decoded": what the device read. */
+  fps_source?: "stream" | "decoded";
+  declared_fps?: number | null;
+  bitrate_kbps?: number;
+  /** The stream's address without its login. */
+  stream?: string;
+  /** Taken from the camera's running worker. */
+  live?: boolean;
+}
+
+export interface CameraProbeParams {
+  camera_id?: string;
+  ip?: string | null;
+  port?: number;
+  vendor?: string | null;
+  model?: string | null;
+  xaddr?: string | null;
+  channel_number?: number | null;
+  rtsp_url?: string | null;
+  username?: string | null;
+  password?: string | null;
+}
+
+/** Starts checks on a device: one command per camera; returns its id to follow.
+ * (mutateAsync: several checks start at once, and each needs its own answer.) */
+export function useStartCheck() {
+  const create = useCreateCommand();
+  return (gatewayId: string, params: CameraProbeParams): Promise<string> =>
+    create
+      .mutateAsync({ gateway_id: gatewayId, command_type: "CAMERA_PROBE", params: params as Record<string, unknown> })
+      .then((c) => c.id);
 }

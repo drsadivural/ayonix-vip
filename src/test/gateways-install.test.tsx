@@ -18,14 +18,19 @@ vi.mock("@/hooks/useGateways", () => ({
       cb?.onSuccess?.(created.current);
     },
   }),
-  useRenameGateway: () => ({ mutate: vi.fn() }),
-  useRevokeGateway: () => ({ mutate: vi.fn() }),
+  // This server cannot reach the devices: adding is by the install command.
+  useInstallerAvailable: () => ({ data: { available: false } }),
+  useStartDeviceInstall: () => ({ mutate: vi.fn(), isPending: false }),
+  useDeviceInstall: () => ({ data: undefined }),
+  useUpdateGateway: () => ({ mutate: vi.fn(), isPending: false }),
+  useRemoveGateway: () => ({ mutate: vi.fn(), isPending: false }),
+  useStartCheck: () => vi.fn(),
   useUpdateEdgeCamera: () => ({ mutate: vi.fn(), isPending: false }),
   useAddEdgeCamera: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useCreateCommand: () => ({ mutate: vi.fn(), isPending: false }),
   usePollCommand: () => ({ data: undefined }),
 }));
-vi.mock("@/hooks/useCameras", () => ({ useCameras: () => ({ data: [] }) }));
+vi.mock("@/hooks/useCameras", () => ({ useCameras: () => ({ data: [] }), useDeleteCamera: () => ({ mutate: vi.fn() }) }));
 vi.mock("@/contexts/TenantContext", () => ({ useTenant: () => ({ currentTenant: { company_name: "Acme" } }) }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ hasPermission: () => true }) }));
 

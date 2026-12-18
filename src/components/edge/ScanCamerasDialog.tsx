@@ -1,17 +1,21 @@
 /**
  * Scan a device's network for cameras (ONVIF, Hikvision SADP, Dahua), pick
  * the ones to add, and give them their credentials and role. Or add one by
- * its stream address.
+ * its stream address. Before adding, Check has the device open each one and
+ * show a snapshot, to confirm it is the right camera, with its frame rate,
+ * bitrate and how fast it answers.
  */
-import { useEffect, useMemo, useState } from "react";
-import { Loader2, Radar, Plus } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Camera, Loader2, Radar, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useAddEdgeCamera, useCreateCommand, usePollCommand, type Gateway } from "@/hooks/useGateways";
+import { useAddEdgeCamera, useCreateCommand, usePollCommand, useStartCheck, type Gateway } from "@/hooks/useGateways";
 import type { CameraRow } from "@/hooks/useCameras";
 import { deviceRoles, type EdgeRole } from "@/lib/edgeInstall";
 import { RolePicker } from "./CameraEditorDialog";
 import { cameraName, foundDevices, type FoundDevice } from "./helpers";
+import { CameraCheckResult } from "./CameraCheck";
+import type { CheckStatus } from "./helpers";
 
 interface Props {
   device: Gateway | null;
@@ -33,6 +37,18 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
   const [manualName, setManualName] = useState("");
   const [manualUrl, setManualUrl] = useState("");
   const [adding, setAdding] = useState(false);
+  // Checks: the command following each camera's, and how each ended.
+  const startCheck = useStartCheck();
+  const [checks, setChecks] = useState<Record<string, string>>({});
+  const [statuses, setStatuses] = useState<Record<string, CheckStatus>>({});
+  const forgetChecks = () => {
+    setChecks({});
+    setStatuses({});
+  };
+  const onStatus = useCallback(
+    (k: string) => (st: CheckStatus) => setStatuses((prev) => (prev[k] === st ? prev : { ...prev, [k]: st })),
+    [],
+  );
 
   const scanning = !!commandId && command?.status !== "DONE" && command?.status !== "ERROR";
   const found = useMemo(() => (command?.status === "DONE" ? foundDevices(command.result) : []), [command]);
@@ -44,15 +60,22 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
   const scan = () => {
     if (!device) return;
     setSelected(new Set());
+    forgetChecks();
     createCommand.mutate(
       { gateway_id: device.id, command_type: "HYBRID_SCAN", params: { timeoutSec: 8 } },
       { onSuccess: (c) => setCommandId(c.id) },
     );
   };
 
+  // Other credentials, another check.
+  useEffect(() => {
+    forgetChecks();
+  }, [username, password, manualUrl, manual]);
+
   useEffect(() => {
     if (device) {
       setCommandId(null);
+      forgetChecks();
       setManual(false);
       setManualName("");
       setManualUrl("");
@@ -121,6 +144,32 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
   };
 
   const canAdd = manual ? !!manualUrl.trim() : selected.size > 0;
+  const MANUAL = "manual";
+  const toCheck = manual ? [MANUAL] : found.filter((x) => selected.has(key(x))).map(key);
+  const checked = toCheck.length > 0 && toCheck.every((k) => statuses[k] === "ok" || statuses[k] === "failed");
+  const checkingNow = toCheck.some((k) => checks[k] && statuses[k] !== "ok" && statuses[k] !== "failed");
+  const failedChecks = toCheck.filter((k) => statuses[k] === "failed").length;
+
+  const check = async () => {
+    const started: Record<string, string> = {};
+    const jobs = manual
+      ? [startCheck(device.id, { rtsp_url: manualUrl.trim() }).then((id) => { started[MANUAL] = id; })]
+      : found
+          .filter((x) => selected.has(key(x)))
+          .map((d) =>
+            startCheck(device.id, {
+              ip: d.ip, port: d.port, vendor: d.vendor ?? null, model: d.model ?? null, xaddr: d.onvif_xaddr ?? null,
+              username: username.trim() || null, password: password || null,
+            }).then((id) => { started[key(d)] = id; }),
+          );
+    await Promise.allSettled(jobs);
+    setStatuses((prev) => {
+      const next = { ...prev };
+      for (const k of Object.keys(started)) delete next[k];
+      return next;
+    });
+    setChecks((prev) => ({ ...prev, ...started }));
+  };
 
   return (
     <Dialog open={!!device} onOpenChange={(o) => !o && onClose()}>
@@ -182,6 +231,11 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
                           {d.ip} · {[d.vendor, d.model].filter(Boolean).join(" ")}{d.kind === "NVR" ? " · NVR" : ""}
                           {already ? " · already on this device" : ""}
                         </p>
+                        {selected.has(k) && checks[k] && (
+                          <div className="mt-2">
+                            <CameraCheckResult commandId={checks[k]} compact offline={device.status !== "ONLINE"} onStatus={onStatus(k)} />
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -217,6 +271,9 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
                 placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/101"
                 className="w-full bg-background border border-border rounded px-3 py-2 text-sm font-mono text-foreground" />
             </label>
+            {checks[MANUAL] && (
+              <CameraCheckResult commandId={checks[MANUAL]} offline={device.status !== "ONLINE"} onStatus={onStatus(MANUAL)} />
+            )}
           </div>
         )}
 
@@ -225,12 +282,31 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
           <RolePicker value={role} onChange={setRole} allowed={allowed} />
         </div>
 
-        <DialogFooter>
+        {canAdd && (
+          <p className="text-xs text-muted-foreground">
+            {checked
+              ? failedChecks
+                ? `${failedChecks} camera${failedChecks === 1 ? "" : "s"} gave no picture: fix the login or the address and check again, or leave ${failedChecks === 1 ? "it" : "them"} out.`
+                : "Check that each snapshot is the camera you mean, then add."
+              : "Check first: the device opens each camera and shows what it sees, with its frame rate, bitrate and how fast it answers."}
+          </p>
+        )}
+
+        <DialogFooter className="gap-2 sm:gap-2">
           <button type="button" onClick={onClose} className="px-4 py-2 text-sm border border-border rounded hover:bg-accent">Close</button>
+          <button type="button" onClick={check} disabled={!canAdd || checkingNow || adding}
+            className={`flex items-center gap-2 px-4 py-2 text-sm rounded disabled:opacity-50 ${
+              checked ? "border border-border hover:bg-accent" : "bg-primary text-primary-foreground hover:opacity-90"
+            }`}>
+            {checkingNow ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+            {checked ? "Check again" : manual ? "Check camera" : `Check ${selected.size || ""} camera${selected.size === 1 ? "" : "s"}`}
+          </button>
           <button type="button" onClick={add} disabled={!canAdd || adding}
-            className="flex items-center gap-2 px-4 py-2 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50">
+            className={`flex items-center gap-2 px-4 py-2 text-sm rounded disabled:opacity-50 ${
+              checked ? "bg-primary text-primary-foreground hover:opacity-90" : "border border-border hover:bg-accent"
+            }`}>
             {adding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-            {manual ? "Add camera" : `Add ${selected.size || ""} camera${selected.size === 1 ? "" : "s"}`}
+            {!checked ? "Add without checking" : manual ? "Add camera" : `Add ${selected.size || ""} camera${selected.size === 1 ? "" : "s"}`}
           </button>
         </DialogFooter>
       </DialogContent>
