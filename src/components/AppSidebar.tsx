@@ -8,9 +8,7 @@ import { useMenuVisibility } from "@/hooks/useMenuVisibility";
 import { supabase } from "@/integrations/supabase/client";
 import {
   LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
-  ChevronLeft, ChevronRight, Key, Server,
-  Building2, Activity, FileText, Sliders, Workflow, Box, FlaskConical,
-  Database, ClipboardCheck, Users, Menu, Bell, Eye,
+  ChevronLeft, ChevronRight, Key, Server, Users, Bell, Eye,
 } from "lucide-react";
 import type { Permission } from "@/contexts/AuthContext";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
@@ -42,22 +40,10 @@ const newNav: NavItem[] = [
   { titleKey: "nav.userManagement", path: "/users", icon: Users, permission: "manage_users", menuKey: "users" },
 ];
 
-const pipelineNav: NavItem[] = [
-  { titleKey: "nav.pipelineConfig", path: "/pipeline", icon: Workflow, permission: "manage_settings", menuKey: "pipeline" },
-  { titleKey: "nav.models", path: "/models", icon: Box, permission: "manage_settings", menuKey: "models" },
-  { titleKey: "nav.evaluation", path: "/evaluation", icon: FlaskConical, permission: "manage_settings", menuKey: "evaluation" },
-  { titleKey: "nav.index", path: "/index", icon: Database, permission: "manage_settings", menuKey: "index" },
-  { titleKey: "nav.pipelineAudit", path: "/pipeline-audit", icon: ClipboardCheck, permission: "view_events", menuKey: "pipeline-audit" },
-];
-
-const adminNav: NavItem[] = [
-  { titleKey: "nav.tenants", path: "/admin/tenants", icon: Building2, permission: "admin_tenants", menuKey: "admin-tenants" },
-  { titleKey: "nav.platformHealth", path: "/admin/health", icon: Activity, permission: "admin_platform", menuKey: "admin-health" },
-  { titleKey: "nav.auditLogs", path: "/admin/audit", icon: FileText, permission: "admin_platform", menuKey: "admin-audit" },
-  { titleKey: "nav.systemDesign", path: "/admin/system", icon: Server, permission: "admin_platform", menuKey: "admin-system" },
-  { titleKey: "nav.platformSettings", path: "/admin/settings", icon: Sliders, permission: "admin_platform", menuKey: "admin-settings" },
-  { titleKey: "nav.menuConfig", path: "/admin/menu", icon: Menu, permission: "admin_platform", menuKey: "admin-menu" },
-];
+// The Pipeline group (pipeline config, models, evaluation, index, pipeline
+// audit) and the Platform group (companies, health, audit logs, system
+// design, platform settings, menu config) are not in the menu: their pages
+// still open by address (/pipeline, /models, /admin/…).
 
 const TRIAL_ALLOWED_KEYS = new Set([
   "dashboard", "enrollment", "verification", "events", "settings",
@@ -151,8 +137,6 @@ export function AppSidebar() {
           <DevicesTree canManage={hasPermission("manage_settings")} />
         )}
         {renderNav(newNav, "nav.new")}
-        {renderNav(pipelineNav, "nav.pipeline")}
-        {renderNav(adminNav, "nav.platform")}
       </nav>
       <button onClick={toggle} className="flex items-center justify-center h-12 border-t border-sidebar-border text-muted-foreground hover:text-foreground transition-colors">
         {collapsed ? <ChevronRight className="w-4 h-4" strokeWidth={1.5} /> : <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />}
