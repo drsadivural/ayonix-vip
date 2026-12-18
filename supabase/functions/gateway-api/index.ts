@@ -162,6 +162,33 @@ async function serverEngine(): Promise<ServerEngine> {
   return value;
 }
 
+/**
+ * The face engine, as a company's devices find it: down twice running (a
+ * minute apart) opens a "Recognition service offline" alert, up closes it
+ * (public.alert_engine_state). Run on its devices' heartbeats, at most once a
+ * minute a company: wherever cameras are being watched, so is the engine. A
+ * restart (seconds) is not an outage.
+ */
+const engineChecks = new Map<string, { at: number; down: number }>();
+interface RpcClient {
+  rpc(fn: string, args: Record<string, unknown>): PromiseLike<{ error: { message: string } | null }>;
+}
+async function watchEngine(sb: RpcClient, tenantId: string): Promise<void> {
+  if (!INFERENCE_SERVER_URL) return;
+  const last = engineChecks.get(tenantId);
+  if (last && Date.now() - last.at < 60_000) return;
+  const up = !!(await serverEngine()).name;
+  const down = up ? 0 : (last?.down ?? 0) + 1;
+  engineChecks.set(tenantId, { at: Date.now(), down });
+  if (!up && down < 2) return;
+  const { error } = await sb.rpc("alert_engine_state", {
+    p_tenant: tenantId,
+    p_up: up,
+    p_detail: up ? null : "The face engine did not answer its health check.",
+  });
+  if (error) console.warn("[engine watch]", error.message);
+}
+
 interface GalleryFacts {
   /** Enrolled faces: the server engine's templates. */
   faces: number;
@@ -552,6 +579,8 @@ Deno.serve(async (req) => {
           .eq("gateway_id", gwAuth.gateway_id)
           .not("edge_role", "is", null);
       }
+
+      background(watchEngine(sb, gwAuth.tenant_id), "engine watch");
 
       const lic = await deviceLicence(gwAuth);
       return json({
