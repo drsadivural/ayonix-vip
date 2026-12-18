@@ -12,6 +12,7 @@ import { useUpdateGateway, useUpdateEdgeCamera, type Gateway } from "@/hooks/use
 import { useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
 import { KIND_LABEL, PLATFORM_LABEL, ROLE_INFO, deviceRoles, type EdgeKind } from "@/lib/edgeInstall";
 import { KIND_ICON, cameraState } from "./helpers";
+import { AgentUpdateButton } from "./AgentUpdateButton";
 
 
 const TONE: Record<string, string> = {
@@ -30,6 +31,8 @@ interface Props {
   onScan: (d: Gateway) => void;
   onEditCamera: (c: CameraRow) => void;
   onModify?: (d: Gateway) => void;
+  /** Modify, opened to update an agent too old to update itself (with the device's password). */
+  onUpdateWithPassword?: (d: Gateway) => void;
   onRemove?: (d: Gateway) => void;
   onCheckCamera?: (c: CameraRow) => void;
 }
@@ -84,7 +87,9 @@ function InlineName({ value, label, canEdit, onSave, className }: {
 const ACTION = "flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-border rounded hover:bg-accent";
 const ICON_ACTION = "p-1 rounded hover:bg-accent";
 
-export function EdgeDevicesPanel({ devices, cameras, isLoading, highlight, canManage, onScan, onEditCamera, onModify, onRemove, onCheckCamera }: Props) {
+export function EdgeDevicesPanel({
+  devices, cameras, isLoading, highlight, canManage, onScan, onEditCamera, onModify, onUpdateWithPassword, onRemove, onCheckCamera,
+}: Props) {
   const updateGw = useUpdateGateway();
   const updateCam = useUpdateEdgeCamera();
   const deleteCam = useDeleteCamera();
@@ -133,6 +138,7 @@ export function EdgeDevicesPanel({ devices, cameras, isLoading, highlight, canMa
                       <span className="text-10 px-1.5 py-0.5 rounded border border-border/50 text-muted-foreground uppercase tracking-wider">
                         {KIND_LABEL[kind] ?? kind}
                       </span>
+                      <AgentUpdateButton device={gw} showLabel onNeedsPassword={onUpdateWithPassword ?? onModify} />
                     </p>
                     <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1.5 flex-wrap">
                       {online ? <Wifi className="w-3.5 h-3.5 text-success" /> : <WifiOff className="w-3.5 h-3.5" />}

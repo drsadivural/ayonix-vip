@@ -13,7 +13,9 @@
 # --edge adds face processing on this device (the detection, extraction and
 # recognition roles; --model is the face detector, --engine this device's own
 # recognition engine). Running it again updates the software and keeps the
-# pairing.
+# pairing. A device with face processing can also update itself when the
+# console asks (--server is where from: the address before
+# /functions/v1/gateway-api, by default): see update.sh.
 #
 # Works from either:
 #   * the release tarball (ayonix-camera-gateway-<version>-linux-x86_64.tar.gz),
@@ -25,6 +27,10 @@
 #   /opt/ayonix-gateway            program files
 #   /var/lib/ayonix-gateway        pairing token, API key, camera database (0700)
 #   /usr/local/bin/ayonix-gateway  pair | status | unpair, run as the service account
+#   /opt/ayonix-gateway/update.sh  the update the console asks for, run as root by
+#                                  ayonix-gateway-update.path/.service, with
+#                                  update.env (its server) beside it
+#   /var/lib/ayonix-gateway-update how the last update went (status.json)
 # ──────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -33,6 +39,9 @@ STATE_DIR="/var/lib/ayonix-gateway"
 SERVICE_NAME="ayonix-gateway"
 SERVICE_USER="ayonix-gateway"
 UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+UPDATE_UNIT="/etc/systemd/system/${SERVICE_NAME}-update.service"
+UPDATE_PATH_UNIT="/etc/systemd/system/${SERVICE_NAME}-update.path"
+UPDATE_STATUS_DIR="/var/lib/${SERVICE_NAME}-update"
 CLI_PATH="/usr/local/bin/ayonix-gateway"
 PORT="${AYONIX_GATEWAY_PORT:-17610}"
 # Where the first installer kept its state; migrated once if found.
@@ -43,6 +52,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CODE=""
 NAME=""
 API=""
+SERVER=""
 KEY="${AYX_KEY:-}"
 CA_FILE=""
 KIND=""
@@ -64,6 +74,8 @@ while [ $# -gt 0 ]; do
     --name=*) NAME="${1#*=}"; shift ;;
     --api) API="${2:-}"; shift 2 ;;
     --api=*) API="${1#*=}"; shift ;;
+    --server) SERVER="${2:-}"; shift 2 ;;
+    --server=*) SERVER="${1#*=}"; shift ;;
     --key) KEY="${2:-}"; shift 2 ;;
     --key=*) KEY="${1#*=}"; shift ;;
     --ca-file) CA_FILE="${2:-}"; shift 2 ;;
@@ -218,6 +230,76 @@ if [ -n "$MODEL" ]; then
 fi
 chown -R root:root "$APP_DIR"
 
+# ── 3b. Updates the console asks for ─────────────────────────
+# A device with face processing (an AI box, an NVR) updates itself when the
+# console asks: the agent leaves a request in its folder, and root runs
+# update.sh, which installs again from this server. Where from (the server
+# and its certificate) is root's, in update.env, never the agent's to choose.
+[ -n "$SERVER" ] || case "$API" in
+  */functions/v1/gateway-api) SERVER="${API%/functions/v1/gateway-api}" ;;
+esac
+SELF_UPDATE=0
+if [ "$MODE" = "source" ] && { [ "$EDGE" = 1 ] || [ -f "$APP_DIR/models/yunet.onnx" ]; } \
+   && [ -f "$HERE/update.sh" ]; then
+  case "$SERVER" in
+    *[[:space:]\'\"\\]*) ;;
+    https://?*|http://127.0.0.1*|http://localhost*) SELF_UPDATE=1 ;;
+  esac
+fi
+UPDATE_ENV_LINES=""
+if [ "$SELF_UPDATE" = 1 ]; then
+  update_ca=""
+  if [ -n "$CA_FILE" ]; then
+    # During an update this is the file already in place.
+    [ "$CA_FILE" -ef "$APP_DIR/server-ca.pem" ] || install -m 0644 -o root -g root "$CA_FILE" "$APP_DIR/server-ca.pem"
+    update_ca="$APP_DIR/server-ca.pem"
+  else
+    rm -f "$APP_DIR/server-ca.pem"
+  fi
+  install -m 0755 -o root -g root "$HERE/update.sh" "$APP_DIR/update.sh"
+  {
+    echo "# Written by install.sh: where this device's agent updates from (update.sh)."
+    printf 'AYX_URL=%q\n' "$SERVER"
+    printf 'AYX_CA=%q\n' "$update_ca"
+    printf 'AYX_REQUEST=%q\n' "$STATE_DIR/update-request"
+    printf 'AYX_STATUS_DIR=%q\n' "$UPDATE_STATUS_DIR"
+    printf 'AYX_SERVICE=%q\n' "$SERVICE_NAME"
+  } > "$APP_DIR/update.env"
+  chmod 0644 "$APP_DIR/update.env"
+  install -d -m 0755 -o root -g root "$UPDATE_STATUS_DIR"
+  cat > "$UPDATE_UNIT" <<EOF
+[Unit]
+Description=Ayonix Camera Gateway — update the agent from its server (asked for in the console)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$APP_DIR/update.sh
+TimeoutStartSec=45min
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=${SERVICE_NAME}-update
+EOF
+  cat > "$UPDATE_PATH_UNIT" <<EOF
+[Unit]
+Description=Ayonix Camera Gateway — wait for the agent to ask for an update
+
+[Path]
+PathExists=$STATE_DIR/update-request
+Unit=${SERVICE_NAME}-update.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  UPDATE_ENV_LINES="Environment=AYONIX_UPDATE_REQUEST=$STATE_DIR/update-request
+Environment=AYONIX_UPDATE_STATUS=$UPDATE_STATUS_DIR/status.json"
+else
+  # Not for this device (any more): nothing left that could run.
+  systemctl disable --now --quiet "${SERVICE_NAME}-update.path" 2>/dev/null || true
+  rm -f "$UPDATE_UNIT" "$UPDATE_PATH_UNIT" "$APP_DIR/update.sh" "$APP_DIR/update.env" "$APP_DIR/server-ca.pem"
+fi
+
 # ── 4. systemd unit ──────────────────────────────────────────
 say "Writing $UNIT_FILE"
 cat > "$UNIT_FILE" <<EOF
@@ -238,6 +320,7 @@ Environment=AYONIX_GATEWAY_HOME=$STATE_DIR
 Environment=HOME=$STATE_DIR
 Environment=AYONIX_GATEWAY_PORT=$PORT
 $EXTRA_ENV
+$UPDATE_ENV_LINES
 
 # Hardening: the gateway only needs its state directory and outbound network.
 NoNewPrivileges=true
@@ -279,6 +362,9 @@ chmod 0755 "$CLI_PATH"
 systemctl daemon-reload
 systemctl enable --quiet "$SERVICE_NAME"
 systemctl restart "$SERVICE_NAME"
+if [ "$SELF_UPDATE" = 1 ]; then
+  systemctl enable --quiet --now "${SERVICE_NAME}-update.path"
+fi
 say "Waiting for the service to start"
 for _ in $(seq 1 60); do
   curl -fsS -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break

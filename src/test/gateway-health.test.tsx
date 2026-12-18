@@ -3,13 +3,29 @@
  * device's processor, memory, graphics or AI accelerator, disk and
  * temperature, as its heartbeat reported them.
  */
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render as rtlRender, screen, within } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ devices: [] as unknown[] }));
-vi.mock("@/hooks/useGateways", () => ({ useGateways: () => ({ data: h.devices, isLoading: false }) }));
+const h = vi.hoisted(() => ({
+  devices: [] as unknown[],
+  release: null as null | { agent: string },
+  admin: true,
+  agentUpdates: [] as unknown[],
+}));
+vi.mock("@/hooks/useGateways", () => ({
+  ApiError: class extends Error {},
+  useGateways: () => ({ data: h.devices, isLoading: false }),
+  useAgentRelease: () => ({ data: h.release }),
+  useAgentUpdatePending: () => ({}),
+  useAgentUpdate: () => ({ isPending: false, mutate: (v: unknown) => h.agentUpdates.push(v) }),
+}));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ hasPermission: () => h.admin }) }));
 
 import { GatewayHealth } from "@/components/dashboard/GatewayHealth";
+
+const render = (ui: ReactElement) => rtlRender(<MemoryRouter>{ui}</MemoryRouter>);
 
 const GB = 2 ** 30;
 const now = () => new Date().toISOString();
@@ -30,6 +46,9 @@ function box(over: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  h.release = null;
+  h.admin = true;
+  h.agentUpdates = [];
   h.devices = [];
 });
 
@@ -77,5 +96,23 @@ describe("the dashboard's gateways", () => {
   it("says when there are no gateways", () => {
     render(<GatewayHealth />);
     expect(screen.getByTestId("gateway-health")).toHaveTextContent("No gateways yet: add an AI box or NVR under Cameras → Devices.");
+  });
+});
+
+describe("an update for a gateway", () => {
+  it("shows its icon beside the agent's version, for administrators, and updates on a click", () => {
+    h.release = { agent: "1.0.97" };
+    h.devices = [box({ capabilities: { self_update: true } })];
+    render(<GatewayHealth />);
+    fireEvent.click(screen.getByRole("button", { name: "Update Gate box to agent 1.0.97" }));
+    expect(h.agentUpdates).toEqual([{ id: "b1", version: "1.0.97" }]);
+  });
+
+  it("is not shown to others", () => {
+    h.release = { agent: "1.0.97" };
+    h.admin = false;
+    h.devices = [box({ capabilities: { self_update: true } })];
+    render(<GatewayHealth />);
+    expect(screen.queryByRole("button", { name: /Update Gate box/ })).not.toBeInTheDocument();
   });
 });

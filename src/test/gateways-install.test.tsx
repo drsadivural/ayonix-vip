@@ -30,6 +30,9 @@ vi.mock("@/hooks/useGateways", () => ({
   useAddEdgeCamera: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useCreateCommand: () => ({ mutate: vi.fn(), isPending: false }),
   usePollCommand: () => ({ data: undefined }),
+  useAgentRelease: () => ({ data: null }),
+  useAgentUpdatePending: () => ({}),
+  useAgentUpdate: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 vi.mock("@/hooks/useCameras", () => ({ useCameras: () => ({ data: [] }), useDeleteCamera: () => ({ mutate: vi.fn() }) }));
 vi.mock("@/contexts/TenantContext", () => ({ useTenant: () => ({ currentTenant: { company_name: "Acme" } }) }));

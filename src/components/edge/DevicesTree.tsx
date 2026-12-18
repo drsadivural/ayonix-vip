@@ -12,6 +12,7 @@ import { useGateways, useUpdateEdgeCamera } from "@/hooks/useGateways";
 import { useCameras, type CameraRow } from "@/hooks/useCameras";
 import { ROLE_INFO, type EdgeKind } from "@/lib/edgeInstall";
 import { KIND_ICON, buildTree, cameraState, type TreeNode } from "./helpers";
+import { AgentUpdateButton } from "./AgentUpdateButton";
 
 const DOT: Record<string, string> = {
   ok: "bg-success",
@@ -103,6 +104,7 @@ export function DevicesTree({ canManage }: { canManage: boolean }) {
               <button type="button" onClick={() => openDevice(n)} className="flex-1 min-w-0 text-start truncate text-foreground">
                 {n.name}
               </button>
+              {n.device && <AgentUpdateButton device={n.device} />}
               {n.device && <span className={`w-1.5 h-1.5 rounded-full ${online ? "bg-success" : "bg-muted-foreground/40"}`} />}
               <span className="text-10 text-muted-foreground w-5 text-end">{n.cameras.length}</span>
             </div>

@@ -24,10 +24,12 @@ esac
 
 [ "$(id -u)" -eq 0 ] || { echo "Run as root: sudo $0 $*" >&2; exit 1; }
 
+systemctl disable --now "${SERVICE_NAME}-update.path" 2>/dev/null || true
 systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
-rm -f "/etc/systemd/system/${SERVICE_NAME}.service" /usr/local/bin/ayonix-gateway
+rm -f "/etc/systemd/system/${SERVICE_NAME}.service" /usr/local/bin/ayonix-gateway \
+      "/etc/systemd/system/${SERVICE_NAME}-update.service" "/etc/systemd/system/${SERVICE_NAME}-update.path"
 systemctl daemon-reload
-rm -rf "$APP_DIR"
+rm -rf "$APP_DIR" "/var/lib/${SERVICE_NAME}-update"
 
 if [ "$PURGE" -eq 1 ]; then
   rm -rf "$STATE_DIR"

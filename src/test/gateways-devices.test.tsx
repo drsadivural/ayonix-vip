@@ -24,6 +24,10 @@ const h = vi.hoisted(() => ({
   added: [] as Record<string, unknown>[],
   licence: null as null | { cameras: { used: number; max: number | null } },
   gallery: undefined as unknown,
+  release: null as null | { agent: string },
+  pending: {} as Record<string, number>,
+  agentUpdates: [] as unknown[],
+  agentUpdateError: null as unknown,
 }));
 
 vi.mock("@/hooks/useGateways", () => {
@@ -60,6 +64,16 @@ vi.mock("@/hooks/useGateways", () => {
       h.checks.push({ gw, params });
       return Promise.resolve(`check-${h.checks.length}`);
     },
+    useAgentRelease: () => ({ data: h.release }),
+    useAgentUpdatePending: () => h.pending,
+    useAgentUpdate: () => ({
+      isPending: false,
+      mutate: (v: unknown, cb?: Cb) => {
+        h.agentUpdates.push(v);
+        if (h.agentUpdateError) cb?.onError?.(h.agentUpdateError);
+        else cb?.onSuccess?.({ id: "cmd-1" });
+      },
+    }),
   };
 });
 vi.mock("@/hooks/useCameras", () => ({
@@ -99,6 +113,7 @@ beforeEach(() => {
   Object.assign(h, {
     available: { available: true }, start: null, startCalls: [], job: undefined, updates: [], removals: [],
     cameraUpdates: [], cameraDeletes: [], checks: [], commands: {}, devices: [], cameras: [], added: [], licence: null, gallery: undefined,
+    release: null, pending: {}, agentUpdates: [], agentUpdateError: null,
   });
 });
 
@@ -383,6 +398,105 @@ describe("a device and its cameras, once added", () => {
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "Add 192.168.1.64" }));
     expect(within(dialog).getByRole("alert")).toHaveTextContent("The licence allows 16 cameras and all are in use");
     expect(within(dialog).getByRole("button", { name: /^Add cameras$/ })).toBeDisabled();
+  });
+});
+
+describe("the update icon of a connected device", () => {
+  const device = (over: Record<string, unknown> = {}) => ({
+    id: BOX, tenant_id: "t1", name: "Gate box", kind: "aibox", status: "ONLINE", os: "linux", version: "1.0.96",
+    last_seen_at: null, created_at: "", address: "192.168.1.50", ssh_user: "pi", ssh_port: 22, ssh_host_key: "SHA256:abc",
+    capabilities: { roles: ["detection"], self_update: true }, stats: {}, ...over,
+  });
+  const renderAt = (url: string) =>
+    render(
+      <MemoryRouter initialEntries={[url]}>
+        <GatewaysSettings />
+      </MemoryRouter>,
+    );
+  beforeEach(() => {
+    h.release = { agent: "1.0.97" };
+  });
+
+  it("shows when the server has a newer agent, and one click updates the device", () => {
+    h.devices = [device()];
+    renderPage();
+    const button = screen.getByRole("button", { name: "Update Gate box to agent 1.0.97" });
+    expect(button).toHaveTextContent("Update to 1.0.97");
+    expect(button).toHaveAttribute("title", expect.stringContaining("agent 1.0.96 → 1.0.97"));
+    fireEvent.click(button);
+    expect(h.agentUpdates).toEqual([{ id: BOX, version: "1.0.97" }]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("is not there for a device that is up to date or not connected", () => {
+    h.devices = [device({ version: "1.0.97" })];
+    const { unmount } = renderPage();
+    expect(screen.queryByTestId(`agent-update-${BOX}`)).not.toBeInTheDocument();
+    unmount();
+    h.devices = [device({ status: "OFFLINE" })];
+    renderPage();
+    expect(screen.queryByTestId(`agent-update-${BOX}`)).not.toBeInTheDocument();
+  });
+
+  it("is not there when the server does not say which agent it has", () => {
+    h.release = null;
+    h.devices = [device()];
+    renderPage();
+    expect(screen.queryByTestId(`agent-update-${BOX}`)).not.toBeInTheDocument();
+  });
+
+  it("turns while the device updates, and cannot be clicked twice", () => {
+    h.devices = [device({ stats: { update: { state: "running", detail: "Installing the new agent", at: new Date().toISOString() } } })];
+    renderPage();
+    const status = screen.getByRole("status", { name: "Updating Gate box to agent 1.0.97" });
+    expect(status).toHaveTextContent("Updating to 1.0.97…");
+    expect(status).toHaveAttribute("title", expect.stringContaining("Installing the new agent"));
+    expect(screen.queryByRole("button", { name: /Update Gate box/ })).not.toBeInTheDocument();
+  });
+
+  it("turns from the click until the device reports", () => {
+    h.devices = [device()];
+    h.pending = { [BOX]: Date.now() };
+    renderPage();
+    expect(screen.getByRole("status", { name: "Updating Gate box to agent 1.0.97" })).toBeInTheDocument();
+  });
+
+  it("says why the last update failed, and tries again", () => {
+    h.devices = [device({ stats: { update: { state: "failed", detail: "Could not download the agent", at: new Date().toISOString() } } })];
+    renderPage();
+    const button = screen.getByRole("button", { name: "Try the update of Gate box again" });
+    expect(button).toHaveTextContent("Update again");
+    expect(button).toHaveAttribute("title", expect.stringContaining("Could not download the agent"));
+    fireEvent.click(button);
+    expect(h.agentUpdates).toHaveLength(1);
+  });
+
+  it("opens Modify to update, once with the password, an agent that cannot update itself", () => {
+    h.devices = [device({ version: "1.0.95", capabilities: { roles: ["detection"] } })];
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Update Gate box to agent 1.0.97" }));
+    expect(h.agentUpdates).toEqual([]);
+    const dialog = screen.getByRole("dialog");
+    const section = within(dialog).getByTestId("update-the-agent");
+    expect(section).toHaveTextContent("This device's agent (1.0.95) cannot update itself yet");
+    expect(within(dialog).getByLabelText("Password for pi")).toHaveFocus();
+  });
+
+  it("opens Modify the same way when the server says the agent needs its password", () => {
+    h.devices = [device()];
+    h.agentUpdateError = new ApiError("Gate box's agent cannot update itself yet", 409, { needs_password: true });
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Update Gate box to agent 1.0.97" }));
+    expect(within(screen.getByRole("dialog")).getByTestId("update-the-agent")).toHaveTextContent("cannot update itself yet");
+  });
+
+  it("opens Modify for the update when another page sent the device here", async () => {
+    // jsdom does not scroll.
+    Element.prototype.scrollIntoView = vi.fn();
+    h.devices = [device({ version: "1.0.95", capabilities: { roles: ["detection"] } })];
+    renderAt(`/gateway?device=${BOX}&update=1`);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("update-the-agent")).toHaveTextContent("cannot update itself yet");
   });
 });
 

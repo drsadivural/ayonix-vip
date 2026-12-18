@@ -54,6 +54,7 @@ from .config import (
 from .cloud_client import CloudClient
 from .edge.engine_client import EngineClient
 from . import pairing
+from . import self_update
 from . import onvif_handler, rtsp_handler, camera_registry
 from . import windows_service_manager as wsm
 from .discovery import engine as discovery_engine
@@ -193,7 +194,7 @@ def _device_status() -> Dict[str, Any]:
 
     out: Dict[str, Any] = {"hostname": _platform.node()[:200], "platform": _platform.system()}
     if edge is not None:
-        out["capabilities"] = edge.capabilities()
+        out["capabilities"] = dict(edge.capabilities())
         out["stats"] = edge.stats()
     else:
         out["capabilities"] = {"agent": "ayonix-gateway", "roles": [], "detector": {"ok": False, "detail": _edge_missing}}
@@ -202,6 +203,18 @@ def _device_status() -> Dict[str, Any]:
                 out["stats"] = {"system": _sysmon.snapshot()}
             except Exception as exc:  # never let it stop the heartbeat
                 logger.debug(f"System state unavailable: {exc}")
+    # Whether the console's update button can update it, and how an update it
+    # asked for is going (self_update.py).
+    out["capabilities"]["self_update"] = self_update.supported()
+    try:
+        update = self_update.status()
+    except Exception as exc:  # never let it stop the heartbeat
+        logger.debug(f"Update state unavailable: {exc}")
+        update = None
+    if update is not None:
+        out.setdefault("stats", {})
+        if isinstance(out["stats"], dict):
+            out["stats"]["update"] = update
     return out
 
 
@@ -281,10 +294,22 @@ async def handle_command(command_type: str, params: Dict[str, Any]) -> Dict[str,
         return await handle_stream_start(params, config=config)
     if command_type == "STREAM_STOP":
         return await handle_stream_stop(params, config=config)
+    if command_type == "AGENT_UPDATE":
+        return await _agent_update(params)
     handler = COMMAND_HANDLERS.get(command_type)
     if not handler:
         return {"error": f"Unknown command type: {command_type}"}
     return await handler(params)
+
+
+async def _agent_update(params: Dict[str, Any]) -> Dict[str, Any]:
+    """AGENT_UPDATE, from the console's update button: ask the device's updater
+    (self_update.py), then report at once so the console shows it started."""
+    result = self_update.request(params)
+    if "error" not in result:
+        logger.info("Update of the agent requested from the console")
+        asyncio.create_task(cloud.heartbeat())
+    return result
 
 
 async def _hybrid_scan(params: Dict[str, Any]) -> Dict[str, Any]:

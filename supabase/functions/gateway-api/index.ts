@@ -655,6 +655,8 @@ Deno.serve(async (req) => {
         return err("tenant_id, gateway_id, command_type required");
       const tErr = enforceUiTenant(tenant_id);
       if (tErr) return tErr;
+      // An update restarts the device: an administrator's, through its own route.
+      if (command_type === "AGENT_UPDATE") return err("Update a device with POST /gateways/:id/agent-update", 400);
       // The device must be this company's: its results come back to the caller.
       const { data: cmdGw } = await sb.from("gateways").select("tenant_id").eq("id", gateway_id).maybeSingle();
       if (!cmdGw || cmdGw.tenant_id !== tenant_id) return err("No such device", 404);
@@ -662,6 +664,57 @@ Deno.serve(async (req) => {
       const { data, error } = await sb
         .from("gateway_commands")
         .insert({ tenant_id, gateway_id, command_type, params: params || {} })
+        .select()
+        .single();
+      if (error) return err(error.message, 500);
+      return json(data);
+    }
+
+    // ========================
+    // AGENT UPDATE (the console's update button)
+    // ========================
+    // The device installs this server's agent again and restarts
+    // (gateway/service/self_update.py, gateway/installer/update.sh). Only a
+    // connected device that can update itself; one update at a time.
+    const agentUpdateMatch = path.match(/^\/gateways\/([^/]+)\/agent-update$/);
+    if (agentUpdateMatch && method === "POST") {
+      const body = await req.json().catch(() => ({}));
+      const tenant_id = typeof body?.tenant_id === "string" ? body.tenant_id : null;
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
+      const aErr = requireAdmin();
+      if (aErr) return aErr;
+      const gwId = agentUpdateMatch[1];
+      if (!UUID_RE.test(gwId)) return err("No such device", 404);
+      const { data: gw } = await sb
+        .from("gateways")
+        .select("id, tenant_id, name, status, version, capabilities")
+        .eq("id", gwId)
+        .maybeSingle();
+      if (!gw || gw.tenant_id !== tenant_id) return err("No such device", 404);
+      if (gw.status === "REVOKED") return err(`${gw.name} has been revoked`, 409);
+      if (gw.status !== "ONLINE") return err(`${gw.name} is not connected: it can be updated once it is back online`, 409);
+      if (gw.capabilities?.self_update !== true) {
+        return json({
+          error: `${gw.name}'s agent${gw.version ? ` (${gw.version})` : ""} cannot update itself yet: update it once with its password (Modify → Update the agent). After that, the update button is enough.`,
+          needs_password: true,
+        }, 409);
+      }
+      const since = new Date(Date.now() - 15 * 60_000).toISOString();
+      const { data: running } = await sb
+        .from("gateway_commands")
+        .select("*")
+        .eq("gateway_id", gw.id)
+        .eq("command_type", "AGENT_UPDATE")
+        .in("status", ["PENDING", "IN_PROGRESS"])
+        .gte("created_at", since)
+        .order("created_at", { ascending: false })
+        .limit(1);
+      if (running && running.length > 0) return json(running[0]);
+      const version = typeof body?.version === "string" && /^[0-9][0-9.]{0,30}$/.test(body.version) ? body.version : undefined;
+      const { data, error } = await sb
+        .from("gateway_commands")
+        .insert({ tenant_id, gateway_id: gw.id, command_type: "AGENT_UPDATE", params: version ? { version } : {} })
         .select()
         .single();
       if (error) return err(error.message, 500);

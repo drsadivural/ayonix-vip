@@ -8,6 +8,7 @@ import { Cpu, HardDrive, MemoryStick, Router, Server, Thermometer, Zap } from "l
 import { Skeleton } from "@/components/ui/skeleton";
 import { useGateways, type Gateway } from "@/hooks/useGateways";
 import { BUILTIN_ENGINE_AGENT, KIND_LABEL, agentAtLeast, type EdgeKind, type SystemState } from "@/lib/edgeInstall";
+import { AgentUpdateButton } from "@/components/edge/AgentUpdateButton";
 
 /** Older than this, a reading is shown as the last one, not as now. */
 const STALE_MS = 3 * 60_000;
@@ -102,6 +103,7 @@ function GatewayRow({ device }: { device: Gateway }) {
           {online ? "Online" : device.status === "REVOKED" ? "Revoked" : "Offline"}
           {stale && ` · last report ${ago(at)}`}
           {device.version && ` · agent ${device.version}`}
+          <AgentUpdateButton device={device} />
         </p>
       </div>
       {sys && !sys.error ? (
