@@ -7,14 +7,14 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle, Camera, CheckCircle2, Cpu, Eye, EyeOff, Info, Link2, Lock, Network, Plus, RefreshCw, ScanFace, Search, UserCheck,
+  AlertTriangle, Ban, Camera, CheckCircle2, Cpu, Eye, EyeOff, Info, Link2, Lock, Network, Plus, RefreshCw, ScanFace, Search, UserCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { useAddEdgeCamera, useCreateCommand, usePollCommand, useStartCheck, type Gateway } from "@/hooks/useGateways";
+import { useAddEdgeCamera, useCreateCommand, useEdgeGallery, usePollCommand, useStartCheck, type Gateway } from "@/hooks/useGateways";
 import type { CameraRow } from "@/hooks/useCameras";
 import { useLicense } from "@/contexts/LicenseContext";
-import { deviceRoles, EDGE_ROLES, type EdgeRole } from "@/lib/edgeInstall";
+import { EDGE_ROLES, modeStates, type EdgeRole, type ModeState } from "@/lib/edgeInstall";
 import { cameraName, foundDevices, type CheckStatus, type FoundDevice } from "./helpers";
 import { CameraCheckResult } from "./CameraCheck";
 
@@ -33,12 +33,12 @@ const MODES: Record<EdgeRole, { title: string; detail: string; Icon: typeof Scan
   },
   extraction: {
     title: "Face feature extraction",
-    detail: "Create templates on the device; match on the server.",
+    detail: "Extract the best face's template on the device; match on the server.",
     Icon: Cpu,
   },
   recognition: {
     title: "Face recognition",
-    detail: "Match against the gallery on-device; send results to the server.",
+    detail: "Copy the face database to the device and match there; send results to the server.",
     Icon: UserCheck,
   },
 };
@@ -49,6 +49,7 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
   const createCommand = useCreateCommand();
   const addCamera = useAddEdgeCamera();
   const licence = useLicense({ optional: true });
+  const { data: gallery } = useEdgeGallery();
   const [commandId, setCommandId] = useState<string | null>(null);
   const { data: command } = usePollCommand(commandId);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -112,8 +113,13 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [device?.id]);
 
+  // A mode the device cannot run (any longer) is not left chosen.
+  useEffect(() => {
+    if (device && role !== "detection" && !modeStates(device, gallery)[role].available) setRole("detection");
+  }, [device, gallery, role]);
+
   if (!device) return null;
-  const confirmed = deviceRoles(device.capabilities);
+  const states = modeStates(device, gallery);
   const online = device.status === "ONLINE";
   const key = (d: FoundDevice) => d.id || `${d.ip}:${d.port ?? 80}`;
 
@@ -417,15 +423,9 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
             </div>
             <div className="space-y-3" role="radiogroup" aria-label="Face processing mode">
               {EDGE_ROLES.map((r) => (
-                <ModeCard key={r} role={r} selected={role === r} confirmed={confirmed.includes(r)} onSelect={() => setRole(r)} />
+                <ModeCard key={r} role={r} selected={role === r} state={states[r]} onSelect={() => setRole(r)} />
               ))}
             </div>
-            {EDGE_ROLES.some((r) => !confirmed.includes(r)) && (
-              <p className="flex items-start gap-2 text-sm text-warning">
-                <Info className="mt-0.5 h-4 w-4 flex-shrink-0" />
-                Falls back to server processing until the Ayonix engine is available.
-              </p>
-            )}
           </section>
         </div>
 
@@ -511,30 +511,47 @@ function ModeTab({ active, onClick, icon, children }: { active: boolean; onClick
   );
 }
 
-function ModeCard({ role, selected, confirmed, onSelect }: { role: EdgeRole; selected: boolean; confirmed: boolean; onSelect: () => void }) {
+function ModeCard({ role, selected, state, onSelect }: { role: EdgeRole; selected: boolean; state: ModeState; onSelect: () => void }) {
   const { title, detail, Icon } = MODES[role];
+  const off = !state.available;
   return (
     <label
-      className={`flex cursor-pointer items-center gap-4 rounded-lg border p-4 transition-colors ${
-        selected ? "border-primary bg-primary/[0.07]" : "border-border hover:bg-accent/40"
+      className={`flex items-center gap-4 rounded-lg border p-4 transition-colors ${
+        off ? "cursor-not-allowed border-border/60 opacity-75" : selected ? "cursor-pointer border-primary bg-primary/[0.07]" : "cursor-pointer border-border hover:bg-accent/40"
       }`}
+      data-testid={`mode-${role}`}
     >
-      <input type="radio" name="face-mode" checked={selected} onChange={onSelect} className="h-5 w-5 flex-shrink-0 accent-primary" aria-label={title} />
+      <input
+        type="radio"
+        name="face-mode"
+        checked={selected}
+        disabled={off}
+        onChange={onSelect}
+        className="h-5 w-5 flex-shrink-0 accent-primary"
+        aria-label={title}
+      />
       <Icon className="h-10 w-10 flex-shrink-0 text-foreground/80" strokeWidth={1.25} />
       <span className="min-w-0 border-l border-border/70 pl-4">
         <span className="flex flex-wrap items-center gap-2">
           <span className="font-semibold text-foreground">{title}</span>
-          {confirmed ? (
-            <span className="inline-flex items-center gap-1 rounded-md bg-success/15 px-2 py-0.5 text-xs text-success">
-              <CheckCircle2 className="h-3.5 w-3.5" /> Available
+          {off ? (
+            <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+              <Ban className="h-3.5 w-3.5" /> Off
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded-md bg-warning/15 px-2 py-0.5 text-xs text-warning">
-              <AlertTriangle className="h-3.5 w-3.5" /> Capability unconfirmed
+            <span className="inline-flex items-center gap-1 rounded-md bg-success/15 px-2 py-0.5 text-xs text-success">
+              <CheckCircle2 className="h-3.5 w-3.5" /> Available
             </span>
           )}
         </span>
         <span className="mt-1 block text-sm text-muted-foreground">{detail}</span>
+        {off && state.reason && <span className="mt-1.5 block text-sm text-warning">{state.reason}</span>}
+        {!off && state.note && (
+          <span className="mt-1.5 flex items-start gap-1.5 text-xs text-muted-foreground">
+            <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+            {state.note}
+          </span>
+        )}
       </span>
     </label>
   );

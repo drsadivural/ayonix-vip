@@ -193,3 +193,49 @@ export function scrubSecrets(params: unknown): unknown {
   }
   return out;
 }
+
+// ── The devices' built-in face engine ──────────────────────────────────────
+
+/** The template version of the face engine every device has built in
+ * (gateway/service/edge/arcface.py): ArcFace, as the server's own makes it. */
+export const DEVICE_ENGINE_VERSION = "arcface-v1.0";
+
+/** The most faces a device keeps a copy of, for the face recognition mode. */
+export const EDGE_RECOGNITION_LIMIT_DEFAULT = 1_000_000;
+
+export interface DeviceEngineOffer {
+  name: string;
+  model_version: string;
+  /** Where its files are on this server (Caddy serves them, each with a .sha256 beside it). */
+  path: string;
+  files: string[];
+}
+
+/**
+ * What GET /config offers a device with no engine of its own: the built-in
+ * engine's model files. Only when this server keeps that engine's template of
+ * every enrolment photo (AYONIX_DEVICE_ENGINE, set by server.sh when the
+ * files are installed and its ayonix-device-templates service runs).
+ */
+export function deviceEngineOffer(configured: string | null | undefined): DeviceEngineOffer | null {
+  if ((configured ?? "").trim() !== DEVICE_ENGINE_VERSION) return null;
+  return { name: "arcface", model_version: DEVICE_ENGINE_VERSION, path: "/edge/models/arcface/", files: ["det_10g.onnx", "w600k_r50.onnx"] };
+}
+
+/** The engines whose templates the server keeps for every face: its own, and the devices' when it offers that. */
+export function galleryEngines(serverModel: string | null | undefined, device: DeviceEngineOffer | null): string[] {
+  const out: string[] = [];
+  for (const v of [serverModel, device?.model_version]) if (v && !out.includes(v)) out.push(v);
+  return out;
+}
+
+/** Whether a device may keep a copy of a gallery of `faces` faces, and if not, why (for the device and the console). */
+export function recognitionAllowed(faces: number, limit: number): { allowed: boolean; reason: string | null } {
+  if (faces > limit) {
+    return {
+      allowed: false,
+      reason: `the face database has ${faces.toLocaleString("en-US")} faces, more than the ${limit.toLocaleString("en-US")} a device can hold; the server matches them instead`,
+    };
+  }
+  return { allowed: true, reason: null };
+}

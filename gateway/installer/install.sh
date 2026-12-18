@@ -173,6 +173,7 @@ else
         "$SRC_ROOT/requirements.txt" "$APP_DIR/src/"
   [ -f "$SRC_ROOT/_build_info_runtime.py" ] && cp "$SRC_ROOT/_build_info_runtime.py" "$APP_DIR/src/"
   [ -f "$SRC_ROOT/requirements-edge.txt" ] && cp "$SRC_ROOT/requirements-edge.txt" "$APP_DIR/src/"
+  [ -f "$SRC_ROOT/requirements-engine.txt" ] && cp "$SRC_ROOT/requirements-engine.txt" "$APP_DIR/src/"
   find "$APP_DIR/src" -name '__pycache__' -prune -exec rm -rf {} +
   if [ ! -x "$APP_DIR/venv/bin/python" ]; then
     python3 -m venv "$APP_DIR/venv"
@@ -189,6 +190,12 @@ else
     [ -f "$APP_DIR/src/requirements-edge.txt" ] || die "This package has no face processing (requirements-edge.txt)."
     say "Installing face processing (OpenCV)"
     "$APP_DIR/venv/bin/python" -m pip install --quiet -r "$APP_DIR/src/requirements-edge.txt"
+    # The built-in face engine (feature extraction, face recognition) runs on
+    # onnxruntime where there is a build for this device, else on OpenCV.
+    if [ -f "$APP_DIR/src/requirements-engine.txt" ]; then
+      "$APP_DIR/venv/bin/python" -m pip install --quiet -r "$APP_DIR/src/requirements-engine.txt" 2>/dev/null \
+        || say "No onnxruntime for this device: its face engine runs on OpenCV"
+    fi
   fi
   # The local web console. Optional: without it the service still runs and
   # pairs from the command line, and shows a short landing page instead.

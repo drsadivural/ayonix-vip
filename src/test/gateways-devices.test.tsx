@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   cameras: [] as unknown[],
   added: [] as Record<string, unknown>[],
   licence: null as null | { cameras: { used: number; max: number | null } },
+  gallery: undefined as unknown,
 }));
 
 vi.mock("@/hooks/useGateways", () => {
@@ -36,6 +37,7 @@ vi.mock("@/hooks/useGateways", () => {
   return {
     ApiError: FakeApiError,
     useGateways: () => ({ data: h.devices, isLoading: false }),
+    useEdgeGallery: () => ({ data: h.gallery }),
     useCreateConnectionCode: () => ({ isPending: false, mutate: vi.fn() }),
     useInstallerAvailable: () => ({ data: h.available }),
     useStartDeviceInstall: () => ({
@@ -96,7 +98,7 @@ const renderPage = () =>
 beforeEach(() => {
   Object.assign(h, {
     available: { available: true }, start: null, startCalls: [], job: undefined, updates: [], removals: [],
-    cameraUpdates: [], cameraDeletes: [], checks: [], commands: {}, devices: [], cameras: [], added: [], licence: null,
+    cameraUpdates: [], cameraDeletes: [], checks: [], commands: {}, devices: [], cameras: [], added: [], licence: null, gallery: undefined,
   });
 });
 
@@ -271,12 +273,14 @@ describe("a device and its cameras, once added", () => {
     expect(within(dialog).getByRole("tab", { name: "Discover cameras" })).toHaveAttribute("aria-selected", "true");
     expect(within(dialog).getByRole("tab", { name: "Add stream address" })).toHaveAttribute("aria-selected", "false");
     expect(dialog).toHaveTextContent("1 camera found");
-    // What the device has said it can do, and what it has not.
+    // What the device has said it can do, and why not the rest.
     const modes = within(dialog).getByRole("radiogroup", { name: "Face processing mode" });
     expect(within(modes).getByRole("radio", { name: "Face detection" })).toBeChecked();
     expect(within(modes).getByText("Available")).toBeInTheDocument();
-    expect(within(modes).getAllByText("Capability unconfirmed")).toHaveLength(2);
-    expect(dialog).toHaveTextContent("Falls back to server processing until the Ayonix engine is available.");
+    expect(within(modes).queryByText("Capability unconfirmed")).toBeNull();
+    expect(within(modes).getAllByText("Off")).toHaveLength(2);
+    expect(within(modes).getByRole("radio", { name: "Face recognition" })).toBeDisabled();
+    expect(within(modes).getByTestId("mode-extraction")).toHaveTextContent("The server has no face engine for devices yet");
     expect(within(dialog).getByTestId("selected-count")).toHaveTextContent("0 cameras selected");
     expect(within(dialog).getByRole("button", { name: /^Add cameras$/ })).toBeDisabled();
   });
@@ -284,6 +288,12 @@ describe("a device and its cameras, once added", () => {
   it("checks new cameras with their login, then adds them with the chosen mode", async () => {
     h.commands["scan-1"] = SCAN;
     h.cameras = [];
+    h.devices = [{ ...(h.devices[0] as object), version: "1.0.96", capabilities: {
+      roles: ["detection", "extraction", "recognition"],
+      engine: { state: "available", builtin: true, model_version: "arcface-v1.0" },
+    } }];
+    h.gallery = { faces: 1058, recognition_limit: 1_000_000, recognition_allowed: true, recognition_reason: null,
+      engines: ["ayonix-frs-003", "arcface-v1.0"], device_engine: "arcface-v1.0", device_templates: { photos: 1058, missing: 0, unreadable: 0 } };
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "Add cameras" }));
     const dialog = screen.getByTestId("configure-cameras");
@@ -313,6 +323,38 @@ describe("a device and its cameras, once added", () => {
     expect(h.added).toEqual([expect.objectContaining({
       name: "Gate camera", gateway_id: BOX, edge_role: "recognition", ip: "192.168.1.64", username: "admin", password: "pw",
     })]);
+  });
+
+  it("runs feature extraction and recognition on a device with its own engine; recognition is off above a million faces", () => {
+    h.commands["scan-1"] = SCAN;
+    h.cameras = [];
+    h.devices = [{ ...(h.devices[0] as object), version: "1.0.96", capabilities: {
+      roles: ["detection", "extraction", "recognition"],
+      engine: { state: "available", builtin: true, model_version: "arcface-v1.0" },
+    } }];
+    h.gallery = { faces: 1_000_001, recognition_limit: 1_000_000, recognition_allowed: false,
+      recognition_reason: "the face database has 1,000,001 faces, more than the 1,000,000 a device can hold; the server matches them instead",
+      engines: ["ayonix-frs-003", "arcface-v1.0"], device_engine: "arcface-v1.0" };
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Add cameras" }));
+    const modes = within(screen.getByTestId("configure-cameras")).getByRole("radiogroup", { name: "Face processing mode" });
+    expect(within(modes).getByRole("radio", { name: "Face feature extraction" })).toBeEnabled();
+    expect(within(modes).getByTestId("mode-extraction")).toHaveTextContent("the device fetches its face engine from the server (about 190 MB)");
+    expect(within(modes).getByRole("radio", { name: "Face recognition" })).toBeDisabled();
+    expect(within(modes).getByTestId("mode-recognition")).toHaveTextContent(
+      "Off: The face database has 1,000,001 faces, more than the 1,000,000 a device can hold; the server matches them instead.");
+    fireEvent.click(within(modes).getByRole("radio", { name: "Face feature extraction" }));
+    expect(within(modes).getByRole("radio", { name: "Face feature extraction" })).toBeChecked();
+  });
+
+  it("tells a device with an old agent to update it for the modes that run on the device", () => {
+    h.commands["scan-1"] = SCAN;
+    h.devices = [{ ...(h.devices[0] as object), version: "1.0.95", capabilities: { roles: ["detection"], engine: { state: "none" } } }];
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Add cameras" }));
+    const modes = within(screen.getByTestId("configure-cameras")).getByRole("radiogroup", { name: "Face processing mode" });
+    expect(within(modes).getByTestId("mode-recognition")).toHaveTextContent(
+      "This device's agent (1.0.95) has no face engine of its own: update the agent (Modify → Update the agent)");
   });
 
   it("adds a camera by its stream address", async () => {

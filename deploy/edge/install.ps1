@@ -181,6 +181,16 @@ if (-not (Test-Path $stamp) -or (Get-Content -Raw $stamp) -ne ($wanted -join "`n
     Where-Object { $_ -match '(?i)error' }
   Set-Content -Path $stamp -Value ($wanted -join "`n") -NoNewline -Encoding ascii
 }
+# The built-in face engine runs on onnxruntime where there is a build for
+# this PC, else on OpenCV: optional, so a failure here stops nothing.
+$engineReq = Join-Path $Root 'src\requirements-engine.txt'
+if (Test-Path $engineReq) {
+  try {
+    Invoke-Native 'installing onnxruntime' $venvPy @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-q', '-r', $engineReq) | Out-Null
+  } catch {
+    'no onnxruntime for this PC: its face engine runs on OpenCV'
+  }
+}
 
 # -- 4. How it runs -----------------------------------------------------------
 $run = Join-Path $Root 'run-edge.ps1'

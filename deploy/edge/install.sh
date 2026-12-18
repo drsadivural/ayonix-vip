@@ -131,7 +131,8 @@ install_macos() {
   rm -rf "$APP_DIR/src"
   install -d -m 0755 "$APP_DIR" "$APP_DIR/src" "$APP_DIR/models"
   cp -R "$WORK/ayonix-edge/service" "$WORK/ayonix-edge/service_entry.py" "$WORK/ayonix-edge/build_info.py" \
-        "$WORK/ayonix-edge/requirements.txt" "$WORK/ayonix-edge/requirements-edge.txt" "$APP_DIR/src/"
+        "$WORK/ayonix-edge/requirements.txt" "$WORK/ayonix-edge/requirements-edge.txt" \
+        "$WORK/ayonix-edge/requirements-engine.txt" "$APP_DIR/src/"
   install -m 0644 "$WORK/yunet.onnx" "$APP_DIR/models/yunet.onnx"
   [ -x "$APP_DIR/venv/bin/python" ] || "$PY" -m venv "$APP_DIR/venv"
   say "Installing Python packages (a few minutes the first time)"
@@ -141,6 +142,8 @@ install_macos() {
   # service's.
   grep -vE '^(netifaces|pystray|Pillow)([^A-Za-z0-9_.-]|$)' "$APP_DIR/src/requirements.txt" > "$WORK/requirements.txt"
   "$APP_DIR/venv/bin/python" -m pip install --quiet -r "$WORK/requirements.txt" -r "$APP_DIR/src/requirements-edge.txt"
+  "$APP_DIR/venv/bin/python" -m pip install --quiet -r "$APP_DIR/src/requirements-engine.txt" >/dev/null 2>&1 \
+    || say "No onnxruntime for this Mac: its face engine runs on OpenCV"
   "$APP_DIR/venv/bin/python" -m pip install --quiet "$(grep '^netifaces' "$APP_DIR/src/requirements.txt")" >/dev/null 2>&1 \
     || say "netifaces could not be built: the camera scan uses this Mac's main network only"
   chown -R root:wheel "$APP_DIR"

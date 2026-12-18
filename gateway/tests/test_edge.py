@@ -450,13 +450,13 @@ async def test_extraction_sends_the_template_from_the_devices_engine():
     assert server.posted("/faces") == []
 
 
-async def test_an_engine_other_than_the_servers_falls_back_to_detection():
+async def test_an_engine_whose_templates_the_server_does_not_keep_falls_back_to_detection():
     m, server = manager([camera("extraction")], engine=FakeEngine(model="arcface-v1.0"))
     await m.refresh_config()
     await m.refresh_engine()
     await m.handle(CAM, report(), 1_700_000_000.0)
     assert len(server.posted("/faces")) == 1 and server.posted("/embeddings") == []
-    assert "not the server's" in m.camera_stats[CAM]["fallback"]
+    assert "keeps no templates of this device's engine (arcface-v1.0)" in m.camera_stats[CAM]["fallback"]
 
 
 async def test_no_engine_set_means_detection_only():

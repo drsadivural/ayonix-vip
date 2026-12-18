@@ -166,11 +166,25 @@ cloud = CloudClient(config)
 engine = EngineClient(config)
 try:
     from .edge.manager import EdgeManager
-    edge = EdgeManager(config, request=cloud.request, engine_request=engine)
+    from .edge.engine_local import LocalEngine
+    from .edge.sysinfo import SystemMonitor
+
+    # Without an engine set on the device, its own ArcFace, with the model
+    # files the server offers (kept beside its pairing, in its state folder).
+    _builtin_engine = LocalEngine(config, models_dir=CONFIG_DIR / "models" / "arcface")
+    _sysmon = SystemMonitor(disk_path=str(CONFIG_DIR))
+    edge = EdgeManager(config, request=cloud.request, engine_request=engine,
+                       builtin_engine=_builtin_engine, system_monitor=_sysmon)
     _edge_missing = None
 except ImportError as _edge_exc:  # an install without the edge packages (numpy, OpenCV)
     edge = None
     _edge_missing = f"face processing is not installed on this device ({_edge_exc.name or _edge_exc})"
+    try:
+        from .edge.sysinfo import SystemMonitor
+
+        _sysmon = SystemMonitor(disk_path=str(CONFIG_DIR))
+    except Exception:  # pragma: no cover - the standard library only
+        _sysmon = None
 
 
 def _device_status() -> Dict[str, Any]:
@@ -183,6 +197,11 @@ def _device_status() -> Dict[str, Any]:
         out["stats"] = edge.stats()
     else:
         out["capabilities"] = {"agent": "ayonix-gateway", "roles": [], "detector": {"ok": False, "detail": _edge_missing}}
+        if _sysmon is not None:
+            try:
+                out["stats"] = {"system": _sysmon.snapshot()}
+            except Exception as exc:  # never let it stop the heartbeat
+                logger.debug(f"System state unavailable: {exc}")
     return out
 
 

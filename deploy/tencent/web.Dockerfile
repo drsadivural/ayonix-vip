@@ -24,7 +24,7 @@ ARG YUNET_SHA256=8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa
 COPY deploy/edge/ /edge/
 COPY gateway/service /pkg/ayonix-edge/service
 COPY gateway/installer /pkg/ayonix-edge/installer
-COPY gateway/service_entry.py gateway/build_info.py gateway/requirements.txt gateway/requirements-edge.txt /pkg/ayonix-edge/
+COPY gateway/service_entry.py gateway/build_info.py gateway/requirements.txt gateway/requirements-edge.txt gateway/requirements-engine.txt /pkg/ayonix-edge/
 RUN set -e; \
     find /pkg -name '__pycache__' -prune -exec rm -rf {} +; \
     tar -C /pkg -czf /edge/ayonix-edge.tar.gz ayonix-edge; \

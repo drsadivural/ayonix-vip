@@ -9,9 +9,11 @@ The device's face processing, as the server configures it.
       detection    POST /faces       the face, landmarks; the server matches
       extraction   POST /embeddings  the template from the device's engine
       recognition  POST /events      matched here against the gallery copy
-    A role this device cannot do as configured (no local engine, an engine
-    other than the server's, no gallery yet) falls back to the one below it,
-    and says so in its stats: a camera keeps being recognised either way.
+    A role this device cannot do as configured (its engine still being
+    fetched, an engine whose templates the server does not keep, the gallery
+    not copied yet, or a gallery too big for the device) falls back to the
+    one below it, and says so in its stats: a camera keeps being recognised
+    either way.
   * The gallery copy (recognition): re-read when its version changes, and
     hourly regardless.
   * The heartbeat carries `capabilities()` and `stats()`.
@@ -20,7 +22,11 @@ The device's face processing, as the server configures it.
     who each was recognised as (`label_for`, from the answers above).
 
 The device's own engine is an Ayonix FRS engine (inference-server) at
-`config.engine_url`: on Windows, the one deploy/windows/engine.ps1 installs.
+`config.engine_url` when its administrator set one (on Windows, the one
+deploy/windows/engine.ps1 installs); otherwise the built-in ArcFace engine
+(engine_local.py), whose model files the server offers. The heartbeat also
+carries the device's own state (sysinfo.py): processor, memory, disk,
+accelerators, temperature.
 """
 from __future__ import annotations
 
@@ -35,6 +41,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import matching
 from .streams import resolve_stream_url
+from .sysinfo import SystemMonitor
 from .tracking import Report
 
 logger = logging.getLogger("ayonix.edge")
@@ -48,6 +55,12 @@ SENDERS = 4
 DEFAULT_FPS = 5.0
 # How long a face's result is kept for live view: longer than a track lasts.
 LABEL_TTL = 300.0
+# The most faces a device keeps a copy of for the recognition mode; the
+# server says its own (GET /config: gallery.recognition_limit).
+RECOGNITION_LIMIT = 1_000_000
+# A gallery copy may take at most this share of the memory the device has
+# free (each face: its template's values as 4-byte floats, plus its id).
+GALLERY_MEMORY_SHARE = 0.6
 # What a camera's stream address is made from (GET /config).
 _STREAM_FIELDS = ("stream_url", "rtsp_url", "ip", "port", "xaddr", "vendor", "channel_number", "username", "password")
 
@@ -64,14 +77,19 @@ class EdgeManager:
         engine_request: Optional[Callable[..., Any]] = None,
         worker_factory: Optional[Callable[..., Any]] = None,
         detector_status: Optional[Callable[[], Dict[str, Any]]] = None,
+        builtin_engine: Optional[Any] = None,
+        system_monitor: Optional[Any] = None,
     ):
         """`request(method, path, json=None, params=None)` -> (status, body)
         reaches the server's gateway-api with this device's token;
         `engine_request(method, path, json=None)` -> (status, body) the
-        device's own engine, or None when it has none."""
+        engine its administrator set (`ayonix-gateway engine --url`), if any;
+        `builtin_engine` (engine_local.LocalEngine) the one it has otherwise."""
         self.config = config
         self._request = request
         self._engine_request = engine_request
+        self.builtin = builtin_engine
+        self.sysmon = system_monitor or SystemMonitor()
         self._worker_factory = worker_factory or self._default_worker
         self._detector_status = detector_status or self._default_detector_status
         self._tasks: List[asyncio.Task] = []
@@ -80,6 +98,9 @@ class EdgeManager:
         self.cameras: Dict[str, Dict[str, Any]] = {}
         self.workers: Dict[str, Tuple[Any, Tuple]] = {}
         self.server_engine: Dict[str, Any] = {}
+        # The gallery as the server keeps it (GET /config): how many faces,
+        # which engines' templates, whether a device may hold a copy.
+        self.server_gallery: Dict[str, Any] = {}
         self.match: Dict[str, float] = {"confidence": 0.48, "raw_threshold": 0.48}
         self.local_engine: Dict[str, Any] = {"state": "none"}
         self.gallery = matching.Gallery()
@@ -115,7 +136,11 @@ class EdgeManager:
     # ── what the heartbeat reports ────────────────────────────
     def capabilities(self) -> Dict[str, Any]:
         det = self._detector_status()
-        engine_ok = self.local_engine.get("state") == "ready"
+        state = self._engine_state().get("state")
+        # A separate engine counts once it answers; the built-in one as soon
+        # as the server offers its files (it fetches them when a camera needs it).
+        builtin = bool(self.local_engine.get("builtin"))
+        engine_ok = state == "ready" or (builtin and state in ("available", "downloading", "loading"))
         roles = ["detection"] if det.get("ok") else []
         if det.get("ok") and engine_ok:
             roles += ["extraction", "recognition"]
@@ -123,7 +148,9 @@ class EdgeManager:
             "agent": "ayonix-edge",
             "roles": roles,
             "detector": det,
-            "engine": {k: self.local_engine.get(k) for k in ("state", "name", "model_version", "dim", "detail")},
+            "engine": {k: self.local_engine.get(k) for k in
+                       ("state", "name", "model_version", "dim", "detail", "progress", "builtin", "backend")
+                       if self.local_engine.get(k) is not None},
             "host": {"hostname": socket.gethostname(), "platform": platform.system(), "machine": platform.machine()},
         }
 
@@ -141,8 +168,15 @@ class EdgeManager:
             "gallery": {"size": self.gallery.size, "model_version": self.gallery.model_version, "version": self.gallery.version},
             "counters": dict(self.counters),
             "config_error": self.last_config_error,
+            "system": self._system(),
             "at": _iso(time.time()),
         }
+
+    def _system(self) -> Dict[str, Any]:
+        try:
+            return self.sysmon.snapshot()
+        except Exception as exc:  # never let it stop the heartbeat
+            return {"error": str(exc)}
 
     # ── config ────────────────────────────────────────────────
     async def _config_loop(self) -> None:
@@ -162,6 +196,9 @@ class EdgeManager:
             raise RuntimeError(f"config: HTTP {status}")
         self.last_config_error = None
         self.server_engine = body.get("engine") or {}
+        self.server_gallery = body.get("gallery") if isinstance(body.get("gallery"), dict) else {}
+        if self.builtin is not None:
+            self.builtin.set_offer(body.get("device_engine"))
         m = body.get("match") or {}
         self.match = {
             "confidence": float(m.get("confidence") or 0.48),
@@ -194,6 +231,8 @@ class EdgeManager:
             worker = self._worker_factory(cid, url, sig[1], cam.get("name") or cid)
             self.workers[cid] = (worker, sig)
             worker.start()
+        if self.builtin is not None and not self._engine_set() and self._wants_engine():
+            self.builtin.ensure()
 
     # ── the device's own engine ───────────────────────────────
     async def _engine_loop(self) -> None:
@@ -206,9 +245,32 @@ class EdgeManager:
                 self.local_engine = {"state": "error", "detail": str(exc)}
             await asyncio.sleep(ENGINE_INTERVAL)
 
+    def _wants_engine(self) -> bool:
+        return any(c.get("role") in ("extraction", "recognition") for c in self.cameras.values())
+
+    def _engine_set(self) -> bool:
+        """Whether its administrator set an engine on this device (it comes first)."""
+        return self._engine_request is not None and bool(getattr(self.config, "engine_url", None))
+
+    def _engine(self) -> Optional[Callable[..., Any]]:
+        """Who makes templates here: the engine set on the device, else the built-in one."""
+        return self._engine_request if self._engine_set() else self.builtin
+
+    def _engine_state(self) -> Dict[str, Any]:
+        """The engine's state now: the built-in one's as it is this moment (a
+        download finishing is seen at once), a set one's as last asked."""
+        if not self._engine_set() and self.builtin is not None:
+            self.local_engine = self.builtin.describe()
+        return self.local_engine
+
     async def refresh_engine(self) -> None:
         if not self._engine_request or not getattr(self.config, "engine_url", None):
-            self.local_engine = {"state": "none"}
+            if self.builtin is None:
+                self.local_engine = {"state": "none"}
+                return
+            if self._wants_engine():
+                self.builtin.ensure()
+            self.local_engine = self.builtin.describe()
             return
         status, body = await self._engine_request("GET", "/health")
         if status == 0:
@@ -275,18 +337,69 @@ class EdgeManager:
             for tid in [t for t, v in self.labels.items() if now - v[3] > LABEL_TTL]:
                 self.labels.pop(tid, None)
 
+    def _server_keeps(self, model_version: Optional[str]) -> bool:
+        """Whether the server keeps a template of every face for this engine."""
+        engines = self.server_gallery.get("engines")
+        if isinstance(engines, list):
+            return model_version in engines
+        theirs = self.server_engine.get("model_version")   # servers from before device engines
+        return not theirs or model_version == theirs
+
+    def recognition_off(self) -> Optional[str]:
+        """Why this device may not keep a copy of the gallery, or None."""
+        g = self.server_gallery
+        if g.get("recognition_allowed") is False:
+            return str(g.get("recognition_reason") or "the server keeps face recognition on the server")
+        faces = int(g.get("faces") or 0)
+        limit = int(g.get("recognition_limit") or RECOGNITION_LIMIT)
+        if faces > limit:
+            return (f"the face database has {faces:,} faces, more than the {limit:,} a device can hold; "
+                    "the server matches them instead")
+        dim = int(self._engine_state().get("dim") or 512)
+        need = faces * (dim * 4 + 64)
+        mem = (self._system_cached() or {}).get("memory") or {}
+        free = int(mem.get("available") or 0) + self.gallery.size * (dim * 4 + 64)
+        if faces and free and need > free * GALLERY_MEMORY_SHARE:
+            return (f"a copy of the face database ({faces:,} faces) needs about {need / 2**30:.1f} GB of memory, "
+                    f"more than this device can spare ({free / 2**30:.1f} GB free)")
+        return None
+
+    def _system_cached(self) -> Optional[Dict[str, Any]]:
+        now = time.monotonic()
+        cached = getattr(self, "_sys_cache", None)
+        if cached is None or now - cached[0] > 30.0:
+            try:
+                cached = (now, {"memory": self.sysmon.memory()})
+            except Exception:
+                cached = (now, {})
+            self._sys_cache = cached
+        return cached[1]
+
     def effective_role(self, role: str) -> Tuple[str, Optional[str]]:
         """The role this camera can have here now, and why it is lower if it is."""
         if role == "detection":
             return "detection", None
-        if self.local_engine.get("state") != "ready":
-            return "detection", "this device has no engine running; its faces go to the server instead"
-        mine, theirs = self.local_engine.get("model_version"), self.server_engine.get("model_version")
-        if theirs and mine != theirs:
-            return "detection", f"this device's engine ({mine}) is not the server's ({theirs})"
+        eng = self._engine_state()
+        state = eng.get("state")
+        if state != "ready":
+            if state == "downloading":
+                why = f"the face engine is being fetched from the server ({eng.get('progress', 0)}%)"
+            elif state in ("available", "loading"):
+                why = "the face engine is starting on this device"
+            elif state == "error":
+                why = f"the face engine could not start: {eng.get('detail') or 'unknown error'}"
+            else:
+                why = "this device has no face engine; its faces go to the server instead"
+            return "detection", why
+        mine = eng.get("model_version")
+        if not self._server_keeps(mine):
+            return "detection", f"the server keeps no templates of this device's engine ({mine})"
         if role == "recognition":
+            off = self.recognition_off()
+            if off:
+                return "extraction", off
             if self.gallery.size == 0 or self.gallery.model_version != mine:
-                return "extraction", "the gallery copy is not loaded yet"
+                return "extraction", "the face database is still being copied to this device"
             return "recognition", None
         return "extraction", None
 
@@ -403,9 +516,10 @@ class EdgeManager:
         return {"error": st["send_error"]}
 
     async def _extract(self, image_b64: str) -> Optional[Tuple[List[float], Any, Optional[str]]]:
-        if not self._engine_request:
+        engine = self._engine()
+        if engine is None:
             return None
-        status, body = await self._engine_request("POST", "/extract", json={
+        status, body = await engine("POST", "/extract", json={
             "image": f"data:image/jpeg;base64,{image_b64}",
             "closeup_retry": True,
         })
@@ -428,8 +542,13 @@ class EdgeManager:
         """Re-read the gallery when a recognition camera needs it and it changed."""
         if not any(c.get("role") == "recognition" for c in self.cameras.values()):
             return False
-        mv = self.local_engine.get("model_version")
-        if self.local_engine.get("state") != "ready" or not mv:
+        eng = self._engine_state()
+        mv = eng.get("model_version")
+        if eng.get("state") != "ready" or not mv:
+            return False
+        if self.recognition_off():
+            if self.gallery.size:
+                self.gallery.load([], {}, None, None)   # let the memory go
             return False
         gid = self.config.gateway_id
         status, body = await self._request("GET", f"/gateways/{gid}/gallery/version", params={"model_version": mv})

@@ -1,0 +1,5 @@
+# The device's built-in face engine (service/edge/engine_local.py), on top of
+# requirements-edge.txt: onnxruntime runs it exactly as the server runs its
+# own ArcFace. Optional: where there is no build of it for the device, the
+# installers go on without it and OpenCV runs the engine instead.
+onnxruntime>=1.16,<2

@@ -422,6 +422,36 @@ old pairing lived in the old database.
 
 The browser's webcam in Verification needs nothing extra.
 
+### What an AI box or NVR does with faces
+
+Each camera on a device has a face processing mode (Cameras → Devices → Add
+cameras, or the camera's settings):
+
+- **Face detection**: the device follows each face and sends its best view;
+  the server makes the template and matches it.
+- **Face feature extraction**: the device makes the best view's template
+  itself and sends only that; the server matches it.
+- **Face recognition**: the device keeps a copy of the face database and
+  matches there; the server records the results and raises the alerts. Off
+  when the database has more than 1,000,000 faces (`EDGE_RECOGNITION_LIMIT`),
+  or more than the device's memory can hold; the console says which.
+
+The last two need a face engine on the device. An agent from 1.0.96 on has
+one built in: ArcFace, the server's own models, run with onnxruntime (or
+OpenCV where there is no onnxruntime for the device). It fetches the two
+model files from this server the first time a camera needs them
+(`/edge/models/arcface/`, each checked against its `.sha256`), never from
+the internet. Their templates can only be matched against ArcFace
+templates, so where the ArcFace models are installed (`sudo ayonix-frs
+install-arcface`) the deploy also starts `ayonix-device-templates`, which
+keeps an ArcFace template of every enrolment photo beside the main engine's,
+made here from the stored photo. Without those files, devices do face
+detection (or use an engine set on them with `ayonix-gateway engine --url`).
+
+Update a device's agent from the console: Cameras → Devices → Modify →
+Update the agent. Devices also report their processor, memory, GPU or AI
+accelerator, disk and temperature, which the dashboard shows.
+
 ## Licences
 
 Each company needs a licence: without a valid one the console stops (it

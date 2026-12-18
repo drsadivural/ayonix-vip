@@ -17,6 +17,7 @@ import { useLicense } from "@/contexts/LicenseContext";
 import { scaledPx } from "@/lib/typography";
 import { getCachedProvider, whenProviderKnown } from "@/lib/preloader";
 import { engineDescription } from "@/lib/engineInfo";
+import { GatewayHealth } from "@/components/dashboard/GatewayHealth";
 
 interface KPI {
   label: string;
@@ -220,6 +221,9 @@ const Dashboard = () => {
           </div>
         ))}
       </div>
+
+      {/* The gateways: processor, memory, GPU, disk and temperature */}
+      <GatewayHealth />
 
       {/* Chart + Quick Actions */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

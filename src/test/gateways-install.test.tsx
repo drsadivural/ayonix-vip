@@ -11,6 +11,7 @@ const created = vi.hoisted(() => ({ current: null as unknown, calls: [] as unkno
 
 vi.mock("@/hooks/useGateways", () => ({
   useGateways: () => ({ data: [], isLoading: false }),
+  useEdgeGallery: () => ({ data: undefined }),
   useCreateConnectionCode: () => ({
     isPending: false,
     mutate: (opts: unknown, cb?: { onSuccess?: (c: unknown) => void }) => {

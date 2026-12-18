@@ -71,6 +71,9 @@ services:
     volumes:
       - caddy-data:/data
       - caddy-config:/config
+      # The devices' built-in face engine: its model files, for devices to
+      # fetch (/edge/models/arcface/, each with its .sha256).
+      - ./models/arcface:/srv/edge/models/arcface:ro
     depends_on:
       - auth
       - rest
@@ -291,6 +294,9 @@ services:
       # Licences are checked with the vendor's public key, built in
       # (supabase/functions/_shared/license.ts); this replaces it when set.
       AYONIX_LICENSE_PUBLIC_KEY: ${AYONIX_LICENSE_PUBLIC_KEY:-}
+      # The devices' built-in face engine, when this server keeps its
+      # templates (server.sh, device_engine_setup): offered to devices.
+      AYONIX_DEVICE_ENGINE: ${AYONIX_DEVICE_ENGINE:-}
     volumes:
       - ./functions:/home/deno/functions:ro
       - deno-cache:/root/.cache/deno
@@ -434,6 +440,34 @@ services:
       timeout: 10s
       start_period: 120s
       retries: 3
+    logging: *logging
+
+  # An ArcFace template of every enrolment photo, for devices that make
+  # templates with their built-in engine (the feature extraction and face
+  # recognition modes): made here from the stored photos, by the same code as
+  # the engine's (inference-server/app/device_templates.py). Runs where the
+  # ArcFace model files are installed (server.sh, device_engine_setup).
+  ayonix-device-templates:
+    image: ayonix-frs/server:${AYONIX_TAG}
+    container_name: ayonix-device-templates
+    restart: unless-stopped
+    deploy:
+      replicas: ${AYONIX_DEVICE_TEMPLATES_REPLICAS:-0}
+    command: ["python3", "-m", "app.device_templates"]
+    environment:
+      SUPABASE_URL: http://web:8000
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      MODELS_DIR: /models/arcface
+      DEVICE_ENGINE: arcface-v1.0
+      FACE_ENGINE: arcface
+      OFFLINE_MODE: "true"
+      GPU_ENABLED: "false"
+      # Two cores at most: the engine and the database come first.
+      OMP_NUM_THREADS: "2"
+    volumes:
+      - ./models/arcface:/models/arcface:ro
+    depends_on:
+      - web
     logging: *logging
 
 volumes:
