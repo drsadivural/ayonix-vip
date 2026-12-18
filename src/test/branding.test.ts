@@ -47,9 +47,15 @@ describe("brand mark in the UI", () => {
     "src/pages/LicensePage.tsx",
   ];
 
-  it.each(surfaces)("%s renders the shared BrandLogo", (rel) => {
+  it.each(surfaces.filter((rel) => !rel.endsWith("LoginPage.tsx")))("%s renders the shared BrandLogo", (rel) => {
     const src = read(rel);
     expect(src).toContain("BrandLogo");
+  });
+
+  it("the sign-in page draws the A mark from its design", () => {
+    // The sign-in page follows its own mockup, whose header has the "A" mark;
+    // the rest of the console keeps the round badge.
+    expect(read("src/components/login/LoginLayout.tsx")).toContain("<AyonixMark");
   });
 
   it.each(surfaces)("%s no longer draws the placeholder Scan icon", (rel) => {

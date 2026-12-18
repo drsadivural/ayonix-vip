@@ -1,11 +1,15 @@
 /**
  * The company's devices (AI boxes, NVRs, gateways): their state, what they
  * can do, and the cameras each one runs, with how each camera is doing.
+ * Each device can be renamed (the pencil), modified, removed, and given
+ * cameras; each camera renamed, checked (a snapshot, its frame rate and
+ * bitrate), edited and removed.
  */
-import { useState } from "react";
-import { Wifi, WifiOff, Radar, Pencil, X, Router } from "lucide-react";
-import { useRenameGateway, useRevokeGateway, type Gateway } from "@/hooks/useGateways";
-import type { CameraRow } from "@/hooks/useCameras";
+import { useState, type KeyboardEvent } from "react";
+import { Wifi, WifiOff, Radar, Pencil, X, Router, Check, Settings2, Trash2, Camera } from "lucide-react";
+import { toast } from "sonner";
+import { useUpdateGateway, useUpdateEdgeCamera, type Gateway } from "@/hooks/useGateways";
+import { useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
 import { KIND_LABEL, PLATFORM_LABEL, ROLE_INFO, deviceRoles, type EdgeKind } from "@/lib/edgeInstall";
 import { KIND_ICON, cameraState } from "./helpers";
 
@@ -25,13 +29,73 @@ interface Props {
   canManage: boolean;
   onScan: (d: Gateway) => void;
   onEditCamera: (c: CameraRow) => void;
+  onModify?: (d: Gateway) => void;
+  onRemove?: (d: Gateway) => void;
+  onCheckCamera?: (c: CameraRow) => void;
 }
 
-export function EdgeDevicesPanel({ devices, cameras, isLoading, highlight, canManage, onScan, onEditCamera }: Props) {
-  const renameGw = useRenameGateway();
-  const revokeGw = useRevokeGateway();
-  const [renaming, setRenaming] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState("");
+/** A name that edits in place: the pencil opens it, Enter saves, Escape leaves it. */
+function InlineName({ value, label, canEdit, onSave, className }: {
+  value: string;
+  label: string;
+  canEdit: boolean;
+  onSave: (name: string) => void;
+  className?: string;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+  const save = () => {
+    const name = draft.trim();
+    setEditing(false);
+    if (name && name !== value) onSave(name);
+  };
+  const keys = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") save();
+    if (e.key === "Escape") setEditing(false);
+  };
+  if (editing) {
+    return (
+      <span className="flex items-center gap-1.5">
+        <input value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={keys} autoFocus maxLength={100}
+          aria-label={`New name for ${value}`}
+          className="w-48 rounded border border-border bg-background px-2 py-1 text-sm text-foreground" />
+        <button type="button" onClick={save} aria-label="Save the name" className="rounded p-1 hover:bg-accent">
+          <Check className="h-3.5 w-3.5 text-success" />
+        </button>
+        <button type="button" onClick={() => setEditing(false)} aria-label="Cancel" className="rounded p-1 hover:bg-accent">
+          <X className="h-3.5 w-3.5 text-muted-foreground" />
+        </button>
+      </span>
+    );
+  }
+  return (
+    <span className={`group inline-flex min-w-0 items-center gap-1.5 ${className ?? ""}`}>
+      <span className="truncate">{value}</span>
+      {canEdit && (
+        <button type="button" onClick={() => { setDraft(value); setEditing(true); }} aria-label={`Rename ${label}`}
+          title="Rename" className="rounded p-0.5 text-muted-foreground opacity-60 hover:bg-accent hover:opacity-100 group-hover:opacity-100">
+          <Pencil className="h-3 w-3" />
+        </button>
+      )}
+    </span>
+  );
+}
+
+const ACTION = "flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-border rounded hover:bg-accent";
+const ICON_ACTION = "p-1 rounded hover:bg-accent";
+
+export function EdgeDevicesPanel({ devices, cameras, isLoading, highlight, canManage, onScan, onEditCamera, onModify, onRemove, onCheckCamera }: Props) {
+  const updateGw = useUpdateGateway();
+  const updateCam = useUpdateEdgeCamera();
+  const deleteCam = useDeleteCamera();
+
+  const renameDevice = (gw: Gateway, name: string) =>
+    updateGw.mutate({ id: gw.id, name }, { onSuccess: () => toast.success(`Renamed to ${name}`), onError: (e) => toast.error(e.message) });
+  const renameCamera = (c: CameraRow, name: string) =>
+    updateCam.mutate({ id: c.id, name }, { onSuccess: () => toast.success(`Renamed to ${name}`) });
+  const removeCamera = (c: CameraRow) => {
+    if (confirm(`Remove the camera ${c.name}? Its past events stay.`)) deleteCam.mutate(c.id);
+  };
 
   return (
     <div className="glass-card rounded overflow-hidden max-w-5xl">
@@ -64,27 +128,16 @@ export function EdgeDevicesPanel({ devices, cameras, isLoading, highlight, canMa
                 <div className="flex items-start gap-3 min-w-0">
                   <Icon className="w-5 h-5 text-muted-foreground mt-0.5 flex-shrink-0" strokeWidth={1.5} />
                   <div className="min-w-0">
-                    {renaming === gw.id ? (
-                      <div className="flex items-center gap-2">
-                        <input value={renameValue} onChange={(e) => setRenameValue(e.target.value)} autoFocus
-                          className="bg-background border border-border rounded px-2 py-1 text-sm text-foreground w-48"
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") { renameGw.mutate({ id: gw.id, name: renameValue }); setRenaming(null); }
-                            if (e.key === "Escape") setRenaming(null);
-                          }} />
-                        <button type="button" onClick={() => setRenaming(null)} aria-label="Cancel"><X className="w-3.5 h-3.5 text-muted-foreground" /></button>
-                      </div>
-                    ) : (
-                      <p className="text-sm text-foreground flex items-center gap-2">
-                        {gw.name}
-                        <span className="text-10 px-1.5 py-0.5 rounded border border-border/50 text-muted-foreground uppercase tracking-wider">
-                          {KIND_LABEL[kind] ?? kind}
-                        </span>
-                      </p>
-                    )}
+                    <p className="text-sm text-foreground flex items-center gap-2">
+                      <InlineName value={gw.name} label={gw.name} canEdit={canManage && gw.status !== "REVOKED"} onSave={(n) => renameDevice(gw, n)} />
+                      <span className="text-10 px-1.5 py-0.5 rounded border border-border/50 text-muted-foreground uppercase tracking-wider">
+                        {KIND_LABEL[kind] ?? kind}
+                      </span>
+                    </p>
                     <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1.5 flex-wrap">
                       {online ? <Wifi className="w-3.5 h-3.5 text-success" /> : <WifiOff className="w-3.5 h-3.5" />}
                       {online ? "Online" : gw.status === "REVOKED" ? "Revoked" : "Offline"}
+                      {gw.address && ` · ${gw.address}`}
                       {gw.platform && ` · ${PLATFORM_LABEL[gw.platform] ?? gw.platform}`}
                       {gw.hostname && ` · ${gw.hostname}`}
                       {gw.version && ` · v${gw.version}`}
@@ -104,17 +157,25 @@ export function EdgeDevicesPanel({ devices, cameras, isLoading, highlight, canMa
                     )}
                   </div>
                 </div>
-                {canManage && gw.status !== "REVOKED" && (
-                  <div className="flex items-center gap-1 flex-shrink-0">
-                    <button type="button" onClick={() => onScan(gw)}
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-border rounded hover:bg-accent">
-                      <Radar className="w-3.5 h-3.5" /> Cameras
-                    </button>
-                    <button type="button" onClick={() => { setRenaming(gw.id); setRenameValue(gw.name); }}
-                      className="px-2 py-1 text-xs text-muted-foreground hover:text-foreground">Rename</button>
-                    <button type="button"
-                      onClick={() => { if (confirm(`Revoke ${gw.name}? It will no longer be able to connect.`)) revokeGw.mutate(gw.id); }}
-                      className="px-2 py-1 text-xs text-destructive hover:text-destructive/80">Revoke</button>
+                {canManage && (
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 flex-shrink-0">
+                    {gw.status !== "REVOKED" && (
+                      <>
+                        <button type="button" onClick={() => onScan(gw)} className={ACTION}>
+                          <Radar className="w-3.5 h-3.5" /> Add cameras
+                        </button>
+                        {onModify && (
+                          <button type="button" onClick={() => onModify(gw)} className={ACTION}>
+                            <Settings2 className="w-3.5 h-3.5" /> Modify
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {onRemove && (
+                      <button type="button" onClick={() => onRemove(gw)} className={`${ACTION} text-destructive border-destructive/40 hover:bg-destructive/10`}>
+                        <Trash2 className="w-3.5 h-3.5" /> Remove
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -126,7 +187,8 @@ export function EdgeDevicesPanel({ devices, cameras, isLoading, highlight, canMa
                     return (
                       <div key={c.id} className="flex items-center gap-3 text-xs py-1">
                         <span className={`w-2 h-2 rounded-full flex-shrink-0 ${TONE[st.tone]}`} />
-                        <span className="text-foreground min-w-0 truncate">{c.name}</span>
+                        <InlineName value={c.name} label={c.name} canEdit={canManage} onSave={(n) => renameCamera(c, n)}
+                          className="text-foreground max-w-[40%]" />
                         {c.edge_role && (
                           <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary text-10 tracking-wider" title={ROLE_INFO[c.edge_role].label}>
                             {ROLE_INFO[c.edge_role].short}
@@ -134,9 +196,20 @@ export function EdgeDevicesPanel({ devices, cameras, isLoading, highlight, canMa
                         )}
                         <span className="text-muted-foreground truncate flex-1">{st.label}</span>
                         {canManage && (
-                          <button type="button" onClick={() => onEditCamera(c)} className="p-1 hover:bg-accent rounded" aria-label={`Edit ${c.name}`}>
-                            <Pencil className="w-3.5 h-3.5 text-muted-foreground" />
-                          </button>
+                          <span className="flex items-center gap-0.5 flex-shrink-0">
+                            {onCheckCamera && (
+                              <button type="button" onClick={() => onCheckCamera(c)} className={ICON_ACTION} aria-label={`Check ${c.name}`}
+                                title="Check: a snapshot, its frame rate and bitrate">
+                                <Camera className="w-3.5 h-3.5 text-muted-foreground" />
+                              </button>
+                            )}
+                            <button type="button" onClick={() => onEditCamera(c)} className={ICON_ACTION} aria-label={`Edit ${c.name}`} title="Edit">
+                              <Settings2 className="w-3.5 h-3.5 text-muted-foreground" />
+                            </button>
+                            <button type="button" onClick={() => removeCamera(c)} className={ICON_ACTION} aria-label={`Remove ${c.name}`} title="Remove">
+                              <Trash2 className="w-3.5 h-3.5 text-destructive/80" />
+                            </button>
+                          </span>
                         )}
                       </div>
                     );

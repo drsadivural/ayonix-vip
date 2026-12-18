@@ -1,27 +1,41 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
+import { Navigate } from "react-router-dom";
+import { ArrowRight, Building2, Check, ExternalLink, Mail, User, Users } from "lucide-react";
+import { AuthError } from "@supabase/supabase-js";
 import { useAuth } from "@/contexts/AuthContext";
 import { useI18n } from "@/contexts/I18nContext";
-import { Navigate } from "react-router-dom";
-import { Eye, EyeOff, Building2, Rocket } from "lucide-react";
-import { BrandLogo } from "@/components/BrandLogo";
-import { ThemeToggle } from "@/components/ThemeToggle";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { LoginLayout } from "@/components/login/LoginLayout";
+import { BackToSignIn, Field, Heading, LinkButton, Message, OutlineButton, PasswordField, PrimaryButton } from "@/components/login/parts";
 import { supabase } from "@/integrations/supabase/client";
 import { invokeFunction } from "@/lib/edgeFunctions";
 import { isServiceUnreachable } from "@/lib/authErrors";
+import { rememberedChoice, setRememberMe } from "@/lib/rememberMe";
+
+/**
+ * The sign-in page, after the design's light and dark mockups: sign in, with
+ * "Remember me" (lib/rememberMe), a password reset link and single sign-on.
+ * Creating an account and the free test stay reachable from a line under
+ * the form. Each is a view of the same panel.
+ */
+type View = "signin" | "signup" | "trial" | "forgot" | "sso";
+
+// ─── What the server's answers mean, in the reader's words ───────────────
+
+function status(error: unknown): number | undefined {
+  return error instanceof AuthError ? error.status : undefined;
+}
+
+// ─── The page ─────────────────────────────────────────────────────────────
 
 export default function LoginPage() {
   const { login, signup, session, loading } = useAuth();
   const { t } = useI18n();
-  const [isSignup, setIsSignup] = useState(false);
-  const [isTrialMode, setIsTrialMode] = useState(false);
+  const [view, setView] = useState<View>("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [companyName, setCompanyName] = useState("");
-  const [showPw, setShowPw] = useState(false);
+  const [remember, setRemember] = useState(() => rememberedChoice() === true);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -30,228 +44,248 @@ export default function LoginPage() {
     return <Navigate to="/" replace />;
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const show = (next: View) => {
+    setView(next);
+    setError("");
+    setInfo("");
+  };
+
+  const fail = (err: { message?: string } | string | null | undefined, unreachable: boolean) => {
+    setError(unreachable ? t("auth.serviceUnreachable") : (typeof err === "string" ? err : err?.message) || t("errors.serverError"));
+  };
+
+  const signIn = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
     setInfo("");
     setBusy(true);
-    if (isSignup) {
-      if (!companyName.trim()) {
-        setError(t("errors.requiredField"));
-        setBusy(false);
-        return;
-      }
-      const res = await signup(email, password, fullName, companyName.trim());
-      if (res.error) setError(res.unreachable ? t("auth.serviceUnreachable") : res.error);
-      else setInfo(t("auth.checkEmail"));
-    } else {
-      const res = await login(email, password);
-      if (res.error) setError(res.unreachable ? t("auth.serviceUnreachable") : res.error);
-    }
+    setRememberMe(remember);
+    const res = await login(email, password);
+    if (res.error) fail(res.error, !!res.unreachable);
     setBusy(false);
   };
 
-  const handleTrialSubmit = async (e: React.FormEvent) => {
+  const createAccount = async (e: FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setInfo("");
+    if (!companyName.trim()) {
+      setError(t("errors.requiredField"));
+      return;
+    }
+    setBusy(true);
+    setRememberMe(remember);
+    const res = await signup(email, password, fullName, companyName.trim());
+    if (res.error) fail(res.error, !!res.unreachable);
+    else setInfo(t("auth.checkEmail"));
+    setBusy(false);
+  };
+
+  const startTrial = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
     setInfo("");
     setBusy(true);
-
     try {
       const { data, error: fnErr } = await invokeFunction("trial-signup", {
         body: { full_name: fullName, email },
       });
-
       if (fnErr) {
-        setError(isServiceUnreachable(fnErr) ? t("auth.serviceUnreachable") : fnErr.message || "Failed to start trial");
-        setBusy(false);
-        return;
-      }
-
-      if (data?.error) {
+        fail(fnErr.message || "Failed to start trial", isServiceUnreachable(fnErr));
+      } else if (data?.error) {
         setError(data.error);
-        setBusy(false);
-        return;
-      }
-
-      if (data?.session) {
-        // Set the session in supabase client
+      } else if (data?.session) {
+        setRememberMe(remember);
         await supabase.auth.setSession({
           access_token: data.session.access_token,
           refresh_token: data.session.refresh_token,
         });
-        // Store trial flag for cleanup
+        // Marks the trial for its clean-up when the user signs out (AuthContext).
         sessionStorage.setItem("ayonix_trial", "true");
         sessionStorage.setItem("ayonix_trial_token", data.session.access_token);
       }
-    } catch (err: any) {
-      setError(isServiceUnreachable(err) ? t("auth.serviceUnreachable") : err.message || "Failed to start trial");
+    } catch (err) {
+      fail(err as Error, isServiceUnreachable(err));
     }
     setBusy(false);
   };
 
-  const switchToTrial = () => {
-    setIsTrialMode(true);
-    setIsSignup(false);
+  const sendResetLink = async (e: FormEvent) => {
+    e.preventDefault();
     setError("");
     setInfo("");
+    setBusy(true);
+    try {
+      const { error: err } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (!err) setInfo(t("login.linkSent").replace("{email}", email.trim()));
+      else if (isServiceUnreachable(err)) fail(err, true);
+      // The auth service answers 500 when it has no way to send mail (no SMTP).
+      else if ((status(err) ?? 0) >= 500 || /send|smtp|mail/i.test(err.message)) setError(t("login.noEmail"));
+      else fail(err, false);
+    } catch (err) {
+      fail(err as Error, isServiceUnreachable(err));
+    }
+    setBusy(false);
   };
 
-  const switchToLogin = () => {
-    setIsTrialMode(false);
+  const singleSignOn = async (e: FormEvent) => {
+    e.preventDefault();
     setError("");
     setInfo("");
+    const domain = email.trim().split("@").pop()?.toLowerCase() ?? "";
+    if (!domain) {
+      setError(t("errors.requiredField"));
+      return;
+    }
+    setBusy(true);
+    try {
+      setRememberMe(remember);
+      const { data, error: err } = await supabase.auth.signInWithSSO({
+        domain,
+        options: { redirectTo: `${window.location.origin}/` },
+      });
+      if (!err && data?.url) {
+        window.location.assign(data.url);
+        return;
+      }
+      if (err && isServiceUnreachable(err)) fail(err, true);
+      else if (err && (err.code === "sso_provider_not_found" || /no sso provider/i.test(err.message)))
+        setError(t("login.ssoNoProvider").replace("{domain}", domain));
+      // Off on this server: SAML is disabled, or the endpoint is not there.
+      else setError(t("login.ssoOff"));
+    } catch (err) {
+      fail(err as Error, isServiceUnreachable(err));
+    }
+    setBusy(false);
   };
+
+  const feedback = (
+    <>
+      {error && <Message kind="error">{error}</Message>}
+      {info && <Message kind="info">{info}</Message>}
+    </>
+  );
 
   return (
-    <div className="min-h-screen bg-background flex items-center justify-center p-4">
-      {/* The login screen renders outside AppLayout, so it never had the top
-          bar's theme switcher. That made this — the first screen anyone sees —
-          the one place with no way to change the theme. */}
-      <div className="absolute top-4 end-4">
-        <ThemeToggle />
-      </div>
-      <div className="w-full max-w-sm space-y-8">
-        <div className="text-center space-y-2">
-          <BrandLogo size={64} className="mx-auto" />
-          <h1 className="text-3xl font-display tracking-widest text-foreground uppercase">Ayonix</h1>
-          <p className="text-xs text-muted-foreground tracking-wide">
-            {isTrialMode
-              ? "Start your free test — no password needed"
-              : isSignup
-              ? t("auth.createAccount")
-              : t("auth.login")}
-          </p>
-        </div>
-
-        {isTrialMode ? (
-          <form onSubmit={handleTrialSubmit} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="trial-name" className="text-xs text-muted-foreground tracking-wide">
-                Full Name <span className="text-destructive">*</span>
-              </Label>
-              <Input
-                id="trial-name"
-                name="name"
-                autoComplete="name"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="John Smith"
-                required
-                className="bg-card border-border"
-              />
+    <LoginLayout>
+      {view === "signin" && (
+        <>
+          <Heading title={t("login.welcome")} subtitle={t("login.subtitle")} />
+          <form onSubmit={signIn} className="space-y-6 [@media(max-height:860px)]:space-y-4">
+            <Field id="email" name="email" type="email" autoComplete="email" icon={Mail} label={t("login.email")}
+              placeholder={t("login.emailPlaceholder")} value={email} onChange={setEmail} required />
+            <PasswordField id="password" name="password" autoComplete="current-password" label={t("login.password")}
+              placeholder={t("login.passwordPlaceholder")} value={password} onChange={setPassword} required />
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm">
+              <label className="flex cursor-pointer select-none items-center gap-3 whitespace-nowrap text-[var(--login-ink)]">
+                <span className="relative flex h-5 w-5 shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={remember}
+                    onChange={(e) => setRemember(e.target.checked)}
+                    className="peer h-5 w-5 cursor-pointer appearance-none rounded border-[1.5px] border-[var(--login-field-line)] bg-[var(--login-field)] transition-colors checked:border-[var(--login-primary)] checked:bg-[var(--login-primary)] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--login-focus)]"
+                  />
+                  <Check className="pointer-events-none absolute inset-0.5 hidden h-4 w-4 text-white peer-checked:block" strokeWidth={3} />
+                </span>
+                {t("login.remember")}
+              </label>
+              <span className="whitespace-nowrap">
+                <LinkButton onClick={() => show("forgot")}>{t("login.forgot")}</LinkButton>
+              </span>
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="trial-email" className="text-xs text-muted-foreground tracking-wide">
-                Email Address <span className="text-destructive">*</span>
-              </Label>
-              <Input
-                id="trial-email"
-                name="email"
-                type="email"
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                required
-                className="bg-card border-border"
-              />
+            {feedback}
+            <div className="space-y-5 pt-2 [@media(max-height:860px)]:space-y-3 [@media(max-height:860px)]:pt-0">
+              <PrimaryButton disabled={busy}>
+                {busy ? t("login.signingIn") : t("login.signIn")}
+                {!busy && <ArrowRight className="h-5 w-5 dark:hidden" strokeWidth={2} />}
+              </PrimaryButton>
+              <OutlineButton onClick={() => show("sso")} disabled={busy}>
+                <Users className="h-6 w-6 text-[var(--login-link)] dark:hidden" strokeWidth={1.75} />
+                <ExternalLink className="hidden h-5 w-5 dark:block" strokeWidth={1.75} />
+                {t("login.sso")}
+              </OutlineButton>
             </div>
-
-            {error && <p className="text-xs text-destructive">{error}</p>}
-            {info && <p className="text-xs text-success">{info}</p>}
-
-            <Button type="submit" className="w-full" disabled={busy}>
-              <Rocket className="w-4 h-4 mr-2" />
-              {busy ? "Starting trial..." : "Start Free Test"}
-            </Button>
-
-            <p className="text-center text-10 text-muted-foreground">
-              Your data will be isolated and available only to you during the session.
-              Data is kept for 30 days for review, then automatically deleted.
+          </form>
+          <div className="mt-7 flex flex-col items-center gap-1 text-xs text-[var(--login-text)] [@media(max-height:860px)]:mt-4">
+            <p>
+              {t("login.noAccount")} <LinkButton onClick={() => show("signup")}>{t("login.createOne")}</LinkButton>
             </p>
-          </form>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {isSignup && (
-              <>
-                <div className="space-y-2">
-                  <Label htmlFor="company" className="text-xs text-muted-foreground tracking-wide">
-                    {t("auth.companyName")} <span className="text-destructive">*</span>
-                  </Label>
-                  <div className="relative">
-                    <Building2 className="absolute start-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                    <Input id="company" name="organization" autoComplete="organization" value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Acme Corporation" required className="bg-card border-border ps-10" />
-                  </div>
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="name" className="text-xs text-muted-foreground tracking-wide">{t("auth.fullName")}</Label>
-                  <Input id="name" name="name" autoComplete="name" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Alexandra Noir" required className="bg-card border-border" />
-                </div>
-              </>
-            )}
-            <div className="space-y-2">
-              <Label htmlFor="email" className="text-xs text-muted-foreground tracking-wide">{t("auth.email")}</Label>
-              <Input id="email" name="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="admin@ayonix.com" required className="bg-card border-border" />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="password" className="text-xs text-muted-foreground tracking-wide">{t("auth.password")}</Label>
-              <div className="relative">
-                <Input id="password" name="password" type={showPw ? "text" : "password"} autoComplete={isSignup ? "new-password" : "current-password"} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required minLength={6} className="bg-card border-border pe-10" />
-                <button type="button" aria-label={showPw ? "Hide password" : "Show password"} onClick={() => setShowPw(!showPw)} className="absolute end-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
-                  {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {error && <p className="text-xs text-destructive">{error}</p>}
-            {info && <p className="text-xs text-success">{info}</p>}
-
-            <Button type="submit" className="w-full" disabled={busy}>
-              {busy ? t("common.loading") : isSignup ? t("auth.createAccount") : t("auth.login")}
-            </Button>
-          </form>
-        )}
-
-        {!isTrialMode && (
-          <div className="space-y-3">
-            <div className="relative">
-              <div className="absolute inset-0 flex items-center">
-                <span className="w-full border-t border-border" />
-              </div>
-              <div className="relative flex justify-center text-xs">
-                <span className="bg-background px-2 text-muted-foreground">or</span>
-              </div>
-            </div>
-            <Button
-              variant="outline"
-              className="w-full border-primary/30 text-primary hover:bg-primary/5"
-              onClick={switchToTrial}
-            >
-              <Rocket className="w-4 h-4 mr-2" />
-              Free Test — No Account Needed
-            </Button>
+            <LinkButton onClick={() => show("trial")}>{t("login.freeTest")}</LinkButton>
           </div>
-        )}
+        </>
+      )}
 
-        <p className="text-center text-xs text-muted-foreground">
-          {isTrialMode ? (
-            <>
-              Already have an account?{" "}
-              <button onClick={switchToLogin} className="text-primary hover:underline">
-                {t("auth.login")}
-              </button>
-            </>
-          ) : (
-            <>
-              {isSignup ? t("auth.alreadyHaveAccount") : t("auth.dontHaveAccount")}{" "}
-              <button onClick={() => { setIsSignup(!isSignup); setError(""); setInfo(""); }} className="text-primary hover:underline">
-                {isSignup ? t("auth.login") : t("auth.signup")}
-              </button>
-            </>
-          )}
-        </p>
-      </div>
-    </div>
+      {view === "signup" && (
+        <>
+          <Heading compact title={t("login.signupTitle")} subtitle={t("login.signupSubtitle")} />
+          <form onSubmit={createAccount} className="space-y-5">
+            <Field id="company" name="organization" autoComplete="organization" icon={Building2} label={t("login.companyName")}
+              placeholder={t("login.companyPlaceholder")} value={companyName} onChange={setCompanyName} required />
+            <Field id="name" name="name" autoComplete="name" icon={User} label={t("login.fullName")}
+              placeholder={t("login.fullNamePlaceholder")} value={fullName} onChange={setFullName} required />
+            <Field id="email" name="email" type="email" autoComplete="email" icon={Mail} label={t("login.email")}
+              placeholder={t("login.emailPlaceholder")} value={email} onChange={setEmail} required />
+            <PasswordField id="password" name="password" autoComplete="new-password" label={t("login.password")}
+              placeholder={t("login.newPasswordPlaceholder")} value={password} onChange={setPassword} required minLength={6} />
+            {feedback}
+            <div className="pt-2">
+              <PrimaryButton disabled={busy}>{busy ? t("login.creating") : t("login.createAccount")}</PrimaryButton>
+            </div>
+          </form>
+          <p className="mt-6 text-center text-sm text-[var(--login-text)]">
+            {t("login.haveAccount")} <LinkButton onClick={() => show("signin")}>{t("login.signIn")}</LinkButton>
+          </p>
+        </>
+      )}
+
+      {view === "trial" && (
+        <>
+          <Heading compact title={t("login.trialTitle")} subtitle={t("login.trialSubtitle")} />
+          <form onSubmit={startTrial} className="space-y-5">
+            <Field id="trial-name" name="name" autoComplete="name" icon={User} label={t("login.fullName")}
+              placeholder={t("login.fullNamePlaceholder")} value={fullName} onChange={setFullName} required />
+            <Field id="trial-email" name="email" type="email" autoComplete="email" icon={Mail} label={t("login.email")}
+              placeholder={t("login.emailPlaceholder")} value={email} onChange={setEmail} required />
+            {feedback}
+            <div className="pt-2">
+              <PrimaryButton disabled={busy}>{busy ? t("login.startingTrial") : t("login.startTrial")}</PrimaryButton>
+            </div>
+          </form>
+          <BackToSignIn onClick={() => show("signin")} />
+        </>
+      )}
+
+      {view === "forgot" && (
+        <>
+          <Heading compact title={t("login.forgotTitle")} subtitle={t("login.forgotSubtitle")} />
+          <form onSubmit={sendResetLink} className="space-y-5">
+            <Field id="reset-email" name="email" type="email" autoComplete="email" icon={Mail} label={t("login.email")}
+              placeholder={t("login.emailPlaceholder")} value={email} onChange={setEmail} required />
+            {feedback}
+            <div className="pt-2">
+              <PrimaryButton disabled={busy}>{busy ? t("login.sending") : t("login.sendLink")}</PrimaryButton>
+            </div>
+          </form>
+          <BackToSignIn onClick={() => show("signin")} />
+        </>
+      )}
+
+      {view === "sso" && (
+        <>
+          <Heading compact title={t("login.ssoTitle")} subtitle={t("login.ssoSubtitle")} />
+          <form onSubmit={singleSignOn} className="space-y-5">
+            <Field id="sso-email" name="email" type="email" autoComplete="email" icon={Mail} label={t("login.workEmail")}
+              placeholder={t("login.emailPlaceholder")} value={email} onChange={setEmail} required />
+            {feedback}
+            <div className="pt-2">
+              <PrimaryButton disabled={busy}>{busy ? t("login.redirecting") : t("login.continue")}</PrimaryButton>
+            </div>
+          </form>
+          <BackToSignIn onClick={() => show("signin")} />
+        </>
+      )}
+    </LoginLayout>
   );
 }

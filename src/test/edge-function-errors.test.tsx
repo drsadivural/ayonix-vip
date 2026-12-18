@@ -100,7 +100,7 @@ describe("the free test", () => {
         </MemoryRouter>
       </I18nProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: /No Account Needed/ }));
+    fireEvent.click(screen.getByRole("button", { name: /no account needed/i }));
     fireEvent.change(document.getElementById("trial-name")!, { target: { value: "Test Person" } });
     fireEvent.change(document.getElementById("trial-email")!, { target: { value: "taken@example.com" } });
     fireEvent.submit(document.getElementById("trial-email")!.closest("form")!);

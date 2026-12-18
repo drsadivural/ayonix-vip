@@ -35,6 +35,7 @@ const SettingsPage     = lazyPage(() => import("./pages/SettingsPage"));
 const GatewaysSettings = lazyPage(() => import("./pages/GatewaysSettings"));
 const AlertsSettings   = lazyPage(() => import("./pages/AlertsSettings"));
 const Onboarding       = lazyPage(() => import("./pages/Onboarding"));
+const ResetPassword    = lazyPage(() => import("./pages/ResetPasswordPage"));
 const PipelineSettings = lazyPage(() => import("./pages/PipelineSettings"));
 const ModelManagement  = lazyPage(() => import("./pages/ModelManagement"));
 const Evaluation       = lazyPage(() => import("./pages/Evaluation"));
@@ -76,6 +77,7 @@ const App = () => (
             <Suspense fallback={<RouteFallback />}>
             <Routes>
               <Route path="/login" element={<LoginPage />} />
+              <Route path="/reset-password" element={<ResetPassword />} />
               <Route path="/license" element={<ProtectedRoute><LicensePage /></ProtectedRoute>} />
               <Route path="/onboarding" element={<Onboarding />} />
               {/* Licensed pages share one mounted shell. Verification is rendered

@@ -1,8 +1,10 @@
 /**
  * Gateways: the company's edge devices (AI boxes, NVRs and gateways). Add one
- * with a connection code, give it cameras from its own network, and choose
- * what it does with each camera's faces. The left panel's Devices tree links
- * here (?device=…, ?camera=…).
+ * by its address and login (this server installs the agent on it) or with a
+ * connection code; give it cameras from its own network, checked first by a
+ * snapshot; and choose what it does with each camera's faces. Devices and
+ * cameras can be renamed, modified and removed. The left panel's Devices tree
+ * links here (?device=…, ?camera=…).
  */
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -14,6 +16,8 @@ import { AddEdgeDeviceCard } from "@/components/edge/AddEdgeDeviceCard";
 import { EdgeDevicesPanel } from "@/components/edge/EdgeDevicesPanel";
 import { ScanCamerasDialog } from "@/components/edge/ScanCamerasDialog";
 import { CameraEditorDialog } from "@/components/edge/CameraEditorDialog";
+import { CameraCheckDialog } from "@/components/edge/CameraCheck";
+import { DeviceSettingsDialog, RemoveDeviceDialog } from "@/components/edge/DeviceDialogs";
 
 const GatewaysSettings = () => {
   const { currentTenant } = useTenant();
@@ -24,6 +28,19 @@ const GatewaysSettings = () => {
   const [params, setParams] = useSearchParams();
   const [scanning, setScanning] = useState<Gateway | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [modifying, setModifying] = useState<Gateway | null>(null);
+  const [removing, setRemoving] = useState<Gateway | null>(null);
+  const [checking, setChecking] = useState<CameraRow | null>(null);
+  // A device just added: its cameras open once the list has it.
+  const [scanNext, setScanNext] = useState<string | null>(null);
+  useEffect(() => {
+    if (!scanNext) return;
+    const d = devices.find((x) => x.id === scanNext);
+    if (d) {
+      setScanning(d);
+      setScanNext(null);
+    }
+  }, [scanNext, devices]);
 
   // From the Devices tree: open a camera, or show a device.
   const cameraParam = params.get("camera");
@@ -58,7 +75,7 @@ const GatewaysSettings = () => {
         </p>
       </div>
 
-      {canManage && <AddEdgeDeviceCard />}
+      {canManage && <AddEdgeDeviceCard onAddCameras={setScanNext} />}
 
       <EdgeDevicesPanel
         devices={devices}
@@ -68,10 +85,20 @@ const GatewaysSettings = () => {
         canManage={canManage}
         onScan={setScanning}
         onEditCamera={(c) => setEditingId(c.id)}
+        onModify={setModifying}
+        onRemove={setRemoving}
+        onCheckCamera={setChecking}
       />
 
       <ScanCamerasDialog device={scanning} existing={cameras} onClose={() => setScanning(null)} />
       <CameraEditorDialog camera={canManage ? editing : null} devices={devices} onClose={closeEditor} />
+      <DeviceSettingsDialog device={canManage ? modifying : null} onClose={() => setModifying(null)} />
+      <RemoveDeviceDialog device={canManage ? removing : null} cameras={cameras} onClose={() => setRemoving(null)} />
+      <CameraCheckDialog
+        camera={checking}
+        device={checking ? devices.find((d) => d.id === checking.gateway_id) ?? null : null}
+        onClose={() => setChecking(null)}
+      />
     </div>
   );
 };

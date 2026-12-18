@@ -51,7 +51,11 @@ describe("theme switcher reachability", () => {
   it("is present on the login screen", () => {
     // /login renders outside AppLayout, so the top bar's switcher never
     // appeared there — the first screen anyone sees had no way to change theme.
-    expect(read("src/pages/LoginPage.tsx")).toContain("ThemeToggle");
+    // Its header has its own light/dark switch, drawn as the design shows it.
+    expect(read("src/pages/LoginPage.tsx")).toContain("<LoginLayout>");
+    const layout = read("src/components/login/LoginLayout.tsx");
+    expect(layout).toContain("<ThemeSwitch />");
+    expect(layout).toMatch(/role="switch"[\s\S]*setTheme\(dark \? "light" : "dark"\)/);
   });
 
   it("is present in the app shell", () => {

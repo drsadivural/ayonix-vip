@@ -125,7 +125,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (_event, sess) => {
+      async (event, sess) => {
+        // A password reset link that came back to some other page (the auth
+        // service falls back to the site's address): finish it where the new
+        // password is chosen, not inside the console.
+        if (event === "PASSWORD_RECOVERY" && window.location.pathname !== "/reset-password") {
+          window.location.replace("/reset-password");
+          return;
+        }
         setSession(sess);
         if (sess?.user) {
           // Only re-open the loading window when this is a different user than

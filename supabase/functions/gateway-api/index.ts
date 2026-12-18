@@ -2,7 +2,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { bearerToken, timingSafeEqual } from "../_shared/timing-safe-equal.ts";
 import {
   DEVICE_KEY_RE, edgeCameraStatuses, float32ToBase64, formatCode, generateDeviceKey, matchFloor, normalizeCode,
-  parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, reportedConfidence,
+  parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, reportedConfidence, scrubSecrets,
 } from "../_shared/edge.ts";
 
 const corsHeaders = {
@@ -45,6 +45,28 @@ const AYONIX_TLS = Deno.env.get("AYONIX_TLS") || "";
 // Where devices send live view: this server's relay (deploy/tencent/relay),
 // when it runs one. Devices learn it when they pair and with each heartbeat.
 const RELAY_URL = (Deno.env.get("AYONIX_RELAY_URL") || "").replace(/\/+$/, "") || null;
+// The service that adds a device by its address and login: signs in to it
+// over SSH and installs the agent (deploy/tencent/installer). Only a server on
+// the devices' network runs one; elsewhere the console gives the command.
+const INSTALLER_URL = (Deno.env.get("INSTALLER_URL") || "").replace(/\/+$/, "") || null;
+
+// deno-lint-ignore no-explicit-any
+async function installerCall(path: string, init: RequestInit = {}): Promise<{ status: number; body: any }> {
+  if (!INSTALLER_URL) {
+    return { status: 501, body: { error: "This server cannot reach your devices by itself: use the install command instead." } };
+  }
+  try {
+    const res = await fetch(`${INSTALLER_URL}${path}`, {
+      ...init,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${serviceKey}` },
+      // The first answer waits for the sign-in and the device's checks.
+      signal: AbortSignal.timeout(90_000),
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  } catch {
+    return { status: 503, body: { error: "The server's installer is not running: redeploy the server, or use the install command." } };
+  }
+}
 
 /** Run work after the response has gone out (the edge runtime keeps the worker for it). */
 function background(work: PromiseLike<unknown>, what: string): void {
@@ -307,27 +329,62 @@ Deno.serve(async (req) => {
         .maybeSingle();
       if (pcErr || !pc) return err("Invalid or expired pairing code", 401);
 
-      const deviceName = String(pc.name || name || "Gateway").trim().slice(0, 100) || "Gateway";
-      const { data: gw, error: gwErr } = await sb
-        .from("gateways")
-        .insert({
-          tenant_id: pc.tenant_id,
-          name: deviceName,
-          kind: pickKind(pc.kind, body?.kind) ?? "gateway",
-          // What the device says it runs on; else what the code was made for.
-          platform: pickPlatform(body?.platform, os, pc.platform),
-          hostname: typeof hostname === "string" ? hostname.slice(0, 200) : null,
-          os: os || "unknown",
-          version: version || "0.0.0",
-          status: "ONLINE",
-          last_seen_at: nowIso,
-        })
-        .select()
-        .single();
-      if (gwErr) {
-        // Not used after all: the device may try again with the same code.
-        await sb.from("pairing_codes").update({ claimed_at: null }).eq("id", pc.id);
-        return err(gwErr.message, 500);
+      // Where the console's installer signed in to it (Add automatically).
+      const login = {
+        address: pc.address ?? null,
+        ssh_port: pc.ssh_port ?? null,
+        ssh_user: pc.ssh_user ?? null,
+        ssh_host_key: pc.ssh_host_key ?? null,
+      };
+      const seen = {
+        platform: pickPlatform(body?.platform, os, pc.platform),
+        hostname: typeof hostname === "string" ? hostname.slice(0, 200) : null,
+        os: os || "unknown",
+        version: version || "0.0.0",
+        status: "ONLINE",
+        last_seen_at: nowIso,
+      };
+      let gw;
+      // A key the console made to update a device (Modify → Update the agent)
+      // pairs that same device again, should it have lost its pairing.
+      const { data: same } = pc.gateway_id
+        ? await sb.from("gateways").select("id, tenant_id, status").eq("id", pc.gateway_id).maybeSingle()
+        : { data: null };
+      if (same && same.tenant_id === pc.tenant_id && same.status !== "REVOKED") {
+        const { data: again, error: againErr } = await sb
+          .from("gateways")
+          .update({ ...seen, ...(login.address ? login : {}) })
+          .eq("id", same.id)
+          .select()
+          .single();
+        if (againErr) {
+          await sb.from("pairing_codes").update({ claimed_at: null }).eq("id", pc.id);
+          return err(againErr.message, 500);
+        }
+        // Its old keys stop working: this one replaces them.
+        await sb.from("gateway_tokens").update({ revoked_at: nowIso }).eq("gateway_id", same.id).is("revoked_at", null);
+        gw = again;
+      } else {
+        const deviceName = String(pc.name || name || "Gateway").trim().slice(0, 100) || "Gateway";
+        const { data: created, error: gwErr } = await sb
+          .from("gateways")
+          .insert({
+            tenant_id: pc.tenant_id,
+            name: deviceName,
+            kind: pickKind(pc.kind, body?.kind) ?? "gateway",
+            // What the device says it runs on; else what the code was made for.
+            ...seen,
+            ...login,
+          })
+          .select()
+          .single();
+        if (gwErr) {
+          // Not used after all: the device may try again with the same code.
+          await sb.from("pairing_codes").update({ claimed_at: null }).eq("id", pc.id);
+          return err(gwErr.message, 500);
+        }
+        gw = created;
+        await sb.from("pairing_codes").update({ gateway_id: gw.id }).eq("id", pc.id);
       }
 
       // Generate token
@@ -472,12 +529,15 @@ Deno.serve(async (req) => {
       const commandId = resultMatch[2];
       const body = await req.json();
 
+      // Done with: the camera passwords a command carried do not stay.
+      const { data: ran } = await sb.from("gateway_commands").select("params").eq("id", commandId).eq("gateway_id", gwAuth.gateway_id).maybeSingle();
       await sb
         .from("gateway_commands")
         .update({
           status: body.error ? "ERROR" : "DONE",
           result: body.result || null,
           error: body.error || null,
+          ...(ran ? { params: scrubSecrets(ran.params) } : {}),
         })
         .eq("id", commandId)
         .eq("gateway_id", gwAuth.gateway_id);
@@ -519,7 +579,7 @@ Deno.serve(async (req) => {
       // Enforce tenant ownership on the returned command
       const tErr = enforceUiTenant(data?.tenant_id);
       if (tErr) return tErr;
-      return json(data);
+      return json({ ...data, params: scrubSecrets(data.params) });
     }
 
     // ========================
@@ -538,21 +598,229 @@ Deno.serve(async (req) => {
       return json(data);
     }
 
+    // A device's name, kind, and where and as whom the console signs in to it.
     if (path.match(/^\/gateways\/([^/]+)$/) && method === "PATCH") {
       const gwId = path.split("/")[2];
-      const body = await req.json();
+      if (!UUID_RE.test(gwId)) return err("Not found", 404);
+      const body = await req.json().catch(() => ({}));
       // Verify gateway belongs to caller's tenant
-      const { data: gw } = await sb.from("gateways").select("tenant_id").eq("id", gwId).single();
+      const { data: gw } = await sb.from("gateways").select("tenant_id, address").eq("id", gwId).maybeSingle();
       const tErr = enforceUiTenant(gw?.tenant_id ?? null);
       if (tErr) return tErr;
+      const aErr = requireAdmin();
+      if (aErr) return aErr;
+      const update: Record<string, unknown> = {};
+      if (body.name !== undefined) {
+        const name = str(body.name, 100);
+        if (!name) return err("The name must not be empty");
+        update.name = name;
+      }
+      if (body.kind !== undefined) {
+        const kind = pickKind(body.kind);
+        if (!kind) return err("kind must be aibox, nvr or gateway");
+        update.kind = kind;
+      }
+      if (body.address !== undefined) {
+        const address = body.address === null ? null : str(body.address, 255);
+        if (address && !/^[A-Za-z0-9.:[\]-]+$/.test(address)) return err("That is not an IP address or host name");
+        update.address = address;
+        // Another address is another machine as far as SSH goes.
+        if (address !== (gw?.address ?? null)) update.ssh_host_key = null;
+      }
+      if (body.ssh_user !== undefined) {
+        const user = body.ssh_user === null ? null : str(body.ssh_user, 64);
+        if (user && !/^[A-Za-z0-9._][A-Za-z0-9._@-]*$/.test(user)) return err("That is not a login name");
+        update.ssh_user = user;
+      }
+      if (body.ssh_port !== undefined) {
+        const port = body.ssh_port === null ? null : Number(body.ssh_port);
+        if (port !== null && !(Number.isInteger(port) && port > 0 && port < 65536)) return err("The SSH port must be from 1 to 65535");
+        update.ssh_port = port;
+      }
+      if (!Object.keys(update).length) return err("Nothing to change");
       const { data, error } = await sb
         .from("gateways")
-        .update({ name: body.name })
+        .update(update)
         .eq("id", gwId)
         .select()
         .single();
       if (error) return err(error.message, 500);
       return json(data);
+    }
+
+    // Removing a device: its key stops working, and its row goes. Its cameras
+    // go too (?cameras=remove) or stay without a host, for another device.
+    const gwDeleteMatch = path.match(/^\/gateways\/([^/]+)$/);
+    if (gwDeleteMatch && method === "DELETE") {
+      const gwId = gwDeleteMatch[1];
+      if (!UUID_RE.test(gwId)) return err("Not found", 404);
+      const tenant_id = url.searchParams.get("tenant_id");
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
+      const aErr = requireAdmin();
+      if (aErr) return aErr;
+      const { data: gw } = await sb.from("gateways").select("id, tenant_id").eq("id", gwId).maybeSingle();
+      if (!gw || gw.tenant_id !== tenant_id) return err("No such device", 404);
+      const nowIso = new Date().toISOString();
+      const { error: tkErr } = await sb.from("gateway_tokens").update({ revoked_at: nowIso }).eq("gateway_id", gwId).is("revoked_at", null);
+      if (tkErr) return err(tkErr.message, 500);
+      if (url.searchParams.get("cameras") === "remove") {
+        const { error: camErr } = await sb.from("cameras").delete().eq("gateway_id", gwId).eq("tenant_id", tenant_id);
+        if (camErr) return err(camErr.message, 500);
+      } else {
+        const { error: camErr } = await sb.from("cameras").update({ gateway_id: null, edge_role: null }).eq("gateway_id", gwId);
+        if (camErr) return err(camErr.message, 500);
+      }
+      const { error } = await sb.from("gateways").delete().eq("id", gwId);
+      if (error) return err(error.message, 500);
+      return json({ ok: true });
+    }
+
+    // ========================
+    // ADDING A DEVICE BY ITS ADDRESS AND LOGIN (UI: Add automatically)
+    // ========================
+    // The installer (deploy/tencent/installer) signs in to the device over SSH
+    // and installs the agent with a fresh key; "update" runs the install again
+    // on a device the console has (keeping its pairing), "uninstall" removes
+    // the agent. The password goes to the installer only, never into the
+    // database.
+    if (path === "/device-installs/available" && method === "GET") {
+      const tErr = enforceUiTenant(url.searchParams.get("tenant_id"));
+      if (tErr) return tErr;
+      if (!INSTALLER_URL) return json({ available: false, reason: "not on the devices' network" });
+      try {
+        const res = await fetch(`${INSTALLER_URL}/health`, { signal: AbortSignal.timeout(3000) });
+        await res.body?.cancel();
+        return json(res.ok ? { available: true } : { available: false, reason: "the installer is not running" });
+      } catch {
+        return json({ available: false, reason: "the installer is not running" });
+      }
+    }
+
+    if (path === "/device-installs" && method === "POST") {
+      const body = await req.json().catch(() => ({}));
+      const tenant_id = body?.tenant_id ?? null;
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
+      const aErr = requireAdmin();
+      if (aErr) return aErr;
+      const action = body?.action;
+      if (action !== "install" && action !== "update" && action !== "uninstall") return err("action must be install, update or uninstall");
+      // deno-lint-ignore no-explicit-any
+      let device: any = null;
+      if (action !== "install") {
+        if (typeof body.gateway_id !== "string" || !UUID_RE.test(body.gateway_id)) return err("gateway_id must be a device's id");
+        const { data } = await sb
+          .from("gateways")
+          .select("id, tenant_id, name, kind, status, address, ssh_port, ssh_user, ssh_host_key")
+          .eq("id", body.gateway_id)
+          .maybeSingle();
+        if (!data || data.tenant_id !== tenant_id) return err("No such device", 404);
+        if (action === "update" && data.status === "REVOKED") return err("That device has been revoked", 409);
+        device = data;
+      }
+      const host = str(body.host, 255) ?? device?.address ?? null;
+      const port = Number(body.port ?? device?.ssh_port ?? 22);
+      const username = str(body.username, 64) ?? device?.ssh_user ?? null;
+      const password = typeof body.password === "string" ? body.password : "";
+      if (!host) return err("The device's IP address is needed.");
+      if (!username) return err("The device's username is needed.");
+      if (!password) return err("The device's password is needed.");
+      // Later sign-ins must meet the machine the device was added from.
+      const expected = device && device.address === host ? device.ssh_host_key ?? null : null;
+
+      let pairingId: string | null = null;
+      let key: string | null = null;
+      if (action !== "uninstall") {
+        key = generateDeviceKey();
+        const { data: pc, error } = await sb
+          .from("pairing_codes")
+          .insert({
+            tenant_id,
+            code: randomCode(12),
+            key_hash: await hashToken(key),
+            name: action === "install" ? str(body.name, 100) : device.name,
+            kind: action === "install" ? pickKind(body.kind) ?? "aibox" : device.kind,
+            platform: "linux",
+            address: host,
+            ssh_port: Number.isInteger(port) ? port : 22,
+            ssh_user: username,
+            gateway_id: device?.id ?? null,
+            // Used within minutes, by this install only; expired once it ends.
+            expires_at: new Date(Date.now() + 2 * 3600 * 1000).toISOString(),
+          })
+          .select("id")
+          .single();
+        if (error) return err(error.message, 500);
+        pairingId = pc.id;
+      }
+
+      const r = await installerCall("/jobs", {
+        method: "POST",
+        body: JSON.stringify({
+          tenant_id,
+          action: action === "uninstall" ? "uninstall" : "install",
+          host,
+          port,
+          username,
+          password,
+          key,
+          server: action === "uninstall" ? undefined : await serverInfo(),
+          expected_host_key: expected,
+        }),
+      });
+      if (r.status !== 200) {
+        if (pairingId) await sb.from("pairing_codes").update({ expires_at: new Date().toISOString() }).eq("id", pairingId);
+        const status = r.status === 422 || r.status === 409 || r.status === 400 ? r.status : r.status === 501 ? 501 : 503;
+        return json({ error: r.body?.error ?? `The installer answered ${r.status}`, unavailable: status === 501 || status === 503 }, status);
+      }
+      const hostKey = typeof r.body.host_key === "string" ? r.body.host_key : null;
+      if (pairingId && hostKey) await sb.from("pairing_codes").update({ ssh_host_key: hostKey }).eq("id", pairingId);
+      // A device the console had no login for: it has one now.
+      if (device && hostKey && action === "update") {
+        await sb.from("gateways").update({ address: host, ssh_port: port, ssh_user: username, ssh_host_key: hostKey }).eq("id", device.id);
+      }
+      return json({ id: r.body.id, pairing_id: pairingId, host_key: hostKey, device: r.body.device ?? null });
+    }
+
+    const installJobMatch = path.match(/^\/device-installs\/([0-9a-f-]{36})$/);
+    if (installJobMatch && method === "GET") {
+      const tenant_id = url.searchParams.get("tenant_id");
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
+      const aErr = requireAdmin();
+      if (aErr) return aErr;
+      const r = await installerCall(`/jobs/${installJobMatch[1]}`);
+      if (r.status !== 200) return json({ error: r.body?.error ?? "No such job" }, r.status === 404 ? 404 : 503);
+      const job = r.body;
+      if (job.tenant_id !== tenant_id) return err("No such job", 404);
+      // deno-lint-ignore no-explicit-any
+      let gateway: any = null;
+      let keptPairing = false;
+      const pairingId = url.searchParams.get("pairing_id");
+      if (pairingId && UUID_RE.test(pairingId)) {
+        const { data: pc } = await sb
+          .from("pairing_codes")
+          .select("id, tenant_id, gateway_id, claimed_at, expires_at")
+          .eq("id", pairingId)
+          .maybeSingle();
+        if (pc && pc.tenant_id === tenant_id) {
+          if (pc.gateway_id) {
+            const { data: gw } = await sb.from("gateways").select("id, name, status, version, last_seen_at").eq("id", pc.gateway_id).maybeSingle();
+            gateway = gw ?? null;
+          } else if (job.state === "succeeded" && !pc.claimed_at) {
+            // The install pairs before it ends. A new device that did not use
+            // its key was paired already (here or elsewhere) and kept that.
+            keptPairing = true;
+          }
+          // The install is over: a key it did not use (an update that kept
+          // its pairing, an install that failed) stops working now.
+          if ((job.state === "succeeded" || job.state === "failed") && !pc.claimed_at && new Date(pc.expires_at) > new Date()) {
+            await sb.from("pairing_codes").update({ expires_at: new Date().toISOString() }).eq("id", pc.id);
+          }
+        }
+      }
+      return json({ ...job, gateway, kept_pairing: keptPairing });
     }
 
     if (path.match(/^\/gateways\/([^/]+)\/revoke$/) && method === "POST") {

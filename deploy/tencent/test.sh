@@ -107,6 +107,14 @@ relay = c["relay"]
 assert relay["environment"]["SUPABASE_URL"] == "http://web:8000", relay["environment"]["SUPABASE_URL"]
 assert [(v["target"], v.get("read_only")) for v in relay["volumes"]] == [("/app", True)], relay["volumes"]
 assert c["functions"]["environment"]["AYONIX_RELAY_URL"] == public + "/relay", c["functions"]["environment"]["AYONIX_RELAY_URL"]
+# Adding devices: the installer runs its program read-only, keeps its one
+# package in a volume of its own, reads only its two settings, and the
+# functions reach it on the compose network.
+installer = c["installer"]
+assert [(v["target"], v.get("read_only")) for v in installer["volumes"]] == [("/app", True), ("/deno-dir", None)], installer["volumes"]
+assert "--allow-env=SUPABASE_SERVICE_ROLE_KEY,INSTALLER_PORT" in installer["command"], installer["command"]
+assert installer["image"] == relay["image"], "the installer is meant to run on the image the relay already pulled"
+assert c["functions"]["environment"]["INSTALLER_URL"] == "http://installer:8092", c["functions"]["environment"]["INSTALLER_URL"]
 print("compose.yml (" + mode + "): the console on " + ", ".join(ports("web")) + ", Studio on the loopback, nothing else published, every image pinned")
 ' "$mode"
 }

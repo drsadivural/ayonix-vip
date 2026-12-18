@@ -1,0 +1,303 @@
+/**
+ * Gateways: adding a device by its address and login (the server installs
+ * the agent), what can be done with a device and its cameras once added
+ * (rename, modify, remove; check, edit, remove), and checking cameras with
+ * a snapshot before adding them.
+ */
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({
+  available: { available: true } as { available: boolean; reason?: string },
+  start: null as null | { ok: boolean; value: unknown },
+  startCalls: [] as unknown[],
+  job: undefined as unknown,
+  updates: [] as unknown[],
+  removals: [] as unknown[],
+  cameraUpdates: [] as unknown[],
+  cameraDeletes: [] as unknown[],
+  checks: [] as { gw: string; params: unknown }[],
+  commands: {} as Record<string, unknown>,
+  devices: [] as unknown[],
+  cameras: [] as unknown[],
+}));
+
+vi.mock("@/hooks/useGateways", () => {
+  // Named apart from the import below: the mock hoisting would rewrite it.
+  class FakeApiError extends Error {
+    constructor(message: string, public status: number, public data: Record<string, unknown>) {
+      super(message);
+    }
+  }
+  type Cb = { onSuccess?: (x: unknown) => void; onError?: (e: unknown) => void };
+  return {
+    ApiError: FakeApiError,
+    useGateways: () => ({ data: h.devices, isLoading: false }),
+    useCreateConnectionCode: () => ({ isPending: false, mutate: vi.fn() }),
+    useInstallerAvailable: () => ({ data: h.available }),
+    useStartDeviceInstall: () => ({
+      isPending: false,
+      mutate: (req: unknown, cb?: Cb) => {
+        h.startCalls.push(req);
+        if (h.start?.ok) cb?.onSuccess?.(h.start.value);
+        else if (h.start) cb?.onError?.(h.start.value);
+      },
+    }),
+    useDeviceInstall: (jobId: string | null) => ({ data: jobId ? h.job : undefined }),
+    useUpdateGateway: () => ({ isPending: false, mutate: (c: unknown, cb?: Cb) => { h.updates.push(c); cb?.onSuccess?.(c); } }),
+    useRemoveGateway: () => ({ isPending: false, mutate: (c: unknown, cb?: Cb) => { h.removals.push(c); cb?.onSuccess?.(c); } }),
+    useUpdateEdgeCamera: () => ({ isPending: false, mutate: (c: unknown, cb?: Cb) => { h.cameraUpdates.push(c); cb?.onSuccess?.(c); } }),
+    useAddEdgeCamera: () => ({ isPending: false, mutateAsync: vi.fn() }),
+    // The scan: it finds one camera.
+    useCreateCommand: () => ({ isPending: false, mutate: (_c: unknown, cb?: Cb) => cb?.onSuccess?.({ id: "scan-1" }) }),
+    usePollCommand: (id: string | null) => ({ data: id ? h.commands[id] : undefined }),
+    useStartCheck: () => (gw: string, params: unknown) => {
+      h.checks.push({ gw, params });
+      return Promise.resolve(`check-${h.checks.length}`);
+    },
+  };
+});
+vi.mock("@/hooks/useCameras", () => ({
+  useCameras: () => ({ data: h.cameras }),
+  useDeleteCamera: () => ({ mutate: (id: string) => h.cameraDeletes.push(id) }),
+}));
+vi.mock("@/contexts/TenantContext", () => ({ useTenant: () => ({ currentTenant: { id: "t1", company_name: "Acme" } }) }));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ hasPermission: () => true }) }));
+
+import GatewaysSettings from "@/pages/GatewaysSettings";
+import { ApiError } from "@/hooks/useGateways";
+import { checkError, describeProbe, installOutcome } from "@/components/edge/helpers";
+import type { InstallJob } from "@/hooks/useGateways";
+
+const BOX = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const DOOR = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+function job(over: Partial<InstallJob>): InstallJob {
+  return {
+    id: "job-1", action: "install", host: "192.168.1.50", port: 22, username: "pi",
+    state: "installing", step: null, log: [], error: null, host_key: "SHA256:abc", device: { os: "Linux", arch: "aarch64" },
+    exit_code: null, started_at: "", finished_at: null, gateway: null, ...over,
+  };
+}
+
+const renderPage = () =>
+  render(
+    <MemoryRouter initialEntries={["/gateway"]}>
+      <GatewaysSettings />
+    </MemoryRouter>,
+  );
+
+beforeEach(() => {
+  Object.assign(h, {
+    available: { available: true }, start: null, startCalls: [], job: undefined, updates: [], removals: [],
+    cameraUpdates: [], cameraDeletes: [], checks: [], commands: {}, devices: [], cameras: [],
+  });
+});
+
+describe("Add automatically", () => {
+  const fill = () => {
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Entrance box" } });
+    fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.168.1.50" } });
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "pi" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "raspberry" } });
+  };
+
+  it("is where adding starts when the server reaches the devices", () => {
+    renderPage();
+    expect(screen.getByRole("tab", { name: "Add automatically" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByText("Create connection code")).not.toBeInTheDocument();
+  });
+
+  it("signs in to the device with its address and login, and follows the install", () => {
+    h.start = { ok: true, value: { id: "job-1", pairing_id: "pc-1", host_key: "SHA256:abc", device: { os: "Linux", arch: "aarch64" } } };
+    h.job = job({ step: "Installing the packages" });
+    const { rerender } = renderPage();
+    fill();
+    fireEvent.click(screen.getByRole("button", { name: "Add device" }));
+    expect(h.startCalls).toEqual([
+      { action: "install", host: "192.168.1.50", port: 22, username: "pi", password: "raspberry", name: "Entrance box", kind: "aibox" },
+    ]);
+    // The password is not kept once the server has signed in with it.
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+    const progress = screen.getByTestId("install-progress");
+    expect(within(progress).getByText("Sign in to 192.168.1.50 and check it")).toBeInTheDocument();
+    expect(within(progress).getByText("Installing the packages")).toBeInTheDocument();
+
+    h.job = job({ state: "succeeded", exit_code: 0, gateway: { id: BOX, name: "Entrance box", status: "ONLINE", version: "2.1.0", last_seen_at: null } });
+    rerender(
+      <MemoryRouter initialEntries={["/gateway"]}>
+        <GatewaysSettings />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(/Entrance box is online/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add its cameras" })).toBeInTheDocument();
+  });
+
+  it("says what went wrong signing in", () => {
+    h.start = { ok: false, value: new ApiError("The username or password is wrong.", 422, {}) };
+    renderPage();
+    fill();
+    fireEvent.click(screen.getByRole("button", { name: "Add device" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("The username or password is wrong.");
+  });
+
+  it("says so when the device kept a pairing it had", () => {
+    h.start = { ok: true, value: { id: "job-1", pairing_id: "pc-1", host_key: "SHA256:abc", device: null } };
+    h.job = job({ state: "succeeded", exit_code: 0, kept_pairing: true });
+    renderPage();
+    fill();
+    fireEvent.click(screen.getByRole("button", { name: "Add device" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/192\.168\.1\.50 was already paired.*sudo ayonix-gateway unpair/);
+    expect(screen.queryByText(/is online/)).not.toBeInTheDocument();
+    // Ready for another try once it is unpaired: the password is asked again.
+    expect(screen.getByLabelText("Password")).toBeEnabled();
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+  });
+
+  it("gives the install command where the server cannot reach the devices", () => {
+    h.available = { available: false, reason: "not on the devices' network" };
+    renderPage();
+    expect(screen.getByRole("tab", { name: "Add automatically" })).toBeDisabled();
+    expect(screen.getByRole("tab", { name: "Install command" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText(/not on the devices' network/)).toBeInTheDocument();
+    expect(screen.getByText("Create connection code")).toBeInTheDocument();
+  });
+});
+
+describe("a device and its cameras, once added", () => {
+  beforeEach(() => {
+    h.devices = [{
+      id: BOX, tenant_id: "t1", name: "Gate box", kind: "aibox", status: "ONLINE", os: "linux", version: "2.1.0",
+      last_seen_at: null, created_at: "", address: "192.168.1.50", ssh_user: "pi", ssh_port: 22, ssh_host_key: "SHA256:abc",
+      capabilities: { roles: ["detection"] }, stats: {},
+    }];
+    h.cameras = [{ id: DOOR, tenant_id: "t1", name: "Door", gateway_id: BOX, edge_role: "detection", ip: "192.168.1.64", port: 80 }];
+  });
+
+  it("shows where the device is, and renames it in place", () => {
+    renderPage();
+    expect(screen.getByText(/192\.168\.1\.50/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Rename Gate box" }));
+    const input = screen.getByLabelText("New name for Gate box");
+    fireEvent.change(input, { target: { value: "Lobby box" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(h.updates).toEqual([{ id: BOX, name: "Lobby box" }]);
+  });
+
+  it("renames, removes and checks a camera", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Rename Door" }));
+    fireEvent.change(screen.getByLabelText("New name for Door"), { target: { value: "Front door" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save the name" }));
+    expect(h.cameraUpdates).toEqual([{ id: DOOR, name: "Front door" }]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Door" }));
+    expect(h.cameraDeletes).toEqual([DOOR]);
+
+    h.commands["check-1"] = {
+      status: "DONE",
+      result: {
+        snapshot: "data:image/jpeg;base64,AA==", width: 1920, height: 1080, codec: "H.264",
+        fps: 12.5, fps_source: "stream", bitrate_kbps: 2300, connect_ms: 800, stream: "rtsp://192.168.1.64:554/live",
+      },
+    };
+    fireEvent.click(screen.getByRole("button", { name: "Check Door" }));
+    await waitFor(() => expect(h.checks).toEqual([{ gw: BOX, params: { camera_id: DOOR } }]));
+    const check = await screen.findByTestId("camera-check");
+    expect(within(check).getByRole("img", { name: "What the camera sees now" })).toHaveAttribute("src", "data:image/jpeg;base64,AA==");
+    expect(check).toHaveTextContent("1920 × 1080 · H.264");
+    expect(check).toHaveTextContent("12.5 fps");
+    expect(check).toHaveTextContent("2.3 Mbit/s");
+    expect(check).toHaveTextContent("0.8 s");
+  });
+
+  it("modifies only what changed", () => {
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Modify" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "NVR" }));
+    fireEvent.change(within(dialog).getByLabelText("IP address"), { target: { value: "192.168.1.60" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(h.updates).toEqual([{ id: BOX, kind: "nvr", address: "192.168.1.60" }]);
+  });
+
+  it("updates the agent by signing in again", () => {
+    h.start = { ok: true, value: { id: "job-2", pairing_id: "pc-2", host_key: "SHA256:abc", device: null } };
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Modify" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Password for pi"), { target: { value: "raspberry" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update the agent" }));
+    expect(h.startCalls).toEqual([{ action: "update", gateway_id: BOX, host: "192.168.1.50", port: 22, username: "pi", password: "raspberry" }]);
+  });
+
+  it("removes the device with its cameras, or keeps them", () => {
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    let dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("checkbox", { name: /Also remove its 1 camera/ })).toBeChecked();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    expect(h.removals).toEqual([{ id: BOX, removeCameras: true }]);
+
+    h.removals = [];
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Also remove its 1 camera/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    expect(h.removals).toEqual([{ id: BOX, removeCameras: false }]);
+  });
+
+  it("checks new cameras with their login before adding them", async () => {
+    h.commands["scan-1"] = {
+      status: "DONE",
+      result: { devices: [{ ip: "192.168.1.64", port: 80, vendor: "Hikvision", model: "DS-2CD2143", onvif_xaddr: "http://192.168.1.64/onvif/device_service" }] },
+    };
+    h.cameras = [];
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Add cameras" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Add 192.168.1.64" }));
+    fireEvent.change(within(dialog).getByLabelText("Camera username"), { target: { value: "admin" } });
+    fireEvent.change(within(dialog).getByLabelText("Camera password"), { target: { value: "pw" } });
+    expect(within(dialog).getByRole("button", { name: "Add without checking" })).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Check 1 camera" }));
+    });
+    expect(h.checks).toEqual([{
+      gw: BOX,
+      params: {
+        ip: "192.168.1.64", port: 80, vendor: "Hikvision", model: "DS-2CD2143",
+        xaddr: "http://192.168.1.64/onvif/device_service", username: "admin", password: "pw",
+      },
+    }]);
+    h.commands["check-1"] = { status: "DONE", result: { snapshot: "data:image/jpeg;base64,AA==", width: 2560, height: 1440, fps: 20 } };
+    // The device answered: the next poll brings the snapshot.
+    fireEvent.change(within(dialog).getByLabelText("Name for 192.168.1.64"), { target: { value: "Gate camera" } });
+    expect(await within(dialog).findByTestId("camera-check")).toHaveTextContent("2560 × 1440");
+    expect(await within(dialog).findByRole("button", { name: "Add 1 camera" })).toBeInTheDocument();
+  });
+});
+
+describe("words for jobs and checks", () => {
+  it("an install is done once its device is online; an update or removal once it ends", () => {
+    expect(installOutcome("install", job({ state: "succeeded" }), null)).toBe("running");
+    expect(installOutcome("install", job({ state: "succeeded", gateway: { id: BOX, name: "x", status: "ONLINE", version: null, last_seen_at: null } }), null)).toBe("done");
+    expect(installOutcome("update", job({ state: "succeeded" }), null)).toBe("done");
+    expect(installOutcome("uninstall", job({ state: "failed" }), null)).toBe("failed");
+    expect(installOutcome("install", undefined, "wrong password")).toBe("failed");
+    expect(installOutcome("install", job({ state: "succeeded", kept_pairing: true }), null)).toBe("failed");
+  });
+
+  it("says a frame rate the device could only decode, and the camera's own setting", () => {
+    expect(describeProbe({ fps: 8.2, fps_source: "decoded", declared_fps: 25 })).toEqual([
+      { label: "Frame rate", value: "8.2 fps (set to 25), as the device reads it" },
+    ]);
+    expect(describeProbe({ bitrate_kbps: 640 })).toEqual([{ label: "Bitrate", value: "640 kbit/s" }]);
+  });
+
+  it("tells an old agent to update", () => {
+    expect(checkError({ status: "ERROR", error: "Unknown command type: CAMERA_PROBE" } as never)).toMatch(/too old.*Update the agent/);
+  });
+});

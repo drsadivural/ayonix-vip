@@ -20,6 +20,8 @@
 #   functions  the edge functions in supabase/functions
 #   relay      live view: frames from the gateways and AI boxes that reach
 #              the cameras, to the browsers watching them (relay/main.ts)
+#   installer  adds an AI box or NVR by its address and login: signs in to it
+#              over SSH and installs the agent (installer/main.ts)
 #   meta, studio
 #              Supabase Studio, to browse and manage the database. Not
 #              public: reach it through an SSH tunnel (see README.md)
@@ -284,6 +286,8 @@ services:
       # Where devices send live view (the relay below); gateway-api tells
       # them when they pair and with each heartbeat.
       AYONIX_RELAY_URL: ${PUBLIC_URL}/relay
+      # Adding a device by its address and login (the installer below).
+      INSTALLER_URL: http://installer:8092
     volumes:
       - ./functions:/home/deno/functions:ro
       - deno-cache:/root/.cache/deno
@@ -315,6 +319,32 @@ services:
       test: ["CMD", "deno", "eval", "const r = await fetch('http://127.0.0.1:8090/health'); if (!r.ok) Deno.exit(1)"]
       interval: 30s
       timeout: 10s
+      retries: 3
+    logging: *logging
+
+  # Adding an AI box or NVR by its address and login (Gateways → Add NVR /
+  # AI box → Add automatically): signs in to the device over SSH and installs
+  # the agent with a connection key gateway-api makes (installer/main.ts).
+  # Only the functions reach it, with the service key; nothing is published.
+  # Same image as the relay; its one package (ssh2, from npm) is fetched when
+  # it first starts and kept in installer-cache.
+  installer:
+    image: denoland/deno:alpine-2.5.6
+    container_name: ayonix-installer
+    restart: unless-stopped
+    mem_limit: ${INSTALLER_MEMORY_LIMIT:-256m}
+    command: ["deno", "run", "--no-prompt", "--no-lock", "--node-modules-dir=none", "--allow-net", "--allow-env=SUPABASE_SERVICE_ROLE_KEY,INSTALLER_PORT", "/app/main.ts"]
+    environment:
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      INSTALLER_PORT: "8092"
+    volumes:
+      - ./installer:/app:ro
+      - installer-cache:/deno-dir
+    healthcheck:
+      test: ["CMD", "deno", "eval", "const r = await fetch('http://127.0.0.1:8092/health'); if (!r.ok) Deno.exit(1)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
       retries: 3
     logging: *logging
 
@@ -408,6 +438,7 @@ volumes:
   db-config:
   storage-data:
   deno-cache:
+  installer-cache:
   caddy-data:
   caddy-config:
   ayonix-data:
