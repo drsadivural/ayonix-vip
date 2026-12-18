@@ -828,6 +828,30 @@ cmd_use_engine() {
 # ── activate ─────────────────────────────────────────────────
 valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
 
+# The devices' built-in face engine (ArcFace, gateway/service/edge/arcface.py)
+# where its two model files are installed here (install-arcface): Caddy serves
+# them to devices at /edge/models/arcface/, each with its SHA-256 beside it;
+# ayonix-device-templates keeps an ArcFace template of every enrolment photo;
+# and gateway-api offers it to devices (AYONIX_DEVICE_ENGINE). Without the
+# files, devices do face detection only, or use an engine set on them.
+device_engine_setup() {
+  local dir="$ROOT/models/arcface" f have=1
+  for f in det_10g.onnx w600k_r50.onnx; do [ -s "$dir/$f" ] || have=""; done
+  if [ -n "$have" ]; then
+    for f in det_10g.onnx w600k_r50.onnx; do
+      if [ ! -s "$dir/$f.sha256" ] || [ "$dir/$f" -nt "$dir/$f.sha256" ]; then
+        sha256sum "$dir/$f" | cut -d' ' -f1 > "$dir/$f.sha256"
+        chmod 0644 "$dir/$f.sha256"
+      fi
+    done
+    set_env AYONIX_DEVICE_ENGINE arcface-v1.0
+    set_env AYONIX_DEVICE_TEMPLATES_REPLICAS 1
+  else
+    set_env AYONIX_DEVICE_ENGINE ""
+    set_env AYONIX_DEVICE_TEMPLATES_REPLICAS 0
+  fi
+}
+
 cmd_activate() {
   local tag="$1" site="" tls="" port="" https_port="" http_port="" studio_port="" engine="" skip_jwt="" recreate=""
   local previous previous_tls public_url
@@ -911,6 +935,7 @@ cmd_activate() {
     if [ "$studio_port" = 3000 ]; then set_env AYONIX_STUDIO_PORT ""; else set_env AYONIX_STUDIO_PORT "$studio_port"; fi
   fi
   [ -n "$skip_jwt" ] && set_env FUNCTIONS_SKIP_JWT "$skip_jwt"
+  device_engine_setup
   local -a up=(up -d --remove-orphans)
   [ -n "$recreate" ] && up+=(--force-recreate)
 

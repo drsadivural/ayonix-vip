@@ -34,13 +34,13 @@ export const ROLE_INFO: Record<EdgeRole, { label: string; short: string; detail:
     label: "Face feature extraction",
     short: "EXT",
     detail:
-      "The device also makes the face template with its own engine and sends only that to the server for matching. Needs the Ayonix engine on the device.",
+      "The device picks each face's best view, makes its template with its own face engine, and sends the template to the server, which matches it.",
   },
   recognition: {
     label: "Face recognition",
     short: "REC",
     detail:
-      "The device keeps a copy of the gallery, matches on the spot, and sends its results; alerts go out through the server. Needs the Ayonix engine on the device.",
+      "The device keeps a copy of the face database, matches each face's best view itself, and sends the results; alerts go out through the server.",
   },
 };
 
@@ -147,7 +147,34 @@ export interface DeviceCapabilities {
   agent?: string;
   roles?: EdgeRole[];
   detector?: { ok?: boolean; detail?: string };
-  engine?: { state?: string; name?: string | null; model_version?: string | null; detail?: string | null };
+  /** Its face engine: one set on the device, or its built-in one (agents from 1.0.96), whose files it
+   * fetches from the server: none, available, downloading (progress), loading, ready or error. */
+  engine?: {
+    state?: string;
+    name?: string | null;
+    model_version?: string | null;
+    detail?: string | null;
+    progress?: number;
+    builtin?: boolean;
+    backend?: string;
+  };
+}
+
+/** How the device itself is doing (gateway/service/edge/sysinfo.py), with each heartbeat. */
+export interface SystemState {
+  cpu?: { percent?: number | null; cores?: number | null; load1?: number };
+  memory?: { total?: number; available?: number; used?: number; percent?: number } | null;
+  disk?: { path?: string; total?: number; free?: number; used?: number; percent?: number | null } | null;
+  /** Graphics cards and AI accelerators (NPUs), with their load. */
+  accelerators?: { name: string; kind?: "gpu" | "npu"; percent?: number | null; memory_used?: number | null; memory_total?: number | null; temperature?: number | null }[];
+  /** Processor temperature, degrees Celsius. */
+  temperature?: number;
+  uptime?: number;
+  /** "Raspberry Pi 5 Model B Rev 1.0", or the PC's maker and model. */
+  model?: string;
+  machine?: string;
+  at?: string;
+  error?: string;
 }
 
 export interface CameraRunStats {
@@ -172,7 +199,92 @@ export interface DeviceStats {
   counters?: Record<string, number>;
   gallery?: { size?: number; model_version?: string | null };
   config_error?: string | null;
+  system?: SystemState;
   at?: string;
+}
+
+/** The company's face database as devices see it (gateway-api GET /edge-gallery). */
+export interface GalleryFacts {
+  faces: number;
+  recognition_limit: number;
+  recognition_allowed: boolean;
+  recognition_reason: string | null;
+  engines: string[];
+  device_engine: string | null;
+  device_templates?: { photos: number; missing: number; unreadable: number };
+}
+
+/** The agent version from which devices have their own face engine built in. */
+export const BUILTIN_ENGINE_AGENT = "1.0.96";
+
+/** "1.0.96" >= "1.0.95": numbers compared part by part; an unknown version is old. */
+export function agentAtLeast(version: string | null | undefined, wanted: string): boolean {
+  if (!version) return false;
+  const a = version.replace(/^v/, "").split(".").map((p) => parseInt(p, 10) || 0);
+  const b = wanted.split(".").map((p) => parseInt(p, 10) || 0);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  }
+  return true;
+}
+
+export interface ModeState {
+  available: boolean;
+  /** Why not, when it is not available. */
+  reason: string | null;
+  /** Worth knowing when it is. */
+  note: string | null;
+}
+
+const upperFirst = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+
+/**
+ * What each face processing mode can do on this device now, and why not:
+ * from what the device last reported (its roles and engine), its agent's
+ * version, and the company's face database (the recognition limit).
+ */
+export function modeStates(
+  device: { capabilities?: DeviceCapabilities | null; version?: string | null } | null | undefined,
+  gallery: GalleryFacts | null | undefined,
+): Record<EdgeRole, ModeState> {
+  const caps = device?.capabilities ?? null;
+  const roles = deviceRoles(caps);
+  const eng = caps?.engine ?? {};
+  const out = {} as Record<EdgeRole, ModeState>;
+  out.detection = roles.includes("detection")
+    ? { available: true, reason: null, note: null }
+    : { available: false, reason: caps?.detector?.detail ? `Face detection is not working on this device: ${caps.detector.detail}.` : "This device has not reported that it can detect faces yet.", note: null };
+
+  let engineNote: string | null = null;
+  if (eng.builtin && eng.state === "available") engineNote = "The first time, the device fetches its face engine from the server (about 190 MB).";
+  else if (eng.state === "downloading") engineNote = `The device is fetching its face engine from the server (${eng.progress ?? 0}%); until then its faces go to the server.`;
+  else if (eng.state === "loading") engineNote = "The device is starting its face engine.";
+  const missing = gallery?.device_templates?.missing ?? 0;
+  if (missing > 0 && gallery?.device_engine && eng.model_version === gallery.device_engine) {
+    engineNote = [engineNote, `The server is still preparing the face database for devices: ${missing.toLocaleString("en-US")} photo${missing === 1 ? "" : "s"} to go.`].filter(Boolean).join(" ");
+  }
+
+  let engineReason: string | null = null;
+  if (!roles.includes("extraction")) {
+    if (!agentAtLeast(device?.version, BUILTIN_ENGINE_AGENT) && !(eng.state === "ready" && !eng.builtin)) {
+      engineReason = `This device's agent${device?.version ? ` (${device.version})` : ""} has no face engine of its own: update the agent (Modify → Update the agent) to run this on the device.`;
+    } else if (eng.state === "error") {
+      engineReason = `The device's face engine could not start: ${eng.detail ?? "unknown error"}.`;
+    } else if (!eng.state || eng.state === "none") {
+      engineReason = "The server has no face engine for devices yet: install the ArcFace models on the server (sudo ayonix-frs install-arcface), then deploy again.";
+    } else {
+      engineReason = "This device cannot make face templates yet.";
+    }
+  }
+  out.extraction = engineReason ? { available: false, reason: engineReason, note: null } : { available: true, reason: null, note: engineNote };
+  if (engineReason) {
+    out.recognition = { available: false, reason: engineReason, note: null };
+  } else if (gallery && !gallery.recognition_allowed) {
+    out.recognition = { available: false, reason: `Off: ${upperFirst(gallery.recognition_reason ?? "the server keeps face recognition on the server")}.`, note: null };
+  } else {
+    out.recognition = { available: true, reason: null, note: engineNote };
+  }
+  return out;
 }
 
 /** The roles a device can take now, from what it last reported. */

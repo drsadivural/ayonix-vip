@@ -3,7 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
-import type { ConnectionCode, DeviceCapabilities, DeviceStats, EdgeKind, EdgePlatform, EdgeRole } from "@/lib/edgeInstall";
+import type { ConnectionCode, DeviceCapabilities, DeviceStats, EdgeKind, EdgePlatform, EdgeRole, GalleryFacts } from "@/lib/edgeInstall";
 
 const API_BASE = functionUrl("gateway-api");
 const ANON_KEY = SUPABASE_ANON_KEY;
@@ -80,6 +80,19 @@ export function useGateways() {
     queryFn: () => api(`/gateways?tenant_id=${tenantId}`) as Promise<Gateway[]>,
     enabled: !!tenantId,
     refetchInterval: 15000, // auto-refresh status
+  });
+}
+
+/** The face database as devices see it: its size, the recognition limit, the devices' engine. */
+export function useEdgeGallery() {
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+  return useQuery({
+    queryKey: ["edge-gallery", tenantId],
+    queryFn: () => api(`/edge-gallery?tenant_id=${tenantId}`) as Promise<GalleryFacts>,
+    enabled: !!tenantId,
+    refetchInterval: 60_000,
+    retry: false,
   });
 }
 

@@ -1,8 +1,9 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { bearerToken, timingSafeEqual } from "../_shared/timing-safe-equal.ts";
 import {
-  DEVICE_KEY_RE, edgeCameraStatuses, float32ToBase64, formatCode, generateDeviceKey, matchFloor, normalizeCode,
-  parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, reportedConfidence, scrubSecrets,
+  DEVICE_KEY_RE, deviceEngineOffer, EDGE_RECOGNITION_LIMIT_DEFAULT, edgeCameraStatuses, float32ToBase64, formatCode,
+  galleryEngines, generateDeviceKey, matchFloor, normalizeCode, parseEmbedding, pickKind, pickPlatform, pickRole,
+  randomCode, recognitionAllowed, reportedConfidence, scrubSecrets,
 } from "../_shared/edge.ts";
 import { companyLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
 
@@ -39,6 +40,12 @@ function envNumber(name: string, fallback: number): number {
 // for one that does not. The console's own default threshold.
 const EDGE_MATCH_CONFIDENCE = envNumber("EDGE_MATCH_CONFIDENCE", 0.48);
 const EDGE_RAW_THRESHOLD = envNumber("EDGE_RAW_THRESHOLD", 0.48);
+// The most faces a device keeps a copy of (the face recognition mode); above
+// it, devices make templates and the server matches them.
+const EDGE_RECOGNITION_LIMIT = envNumber("EDGE_RECOGNITION_LIMIT", EDGE_RECOGNITION_LIMIT_DEFAULT);
+// The devices' built-in engine, when this server keeps its template of every
+// enrolment photo (server.sh sets it where the model files are installed).
+const DEVICE_ENGINE = deviceEngineOffer(Deno.env.get("AYONIX_DEVICE_ENGINE"));
 // Event photos are kept in storage; their links last this long.
 const THUMBNAIL_LINK_SECONDS = 30 * 24 * 3600;
 const MAX_IMAGE_B64 = 2_000_000;
@@ -154,6 +161,20 @@ async function serverEngine(): Promise<ServerEngine> {
   engineCache = { at: Date.now(), value };
   return value;
 }
+
+interface GalleryFacts {
+  /** Enrolled faces: the server engine's templates. */
+  faces: number;
+  recognition_limit: number;
+  recognition_allowed: boolean;
+  recognition_reason: string | null;
+  /** Engines whose template of every face the server keeps. */
+  engines: string[];
+  device_engine: string | null;
+  /** How far the server is with the devices' engine's templates. */
+  device_templates?: { photos: number; missing: number; unreadable: number };
+}
+const galleryCache = new Map<string, { at: number; value: GalleryFacts }>();
 
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -636,6 +657,15 @@ Deno.serve(async (req) => {
     // ========================
     // GATEWAYS CRUD (UI)
     // ========================
+    // What the console says about the feature extraction and face recognition
+    // modes: the gallery's size, the limit, the devices' engine.
+    if (path === "/edge-gallery" && method === "GET") {
+      const tenant_id = url.searchParams.get("tenant_id");
+      const tErr = enforceUiTenant(tenant_id);
+      if (tErr) return tErr;
+      return json(await galleryFacts(tenant_id!));
+    }
+
     if (path === "/gateways" && method === "GET") {
       const tenant_id = url.searchParams.get("tenant_id");
       const tErr = enforceUiTenant(tenant_id);
@@ -1262,8 +1292,50 @@ Deno.serve(async (req) => {
           };
         }),
         engine: await serverEngine(),
+        // A device with no engine of its own fetches these and makes templates itself.
+        device_engine: DEVICE_ENGINE,
+        gallery: await galleryFacts(dev.tenant_id),
         match: { confidence: EDGE_MATCH_CONFIDENCE, raw_threshold: EDGE_RAW_THRESHOLD },
       });
+    }
+
+    /** The company's gallery as devices need to know it; counted at most every 30 s. */
+    async function galleryFacts(tenantId: string): Promise<GalleryFacts> {
+      const hit = galleryCache.get(tenantId);
+      if (hit && Date.now() - hit.at < 30_000) return hit.value;
+      const engine = await serverEngine();
+      const counted = engine.model_version ?? DEVICE_ENGINE?.model_version ?? null;
+      let q = sb.from("face_embeddings").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId);
+      if (counted) q = q.eq("model_version", counted);
+      const { count } = await q;
+      const faces = count ?? 0;
+      const { allowed, reason } = recognitionAllowed(faces, EDGE_RECOGNITION_LIMIT);
+      const value: GalleryFacts = {
+        faces,
+        recognition_limit: EDGE_RECOGNITION_LIMIT,
+        recognition_allowed: allowed,
+        recognition_reason: reason,
+        engines: galleryEngines(engine.model_version, DEVICE_ENGINE),
+        device_engine: DEVICE_ENGINE?.model_version ?? null,
+      };
+      if (DEVICE_ENGINE) {
+        const { data } = await sb.rpc("device_template_progress", { p_tenant_id: tenantId, p_model_version: DEVICE_ENGINE.model_version });
+        const row = (Array.isArray(data) ? data[0] : data) as { photos?: number; missing?: number; unreadable?: number } | null;
+        if (row) value.device_templates = { photos: Number(row.photos) || 0, missing: Number(row.missing) || 0, unreadable: Number(row.unreadable) || 0 };
+      }
+      galleryCache.set(tenantId, { at: Date.now(), value });
+      return value;
+    }
+
+    /** Refuses the face recognition mode for a gallery too big to copy to a device. */
+    async function recognitionRefusal(tenantId: string, role: unknown): Promise<Response | null> {
+      if (pickRole(role) !== "recognition") return null;
+      const g = await galleryFacts(tenantId);
+      if (g.recognition_allowed) return null;
+      return json({
+        error: `Face recognition on the device is off: ${g.recognition_reason}. Choose face feature extraction: the device makes each face's template and the server matches it.`,
+        recognition: "off",
+      }, 409);
     }
 
     // ── shared by the three intake routes ──
@@ -1343,14 +1415,22 @@ Deno.serve(async (req) => {
     }
 
     /** Search the company's gallery for one template, at the edge match floor. */
-    async function identifyTemplate(tenantId: string, embedding: number[], calibration: unknown) {
+    async function identifyTemplate(tenantId: string, embedding: number[], calibration: unknown, modelVersion?: string) {
       const floor = matchFloor(calibration, EDGE_MATCH_CONFIDENCE, EDGE_RAW_THRESHOLD);
-      const { data, error } = await sb.rpc("identify_face", {
-        p_tenant_id: tenantId,
-        p_embedding: embedding,
-        p_threshold: floor,
-        p_limit: 1,
-      });
+      const { data, error } = modelVersion
+        ? await sb.rpc("identify_face_version", {
+          p_tenant_id: tenantId,
+          p_embedding: embedding,
+          p_model_version: modelVersion,
+          p_threshold: floor,
+          p_limit: 1,
+        })
+        : await sb.rpc("identify_face", {
+          p_tenant_id: tenantId,
+          p_embedding: embedding,
+          p_threshold: floor,
+          p_limit: 1,
+        });
       if (error) throw new Error(error.message);
       const top = (data ?? [])[0] as { person_id: string; display_name: string; confidence: number } | undefined;
       return {
@@ -1419,8 +1499,9 @@ Deno.serve(async (req) => {
     // ========================
     // EDGE DEVICES: EMBEDDINGS (extraction role)
     // ========================
-    // The device made the template with its own engine, which must be the
-    // server's (the gallery holds that engine's templates); the server matches.
+    // The device made the template with its own engine: the server's, or the
+    // built-in one whose template of every face the server keeps too. It is
+    // matched among that engine's templates.
     const embMatch = path.match(/^\/gateways\/([^/]+)\/embeddings$/);
     if (embMatch && method === "POST") {
       const dev = await deviceFor(embMatch[1]);
@@ -1434,14 +1515,16 @@ Deno.serve(async (req) => {
       const embedding = parseEmbedding(body.embedding);
       if (!embedding) return err("embedding required (numbers, or base64 float32)");
       const engine = await serverEngine();
-      if (engine.model_version && body.model_version !== engine.model_version) {
+      const kept = galleryEngines(engine.model_version, DEVICE_ENGINE);
+      const mv = typeof body.model_version === "string" ? body.model_version : null;
+      if (kept.length && (!mv || !kept.includes(mv))) {
         return err(
-          `This device's engine (${body.model_version ?? "unknown"}) is not the server's (${engine.model_version}): ` +
-          "its templates cannot be matched against this gallery. Use the face detection role on this device instead.",
+          `This server keeps no templates of this device's engine (${mv ?? "unknown"}), only of ${kept.join(" and ")}: ` +
+          "its faces cannot be matched here. Use the face detection mode on this device instead.",
           409,
         );
       }
-      const { top, floor, confidence } = await identifyTemplate(dev.tenant_id, embedding, body.calibration);
+      const { top, floor, confidence } = await identifyTemplate(dev.tenant_id, embedding, body.calibration, mv ?? undefined);
       await recordEdgeEvent(dev, cam, {
         person_id: top?.person_id ?? null,
         confidence,
@@ -1610,6 +1693,8 @@ Deno.serve(async (req) => {
       const rtsp = str(body.rtsp_url, 1000);
       if (!streamUrlOk(rtsp)) return err("rtsp_url must be an rtsp:// (or http://) address");
       if (body.edge_role != null && !pickRole(body.edge_role)) return err("edge_role must be detection, extraction or recognition");
+      const recErr = await recognitionRefusal(body.tenant_id, body.edge_role);
+      if (recErr) return recErr;
       const port = Number(body.port);
       const { data: cam, error } = await sb
         .from("cameras")
@@ -1672,6 +1757,8 @@ Deno.serve(async (req) => {
       }
       if (body.edge_role !== undefined) {
         if (body.edge_role !== null && !pickRole(body.edge_role)) return err("edge_role must be detection, extraction or recognition");
+        const recErr = await recognitionRefusal(body.tenant_id, body.edge_role);
+        if (recErr) return recErr;
         update.edge_role = body.edge_role === null ? null : pickRole(body.edge_role);
       }
       if (body.rtsp_url !== undefined) {

@@ -7,9 +7,9 @@ import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useUpdateEdgeCamera, type EdgeCameraInput, type Gateway } from "@/hooks/useGateways";
+import { useEdgeGallery, useUpdateEdgeCamera, type EdgeCameraInput, type Gateway } from "@/hooks/useGateways";
 import type { CameraRow } from "@/hooks/useCameras";
-import { EDGE_ROLES, KIND_LABEL, ROLE_INFO, deviceRoles, type EdgeRole } from "@/lib/edgeInstall";
+import { EDGE_ROLES, KIND_LABEL, ROLE_INFO, modeStates, type EdgeRole, type ModeState } from "@/lib/edgeInstall";
 
 export const SERVER_HOST = "server";
 
@@ -19,39 +19,38 @@ interface Props {
   onClose: () => void;
 }
 
-export function RolePicker({ value, onChange, allowed, disabled }: {
+export function RolePicker({ value, onChange, states, disabled }: {
   value: EdgeRole | null;
   onChange: (r: EdgeRole) => void;
-  allowed?: EdgeRole[];
+  /** What each mode can do on the device (modeStates): a mode it cannot run is not offered. */
+  states?: Record<EdgeRole, ModeState>;
   disabled?: boolean;
 }) {
   return (
     <div className="space-y-2" role="radiogroup" aria-label="Role">
       {EDGE_ROLES.map((r) => {
-        const notYet = allowed && !allowed.includes(r);
+        const st = states?.[r];
+        const off = !!st && !st.available;
         return (
           <label
             key={r}
-            className={`flex items-start gap-3 p-3 rounded border cursor-pointer transition-colors ${
+            className={`flex items-start gap-3 p-3 rounded border transition-colors ${
               value === r ? "border-primary bg-primary/5" : "border-border/40 hover:bg-accent/20"
-            } ${disabled ? "opacity-50 cursor-not-allowed" : ""}`}
+            } ${disabled || off ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}
           >
             <input
               type="radio"
               name="edge-role"
               className="mt-1"
               checked={value === r}
-              disabled={disabled}
+              disabled={disabled || off}
               onChange={() => onChange(r)}
             />
             <span>
               <span className="text-sm text-foreground">{ROLE_INFO[r].label}</span>
               <span className="block text-xs text-muted-foreground mt-0.5">{ROLE_INFO[r].detail}</span>
-              {notYet && (
-                <span className="block text-xs text-warning mt-1">
-                  This device has not reported it can do this yet; until it can, it sends faces to the server instead.
-                </span>
-              )}
+              {off && st?.reason && <span className="block text-xs text-warning mt-1">{st.reason}</span>}
+              {!off && st?.note && <span className="block text-xs text-muted-foreground mt-1">{st.note}</span>}
             </span>
           </label>
         );
@@ -62,6 +61,7 @@ export function RolePicker({ value, onChange, allowed, disabled }: {
 
 export function CameraEditorDialog({ camera, devices, onClose }: Props) {
   const update = useUpdateEdgeCamera();
+  const { data: gallery } = useEdgeGallery();
   const [name, setName] = useState("");
   const [host, setHost] = useState<string>(SERVER_HOST);
   const [role, setRole] = useState<EdgeRole | null>(null);
@@ -155,7 +155,7 @@ export function CameraEditorDialog({ camera, devices, onClose }: Props) {
           {!onServer && (
             <div className="space-y-1.5">
               <span className="text-xs text-muted-foreground">What {hostDevice?.name ?? "the device"} does with its faces</span>
-              <RolePicker value={role} onChange={setRole} allowed={deviceRoles(hostDevice?.capabilities)} />
+              <RolePicker value={role} onChange={setRole} states={hostDevice ? modeStates(hostDevice, gallery) : undefined} />
             </div>
           )}
 
