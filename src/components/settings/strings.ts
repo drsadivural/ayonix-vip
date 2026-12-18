@@ -1,0 +1,241 @@
+/**
+ * Text the Settings page adds, in the console's five languages.
+ *
+ * It stays with the page, which loads on demand, rather than in src/locales:
+ * those files are part of the bundle every visitor downloads before the
+ * sign-in form appears (scripts/bundle-budget.mjs). The labels the page shares
+ * with the rest of the console (settings.*) stay where they are.
+ */
+import { useCallback, useMemo } from "react";
+import { useI18n, type Locale } from "@/contexts/I18nContext";
+
+const en = {
+  subtitle: "Manage your Ayonix FRS system, devices and security.",
+  search: "Search settings",
+  noMatch: "No settings match “{query}”.",
+  clearSearch: "Clear search",
+  groupSystem: "System & preferences",
+  groupDevices: "Devices & cameras",
+  groupRecognition: "Recognition & privacy",
+  groupAccess: "Access & security",
+  gateways: "Camera Gateways",
+  gatewaysSub: "Install, pair, and manage gateways",
+  enterprise: "Enterprise",
+  viewLicense: "View license",
+  activateLicense: "Activate license",
+  "days.one": "day remaining",
+  "days.other": "days remaining",
+  noExpiry: "No expiry date",
+  expiredOn: "Expired on {date}",
+  trial: "Free test",
+  expired: "Expired",
+  invalid: "Invalid",
+  notActivated: "Not activated",
+  unreachable: "Could not be checked",
+  noLicense: "No license has been activated",
+  notValid: "This license key is not valid",
+  checkingAgain: "The server is checking it again",
+  back: "Settings",
+  backLabel: "Back to Settings",
+  matching: "Matching",
+  display: "On-screen display",
+  strictValidation: "Strict validation",
+  manageUsers: "Manage users",
+  rolesIntro: "Everyone in your company has one of these roles. Administrators give and change roles on the Users page.",
+  saved: "Settings saved",
+  theme: "Theme",
+};
+
+export type SettingsTextKey = keyof typeof en;
+type Dictionary = Partial<Record<SettingsTextKey | `days.${Intl.LDMLPluralRule}`, string>>;
+
+const ja: Dictionary = {
+  subtitle: "Ayonix FRS のシステム、デバイス、セキュリティを管理します。",
+  search: "設定を検索",
+  noMatch: "「{query}」に一致する設定はありません。",
+  clearSearch: "検索をクリア",
+  groupSystem: "システムと環境設定",
+  groupDevices: "デバイスとカメラ",
+  groupRecognition: "認識とプライバシー",
+  groupAccess: "アクセスとセキュリティ",
+  gateways: "カメラゲートウェイ",
+  gatewaysSub: "ゲートウェイのインストール、ペアリング、管理",
+  viewLicense: "ライセンスを表示",
+  activateLicense: "ライセンスを有効化",
+  "days.other": "日残り",
+  noExpiry: "有効期限なし",
+  expiredOn: "{date} に期限切れ",
+  trial: "無料トライアル",
+  expired: "期限切れ",
+  invalid: "無効",
+  notActivated: "未有効化",
+  unreachable: "確認できませんでした",
+  noLicense: "ライセンスが有効化されていません",
+  notValid: "このライセンスキーは無効です",
+  checkingAgain: "サーバーが再確認しています",
+  back: "設定",
+  backLabel: "設定に戻る",
+  matching: "照合",
+  display: "画面表示",
+  strictValidation: "厳格な検証",
+  manageUsers: "ユーザーを管理",
+  rolesIntro: "社内の全員がいずれかの役割を持ちます。役割の付与と変更は、管理者が「ユーザー」ページで行います。",
+  saved: "設定を保存しました",
+  theme: "テーマ",
+};
+
+const ar: Dictionary = {
+  subtitle: "إدارة نظام Ayonix FRS والأجهزة والأمان.",
+  search: "البحث في الإعدادات",
+  noMatch: "لا توجد إعدادات تطابق «{query}».",
+  clearSearch: "مسح البحث",
+  groupSystem: "النظام والتفضيلات",
+  groupDevices: "الأجهزة والكاميرات",
+  groupRecognition: "التعرّف والخصوصية",
+  groupAccess: "الوصول والأمان",
+  gateways: "بوابات الكاميرات",
+  gatewaysSub: "تثبيت البوابات وإقرانها وإدارتها",
+  viewLicense: "عرض الترخيص",
+  activateLicense: "تفعيل الترخيص",
+  "days.zero": "يوم متبقٍ",
+  "days.one": "يوم متبقٍ",
+  "days.two": "يومان متبقيان",
+  "days.few": "أيام متبقية",
+  "days.many": "يومًا متبقيًا",
+  "days.other": "يوم متبقٍ",
+  noExpiry: "بلا تاريخ انتهاء",
+  expiredOn: "انتهى في {date}",
+  trial: "تجربة مجانية",
+  expired: "منتهٍ",
+  invalid: "غير صالح",
+  notActivated: "غير مفعّل",
+  unreachable: "تعذّر التحقق",
+  noLicense: "لم يتم تفعيل أي ترخيص",
+  notValid: "مفتاح الترخيص هذا غير صالح",
+  checkingAgain: "يعيد الخادم التحقق منه",
+  back: "الإعدادات",
+  backLabel: "العودة إلى الإعدادات",
+  matching: "المطابقة",
+  display: "العرض على الشاشة",
+  strictValidation: "التحقق الصارم",
+  manageUsers: "إدارة المستخدمين",
+  rolesIntro: "لكل شخص في شركتك دور واحد من هذه الأدوار. يمنح المسؤولون الأدوار ويغيّرونها في صفحة المستخدمين.",
+  saved: "تم حفظ الإعدادات",
+  theme: "المظهر",
+};
+
+const es: Dictionary = {
+  subtitle: "Administre su sistema Ayonix FRS, sus dispositivos y la seguridad.",
+  search: "Buscar en la configuración",
+  noMatch: "Ningún ajuste coincide con «{query}».",
+  clearSearch: "Borrar búsqueda",
+  groupSystem: "Sistema y preferencias",
+  groupDevices: "Dispositivos y cámaras",
+  groupRecognition: "Reconocimiento y privacidad",
+  groupAccess: "Acceso y seguridad",
+  gateways: "Puertas de enlace de cámaras",
+  gatewaysSub: "Instalar, emparejar y administrar puertas de enlace",
+  viewLicense: "Ver licencia",
+  activateLicense: "Activar licencia",
+  "days.one": "día restante",
+  "days.other": "días restantes",
+  noExpiry: "Sin fecha de vencimiento",
+  expiredOn: "Venció el {date}",
+  trial: "Prueba gratuita",
+  expired: "Vencida",
+  invalid: "No válida",
+  notActivated: "No activada",
+  unreachable: "No se pudo comprobar",
+  noLicense: "No se ha activado ninguna licencia",
+  notValid: "Esta clave de licencia no es válida",
+  checkingAgain: "El servidor la está comprobando de nuevo",
+  back: "Configuración",
+  backLabel: "Volver a Configuración",
+  matching: "Coincidencia",
+  display: "Visualización en pantalla",
+  strictValidation: "Validación estricta",
+  manageUsers: "Administrar usuarios",
+  rolesIntro: "Cada persona de su empresa tiene uno de estos roles. Los administradores asignan y cambian los roles en la página Usuarios.",
+  saved: "Configuración guardada",
+  theme: "Tema",
+};
+
+const ru: Dictionary = {
+  subtitle: "Управляйте системой Ayonix FRS, устройствами и безопасностью.",
+  search: "Поиск настроек",
+  noMatch: "Нет настроек, соответствующих «{query}».",
+  clearSearch: "Очистить поиск",
+  groupSystem: "Система и параметры",
+  groupDevices: "Устройства и камеры",
+  groupRecognition: "Распознавание и конфиденциальность",
+  groupAccess: "Доступ и безопасность",
+  gateways: "Шлюзы камер",
+  gatewaysSub: "Установка, сопряжение и управление шлюзами",
+  viewLicense: "Открыть лицензию",
+  activateLicense: "Активировать лицензию",
+  "days.one": "день остался",
+  "days.few": "дня осталось",
+  "days.many": "дней осталось",
+  "days.other": "дня осталось",
+  noExpiry: "Без срока действия",
+  expiredOn: "Истекла {date}",
+  trial: "Бесплатный тест",
+  expired: "Истекла",
+  invalid: "Недействительна",
+  notActivated: "Не активирована",
+  unreachable: "Не удалось проверить",
+  noLicense: "Лицензия не активирована",
+  notValid: "Этот лицензионный ключ недействителен",
+  checkingAgain: "Сервер проверяет её снова",
+  back: "Настройки",
+  backLabel: "Назад к настройкам",
+  matching: "Сопоставление",
+  display: "Отображение на экране",
+  strictValidation: "Строгая проверка",
+  manageUsers: "Управление пользователями",
+  rolesIntro: "У каждого сотрудника вашей компании одна из этих ролей. Администраторы назначают и меняют роли на странице «Пользователи».",
+  saved: "Настройки сохранены",
+  theme: "Тема",
+};
+
+const DICTIONARIES: Record<Locale, Dictionary> = { en, ja, ar, es, ru };
+
+export interface SettingsText {
+  (key: SettingsTextKey, vars?: Record<string, string>): string;
+  /** "3,650 days remaining" without the number: the words for `n` days, in the language's plural form. */
+  daysRemaining: (n: number) => string;
+  /** A number as the language writes it: 3,650 / 3.650 / 3 650. */
+  number: (n: number) => string;
+  /** A date as the language writes it. */
+  date: (iso: string) => string;
+}
+
+/** The page's own text in the console's language, falling back to English. */
+export function useSettingsText(): SettingsText {
+  const { locale } = useI18n();
+  const lookup = useCallback(
+    (key: string, vars?: Record<string, string>) => {
+      const dict = DICTIONARIES[locale] as Record<string, string | undefined>;
+      let s = dict[key] ?? (en as Record<string, string>)[key] ?? key;
+      for (const [name, value] of Object.entries(vars ?? {})) s = s.split(`{${name}}`).join(value);
+      return s;
+    },
+    [locale],
+  );
+  return useMemo(() => {
+    const plural = new Intl.PluralRules(locale);
+    const numbers = new Intl.NumberFormat(locale);
+    const dates = new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" });
+    const text = ((key: SettingsTextKey, vars?: Record<string, string>) => lookup(key, vars)) as SettingsText;
+    text.daysRemaining = (n) => {
+      const dict = DICTIONARIES[locale] as Record<string, string | undefined>;
+      return dict[`days.${plural.select(n)}`] ?? dict["days.other"] ?? en["days.other"];
+    };
+    text.number = (n) => numbers.format(n);
+    text.date = (iso) => {
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? iso : dates.format(d);
+    };
+    return text;
+  }, [locale, lookup]);
+}

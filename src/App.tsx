@@ -92,6 +92,7 @@ const App = () => (
                 <Route path="/integrations" element={<Integrations />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="/settings/alerts" element={<AlertsSettings />} />
+                <Route path="/settings/:section" element={<SettingsPage />} />
                 <Route path="/gateway" element={<GatewaysSettings />} />
                 <Route path="/settings/gateways" element={<Navigate to="/gateway" replace />} />
                 <Route path="/pipeline" element={<PipelineSettings />} />
@@ -106,6 +107,7 @@ const App = () => (
                 <Route path="/admin/audit" element={<AdminAuditLogs />} />
                 <Route path="/admin/system" element={<SystemDesign />} />
                 <Route path="/admin/settings" element={<SettingsPage />} />
+                <Route path="/admin/settings/:section" element={<SettingsPage />} />
                 <Route path="/admin/menu" element={<MenuVisibility />} />
                 <Route path="*" element={<NotFound />} />
               </Route>
