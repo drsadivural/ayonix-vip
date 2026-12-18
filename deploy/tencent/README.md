@@ -448,9 +448,33 @@ keeps an ArcFace template of every enrolment photo beside the main engine's,
 made here from the stored photo. Without those files, devices do face
 detection (or use an engine set on them with `ayonix-gateway engine --url`).
 
-Update a device's agent from the console: Cameras → Devices → Modify →
-Update the agent. Devices also report their processor, memory, GPU or AI
-accelerator, disk and temperature, which the dashboard shows.
+#### Updating a device's agent
+
+When a connected device runs an older agent than this server has
+(`/edge/version.json`, made with the agent package at each deploy), an
+administrator sees an update icon beside it: in the Devices tree, on the
+Gateways page and on the dashboard. Clicking it updates the device. The
+device installs this server's agent again and keeps its pairing and cameras.
+Its cameras pause for a minute or two while it restarts, and the icon turns
+until the device reports the new version. If an update fails, the icon stays
+and its tooltip says why; clicking it tries again.
+
+A device updates itself from agent 1.0.97 on (Linux, systemd). The agent
+cannot change its own files: it leaves a request in its folder. A root
+helper set up by the installer (`ayonix-gateway-update.path`, which starts
+`/opt/ayonix-gateway/update.sh`) runs the install again from this server. It
+takes the server's address and certificate only from its own root-owned
+`update.env`, never from the agent. How the last update went is in
+`/var/lib/ayonix-gateway-update/status.json`; its full output is in
+`journalctl -u ayonix-gateway-update`.
+
+An older agent cannot update itself yet. Clicking its icon opens Modify →
+Update the agent, which signs in to the device with its password and
+installs 1.0.97 or later. From then on, the icon is enough. A Mac or Windows
+device is updated by running the install command again.
+
+Devices also report their processor, memory, GPU or AI accelerator, disk and
+temperature, which the dashboard shows.
 
 ## Licences
 

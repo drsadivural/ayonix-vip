@@ -14,11 +14,11 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable
 
-APP_VERSION = "1.0.96"
+APP_VERSION = "1.0.97"
 GIT_COMMIT = "dev"
 BUILD_TIMESTAMP = "dev"
 BUILD_MODE = "source"
-INSTALLER_VERSION = "1.0.96"
+INSTALLER_VERSION = "1.0.97"
 BUILD_SCHEMA = "ayonix-build-identity-v1"
 
 

@@ -20,6 +20,8 @@
 #   AYX_ENGINE  this device's own Ayonix FRS engine, e.g. http://127.0.0.1:8100,
 #               for the feature extraction and recognition roles
 #   AYX_ENGINE_TOKEN_FILE  that engine's API key, in a file
+#   AYX_UPDATE  1: update a device that is paired already, with no key (the
+#               console's update button: gateway/installer/update.sh runs this)
 #
 # Installs the Ayonix gateway agent with face processing (OpenCV) as a
 # service, pairs it with the server, and starts it. Running it again updates
@@ -35,9 +37,10 @@ KEY="${AYX_KEY:-}"
 URL="${AYX_URL:-}"
 URL="${URL%/}"
 CA="${AYX_CA:-}"
-[ -n "$KEY" ] || die "AYX_KEY is not set: copy the whole command from the console's Gateways → Add NVR / AI box."
+UPDATE="${AYX_UPDATE:-}"
+[ -n "$KEY" ] || [ "$UPDATE" = 1 ] || die "AYX_KEY is not set: copy the whole command from the console's Gateways → Add NVR / AI box."
 [ -n "$URL" ] || die "AYX_URL is not set: copy the whole command from the console's Gateways → Add NVR / AI box."
-case "$KEY" in ayx_*) ;; *) die "AYX_KEY does not look like a connection key (ayx_…)." ;; esac
+[ -z "$KEY" ] || case "$KEY" in ayx_*) ;; *) die "AYX_KEY does not look like a connection key (ayx_…)." ;; esac
 case "$URL" in
   https://*) ;;
   http://127.0.0.1*|http://localhost*) ;;
@@ -78,7 +81,7 @@ API="$URL/functions/v1/gateway-api"
 
 # ── Linux (systemd) ──────────────────────────────────────────
 install_linux() {
-  local args=(--api "$API" --edge --model "$WORK/yunet.onnx")
+  local args=(--api "$API" --server "$URL" --edge --model "$WORK/yunet.onnx")
   [ -n "$CA" ] && args+=(--ca-file "$CA")
   [ -n "${AYX_NAME:-}" ] && args+=(--name "$AYX_NAME")
   [ -n "${AYX_KIND:-}" ] && args+=(--kind "$AYX_KIND")
@@ -199,6 +202,8 @@ EOF
   local pair_status=0
   if "$CLI" status --json 2>/dev/null | grep -q '"paired": true'; then
     say "Already paired — keeping it (to move this device: sudo ayonix-gateway unpair, then run this again)"
+  elif [ -z "$KEY" ]; then
+    die "This Mac is not paired: run the install command from the console's Gateways → Add NVR / AI box."
   else
     local args=(pair --api "$API")
     if [ -n "$CA" ]; then

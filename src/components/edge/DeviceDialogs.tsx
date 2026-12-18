@@ -53,7 +53,12 @@ function useJob(action: "update" | "uninstall") {
   return { run, reset, attempt, job, outcome, startError, starting: start.isPending };
 }
 
-export function DeviceSettingsDialog({ device, onClose }: { device: Gateway | null; onClose: () => void }) {
+export function DeviceSettingsDialog({ device, forUpdate = false, onClose }: {
+  device: Gateway | null;
+  /** Opened by the device's update icon: its agent is too old to update itself, so it is updated here once. */
+  forUpdate?: boolean;
+  onClose: () => void;
+}) {
   const update = useUpdateGateway();
   const installer = useInstallerAvailable();
   const job = useJob("update");
@@ -150,8 +155,15 @@ export function DeviceSettingsDialog({ device, onClose }: { device: Gateway | nu
           )}
         </div>
 
-        <div className="space-y-3 border-t border-border/30 pt-4">
+        <div className={`space-y-3 border-t border-border/30 pt-4 ${forUpdate ? "rounded ring-1 ring-primary/40 px-3 pb-3" : ""}`}
+          data-testid="update-the-agent">
           <p className="text-sm text-foreground">Update the agent</p>
+          {forUpdate && (
+            <p className="text-xs text-foreground">
+              This device's agent{device.version ? ` (${device.version})` : ""} cannot update itself yet. Update it here
+              once with its password; from then on, its update icon updates it in one click.
+            </p>
+          )}
           <p className="text-xs text-muted-foreground">
             Signs in to the device and runs the install again: it gets the agent this server has now, and keeps its
             pairing and cameras.
@@ -161,7 +173,7 @@ export function DeviceSettingsDialog({ device, onClose }: { device: Gateway | nu
               <label className="block flex-1 space-y-1.5">
                 <span className="text-xs text-muted-foreground">Password for {user.trim() || "the login"}</span>
                 <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password"
-                  disabled={updating} className={field} />
+                  disabled={updating} autoFocus={forUpdate} className={field} />
               </label>
               <button type="button" onClick={runUpdate} disabled={updating || !address.trim() || !user.trim() || !password}
                 className="flex items-center gap-2 rounded border border-border px-4 py-2 text-sm hover:bg-accent disabled:opacity-50">

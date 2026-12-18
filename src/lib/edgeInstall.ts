@@ -158,6 +158,16 @@ export interface DeviceCapabilities {
     builtin?: boolean;
     backend?: string;
   };
+  /** It updates itself when the console asks (agents from 1.0.97, Linux; gateway/service/self_update.py). */
+  self_update?: boolean;
+}
+
+/** How an update the console asked for is going, as the device reports it (stats.update). */
+export interface AgentUpdateReport {
+  state: "requested" | "running" | "done" | "failed";
+  detail?: string;
+  version?: string;
+  at: string;
 }
 
 /** How the device itself is doing (gateway/service/edge/sysinfo.py), with each heartbeat. */
@@ -200,6 +210,7 @@ export interface DeviceStats {
   gallery?: { size?: number; model_version?: string | null };
   config_error?: string | null;
   system?: SystemState;
+  update?: AgentUpdateReport;
   at?: string;
 }
 

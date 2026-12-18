@@ -4,6 +4,7 @@ import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 import type { ConnectionCode, DeviceCapabilities, DeviceStats, EdgeKind, EdgePlatform, EdgeRole, GalleryFacts } from "@/lib/edgeInstall";
+import { PENDING_LIMIT_MS, updateInFlight } from "@/lib/agentUpdate";
 
 const API_BASE = functionUrl("gateway-api");
 const ANON_KEY = SUPABASE_ANON_KEY;
@@ -72,14 +73,72 @@ export interface GatewayCommand {
   updated_at: string;
 }
 
+const PENDING_KEY = ["agent-update-pending"];
+
 export function useGateways() {
+  const qc = useQueryClient();
   const { currentTenant } = useTenant();
   const tenantId = currentTenant?.id ?? "";
   return useQuery({
     queryKey: ["gateways", tenantId],
     queryFn: () => api(`/gateways?tenant_id=${tenantId}`) as Promise<Gateway[]>,
     enabled: !!tenantId,
-    refetchInterval: 15000, // auto-refresh status
+    // Their state, every 15 s; every 4 s while a device updates, so that its
+    // new version shows as soon as it reports it.
+    refetchInterval: (query) => {
+      const now = Date.now();
+      const asked = Object.values(qc.getQueryData<Record<string, number>>(PENDING_KEY) ?? {});
+      const busy = asked.some((t) => now - t < PENDING_LIMIT_MS) || (query.state.data ?? []).some((g) => updateInFlight(g, now));
+      return busy ? 4000 : 15000;
+    },
+  });
+}
+
+/** The agent this server gives devices (/edge/version.json, made with its install package). */
+export function useAgentRelease() {
+  return useQuery({
+    queryKey: ["agent-release"],
+    queryFn: async (): Promise<{ agent: string } | null> => {
+      // Served beside the console on a self-hosted server; elsewhere there is none.
+      const res = await fetch("/edge/version.json", { cache: "no-store" });
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      const agent = typeof data?.agent === "string" && /^\d+(\.\d+){1,3}$/.test(data.agent) ? data.agent : null;
+      return agent ? { agent } : null;
+    },
+    staleTime: 5 * 60_000,
+    refetchInterval: 10 * 60_000,
+    retry: false,
+  });
+}
+
+/** When this console asked each device for an update (by device id), until the device reports it. */
+export function useAgentUpdatePending(): Record<string, number> {
+  const { data } = useQuery({
+    queryKey: PENDING_KEY,
+    queryFn: () => ({}) as Record<string, number>,
+    initialData: {},
+    staleTime: Infinity,
+    gcTime: Infinity,
+  });
+  return data;
+}
+
+/** The update button: the device installs this server's agent again and restarts. */
+export function useAgentUpdate() {
+  const qc = useQueryClient();
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+  return useMutation({
+    mutationFn: (v: { id: string; version?: string }) =>
+      api(`/gateways/${v.id}/agent-update`, {
+        method: "POST",
+        body: JSON.stringify({ tenant_id: tenantId, version: v.version }),
+      }) as Promise<GatewayCommand>,
+    onSuccess: (_cmd, v) => {
+      qc.setQueryData<Record<string, number>>(PENDING_KEY, (m) => ({ ...(m ?? {}), [v.id]: Date.now() }));
+      qc.invalidateQueries({ queryKey: ["gateways", tenantId] });
+    },
   });
 }
 

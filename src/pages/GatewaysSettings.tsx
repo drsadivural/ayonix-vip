@@ -29,6 +29,12 @@ const GatewaysSettings = () => {
   const [scanning, setScanning] = useState<Gateway | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [modifying, setModifying] = useState<Gateway | null>(null);
+  // Modify opened by a device's update icon: its agent is updated with the password.
+  const [modifyForUpdate, setModifyForUpdate] = useState(false);
+  const modify = (d: Gateway, forUpdate = false) => {
+    setModifying(d);
+    setModifyForUpdate(forUpdate);
+  };
   const [removing, setRemoving] = useState<Gateway | null>(null);
   const [checking, setChecking] = useState<CameraRow | null>(null);
   // A device just added: its cameras open once the list has it.
@@ -51,6 +57,18 @@ const GatewaysSettings = () => {
   useEffect(() => {
     if (deviceParam) document.getElementById(`device-${deviceParam}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [deviceParam, devices.length]);
+  // From an update icon elsewhere (the Devices tree, the dashboard): the
+  // device's agent cannot update itself, so Modify opens to update it.
+  const updateParam = params.get("update");
+  useEffect(() => {
+    if (updateParam !== "1" || !deviceParam || !canManage) return;
+    const d = devices.find((x) => x.id === deviceParam);
+    if (!d) return;
+    modify(d, true);
+    params.delete("update");
+    setParams(params, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [updateParam, deviceParam, devices, canManage]);
 
   const editing: CameraRow | null = useMemo(
     () => (editingId ? cameras.find((c) => c.id === editingId) ?? null : null),
@@ -85,14 +103,15 @@ const GatewaysSettings = () => {
         canManage={canManage}
         onScan={setScanning}
         onEditCamera={(c) => setEditingId(c.id)}
-        onModify={setModifying}
+        onModify={(d) => modify(d)}
+        onUpdateWithPassword={(d) => modify(d, true)}
         onRemove={setRemoving}
         onCheckCamera={setChecking}
       />
 
       <ScanCamerasDialog device={scanning} existing={cameras} onClose={() => setScanning(null)} />
       <CameraEditorDialog camera={canManage ? editing : null} devices={devices} onClose={closeEditor} />
-      <DeviceSettingsDialog device={canManage ? modifying : null} onClose={() => setModifying(null)} />
+      <DeviceSettingsDialog device={canManage ? modifying : null} forUpdate={modifyForUpdate} onClose={() => setModifying(null)} />
       <RemoveDeviceDialog device={canManage ? removing : null} cameras={cameras} onClose={() => setRemoving(null)} />
       <CameraCheckDialog
         camera={checking}
