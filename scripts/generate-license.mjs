@@ -3,6 +3,8 @@
  * Ayonix FRS licence generator. Runs on the vendor's own computer with plain
  * Node.js (18 or later), nothing to install: copy this one file anywhere.
  *
+ *   node generate-license.mjs                     (asks: company, server ID,
+ *                                                  cameras, days)
  *   node generate-license.mjs --customer "Microtech BD" --cameras 16 --days 365
  *   node generate-license.mjs --customer "Acme" --cameras 4 --expires 2027-12-31
  *   node generate-license.mjs --verify <licence key>
@@ -19,9 +21,12 @@
  *   --edition NAME     Enterprise (default), Local or Trial
  *   --keys FILE        the signing key (default ~/.ayonix-license-keys.json)
  *   --out FILE         also write the licence key to FILE
+ *   --ask              ask for what the options leave out, even when the
+ *                      answers come from a pipe (in a terminal it always asks)
  *
  * The licence key goes to standard output on its own (so `> key.txt` or
- * `| pbcopy` takes just the key); everything else goes to standard error.
+ * `| pbcopy` takes just the key); everything else goes to standard error. In
+ * a terminal on a Mac it is also put on the clipboard.
  *
  * The signing key file holds the PRIVATE key: whoever has it can issue
  * licences. It is created readable by you only, and nothing here ever prints
@@ -32,9 +37,11 @@
  */
 
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, platform } from "node:os";
 import { resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 
 const PRODUCT = "FRS";
 const EDITIONS = ["Enterprise", "Local", "Trial"];
@@ -128,63 +135,145 @@ if (has("verify")) {
 }
 
 // ── a licence ──────────────────────────────────────────────────────────────
-const camerasArg = arg("cameras") ?? arg("max-cameras");
-if (camerasArg === null) fail("Say how many cameras: --cameras N");
-const cameras = Number(camerasArg);
-if (!Number.isInteger(cameras) || cameras < 0 || cameras > 100000) fail("--cameras must be a whole number from 0 to 100000");
+const SERVER_ID = /^[0-9A-F]{5}(-[0-9A-F]{5}){3}$/i;
 
-const now = new Date();
-let expiry;
-const daysArg = arg("days");
-const expiresArg = arg("expires");
-if (daysArg !== null && expiresArg !== null) fail("Give --days or --expires, not both");
-if (daysArg !== null) {
-  const days = Number(daysArg);
-  if (!Number.isInteger(days) || days < 1 || days > 36500) fail("--days must be a whole number from 1 to 36500");
-  expiry = new Date(now.getTime() + days * 86_400_000);
-} else if (expiresArg !== null) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(expiresArg)) fail("--expires must be a date, YYYY-MM-DD");
-  expiry = new Date(`${expiresArg}T23:59:59.000Z`);
-  if (!Number.isFinite(expiry.getTime()) || expiry <= now) fail("--expires must be a real date in the future");
-} else {
-  fail("Say how long it lasts: --days N, or --expires YYYY-MM-DD");
-}
-
-const edition = arg("edition") ?? "Enterprise";
-if (!EDITIONS.includes(edition)) fail(`--edition must be one of ${EDITIONS.join(", ")}`);
-const customer = arg("customer") ?? undefined;
-if (customer !== undefined && (customer.length > 200 || /[\u0000-\u001f]/.test(customer))) fail("--customer is too long or has control characters");
-
-const serverArg = arg("server");
-if (serverArg !== null && !/^[0-9A-F]{5}(-[0-9A-F]{5}){3}$/i.test(serverArg)) {
-  fail("--server must be a Server ID as the License page shows it: XXXXX-XXXXX-XXXXX-XXXXX");
-}
-
-const { privateKey } = loadKeys();
-const payload = {
-  licenseId: randomUUID(),
-  customerName: customer,
-  product: PRODUCT,
-  edition,
-  seats: 1,
-  expiryUtc: expiry.toISOString(),
-  issuedUtc: now.toISOString(),
-  machineBinding: serverArg ? { enabled: true, machineId: serverArg.toUpperCase() } : { enabled: false },
-  features: { maxCameras: cameras, onvif: true, rtsp: true, faceRecognition: true },
+/** Each value: a check that returns the value, or why it is not one. */
+const checks = {
+  customer(v) {
+    const t = String(v ?? "").trim();
+    if (!t) return { error: "the company name is needed" };
+    if (t.length > 200 || /[\u0000-\u001f]/.test(t)) return { error: "the company name is too long or has control characters" };
+    return { value: t };
+  },
+  server(v) {
+    const t = String(v ?? "").trim();
+    if (!t) return { value: null };
+    if (!SERVER_ID.test(t)) return { error: "a Server ID looks like XXXXX-XXXXX-XXXXX-XXXXX, as the License page shows it" };
+    return { value: t.toUpperCase() };
+  },
+  cameras(v) {
+    const n = Number(String(v ?? "").trim());
+    if (String(v ?? "").trim() === "" || !Number.isInteger(n) || n < 0 || n > 100000) return { error: "the number of cameras is a whole number from 0 to 100000" };
+    return { value: n };
+  },
+  days(v) {
+    const n = Number(String(v ?? "").trim());
+    if (String(v ?? "").trim() === "" || !Number.isInteger(n) || n < 1 || n > 36500) return { error: "the number of days is a whole number from 1 to 36500" };
+    return { value: n };
+  },
 };
-const payloadBytes = Buffer.from(JSON.stringify(payload), "utf8");
-const licenceKey = `${b64url(payloadBytes)}.${b64url(sign(null, payloadBytes, privateKey))}`;
 
-say(`✓ Licence ${payload.licenseId}`);
-say(`  Customer: ${customer ?? "(none)"} · Edition: ${edition}`);
-say(`  Cameras:  ${cameras}`);
-say(`  Server:   ${serverArg ? serverArg.toUpperCase() : "any (not bound)"}`);
-say(`  Expires:  ${payload.expiryUtc}`);
-say(`  Activate it in the console: License → Activate License → paste the key.`);
-say();
-const out = arg("out");
-if (out) {
-  writeFileSync(resolve(out), `${licenceKey}\n`, { mode: 0o600 });
-  say(`  Also written to ${resolve(out)}`);
+function fromOption(name, check, label) {
+  const raw = arg(name);
+  if (raw === null) return undefined;
+  const r = check(raw);
+  if (r.error) fail(`--${label ?? name}: ${r.error}`);
+  return r.value;
 }
-process.stdout.write(`${licenceKey}\n`);
+
+async function main() {
+  const interactive = has("ask") || (process.stdin.isTTY && process.stderr.isTTY);
+  const daysArg = arg("days");
+  const expiresArg = arg("expires");
+  if (daysArg !== null && expiresArg !== null) fail("Give --days or --expires, not both");
+
+  let customer = fromOption("customer", checks.customer);
+  let server = fromOption("server", checks.server);
+  let cameras = fromOption("cameras", checks.cameras) ?? fromOption("max-cameras", checks.cameras, "max-cameras");
+  let days = fromOption("days", checks.days);
+
+  const now = new Date();
+  let expiry = null;
+  if (expiresArg !== null) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiresArg)) fail("--expires must be a date, YYYY-MM-DD");
+    expiry = new Date(`${expiresArg}T23:59:59.000Z`);
+    if (!Number.isFinite(expiry.getTime()) || expiry <= now) fail("--expires must be a real date in the future");
+  }
+
+  // What the options leave out: asked, one question at a time, again until it is right.
+  const missing = [
+    customer === undefined && ["customer", "Company name: "],
+    server === undefined && ["server", "Server ID (from the License page; Enter for any server): "],
+    cameras === undefined && ["cameras", "Number of cameras: "],
+    days === undefined && expiry === null && ["days", "Number of days: "],
+  ].filter(Boolean);
+  if (missing.length && !interactive) {
+    if (cameras === undefined) fail("Say how many cameras: --cameras N (or run it in a terminal to be asked)");
+    if (days === undefined && expiry === null) fail("Say how long it lasts: --days N, or --expires YYYY-MM-DD");
+  }
+  if (missing.length && interactive) {
+    const rl = createInterface({ input: process.stdin, output: process.stderr, terminal: !!process.stdin.isTTY });
+    const lines = rl[Symbol.asyncIterator]();
+    const ask = async (question) => {
+      process.stderr.write(question);
+      const { value, done } = await lines.next();
+      if (done) fail("No answer: stopped.");
+      if (!process.stdin.isTTY) process.stderr.write(`${value}\n`);
+      return value;
+    };
+    try {
+      for (const [key, question] of missing) {
+        for (;;) {
+          const r = checks[key](await ask(question));
+          if (!r.error) {
+            if (key === "customer") customer = r.value;
+            if (key === "server") server = r.value;
+            if (key === "cameras") cameras = r.value;
+            if (key === "days") days = r.value;
+            break;
+          }
+          say(`  ✗ ${r.error}: try again.`);
+        }
+      }
+    } finally {
+      rl.close();
+    }
+  }
+  if (expiry === null) expiry = new Date(now.getTime() + days * 86_400_000);
+
+  const edition = arg("edition") ?? "Enterprise";
+  if (!EDITIONS.includes(edition)) fail(`--edition must be one of ${EDITIONS.join(", ")}`);
+
+  const { privateKey } = loadKeys();
+  const payload = {
+    licenseId: randomUUID(),
+    customerName: customer || undefined,
+    product: PRODUCT,
+    edition,
+    seats: 1,
+    expiryUtc: expiry.toISOString(),
+    issuedUtc: now.toISOString(),
+    machineBinding: server ? { enabled: true, machineId: server } : { enabled: false },
+    features: { maxCameras: cameras, onvif: true, rtsp: true, faceRecognition: true },
+  };
+  const payloadBytes = Buffer.from(JSON.stringify(payload), "utf8");
+  const licenceKey = `${b64url(payloadBytes)}.${b64url(sign(null, payloadBytes, privateKey))}`;
+
+  say();
+  say(`✓ Licence made`);
+  say(`  Company:  ${customer || "(none)"} · Edition: ${edition}`);
+  say(`  Cameras:  ${cameras}`);
+  say(`  Server:   ${server ?? "any (not bound)"}`);
+  say(`  Expires:  ${payload.expiryUtc.slice(0, 10)}`);
+  say(`  Licence ID (for your records; it is not the key): ${payload.licenseId}`);
+  const out = arg("out");
+  if (out) {
+    writeFileSync(resolve(out), `${licenceKey}\n`, { mode: 0o600 });
+    say(`  The key is also in ${resolve(out)}`);
+  }
+  say();
+  if (process.stdout.isTTY) {
+    // In a terminal: the key on its own, and on a Mac on the clipboard too.
+    say("The licence key (the whole line below, from eyJ to the end):");
+    process.stdout.write(`\n${licenceKey}\n\n`);
+    const copied = platform() === "darwin" && spawnSync("pbcopy", { input: licenceKey }).status === 0;
+    say(copied ? "It is on the clipboard too." : "Copy it, all of it.");
+    say("On the server's License page: Activate License (or Replace with another key), click in the box, paste, Activate.");
+  } else {
+    // To a pipe or a file: just the key.
+    process.stdout.write(`${licenceKey}\n`);
+    say("The key went to the pipe or file. On the server's License page: Activate License (or Replace with another key), paste, Activate.");
+  }
+}
+
+main().catch((e) => fail(e?.message ?? String(e)));

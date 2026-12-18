@@ -55,3 +55,6 @@ ayonix_frs_1n*.tar.gz
 
 # Gateway packaging work directory (PyInstaller, Linux tarball)
 gateway/build/
+
+# MediaPipe's engine, copied from node_modules by scripts/vendor-mediapipe.mjs
+public/mediapipe/wasm/

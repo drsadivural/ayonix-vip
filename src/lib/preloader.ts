@@ -16,9 +16,13 @@ const ANON_KEY = SUPABASE_ANON_KEY;
 
 // ─── MediaPipe Detector Singletons ───
 
-const MP_WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.32/wasm";
-const MP_MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
-const MP_FACE_LANDMARKER_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task";
+// From this server, not the internet: the console runs offline. The engine is
+// copied from the installed package at build time (scripts/vendor-mediapipe.mjs);
+// the models are committed in public/mediapipe/models.
+const MP_BASE = `${import.meta.env.BASE_URL ?? "/"}mediapipe`;
+const MP_WASM_URL = `${MP_BASE}/wasm`;
+const MP_MODEL_URL = `${MP_BASE}/models/blaze_face_short_range.tflite`;
+const MP_FACE_LANDMARKER_URL = `${MP_BASE}/models/face_landmarker.task`;
 
 /**
  * Run one inference on a blank frame so MediaPipe builds its graph and

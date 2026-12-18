@@ -189,6 +189,31 @@ describe("the generator on the vendor's computer", () => {
     expect(readFileSync(keys, "utf8")).toBe(before);
   });
 
+  it("asks for company, server, cameras and days, again until each is right", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ayx-lic-"));
+    const keys = join(dir, "keys.json");
+    execFileSync(process.execPath, [script, "--keys", keys, "--keygen"], { stdio: "ignore" });
+    const server = await serverIdFrom("mil's secret");
+    const out = spawnSync(process.execPath, [script, "--keys", keys, "--ask"], {
+      encoding: "utf8",
+      input: `Microtech BD\nnot-an-id\n${server}\nforty\n48\n3650\n`,
+    });
+    expect(out.status).toBe(0);
+    expect(out.stderr).toContain("Company name: ");
+    expect(out.stderr).toContain("Server ID (from the License page; Enter for any server): ");
+    expect(out.stderr).toMatch(/Server ID looks like XXXXX-XXXXX-XXXXX-XXXXX.*try again/);
+    expect(out.stderr).toMatch(/number of cameras is a whole number.*try again/);
+    expect(out.stderr).toMatch(/Licence ID \(for your records; it is not the key\)/);
+    const publicKey = spawnSync(process.execPath, [script, "--keys", keys, "--public-key"], { encoding: "utf8" }).stdout.trim();
+    const r = await checkLicenseKey(out.stdout.trim(), { publicKey, serverId: server });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.maxCameras).toBe(48);
+      expect(r.payload.customerName).toBe("Microtech BD");
+      expect(Math.round((Date.parse(r.expiresAt) - Date.now()) / 86_400_000)).toBe(3650);
+    }
+  });
+
   it("asks for the cameras and the length, and checks them", () => {
     const dir = mkdtempSync(join(tmpdir(), "ayx-lic-"));
     const keys = join(dir, "keys.json");
