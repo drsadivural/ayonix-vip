@@ -720,6 +720,21 @@ const en: Record<string, string> = {
   "login.themeDark": "Dark theme",
   "login.themeLight": "Light theme",
   "login.language": "Language",
+  // Change password (account menu)
+  "topbar.changePassword": "Change password",
+  "password.title": "Change your password",
+  "password.intro": "Enter your current password, then the new one twice.",
+  "password.current": "Current password",
+  "password.new": "New password",
+  "password.confirm": "New password again",
+  "password.save": "Change password",
+  "password.rules": "At least 8 characters.",
+  "password.tooShort": "The new password needs at least 8 characters.",
+  "password.mismatch": "The two new passwords are not the same.",
+  "password.wrongCurrent": "The current password is wrong.",
+  "password.same": "The new password must be different from the current one.",
+  "password.done": "Your password has been changed.",
+  "password.show": "Show passwords",
 };
 
 export default en;

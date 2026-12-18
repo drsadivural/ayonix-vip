@@ -381,6 +381,21 @@ const es: Record<string, string> = {
   "login.themeDark": "Tema oscuro",
   "login.themeLight": "Tema claro",
   "login.language": "Idioma",
+  // Change password (account menu)
+  "topbar.changePassword": "Cambiar contraseña",
+  "password.title": "Cambiar su contraseña",
+  "password.intro": "Escriba su contraseña actual y luego la nueva dos veces.",
+  "password.current": "Contraseña actual",
+  "password.new": "Nueva contraseña",
+  "password.confirm": "Repita la nueva contraseña",
+  "password.save": "Cambiar contraseña",
+  "password.rules": "Al menos 8 caracteres.",
+  "password.tooShort": "La nueva contraseña necesita al menos 8 caracteres.",
+  "password.mismatch": "Las dos contraseñas nuevas no coinciden.",
+  "password.wrongCurrent": "La contraseña actual no es correcta.",
+  "password.same": "La nueva contraseña debe ser distinta de la actual.",
+  "password.done": "Su contraseña ha cambiado.",
+  "password.show": "Mostrar contraseñas",
 };
 
 export default es;

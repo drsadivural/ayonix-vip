@@ -422,6 +422,40 @@ old pairing lived in the old database.
 
 The browser's webcam in Verification needs nothing extra.
 
+## Licences
+
+Each company needs a licence: without a valid one the console stops (it
+shows only the License page), and the server detects and recognises no faces
+for it. The recognition API refuses, devices are given no cameras to run, and
+their faces are not taken in. A licence says how many cameras the company may
+have: the database refuses more, and devices run only that many. A free-test
+company runs without one, as before.
+
+Licences are signed with the vendor's private key, on the vendor's own
+computer; the server has only the public key
+(`supabase/functions/_shared/license.ts`, or `AYONIX_LICENSE_PUBLIC_KEY` in
+the server's `.env`). To issue one, with Node.js 18 or later and nothing else:
+
+```bash
+# Once, if there is no ~/.ayonix-license-keys.json yet (never replaces one):
+node scripts/generate-license.mjs --keygen
+
+# A licence: how many cameras, for how long, for whom, for which server.
+node scripts/generate-license.mjs --customer "Acme" --cameras 16 --days 365 \
+  --server XXXXX-XXXXX-XXXXX-XXXXX | pbcopy
+```
+
+- `--server` binds the licence to one server: copy the **Server ID** from that
+  server's License page. Without it, the licence works on any server.
+- `--expires 2027-12-31` instead of `--days`; `--edition Local|Trial`;
+  `--out key.txt`; `--verify <key>` shows what a key says.
+- The key is printed on its own line (so `| pbcopy` copies just the key). An
+  administrator pastes it under **License → Activate License**; the server
+  checks it before it takes it, and says why if it does not.
+- `~/.ayonix-license-keys.json` is the private key: whoever has it can issue
+  licences. It is readable by its owner only, and nothing prints it. Back it
+  up somewhere safe; a new one would not match the servers' public key.
+
 ## Updating Supabase
 
 The Supabase services are pinned to the versions upstream's self-hosting setup

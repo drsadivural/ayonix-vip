@@ -21,6 +21,8 @@ const h = vi.hoisted(() => ({
   commands: {} as Record<string, unknown>,
   devices: [] as unknown[],
   cameras: [] as unknown[],
+  added: [] as Record<string, unknown>[],
+  licence: null as null | { cameras: { used: number; max: number | null } },
 }));
 
 vi.mock("@/hooks/useGateways", () => {
@@ -48,7 +50,7 @@ vi.mock("@/hooks/useGateways", () => {
     useUpdateGateway: () => ({ isPending: false, mutate: (c: unknown, cb?: Cb) => { h.updates.push(c); cb?.onSuccess?.(c); } }),
     useRemoveGateway: () => ({ isPending: false, mutate: (c: unknown, cb?: Cb) => { h.removals.push(c); cb?.onSuccess?.(c); } }),
     useUpdateEdgeCamera: () => ({ isPending: false, mutate: (c: unknown, cb?: Cb) => { h.cameraUpdates.push(c); cb?.onSuccess?.(c); } }),
-    useAddEdgeCamera: () => ({ isPending: false, mutateAsync: vi.fn() }),
+    useAddEdgeCamera: () => ({ isPending: false, mutateAsync: async (c: Record<string, unknown>) => { h.added.push(c); return { id: "new" }; } }),
     // The scan: it finds one camera.
     useCreateCommand: () => ({ isPending: false, mutate: (_c: unknown, cb?: Cb) => cb?.onSuccess?.({ id: "scan-1" }) }),
     usePollCommand: (id: string | null) => ({ data: id ? h.commands[id] : undefined }),
@@ -64,6 +66,9 @@ vi.mock("@/hooks/useCameras", () => ({
 }));
 vi.mock("@/contexts/TenantContext", () => ({ useTenant: () => ({ currentTenant: { id: "t1", company_name: "Acme" } }) }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ hasPermission: () => true }) }));
+vi.mock("@/contexts/LicenseContext", () => ({
+  useLicense: () => (h.licence ? { license: h.licence, recheck: async () => {} } : null),
+}));
 
 import GatewaysSettings from "@/pages/GatewaysSettings";
 import { ApiError } from "@/hooks/useGateways";
@@ -91,7 +96,7 @@ const renderPage = () =>
 beforeEach(() => {
   Object.assign(h, {
     available: { available: true }, start: null, startCalls: [], job: undefined, updates: [], removals: [],
-    cameraUpdates: [], cameraDeletes: [], checks: [], commands: {}, devices: [], cameras: [],
+    cameraUpdates: [], cameraDeletes: [], checks: [], commands: {}, devices: [], cameras: [], added: [], licence: null,
   });
 });
 
@@ -249,19 +254,43 @@ describe("a device and its cameras, once added", () => {
     expect(h.removals).toEqual([{ id: BOX, removeCameras: false }]);
   });
 
-  it("checks new cameras with their login before adding them", async () => {
-    h.commands["scan-1"] = {
-      status: "DONE",
-      result: { devices: [{ ip: "192.168.1.64", port: 80, vendor: "Hikvision", model: "DS-2CD2143", onvif_xaddr: "http://192.168.1.64/onvif/device_service" }] },
-    };
+  const SCAN = {
+    status: "DONE",
+    result: { devices: [{ ip: "192.168.1.64", port: 80, vendor: "Hikvision", model: "DS-2CD2143", onvif_xaddr: "http://192.168.1.64/onvif/device_service" }] },
+  };
+
+  it("configures cameras as the mockup lays it out", () => {
+    h.commands["scan-1"] = SCAN;
     h.cameras = [];
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "Add cameras" }));
-    const dialog = screen.getByRole("dialog");
+    const dialog = screen.getByTestId("configure-cameras");
+    expect(within(dialog).getByRole("heading", { name: "Configure cameras" })).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Gate box");
+    expect(dialog).toHaveTextContent("Online");
+    expect(within(dialog).getByRole("tab", { name: "Discover cameras" })).toHaveAttribute("aria-selected", "true");
+    expect(within(dialog).getByRole("tab", { name: "Add stream address" })).toHaveAttribute("aria-selected", "false");
+    expect(dialog).toHaveTextContent("1 camera found");
+    // What the device has said it can do, and what it has not.
+    const modes = within(dialog).getByRole("radiogroup", { name: "Face processing mode" });
+    expect(within(modes).getByRole("radio", { name: "Face detection" })).toBeChecked();
+    expect(within(modes).getByText("Available")).toBeInTheDocument();
+    expect(within(modes).getAllByText("Capability unconfirmed")).toHaveLength(2);
+    expect(dialog).toHaveTextContent("Falls back to server processing until the Ayonix engine is available.");
+    expect(within(dialog).getByTestId("selected-count")).toHaveTextContent("0 cameras selected");
+    expect(within(dialog).getByRole("button", { name: /^Add cameras$/ })).toBeDisabled();
+  });
+
+  it("checks new cameras with their login, then adds them with the chosen mode", async () => {
+    h.commands["scan-1"] = SCAN;
+    h.cameras = [];
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Add cameras" }));
+    const dialog = screen.getByTestId("configure-cameras");
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "Add 192.168.1.64" }));
     fireEvent.change(within(dialog).getByLabelText("Camera username"), { target: { value: "admin" } });
     fireEvent.change(within(dialog).getByLabelText("Camera password"), { target: { value: "pw" } });
-    expect(within(dialog).getByRole("button", { name: "Add without checking" })).toBeInTheDocument();
+    expect(within(dialog).getByTestId("selected-count")).toHaveTextContent("1 camera selected");
     await act(async () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Check 1 camera" }));
     });
@@ -276,7 +305,42 @@ describe("a device and its cameras, once added", () => {
     // The device answered: the next poll brings the snapshot.
     fireEvent.change(within(dialog).getByLabelText("Name for 192.168.1.64"), { target: { value: "Gate camera" } });
     expect(await within(dialog).findByTestId("camera-check")).toHaveTextContent("2560 × 1440");
-    expect(await within(dialog).findByRole("button", { name: "Add 1 camera" })).toBeInTheDocument();
+    expect(await within(dialog).findByRole("button", { name: "Check again" })).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Face recognition" }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: /^Add cameras$/ }));
+    });
+    expect(h.added).toEqual([expect.objectContaining({
+      name: "Gate camera", gateway_id: BOX, edge_role: "recognition", ip: "192.168.1.64", username: "admin", password: "pw",
+    })]);
+  });
+
+  it("adds a camera by its stream address", async () => {
+    h.commands["scan-1"] = SCAN;
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Add cameras" }));
+    const dialog = screen.getByTestId("configure-cameras");
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Add stream address" }));
+    fireEvent.change(within(dialog).getByPlaceholderText("e.g. Lobby entrance"), { target: { value: "Lobby" } });
+    fireEvent.change(within(dialog).getByPlaceholderText(/rtsp:\/\//), { target: { value: "rtsp://192.168.1.70/live" } });
+    expect(within(dialog).getByTestId("selected-count")).toHaveTextContent("1 stream address");
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Add camera" }));
+    });
+    expect(h.added).toEqual([{ name: "Lobby", gateway_id: BOX, edge_role: "detection", rtsp_url: "rtsp://192.168.1.70/live" }]);
+  });
+
+  it("adds no more cameras than the licence allows", () => {
+    h.commands["scan-1"] = SCAN;
+    h.cameras = [];
+    h.licence = { cameras: { used: 16, max: 16 } };
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Add cameras" }));
+    const dialog = screen.getByTestId("configure-cameras");
+    expect(within(dialog).getByTestId("selected-count")).toHaveTextContent("0 more allowed by the licence");
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Add 192.168.1.64" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("The licence allows 16 cameras and all are in use");
+    expect(within(dialog).getByRole("button", { name: /^Add cameras$/ })).toBeDisabled();
   });
 });
 

@@ -1,0 +1,138 @@
+/**
+ * Event history: double-clicking an event shows its face large, beside the
+ * matched person's enrolment photo, with zoom and the arrow keys. And the
+ * account menu's Change password.
+ */
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import en from "@/locales/en";
+
+const h = vi.hoisted(() => ({
+  signIn: [] as unknown[],
+  updates: [] as unknown[],
+  signInError: null as null | { message: string },
+  updateError: null as null | { message: string; code?: string },
+}));
+
+vi.mock("@/contexts/I18nContext", () => ({ useI18n: () => ({ t: (k: string) => en[k] ?? k }) }));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", email: "tushar@example.com" } }) }));
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: {
+    auth: {
+      signInWithPassword: async (x: unknown) => { h.signIn.push(x); return { error: h.signInError }; },
+      updateUser: async (x: unknown) => { h.updates.push(x); return { error: h.updateError }; },
+    },
+  },
+}));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("@/hooks/usePersonThumbnail", () => ({
+  usePersonThumbnail: (id: string | null) => ({ data: id === "p-ada" ? "https://frs.test/enrolled-ada.jpg" : null }),
+}));
+vi.mock("@/hooks/useEventHistory", () => ({
+  useEventHistory: () => ({
+    loading: false, hasMore: false, loadMore: () => {}, isLive: false,
+    events: [
+      {
+        id: "e1", timestamp: "2026-12-18T09:30:00Z", cameraId: "c1", cameraName: "Front door", eventType: "RECOGNIZED",
+        personId: "p-ada", personName: "Ada", personTags: [], confidence: 0.912, thumbnailUrl: "https://frs.test/face-1.jpg",
+        matched: true, metadata: { source: "edge" }, trackId: "t-9", durationSeconds: 2.5, frameCount: 40,
+      },
+      {
+        id: "e2", timestamp: "2026-12-18T09:29:00Z", cameraId: "c1", cameraName: "Front door", eventType: "UNKNOWN",
+        personId: null, personName: null, personTags: [], confidence: 0, thumbnailUrl: "https://frs.test/face-2.jpg",
+        matched: false, metadata: null,
+      },
+    ],
+  }),
+}));
+
+import EventHistory from "@/pages/EventHistory";
+import { ChangePasswordDialog } from "@/components/ChangePasswordDialog";
+
+// The event list loads more as its end scrolls into view: jsdom has no observer.
+class NoObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+beforeEach(() => {
+  Object.assign(h, { signIn: [], updates: [], signInError: null, updateError: null });
+  vi.stubGlobal("IntersectionObserver", NoObserver);
+});
+
+describe("an event, large", () => {
+  it("opens on a double-click, with the face beside the enrolment photo", () => {
+    render(<MemoryRouter><EventHistory /></MemoryRouter>);
+    fireEvent.doubleClick(screen.getAllByTestId("event-row")[0]);
+    const dialog = screen.getByTestId("event-face-dialog");
+    expect(within(dialog).getByRole("img", { name: "The face the camera caught: Ada" })).toHaveAttribute("src", "https://frs.test/face-1.jpg");
+    expect(within(dialog).getByRole("img", { name: "Enrolment photo of Ada" })).toHaveAttribute("src", "https://frs.test/enrolled-ada.jpg");
+    expect(dialog).toHaveTextContent("91.2% match");
+    expect(dialog).toHaveTextContent("1 of 2");
+    expect(dialog).toHaveTextContent("2.5 s (40 frames)");
+  });
+
+  it("zooms in on the face, and steps through events with the arrow keys", () => {
+    render(<MemoryRouter><EventHistory /></MemoryRouter>);
+    fireEvent.doubleClick(screen.getAllByTestId("event-row")[0]);
+    let dialog = screen.getByTestId("event-face-dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Zoom in" }));
+    expect(within(dialog).getByRole("button", { name: "Whole face" })).toBeInTheDocument();
+    act(() => { fireEvent.keyDown(window, { key: "ArrowRight" }); });
+    dialog = screen.getByTestId("event-face-dialog");
+    expect(within(dialog).getByRole("img", { name: "The face the camera caught: Unknown" })).toHaveAttribute("src", "https://frs.test/face-2.jpg");
+    expect(within(dialog).queryByRole("img", { name: /Enrolment photo/ })).not.toBeInTheDocument();
+    expect(dialog).toHaveTextContent("2 of 2");
+    // Back to the whole face for another event.
+    expect(within(dialog).getByRole("button", { name: "Zoom in" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: /Older/ })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: /Newer/ }));
+    expect(screen.getByTestId("event-face-dialog")).toHaveTextContent("1 of 2");
+  });
+
+  it("is also a button in an event's details, for the keyboard", () => {
+    render(<MemoryRouter><EventHistory /></MemoryRouter>);
+    fireEvent.click(screen.getAllByTestId("event-row")[1]);
+    fireEvent.click(screen.getByRole("button", { name: "See the face larger" }));
+    expect(screen.getByTestId("event-face-dialog")).toHaveTextContent("2 of 2");
+  });
+});
+
+describe("changing one's password", () => {
+  const fill = (current: string, next: string, again: string) => {
+    fireEvent.change(screen.getByLabelText("Current password"), { target: { value: current } });
+    fireEvent.change(screen.getByLabelText("New password"), { target: { value: next } });
+    fireEvent.change(screen.getByLabelText("New password again"), { target: { value: again } });
+    fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+  };
+
+  it("checks the new password before asking the server", () => {
+    render(<ChangePasswordDialog open onOpenChange={() => {}} />);
+    fill("OldPassword9", "short", "short");
+    expect(screen.getByRole("alert")).toHaveTextContent("at least 8 characters");
+    fill("OldPassword9", "NewPassword1", "NewPassword2");
+    expect(screen.getByRole("alert")).toHaveTextContent("not the same");
+    fill("OldPassword9", "OldPassword9", "OldPassword9");
+    expect(screen.getByRole("alert")).toHaveTextContent("different from the current one");
+    expect(h.signIn).toEqual([]);
+  });
+
+  it("refuses a wrong current password", async () => {
+    h.signInError = { message: "Invalid login credentials" };
+    render(<ChangePasswordDialog open onOpenChange={() => {}} />);
+    fill("wrong-one", "NewPassword1", "NewPassword1");
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("The current password is wrong."));
+    expect(h.updates).toEqual([]);
+  });
+
+  it("changes it after the current one checks", async () => {
+    const onOpenChange = vi.fn();
+    render(<ChangePasswordDialog open onOpenChange={onOpenChange} />);
+    fill("OldPassword9", "NewPassword1", "NewPassword1");
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(h.signIn).toEqual([{ email: "tushar@example.com", password: "OldPassword9" }]);
+    expect(h.updates).toEqual([{ password: "NewPassword1" }]);
+  });
+});

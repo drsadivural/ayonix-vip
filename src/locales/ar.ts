@@ -715,6 +715,21 @@ const ar: Record<string, string> = {
   "login.themeDark": "المظهر الداكن",
   "login.themeLight": "المظهر الفاتح",
   "login.language": "اللغة",
+  // Change password (account menu)
+  "topbar.changePassword": "تغيير كلمة المرور",
+  "password.title": "تغيير كلمة المرور",
+  "password.intro": "أدخل كلمة المرور الحالية، ثم الجديدة مرتين.",
+  "password.current": "كلمة المرور الحالية",
+  "password.new": "كلمة المرور الجديدة",
+  "password.confirm": "أعد كتابة كلمة المرور الجديدة",
+  "password.save": "تغيير كلمة المرور",
+  "password.rules": "8 أحرف على الأقل.",
+  "password.tooShort": "يجب أن تتكون كلمة المرور الجديدة من 8 أحرف على الأقل.",
+  "password.mismatch": "كلمتا المرور الجديدتان غير متطابقتين.",
+  "password.wrongCurrent": "كلمة المرور الحالية غير صحيحة.",
+  "password.same": "يجب أن تختلف كلمة المرور الجديدة عن الحالية.",
+  "password.done": "تم تغيير كلمة المرور.",
+  "password.show": "إظهار كلمات المرور",
 };
 
 export default ar;

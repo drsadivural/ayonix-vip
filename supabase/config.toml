@@ -33,3 +33,6 @@ verify_jwt = false
 
 [functions.watchlist-api]
 verify_jwt = false
+
+[functions.license-api]
+verify_jwt = false

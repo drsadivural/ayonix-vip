@@ -4,6 +4,10 @@ import {
   DEVICE_KEY_RE, edgeCameraStatuses, float32ToBase64, formatCode, generateDeviceKey, matchFloor, normalizeCode,
   parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, reportedConfidence, scrubSecrets,
 } from "../_shared/edge.ts";
+import { companyLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
+
+// This server, for licences bound to one (see _shared/license.ts).
+const SERVER_ID = await serverIdFrom(Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -50,8 +54,18 @@ const RELAY_URL = (Deno.env.get("AYONIX_RELAY_URL") || "").replace(/\/+$/, "") |
 // the devices' network runs one; elsewhere the console gives the command.
 const INSTALLER_URL = (Deno.env.get("INSTALLER_URL") || "").replace(/\/+$/, "") || null;
 
-// deno-lint-ignore no-explicit-any
-async function installerCall(path: string, init: RequestInit = {}): Promise<{ status: number; body: any }> {
+/** What the installer answers (deploy/tencent/installer/main.ts), read field by field. */
+interface InstallerReply {
+  id?: string;
+  error?: string;
+  host_key?: string | null;
+  device?: unknown;
+  tenant_id?: string;
+  state?: string;
+  [field: string]: unknown;
+}
+
+async function installerCall(path: string, init: RequestInit = {}): Promise<{ status: number; body: InstallerReply }> {
   if (!INSTALLER_URL) {
     return { status: 501, body: { error: "This server cannot reach your devices by itself: use the install command instead." } };
   }
@@ -448,6 +462,37 @@ Deno.serve(async (req) => {
       return dev && dev.gateway_id === pathId ? dev : null;
     }
 
+    // ── licences: a device detects and recognises nothing for a company
+    // without a valid one, and runs only as many cameras as it allows: the
+    // company's first ones, in the order they were added ──
+    type DeviceLicence =
+      | { ok: true; allowed: Set<string> | null }
+      | { ok: false; refusal: { error: string; licence: string } };
+    async function deviceLicence(dev: Device): Promise<DeviceLicence> {
+      const lic = await companyLicence(sb, dev.tenant_id, { publicKey: Deno.env.get("AYONIX_LICENSE_PUBLIC_KEY") || undefined, serverId: SERVER_ID });
+      if (!lic.ok) return { ok: false, refusal: licenceRefusal(lic) };
+      if (lic.maxCameras === null) return { ok: true, allowed: null };
+      if (lic.maxCameras <= 0) return { ok: true, allowed: new Set() };
+      const { data } = await sb
+        .from("cameras")
+        .select("id")
+        .eq("tenant_id", dev.tenant_id)
+        .neq("kind", "NVR")
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true })
+        .limit(lic.maxCameras);
+      return { ok: true, allowed: new Set((data ?? []).map((r: { id: string }) => r.id)) };
+    }
+    /** The device may send faces from this camera, or the reason it may not. */
+    async function licensedFor(dev: Device, cameraId: string): Promise<Response | null> {
+      const lic = await deviceLicence(dev);
+      if (!lic.ok) return json(lic.refusal, 402);
+      if (lic.allowed && !lic.allowed.has(cameraId)) {
+        return json({ error: "This camera is beyond what the licence allows: its faces are not processed.", licence: "cameras" }, 402);
+      }
+      return null;
+    }
+
     // ========================
     // GATEWAY HEARTBEAT
     // ========================
@@ -487,7 +532,13 @@ Deno.serve(async (req) => {
           .not("edge_role", "is", null);
       }
 
-      return json({ ok: true, relay_url: RELAY_URL ?? undefined });
+      const lic = await deviceLicence(gwAuth);
+      return json({
+        ok: true,
+        relay_url: RELAY_URL ?? undefined,
+        licensed: lic.ok,
+        licence_error: lic.ok ? undefined : lic.refusal.error,
+      });
     }
 
     // ========================
@@ -706,8 +757,10 @@ Deno.serve(async (req) => {
       if (aErr) return aErr;
       const action = body?.action;
       if (action !== "install" && action !== "update" && action !== "uninstall") return err("action must be install, update or uninstall");
-      // deno-lint-ignore no-explicit-any
-      let device: any = null;
+      let device: {
+        id: string; tenant_id: string; name: string; kind: string; status: string;
+        address: string | null; ssh_port: number | null; ssh_user: string | null; ssh_host_key: string | null;
+      } | null = null;
       if (action !== "install") {
         if (typeof body.gateway_id !== "string" || !UUID_RE.test(body.gateway_id)) return err("gateway_id must be a device's id");
         const { data } = await sb
@@ -739,8 +792,8 @@ Deno.serve(async (req) => {
             tenant_id,
             code: randomCode(12),
             key_hash: await hashToken(key),
-            name: action === "install" ? str(body.name, 100) : device.name,
-            kind: action === "install" ? pickKind(body.kind) ?? "aibox" : device.kind,
+            name: action === "install" ? str(body.name, 100) : device?.name ?? null,
+            kind: action === "install" ? pickKind(body.kind) ?? "aibox" : device?.kind ?? "aibox",
             platform: "linux",
             address: host,
             ssh_port: Number.isInteger(port) ? port : 22,
@@ -794,8 +847,7 @@ Deno.serve(async (req) => {
       if (r.status !== 200) return json({ error: r.body?.error ?? "No such job" }, r.status === 404 ? 404 : 503);
       const job = r.body;
       if (job.tenant_id !== tenant_id) return err("No such job", 404);
-      // deno-lint-ignore no-explicit-any
-      let gateway: any = null;
+      let gateway: Record<string, unknown> | null = null;
       let keptPairing = false;
       const pairingId = url.searchParams.get("pairing_id");
       if (pairingId && UUID_RE.test(pairingId)) {
@@ -1172,14 +1224,18 @@ Deno.serve(async (req) => {
     if (configMatch && method === "GET") {
       const dev = await deviceFor(configMatch[1]);
       if (!dev) return err("Unauthorized", 401);
-      const { data: cams, error } = await sb
+      const { data: hosted, error } = await sb
         .from("cameras")
         .select("id, name, ip, port, vendor, model, xaddr, rtsp_url, substream_url, edge_role, kind, channel_number")
         .eq("gateway_id", dev.gateway_id)
         .eq("tenant_id", dev.tenant_id)
         .not("edge_role", "is", null);
       if (error) return err(error.message, 500);
-      const ids = (cams ?? []).map((c: { id: string }) => c.id);
+      // Without a licence the device runs no camera (and so detects no face);
+      // with one, only the cameras it allows.
+      const lic = await deviceLicence(dev);
+      const cams = !lic.ok ? [] : (hosted ?? []).filter((c: { id: string }) => !lic.allowed || lic.allowed.has(c.id));
+      const ids = cams.map((c: { id: string }) => c.id);
       const secrets: Record<string, { username: string | null; password: string | null; stream_url: string | null }> = {};
       if (ids.length) {
         const { data: rows } = await sb
@@ -1190,7 +1246,10 @@ Deno.serve(async (req) => {
       }
       return json({
         device: { id: dev.gateway_id, name: dev.name, kind: dev.kind },
-        cameras: (cams ?? []).map((c: Record<string, unknown>) => {
+        licensed: lic.ok,
+        licence_error: lic.ok ? undefined : lic.refusal.error,
+        unlicensed_cameras: (hosted ?? []).length - cams.length,
+        cameras: cams.map((c: Record<string, unknown>) => {
           const sec = secrets[c.id as string];
           return {
             ...c,
@@ -1327,6 +1386,8 @@ Deno.serve(async (req) => {
       if (!body || typeof body !== "object") return err("JSON body required");
       const cam = await hostedCamera(dev, body.camera_id);
       if (!cam) return err("This device does not host that camera", 404);
+      const licErr = await licensedFor(dev, cam.id);
+      if (licErr) return licErr;
       const photo = imageB64(body.image);
       if (!photo) return err("image (base64 JPEG) required");
       if (!INFERENCE_SERVER_URL) return err("No recognition engine configured on the server", 503);
@@ -1368,6 +1429,8 @@ Deno.serve(async (req) => {
       if (!body || typeof body !== "object") return err("JSON body required");
       const cam = await hostedCamera(dev, body.camera_id);
       if (!cam) return err("This device does not host that camera", 404);
+      const licErr = await licensedFor(dev, cam.id);
+      if (licErr) return licErr;
       const embedding = parseEmbedding(body.embedding);
       if (!embedding) return err("embedding required (numbers, or base64 float32)");
       const engine = await serverEngine();
@@ -1401,6 +1464,8 @@ Deno.serve(async (req) => {
       if (!body || typeof body !== "object") return err("JSON body required");
       const cam = await hostedCamera(dev, body.camera_id);
       if (!cam) return err("This device does not host that camera", 404);
+      const licErr = await licensedFor(dev, cam.id);
+      if (licErr) return licErr;
       let personId: string | null = null;
       if (body.person_id != null) {
         if (typeof body.person_id !== "string" || !UUID_RE.test(body.person_id)) return err("person_id must be a person's id");
@@ -1430,6 +1495,8 @@ Deno.serve(async (req) => {
     if (galleryVersionMatch && method === "GET") {
       const dev = await deviceFor(galleryVersionMatch[1]);
       if (!dev) return err("Unauthorized", 401);
+      const galleryLic = await deviceLicence(dev);
+      if (!galleryLic.ok) return json(galleryLic.refusal, 402);
       const mv = url.searchParams.get("model_version");
       if (!mv) return err("model_version required");
       // Changes when a template is added or removed, or a person renamed.
@@ -1458,6 +1525,8 @@ Deno.serve(async (req) => {
     if (galleryMatch && method === "GET") {
       const dev = await deviceFor(galleryMatch[1]);
       if (!dev) return err("Unauthorized", 401);
+      const galleryLic = await deviceLicence(dev);
+      if (!galleryLic.ok) return json(galleryLic.refusal, 402);
       const mv = url.searchParams.get("model_version");
       if (!mv) return err("model_version required");
       const after = url.searchParams.get("after");
@@ -1565,6 +1634,8 @@ Deno.serve(async (req) => {
         .single();
       if (error) {
         if ((error as { code?: string }).code === "23505") return err(`A camera named "${name}" is already on that device`, 409);
+        // The database's licence check: no licence, or no camera left on it.
+        if ((error as { code?: string }).code === "PT402") return json({ error: error.message, licence: "cameras" }, 402);
         return err(error.message, 500);
       }
       const secErr = await saveSecrets(cam.id, body.tenant_id, body);

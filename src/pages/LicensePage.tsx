@@ -1,68 +1,65 @@
+/**
+ * The company's licence: what it allows (cameras, until when), activating a
+ * key, replacing it, removing it. The server checks every key; without a
+ * valid licence it detects and recognises no faces, and the console stops.
+ */
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLicense } from "@/contexts/LicenseContext";
-import { getMachineId } from "@/lib/license";
+import { useAuth } from "@/contexts/AuthContext";
 import { BrandLogo } from "@/components/BrandLogo";
-import {
-  ShieldCheck, ShieldAlert, ShieldX, Clock, Fingerprint,
-  Key, AlertTriangle, Loader2, Copy, Check,
-} from "lucide-react";
+import { ShieldCheck, ShieldAlert, ShieldX, Key, AlertTriangle, Loader2, Camera, WifiOff, Server, Copy, Check } from "lucide-react";
 import { toast } from "@/components/ui/sonner";
+import type { LicenseStatus } from "@/lib/license";
 
-const statusConfig: Record<string, { icon: React.ElementType; color: string; label: string }> = {
+const statusConfig: Record<LicenseStatus, { icon: React.ElementType; color: string; label: string }> = {
   active: { icon: ShieldCheck, color: "text-primary", label: "Active" },
+  trial: { icon: ShieldCheck, color: "text-primary", label: "Free test" },
   expired: { icon: ShieldAlert, color: "text-amber-500", label: "Expired" },
   invalid: { icon: ShieldX, color: "text-destructive", label: "Invalid" },
-  not_activated: { icon: Key, color: "text-muted-foreground", label: "Not Activated" },
-  clock_error: { icon: AlertTriangle, color: "text-destructive", label: "Clock Error" },
-  machine_mismatch: { icon: Fingerprint, color: "text-destructive", label: "Machine Mismatch" },
+  not_activated: { icon: Key, color: "text-muted-foreground", label: "Not activated" },
+  unreachable: { icon: WifiOff, color: "text-amber-500", label: "Could not be checked" },
 };
 
 export default function LicensePage() {
-  const { license, activate, deactivate, loading } = useLicense();
+  const { license, activate, deactivate, loading, isLicensed } = useLicense();
+  const { currentRole, isPlatformAdmin } = useAuth();
+  const isAdmin = isPlatformAdmin || currentRole === "admin";
   const navigate = useNavigate();
   const [keyInput, setKeyInput] = useState("");
   const [activating, setActivating] = useState(false);
+  const [replacing, setReplacing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [justActivated, setJustActivated] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // Only auto-redirect on first load if license is already active and user didn't navigate here intentionally
-  const [justActivated, setJustActivated] = useState(false);
+  // Into the console once a key is taken.
   useEffect(() => {
-    if (justActivated && !loading && license.status === "active") {
-      navigate("/", { replace: true });
-    }
-  }, [justActivated, license.status, loading, navigate]);
+    if (justActivated && !loading && isLicensed) navigate("/", { replace: true });
+  }, [justActivated, isLicensed, loading, navigate]);
 
-  const cfg = statusConfig[license.status] || statusConfig.not_activated;
+  const cfg = statusConfig[license.status] ?? statusConfig.not_activated;
   const StatusIcon = cfg.icon;
+  const showForm = isAdmin && (!isLicensed || replacing);
 
   const handleActivate = async () => {
-    if (!keyInput.trim()) {
-      toast.error("Please enter a license key");
-      return;
-    }
+    if (!keyInput.trim()) return;
     setActivating(true);
+    setError(null);
     try {
       const result = await activate(keyInput.trim());
       if (result.status === "active") {
-        toast.success("License activated successfully");
+        toast.success("Licence activated");
+        if (result.warning) toast.warning(result.warning, { duration: 15_000 });
         setKeyInput("");
+        setReplacing(false);
         setJustActivated(true);
       } else {
-        toast.error(result.errorMessage || "Activation failed");
+        setError(result.errorMessage || "The licence was not taken.");
       }
-    } catch {
-      toast.error("Activation failed");
+    } finally {
+      setActivating(false);
     }
-    setActivating(false);
-  };
-
-  const handleCopyMachineId = async () => {
-    const mid = await getMachineId();
-    await navigator.clipboard.writeText(mid);
-    setCopied(true);
-    toast.success("Machine ID copied");
-    setTimeout(() => setCopied(false), 2000);
   };
 
   if (loading) {
@@ -73,22 +70,22 @@ export default function LicensePage() {
     );
   }
 
+  const p = license.payload;
+  const cams = license.cameras;
+  const camShare = cams.max ? Math.min(100, Math.round((cams.used / cams.max) * 100)) : 0;
+
   return (
     <div className="flex items-center justify-center p-6">
       <div className="w-full max-w-lg space-y-8">
-        {/* Header */}
         <div className="text-center space-y-3">
           <div className="flex justify-center">
             <BrandLogo size={64} />
           </div>
-          <h1 className="text-3xl font-display tracking-widest text-foreground uppercase">
-            Ayonix FRS
-          </h1>
+          <h1 className="text-3xl font-display tracking-widest text-foreground uppercase">Ayonix FRS</h1>
           <p className="text-sm text-muted-foreground tracking-wide">License Management</p>
         </div>
 
-        {/* Status Card */}
-        <div className="glass-card rounded overflow-hidden">
+        <div className="glass-card rounded overflow-hidden" data-testid="licence-status">
           <div className="px-6 py-5 border-b border-border/30">
             <div className="flex items-center gap-3">
               <StatusIcon className={`w-6 h-6 ${cfg.color}`} strokeWidth={1.5} />
@@ -100,129 +97,162 @@ export default function LicensePage() {
           </div>
 
           <div className="px-6 py-5 space-y-4">
-            {license.payload && (
+            {p && (
               <div className="space-y-3">
-                {license.payload.customerName && (
-                  <Row label="Licensed to" value={license.payload.customerName} />
-                )}
-                <Row label="Edition" value={license.payload.edition} />
-                <Row label="License ID" value={license.payload.licenseId} mono />
-                {license.expiryDate && (
-                  <Row
-                    label="Expires"
-                    value={new Date(license.expiryDate).toLocaleDateString("en-US", {
-                      year: "numeric", month: "long", day: "numeric",
-                      hour: "2-digit", minute: "2-digit",
-                    })}
+                {p.customerName && <Row label="Licensed to" value={p.customerName} />}
+                {p.edition && <Row label="Edition" value={p.edition} />}
+                <Row label="License ID" value={p.licenseId} mono />
+                <Row
+                  label="Expires"
+                  value={new Date(p.expiryUtc).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })}
+                />
+                {license.status === "active" && <Row label="Days remaining" value={String(license.daysRemaining)} highlight />}
+                {p.serverId && <Row label="For server" value={p.serverId} mono />}
+              </div>
+            )}
+
+            {cams.max !== null && (license.status === "active" || cams.used > 0) && (
+              <div className="pt-2 border-t border-border/20 space-y-2" data-testid="licence-cameras">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="flex items-center gap-1.5 text-muted-foreground">
+                    <Camera className="w-3.5 h-3.5" strokeWidth={1.5} /> Cameras
+                  </span>
+                  <span className={cams.used > cams.max ? "text-destructive" : "text-foreground"}>
+                    {cams.used} of {cams.max} in use
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${cams.used > cams.max ? "bg-destructive" : "bg-primary"}`}
+                    style={{ width: `${cams.used > cams.max ? 100 : camShare}%` }}
                   />
-                )}
-                {license.status === "active" && (
-                  <Row
-                    label="Days remaining"
-                    value={license.daysRemaining === Infinity ? "Unlimited" : String(license.daysRemaining)}
-                    highlight
-                  />
-                )}
-                {license.payload.machineBinding?.enabled && (
-                  <Row label="Machine bound" value="Yes" />
-                )}
-                {license.payload.features && (
-                  <div className="pt-2 border-t border-border/20 space-y-2">
-                    <p className="text-10 text-muted-foreground tracking-widest uppercase">Features</p>
-                    <div className="flex flex-wrap gap-2">
-                      {license.payload.features.maxCameras != null && (
-                        <FeaturePill label={`${license.payload.features.maxCameras} cameras`} />
-                      )}
-                      {license.payload.features.onvif && <FeaturePill label="ONVIF" />}
-                      {license.payload.features.rtsp && <FeaturePill label="RTSP" />}
-                      {license.payload.features.faceRecognition && <FeaturePill label="Face Recognition" />}
-                    </div>
-                  </div>
+                </div>
+                {cams.used > cams.max && (
+                  <p className="text-xs text-destructive">
+                    The {cams.used - cams.max} cameras added last are not processed: remove some, or activate a licence for more.
+                  </p>
                 )}
               </div>
             )}
 
-            {license.errorMessage && (
+            {p?.features && (
+              <div className="flex flex-wrap gap-2">
+                {p.features.onvif && <FeaturePill label="ONVIF" />}
+                {p.features.rtsp && <FeaturePill label="RTSP" />}
+                {p.features.faceRecognition && <FeaturePill label="Face Recognition" />}
+              </div>
+            )}
+
+            {license.errorMessage && license.status !== "active" && (
               <div className="flex items-start gap-2 p-3 rounded bg-destructive/10 border border-destructive/20">
                 <AlertTriangle className="w-4 h-4 text-destructive mt-0.5 flex-shrink-0" strokeWidth={1.5} />
-                <p className="text-xs text-destructive">{license.errorMessage}</p>
+                <p className="text-xs text-destructive">
+                  {license.errorMessage}
+                  {license.status !== "unreachable" && " Face detection and recognition are stopped until a valid licence is activated."}
+                </p>
               </div>
             )}
           </div>
         </div>
 
-        {/* Activation Card */}
-        {license.status !== "active" && (
+        {showForm && (
           <div className="glass-card rounded overflow-hidden">
             <div className="px-6 py-5 border-b border-border/30">
-              <p className="text-sm text-foreground">Activate License</p>
+              <p className="text-sm text-foreground">{isLicensed ? "Replace the licence" : "Activate License"}</p>
               <p className="text-xs text-muted-foreground mt-0.5">Paste your license key below</p>
             </div>
             <div className="px-6 py-5 space-y-4">
               <textarea
                 value={keyInput}
-                onChange={(e) => setKeyInput(e.target.value)}
+                onChange={(e) => { setKeyInput(e.target.value); setError(null); }}
                 placeholder="Paste license key here..."
                 rows={4}
+                aria-label="License key"
                 className="w-full bg-background border border-border rounded px-4 py-3 text-sm text-foreground font-mono focus:border-primary/50 focus:outline-none transition-colors resize-none"
               />
-              <button
-                onClick={handleActivate}
-                disabled={activating || !keyInput.trim()}
-                className="w-full flex items-center justify-center gap-2 px-5 py-3 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50 transition-opacity"
-              >
-                {activating ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Key className="w-4 h-4" strokeWidth={1.5} />
+              {error && (
+                <p role="alert" className="text-xs text-destructive">{error}</p>
+              )}
+              <div className="flex gap-2">
+                {replacing && (
+                  <button
+                    onClick={() => { setReplacing(false); setKeyInput(""); setError(null); }}
+                    className="px-5 py-3 text-sm border border-border rounded hover:bg-accent/50 transition-colors"
+                  >
+                    Cancel
+                  </button>
                 )}
-                Activate
+                <button
+                  onClick={handleActivate}
+                  disabled={activating || !keyInput.trim()}
+                  className="flex-1 flex items-center justify-center gap-2 px-5 py-3 text-sm bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50 transition-opacity"
+                >
+                  {activating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Key className="w-4 h-4" strokeWidth={1.5} />}
+                  Activate
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {license.serverId && (
+          <div className="glass-card rounded overflow-hidden">
+            <div className="px-6 py-4 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <Server className="w-4 h-4 text-muted-foreground flex-shrink-0" strokeWidth={1.5} />
+                <div className="min-w-0">
+                  <p className="text-xs text-muted-foreground">Server ID: a licence for this server names it</p>
+                  <p className="text-sm text-foreground font-mono" data-testid="server-id">{license.serverId}</p>
+                </div>
+              </div>
+              <button
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(license.serverId ?? "");
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 2000);
+                  } catch {
+                    toast.error("Copy it by hand: the browser did not allow copying.");
+                  }
+                }}
+                className="p-2 rounded hover:bg-accent/40 transition-colors"
+                aria-label="Copy the server ID"
+              >
+                {copied ? <Check className="w-4 h-4 text-primary" /> : <Copy className="w-4 h-4 text-muted-foreground" />}
               </button>
             </div>
           </div>
         )}
 
-        {/* Deactivate */}
-        {license.status === "active" && (
+        {!isAdmin && !isLicensed && (
+          <p className="text-center text-sm text-muted-foreground">
+            Ask your administrator to activate the company's licence.
+          </p>
+        )}
+
+        {isAdmin && isLicensed && license.status === "active" && !replacing && (
           <div className="glass-card rounded overflow-hidden">
-            <div className="px-6 py-5 space-y-3">
-              <p className="text-xs text-muted-foreground">Need to transfer this license to another machine?</p>
+            <div className="px-6 py-5 flex items-center justify-between gap-4">
+              <button onClick={() => setReplacing(true)} className="text-sm text-primary hover:underline">
+                Replace with another key
+              </button>
               <button
                 onClick={async () => {
-                  if (confirm("Deactivate this license? You will need to re-enter the key.")) {
+                  if (!confirm("Remove this licence? Face detection and recognition stop until a licence is activated again.")) return;
+                  try {
                     await deactivate();
-                    toast("License deactivated");
+                    toast("Licence removed");
+                  } catch (e) {
+                    toast.error((e as Error).message);
                   }
                 }}
                 className="text-sm text-destructive hover:text-destructive/80 transition-colors"
               >
-                Deactivate License
+                Remove the licence
               </button>
             </div>
           </div>
         )}
-
-        {/* Machine ID */}
-        <div className="glass-card rounded overflow-hidden">
-          <div className="px-6 py-4 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Fingerprint className="w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
-              <div>
-                <p className="text-xs text-muted-foreground">Machine ID</p>
-                <p className="text-11 text-foreground font-mono truncate max-w-[280px]">
-                  {license.machineId ? `${license.machineId.slice(0, 16)}...${license.machineId.slice(-8)}` : "Computing..."}
-                </p>
-              </div>
-            </div>
-            <button
-              onClick={handleCopyMachineId}
-              className="p-2 rounded hover:bg-accent/20 transition-colors"
-              title="Copy full Machine ID"
-            >
-              {copied ? <Check className="w-4 h-4 text-primary" /> : <Copy className="w-4 h-4 text-muted-foreground" />}
-            </button>
-          </div>
-        </div>
       </div>
     </div>
   );
@@ -230,17 +260,13 @@ export default function LicensePage() {
 
 function Row({ label, value, mono, highlight }: { label: string; value: string; mono?: boolean; highlight?: boolean }) {
   return (
-    <div className="flex justify-between items-center">
+    <div className="flex justify-between items-center gap-4">
       <span className="text-xs text-muted-foreground">{label}</span>
-      <span className={`text-xs ${highlight ? "text-primary font-medium" : "text-foreground"} ${mono ? "font-mono" : ""}`}>{value}</span>
+      <span className={`text-xs text-right ${highlight ? "text-primary font-medium" : "text-foreground"} ${mono ? "font-mono break-all" : ""}`}>{value}</span>
     </div>
   );
 }
 
 function FeaturePill({ label }: { label: string }) {
-  return (
-    <span className="text-10 px-2 py-0.5 rounded bg-primary/10 text-primary tracking-wide">
-      {label}
-    </span>
-  );
+  return <span className="text-10 px-2 py-0.5 rounded bg-primary/10 text-primary tracking-wide">{label}</span>;
 }

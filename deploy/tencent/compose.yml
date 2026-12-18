@@ -288,6 +288,9 @@ services:
       AYONIX_RELAY_URL: ${PUBLIC_URL}/relay
       # Adding a device by its address and login (the installer below).
       INSTALLER_URL: http://installer:8092
+      # Licences are checked with the vendor's public key, built in
+      # (supabase/functions/_shared/license.ts); this replaces it when set.
+      AYONIX_LICENSE_PUBLIC_KEY: ${AYONIX_LICENSE_PUBLIC_KEY:-}
     volumes:
       - ./functions:/home/deno/functions:ro
       - deno-cache:/root/.cache/deno

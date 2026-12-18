@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback } from "react";
-import { Search, ChevronDown, Radio, Loader2 } from "lucide-react";
+import { Search, ChevronDown, Radio, Loader2, Maximize2 } from "lucide-react";
+import { EventFaceDialog } from "@/components/events/EventFaceDialog";
 import { useI18n } from "@/contexts/I18nContext";
 import { useEventHistory, type RealEvent } from "@/hooks/useEventHistory";
 
@@ -9,6 +10,9 @@ const EventHistory = () => {
   const [filter, setFilter] = useState<FilterType>("all");
   const [search, setSearch] = useState("");
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
+  // The event shown large (double-click a row): by id, so live events
+  // arriving at the top do not swap it for another.
+  const [viewingId, setViewingId] = useState<string | null>(null);
   const { t } = useI18n();
   const { events, loading, hasMore, loadMore, isLive } = useEventHistory();
 
@@ -38,6 +42,12 @@ const EventHistory = () => {
     }
     return true;
   });
+
+  const viewingIndex = viewingId ? filtered.findIndex((e) => e.id === viewingId) : -1;
+  const showEvent = useCallback(
+    (i: number | null) => setViewingId(i === null ? null : filtered[i]?.id ?? null),
+    [filtered],
+  );
 
   const filterButtons: { label: string; value: FilterType }[] = [
     { label: t("events.all"), value: "all" },
@@ -134,8 +144,11 @@ const EventHistory = () => {
             ref={idx === filtered.length - 1 ? lastRowRef : undefined}
           >
             <div
-              className="grid grid-cols-[60px_140px_1fr_1fr_100px_80px_40px] gap-4 px-6 py-4 border-b border-border/30 hover:bg-accent/30 transition-colors cursor-pointer"
+              className="grid grid-cols-[60px_140px_1fr_1fr_100px_80px_40px] gap-4 px-6 py-4 border-b border-border/30 hover:bg-accent/30 transition-colors cursor-pointer select-none"
               onClick={() => setExpandedRow(expandedRow === event.id ? null : event.id)}
+              onDoubleClick={() => setViewingId(event.id)}
+              title="Double-click to see the face larger"
+              data-testid="event-row"
             >
               <span className="flex items-center justify-center">
                 {event.thumbnailUrl ? (
@@ -179,6 +192,14 @@ const EventHistory = () => {
                     falsy-but-renderable value (0, "") would be rendered raw. */}
                 {event.metadata?.source ? <p>Source: {String(event.metadata.source)}</p> : null}
                 {event.trackId && <p className="font-mono text-xs">Track: {event.trackId}</p>}
+                <button
+                  type="button"
+                  onClick={() => setViewingId(event.id)}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded border border-border px-2.5 py-1 text-xs text-foreground hover:bg-accent"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  See the face larger
+                </button>
               </div>
             )}
           </div>
@@ -190,6 +211,8 @@ const EventHistory = () => {
           </div>
         )}
       </div>
+
+      <EventFaceDialog events={filtered} index={viewingIndex >= 0 ? viewingIndex : null} onIndexChange={showEvent} />
     </div>
   );
 };

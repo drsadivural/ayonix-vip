@@ -2,6 +2,7 @@ import { Suspense, useEffect, useState } from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLicense } from "@/contexts/LicenseContext";
+import { LicenceBanner } from "@/components/LicenceBanner";
 import { AppLayout } from "@/components/AppLayout";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isOfflineMode } from "@/lib/offlineMode";
@@ -31,7 +32,7 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
 
 /** License guard — blocks product pages when unlicensed (skipped for trial users). */
 export function RequireLicense({ children }: { children: React.ReactNode }) {
-  const { isLicensed, loading } = useLicense();
+  const { isLicensed, loading, license } = useLicense();
   const { isTrial, isPlatformAdmin, profileLoaded } = useAuth();
 
   // On-premise builds have no cloud tenant to hold a license, and RequireAuth
@@ -48,7 +49,9 @@ export function RequireLicense({ children }: { children: React.ReactNode }) {
   // out of the tenant console.
   if (isTrial || isPlatformAdmin) return <>{children}</>;
 
-  if (!isLicensed) return <Navigate to="/license" replace />;
+  // A licence service that could not be asked locks no one out: the server
+  // refuses faces by itself without a licence (LicenceBanner says so).
+  if (!isLicensed && license?.status !== "unreachable") return <Navigate to="/license" replace />;
   return <>{children}</>;
 }
 
@@ -124,6 +127,7 @@ export function LicensedShell() {
     <RequireAuth>
       <RequireLicense>
         <AppLayout>
+          <LicenceBanner />
           {(opened || onVerification) && (
             <div hidden={!onVerification} data-keep-alive="verification">
               <PageErrorBoundary>
