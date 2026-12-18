@@ -11,6 +11,7 @@ import {
   connectionError,
   fingerprint,
   installScript,
+  jobIdFrom,
   LogBook,
   readPrecheck,
   sudoRefusal,
@@ -47,6 +48,15 @@ describe("the device's address and login", () => {
     expect(checkUser("ubuntu.admin")).toBe("ubuntu.admin");
     expect(checkUser("root; reboot")).toBeNull();
     expect(checkUser("$(id)")).toBeNull();
+  });
+});
+
+describe("the job's id", () => {
+  it("is the console's when it gives a UUID (it follows the job by it while signing in), and nothing else", () => {
+    expect(jobIdFrom("0f8e6c1a-5b2d-4c3e-9a7f-1d2e3f4a5b6c")).toBe("0f8e6c1a-5b2d-4c3e-9a7f-1d2e3f4a5b6c");
+    for (const bad of ["", "job-1", "0F8E6C1A-5B2D-4C3E-9A7F-1D2E3F4A5B6C", "../../jobs", "0f8e6c1a-5b2d-4c3e-9a7f-1d2e3f4a5b6c;rm", 42, null]) {
+      expect(jobIdFrom(bad)).toBeNull();
+    }
   });
 });
 

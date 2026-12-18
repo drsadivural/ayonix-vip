@@ -101,7 +101,7 @@ const es: Record<string, string> = {
   "events.title": "Historial de eventos", "events.eventsRecorded": "eventos registrados hoy",
   "events.searchEvents": "Buscar eventos…", "events.all": "Todos", "events.matches": "Coincidencias",
   "events.detections": "Detecciones", "events.alerts": "Alertas", "events.timestamp": "Marca de tiempo",
-  "events.camera": "Cámara", "events.identity": "Identidad", "events.confidence": "Confianza", "events.type": "Tipo",
+  "events.camera": "Cámara", "events.identity": "Identidad", "events.category": "Categoría", "events.confidence": "Confianza", "events.type": "Tipo",
   "events.fullTimestamp": "Marca de tiempo completa", "events.detectionSource": "Fuente de detección: Transmisión RTSP en vivo",
   "events.faceQuality": "Puntuación de calidad facial: 92/100",
 

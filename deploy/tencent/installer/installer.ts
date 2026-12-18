@@ -13,13 +13,25 @@
 
 export type JobAction = "install" | "uninstall";
 
+/**
+ * Where a job is: reaching the device (TCP and the SSH handshake), signing in
+ * with the login, checking the device, then installing or removing, to its end.
+ */
 export type JobState =
   | "connecting"
+  | "signing_in"
   | "checking"
   | "installing"
   | "uninstalling"
   | "succeeded"
   | "failed";
+
+const JOB_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The id the console gave the job, so it can follow it from the start; null for anything else. */
+export function jobIdFrom(value: unknown): string | null {
+  return typeof value === "string" && JOB_ID_RE.test(value) ? value : null;
+}
 
 export interface ServerInfo {
   url: string;
@@ -317,6 +329,8 @@ export interface JobView {
   port: number;
   username: string;
   state: JobState;
+  /** Where a failed job stopped: connecting, signing_in, checking, installing or uninstalling. */
+  failed_in: JobState | null;
   step: string | null;
   log: string[];
   error: string | null;

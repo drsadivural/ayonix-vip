@@ -30,7 +30,8 @@ export class ApiError extends Error {
   }
 }
 
-async function api(path: string, opts: RequestInit = {}) {
+/** gateway-api, as the signed-in user (with its own error as ApiError). */
+export async function api(path: string, opts: RequestInit = {}) {
   const hdrs = await getHeaders();
   const res = await fetch(`${API_BASE}${path}`, { ...opts, headers: { ...hdrs, ...(opts.headers || {}) } });
   const data = await res.json().catch(() => ({}));
@@ -274,7 +275,10 @@ export interface InstallJob {
   host: string;
   port: number;
   username: string;
-  state: "connecting" | "checking" | "installing" | "uninstalling" | "succeeded" | "failed";
+  /** Reaching the device, signing in, checking it, installing (or removing), then how it ended. */
+  state: "connecting" | "signing_in" | "checking" | "installing" | "uninstalling" | "succeeded" | "failed";
+  /** Where a failed job stopped (an older server does not say). */
+  failed_in?: InstallJob["state"] | null;
   /** The install's latest "→ …" line. */
   step: string | null;
   log: string[];
@@ -300,6 +304,8 @@ export interface InstallStart {
 
 export interface InstallRequest {
   action: InstallAction;
+  /** The job's id, chosen here: the job can be followed while the server signs in. */
+  job_id?: string;
   gateway_id?: string;
   host?: string;
   port?: number;
@@ -319,41 +325,6 @@ export function useInstallerAvailable() {
     enabled: !!tenantId,
     staleTime: 60_000,
     retry: false,
-  });
-}
-
-/** Signs in to the device and starts the job; refusals (wrong password, ...) come back as ApiError. */
-export function useStartDeviceInstall() {
-  const { currentTenant } = useTenant();
-  const tenantId = currentTenant?.id ?? "";
-  return useMutation({
-    mutationFn: (req: InstallRequest) =>
-      api("/device-installs", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, ...req }) }) as Promise<InstallStart>,
-  });
-}
-
-/** Follows a job to its end, and an install until its device is online. */
-export function useDeviceInstall(jobId: string | null, pairingId: string | null) {
-  const qc = useQueryClient();
-  const { currentTenant } = useTenant();
-  const tenantId = currentTenant?.id ?? "";
-  return useQuery({
-    queryKey: ["device-install", jobId],
-    queryFn: async () => {
-      const job = (await api(
-        `/device-installs/${jobId}?tenant_id=${tenantId}${pairingId ? `&pairing_id=${pairingId}` : ""}`,
-      )) as InstallJob;
-      if (job.state === "succeeded" || job.gateway) qc.invalidateQueries({ queryKey: ["gateways", tenantId] });
-      return job;
-    },
-    enabled: !!jobId && !!tenantId,
-    refetchInterval: (query) => {
-      const job = query.state.data;
-      if (!job) return 1500;
-      if (job.state === "failed" || job.kept_pairing) return false;
-      if (job.state === "succeeded" && (!pairingId || job.gateway?.status === "ONLINE")) return false;
-      return 1500;
-    },
   });
 }
 

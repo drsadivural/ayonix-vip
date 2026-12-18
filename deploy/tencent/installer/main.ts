@@ -8,11 +8,15 @@
  *
  *   GET  /health     {ok, jobs}
  *   POST /jobs       {tenant_id, action, host, port, username, password,
- *                     key?, server?, expected_host_key?}
+ *                     key?, server?, expected_host_key?, id?}
  *                    Signs in and checks the device first, and answers then:
  *                    200 {id, host_key, device} while the job goes on, or
- *                    422 {id, error} (wrong password, no SSH, not Linux, ...).
- *   GET  /jobs/:id   the job: state, step, log (without the password or key)
+ *                    422 {id, error, failed_in} (wrong password, no SSH, not
+ *                    Linux, ...). With `id` (a UUID not in use) the job has
+ *                    that id, and GET /jobs/:id shows it while it signs in.
+ *   GET  /jobs/:id   the job: state (connecting, signing_in, checking,
+ *                    installing or uninstalling, then succeeded or failed,
+ *                    with failed_in), step, log (without the password or key)
  *
  * SSH is ssh2's, which Deno runs; its AES-GCM ciphers need a Node API Deno
  * lacks (setAutoPadding), so the AES-CTR ones with SHA-2 MACs are offered.
@@ -27,6 +31,7 @@ import {
   DEVICE_KEY_RE,
   fingerprint,
   installScript,
+  jobIdFrom,
   type JobAction,
   type JobView,
   LogBook,
@@ -95,8 +100,19 @@ function prune(): void {
 
 type Conn = InstanceType<typeof Client>;
 
-/** Signs in to the device; resolves once SSH is ready, with its host key's fingerprint. */
-function connect(o: { host: string; port: number; username: string; password: string; expected: string | null }): Promise<{ conn: Conn; hostKey: string }> {
+/**
+ * Signs in to the device; resolves once SSH is ready, with its host key's
+ * fingerprint. `onHandshake`: the device answered and the keys are agreed,
+ * the login comes next.
+ */
+function connect(o: {
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  expected: string | null;
+  onHandshake?: () => void;
+}): Promise<{ conn: Conn; hostKey: string }> {
   return new Promise((resolve, reject) => {
     const conn = new Client();
     let hostKey: string | null = null;
@@ -116,6 +132,7 @@ function connect(o: { host: string; port: number; username: string; password: st
       settled = true;
       resolve({ conn, hostKey: hostKey ?? "unknown" });
     });
+    conn.on("handshake", () => o.onHandshake?.());
     conn.on("error", fail);
     conn.on("close", () => fail(new Error("the connection closed")));
     // Some devices ask for the password this way rather than as "password".
@@ -182,6 +199,8 @@ function run(conn: Conn, command: string, o: { input?: string; book?: LogBook; t
 }
 
 function finish(job: Job, error: string | null, code: number | null = null): void {
+  // Where it stopped, before the state says how it ended.
+  job.view.failed_in = error ? job.view.state : null;
   job.view.state = error ? "failed" : "succeeded";
   job.view.error = error;
   job.view.exit_code = code;
@@ -235,6 +254,7 @@ interface JobRequest {
   key?: unknown;
   server?: { url?: unknown };
   expected_host_key?: unknown;
+  id?: unknown;
 }
 
 async function startJob(req: Request): Promise<Response> {
@@ -263,11 +283,13 @@ async function startJob(req: Request): Promise<Response> {
   if (busy.has(host)) return reply({ error: `Something is already being done on ${host}: wait for it to finish.` }, 409);
 
   prune();
-  const id = crypto.randomUUID();
+  // The console's id when it gave one (it follows the job by it while this signs in).
+  const asked = jobIdFrom(body.id);
+  const id = asked && !jobs.has(asked) ? asked : crypto.randomUUID();
   const job: Job = {
     view: {
       id, tenant_id: tenant, action, host, port, username,
-      state: "connecting", step: null, log: [], error: null, host_key: null, device: null, exit_code: null,
+      state: "connecting", failed_in: null, step: null, log: [], error: null, host_key: null, device: null, exit_code: null,
       started_at: new Date().toISOString(), finished_at: null,
     },
     book: new LogBook([password, key ?? ""]),
@@ -279,7 +301,12 @@ async function startJob(req: Request): Promise<Response> {
   let conn: Conn;
   let facts: DeviceFacts;
   try {
-    const signedIn = await connect({ host, port, username, password, expected });
+    const signedIn = await connect({
+      host, port, username, password, expected,
+      onHandshake: () => {
+        if (job.view.state === "connecting") job.view.state = "signing_in";
+      },
+    });
     conn = signedIn.conn;
     job.view.host_key = signedIn.hostKey;
     job.view.state = "checking";
@@ -303,7 +330,7 @@ async function startJob(req: Request): Promise<Response> {
       // closed
     }
     finish(job, error);
-    return reply({ id, error, host_key: job.view.host_key }, 422);
+    return reply({ id, error, host_key: job.view.host_key, failed_in: job.view.failed_in }, 422);
   }
 
   // The checks passed: the rest takes minutes, and is followed with GET /jobs/:id.

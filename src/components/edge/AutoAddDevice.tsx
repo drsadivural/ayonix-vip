@@ -5,7 +5,8 @@
  */
 import { useState, type FormEvent } from "react";
 import { Check, Loader2, Plus } from "lucide-react";
-import { ApiError, useDeviceInstall, useStartDeviceInstall } from "@/hooks/useGateways";
+import { ApiError } from "@/hooks/useGateways";
+import { useDeviceInstall, useStartDeviceInstall } from "@/hooks/useDeviceInstall";
 import type { EdgeKind } from "@/lib/edgeInstall";
 import { InstallProgress } from "./InstallProgress";
 import { installOutcome } from "./helpers";
@@ -111,7 +112,7 @@ export function AutoAddDevice({ kind, onAddCameras, onUseCommand }: Props) {
       </div>
 
       {attempt && (
-        <InstallProgress action="install" host={attempt.host} starting={start.isPending} startError={startError} job={job} />
+        <InstallProgress action="install" host={attempt.host} startError={startError} job={job} />
       )}
 
       {outcome === "done" && job?.gateway && (

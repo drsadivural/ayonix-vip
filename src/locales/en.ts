@@ -248,6 +248,7 @@ const en: Record<string, string> = {
   "events.timestamp": "Timestamp",
   "events.camera": "Camera",
   "events.identity": "Identity",
+  "events.category": "Category",
   "events.confidence": "Confidence",
   "events.type": "Type",
   "events.fullTimestamp": "Full timestamp",

@@ -105,7 +105,7 @@ const ru: Record<string, string> = {
   "events.title": "История событий", "events.eventsRecorded": "событий записано сегодня",
   "events.searchEvents": "Поиск событий…", "events.all": "Все", "events.matches": "Совпадения",
   "events.detections": "Обнаружения", "events.alerts": "Оповещения", "events.timestamp": "Время",
-  "events.camera": "Камера", "events.identity": "Личность", "events.confidence": "Уверенность", "events.type": "Тип",
+  "events.camera": "Камера", "events.identity": "Личность", "events.category": "Категория", "events.confidence": "Уверенность", "events.type": "Тип",
   "events.fullTimestamp": "Полная временная метка", "events.detectionSource": "Источник обнаружения: Прямой RTSP-поток",
   "events.faceQuality": "Оценка качества лица: 92/100",
 

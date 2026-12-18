@@ -44,15 +44,6 @@ vi.mock("@/hooks/useGateways", () => {
     useEdgeGallery: () => ({ data: h.gallery }),
     useCreateConnectionCode: () => ({ isPending: false, mutate: vi.fn() }),
     useInstallerAvailable: () => ({ data: h.available }),
-    useStartDeviceInstall: () => ({
-      isPending: false,
-      mutate: (req: unknown, cb?: Cb) => {
-        h.startCalls.push(req);
-        if (h.start?.ok) cb?.onSuccess?.(h.start.value);
-        else if (h.start) cb?.onError?.(h.start.value);
-      },
-    }),
-    useDeviceInstall: (jobId: string | null) => ({ data: jobId ? h.job : undefined }),
     useUpdateGateway: () => ({ isPending: false, mutate: (c: unknown, cb?: Cb) => { h.updates.push(c); cb?.onSuccess?.(c); } }),
     useRemoveGateway: () => ({ isPending: false, mutate: (c: unknown, cb?: Cb) => { h.removals.push(c); cb?.onSuccess?.(c); } }),
     useUpdateEdgeCamera: () => ({ isPending: false, mutate: (c: unknown, cb?: Cb) => { h.cameraUpdates.push(c); cb?.onSuccess?.(c); } }),
@@ -76,6 +67,20 @@ vi.mock("@/hooks/useGateways", () => {
     }),
   };
 });
+vi.mock("@/hooks/useDeviceInstall", () => {
+  type Cb = { onSuccess?: (x: unknown) => void; onError?: (e: unknown) => void };
+  return {
+    useStartDeviceInstall: () => ({
+      isPending: false,
+      mutate: (req: unknown, cb?: Cb) => {
+        h.startCalls.push(req);
+        if (h.start?.ok) cb?.onSuccess?.(h.start.value);
+        else if (h.start) cb?.onError?.(h.start.value);
+      },
+    }),
+    useDeviceInstall: (jobId: string | null) => ({ data: jobId ? h.job : undefined }),
+  };
+});
 vi.mock("@/hooks/useCameras", () => ({
   useCameras: () => ({ data: h.cameras }),
   useDeleteCamera: () => ({ mutate: (id: string) => h.cameraDeletes.push(id) }),
@@ -89,6 +94,8 @@ vi.mock("@/contexts/LicenseContext", () => ({
 import GatewaysSettings from "@/pages/GatewaysSettings";
 import { ApiError } from "@/hooks/useGateways";
 import { checkError, describeProbe, installOutcome } from "@/components/edge/helpers";
+import { jobProgress } from "@/components/edge/jobProgress";
+import { updatedDeviceBack } from "@/lib/deviceJobs";
 import type { InstallJob } from "@/hooks/useGateways";
 
 const BOX = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -252,7 +259,122 @@ describe("a device and its cameras, once added", () => {
     const dialog = screen.getByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText("Password"), { target: { value: "raspberry" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Update the agent" }));
-    expect(h.startCalls).toEqual([{ action: "update", gateway_id: BOX, host: "192.168.1.50", port: 22, username: "pi", password: "raspberry" }]);
+    expect(h.startCalls).toEqual([{
+      action: "update", gateway_id: BOX, host: "192.168.1.50", port: 22, username: "pi", password: "raspberry",
+      // Its id, made here: the console follows the job while the server signs in.
+      job_id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+    }]);
+  });
+
+  describe("the update's steps", () => {
+    const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+    /** Each step: its words, and done, doing, failed or todo. */
+    const steps = () =>
+      within(screen.getByTestId("install-progress")).getAllByRole("listitem").map((li) => [
+        li.children[1].children[0].textContent,
+        li.getAttribute("data-state"),
+      ]);
+    const startUpdate = () => {
+      renderPage();
+      fireEvent.click(screen.getByRole("button", { name: "Modify" }));
+      const dialog = screen.getByRole("dialog");
+      fireEvent.change(within(dialog).getByLabelText("Password"), { target: { value: "raspberry" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Update the agent" }));
+      return dialog;
+    };
+
+    it("go: connect to the device, sign in, update, then update completed with the version it runs", () => {
+      h.release = { agent: "1.0.98" };
+      startUpdate();
+      expect(steps()).toEqual([
+        ["Connect to “Gate box”", "doing"], ["Signing in", "todo"], ["Updating", "todo"], ["Update completed", "todo"],
+      ]);
+      expect(within(screen.getByTestId("install-progress")).getByText("192.168.1.50")).toBeInTheDocument();
+    });
+
+    it("show each stage as the server reaches it", () => {
+      h.release = { agent: "1.0.98" };
+      h.job = job({ state: "signing_in", device: null });
+      startUpdate();
+      expect(steps()).toEqual([
+        ["Connect to “Gate box”", "done"], ["Signing in", "doing"], ["Updating", "todo"], ["Update completed", "todo"],
+      ]);
+
+      h.job = job({ state: "installing", step: "Installing face processing" });
+      // The next poll: any change draws the dialog again.
+      fireEvent.click(screen.getByRole("radio", { name: "NVR" }));
+      expect(steps()).toEqual([
+        ["Connect to “Gate box”", "done"], ["Signing in", "done"], ["Updating", "doing"], ["Update completed", "todo"],
+      ]);
+      const progress = screen.getByTestId("install-progress");
+      expect(progress).toHaveTextContent("Linux, aarch64");
+      expect(progress).toHaveTextContent("Installing face processing");
+    });
+
+    it("complete once the device is back on the agent this server installs", () => {
+      h.release = { agent: "1.0.98" };
+      h.job = job({
+        state: "succeeded", exit_code: 0, finished_at: ago(20),
+        gateway: { id: BOX, name: "Gate box", status: "ONLINE", version: "1.0.98", last_seen_at: ago(25) },
+      });
+      startUpdate();
+      expect(steps()).toEqual([
+        ["Connect to “Gate box”", "done"], ["Signing in", "done"], ["Updating", "done"], ["Update completed (v1.0.98)", "done"],
+      ]);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("wait for the device to restart before the update is complete", () => {
+      h.release = { agent: "1.0.98" };
+      h.job = job({
+        state: "succeeded", exit_code: 0, finished_at: ago(5),
+        gateway: { id: BOX, name: "Gate box", status: "ONLINE", version: "2.1.0", last_seen_at: ago(40) },
+      });
+      startUpdate();
+      expect(steps()[3]).toEqual(["Update completed", "doing"]);
+      expect(screen.getByTestId("install-progress")).toHaveTextContent("Waiting for Gate box to restart on the new agent");
+    });
+
+    it("say so when the device has not come back", () => {
+      h.release = { agent: "1.0.98" };
+      h.job = job({
+        state: "succeeded", exit_code: 0, finished_at: ago(4 * 60),
+        gateway: { id: BOX, name: "Gate box", status: "OFFLINE", version: "2.1.0", last_seen_at: ago(5 * 60) },
+      });
+      startUpdate();
+      expect(steps()[3]).toEqual(["Update completed", "failed"]);
+      expect(screen.getByRole("alert")).toHaveTextContent("Gate box has not reported since the update");
+    });
+
+    it("stop at signing in on a wrong password, with the reason", () => {
+      h.start = { ok: false, value: new ApiError("The username or password is wrong.", 422, { failed_in: "signing_in" }) };
+      startUpdate();
+      expect(steps()).toEqual([
+        ["Connect to “Gate box”", "done"], ["Signing in", "failed"], ["Updating", "todo"], ["Update completed", "todo"],
+      ]);
+      expect(screen.getByRole("alert")).toHaveTextContent("The username or password is wrong.");
+    });
+
+    it("stop at connecting when the device does not answer", () => {
+      h.start = {
+        ok: false,
+        value: new ApiError("192.168.1.50 does not answer on port 22: check the address, that the device is on, and that SSH is on.", 422, { failed_in: "connecting" }),
+      };
+      startUpdate();
+      expect(steps()).toEqual([
+        ["Connect to “Gate box”", "failed"], ["Signing in", "todo"], ["Updating", "todo"], ["Update completed", "todo"],
+      ]);
+    });
+
+    it("stop at updating when the install fails", () => {
+      h.start = { ok: true, value: { id: "job-2", pairing_id: "pc-2", host_key: "SHA256:abc", device: null } };
+      h.job = job({ state: "failed", failed_in: "installing", error: "No space left on the device" });
+      startUpdate();
+      expect(steps()).toEqual([
+        ["Connect to “Gate box”", "done"], ["Signing in", "done"], ["Updating", "failed"], ["Update completed", "todo"],
+      ]);
+      expect(screen.getByRole("alert")).toHaveTextContent("No space left on the device");
+    });
   });
 
   it("asks for the address, username, password and port, in that order, then updates and shows how it goes", () => {
@@ -524,6 +646,30 @@ describe("the update icon of a connected device", () => {
 });
 
 describe("words for jobs and checks", () => {
+  it("says where a job is, and where it stopped", () => {
+    expect(jobProgress({ job: undefined, startError: null })).toEqual({ stage: 0, failed: false });
+    expect(jobProgress({ job: job({ state: "connecting" }), startError: null })).toEqual({ stage: 0, failed: false });
+    expect(jobProgress({ job: job({ state: "checking" }), startError: null })).toEqual({ stage: 1, failed: false });
+    // The server answered that it signed in: the job view may lag behind.
+    expect(jobProgress({ job: job({ state: "checking" }), signedIn: true, startError: null })).toEqual({ stage: 2, failed: false });
+    expect(jobProgress({ job: job({ state: "succeeded" }), startError: null })).toEqual({ stage: 3, failed: false });
+    expect(jobProgress({ job: null, startError: "No", failedIn: "checking" })).toEqual({ stage: 1, failed: true });
+    expect(jobProgress({ job: job({ state: "failed", failed_in: "installing" }), startError: null })).toEqual({ stage: 2, failed: true });
+    // A server that does not say where: by the refusal's words.
+    expect(jobProgress({ job: null, startError: "The username or password is wrong." })).toEqual({ stage: 1, failed: true });
+    expect(jobProgress({ job: null, startError: "Nothing answers SSH at 10.0.0.9:22: turn on SSH on the device" })).toEqual({ stage: 0, failed: true });
+  });
+
+  it("an update's device is back once it runs the new agent, or has been heard from since the update", () => {
+    const done = (version: string, seen: string, status = "ONLINE") =>
+      job({ state: "succeeded", finished_at: "2026-12-18T10:00:00Z", gateway: { id: BOX, name: "Gate box", status, version, last_seen_at: seen } });
+    expect(updatedDeviceBack(done("1.0.98", "2026-12-18T09:59:58Z"), "1.0.98")).toBe(true);
+    expect(updatedDeviceBack(done("1.0.97", "2026-12-18T09:59:58Z"), "1.0.98")).toBe(false);
+    expect(updatedDeviceBack(done("1.0.97", "2026-12-18T10:00:20Z"), null)).toBe(true);
+    expect(updatedDeviceBack(done("1.0.98", "2026-12-18T10:00:20Z", "OFFLINE"), "1.0.98")).toBe(false);
+    expect(updatedDeviceBack(job({ state: "installing" }), "1.0.98")).toBe(false);
+  });
+
   it("an install is done once its device is online; an update or removal once it ends", () => {
     expect(installOutcome("install", job({ state: "succeeded" }), null)).toBe("running");
     expect(installOutcome("install", job({ state: "succeeded", gateway: { id: BOX, name: "x", status: "ONLINE", version: null, last_seen_at: null } }), null)).toBe("done");

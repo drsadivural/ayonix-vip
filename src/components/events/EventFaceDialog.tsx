@@ -14,9 +14,11 @@ interface Props {
   /** The event shown, as an index into `events`; null: closed. */
   index: number | null;
   onIndexChange: (index: number | null) => void;
+  /** What `events` are, when not all the events listed (e.g. "matches of Ada"). */
+  scope?: string;
 }
 
-export function EventFaceDialog({ events, index, onIndexChange }: Props) {
+export function EventFaceDialog({ events, index, onIndexChange, scope }: Props) {
   const event = index !== null ? events[index] ?? null : null;
   const [zoom, setZoom] = useState(false);
   const { data: enrolled } = usePersonThumbnail(event?.personId ?? null);
@@ -133,7 +135,8 @@ export function EventFaceDialog({ events, index, onIndexChange }: Props) {
             <ChevronLeft className="h-4 w-4" /> Newer
           </button>
           <span className="text-xs text-muted-foreground">
-            {(index ?? 0) + 1} of {events.length} · arrow keys move between events
+            {(index ?? 0) + 1} of {events.length}
+            {scope ? ` ${scope} · arrow keys move between them` : " · arrow keys move between events"}
           </span>
           <button
             type="button"
