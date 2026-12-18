@@ -269,6 +269,7 @@ Deno.serve(async (req) => {
     /^\/gateways\/[^/]+\/events$/,
     /^\/gateways\/[^/]+\/gallery$/,
     /^\/gateways\/[^/]+\/gallery\/version$/,
+    /^\/gateways\/[^/]+\/thumbnails$/,
   ];
   const isGatewayMachineRoute = gatewayMachineRoutes.some((r) => r.test(path));
   // Pairing is called by the gateway app before it has a user JWT
@@ -1459,6 +1460,34 @@ Deno.serve(async (req) => {
       }
     }
 
+    /** A camera's last frame (its thumbnail in the console): over the previous one, in storage, with a link. */
+    async function storeCameraThumbnail(tenantId: string, cameraId: string, b64: string): Promise<boolean> {
+      try {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const path = `camera-thumbnails/${tenantId}/${cameraId}.jpg`;
+        // Replaced each minute: kept in caches no longer than that.
+        const { error } = await sb.storage
+          .from("enrollment-images")
+          .upload(path, bytes, { contentType: "image/jpeg", upsert: true, cacheControl: "60" });
+        if (error) return false;
+        const { data } = await sb.storage.from("enrollment-images").createSignedUrl(path, THUMBNAIL_LINK_SECONDS);
+        if (!data?.signedUrl) return false;
+        // Relative, as for event photos: the console reaches storage on its own address.
+        // A new link each time (its token changes), so the console shows the new frame.
+        // When: the server's clock, not the device's.
+        const signed = new URL(data.signedUrl);
+        const { error: rowError } = await sb.from("camera_thumbnails").upsert(
+          { camera_id: cameraId, tenant_id: tenantId, url: signed.pathname + signed.search, path, taken_at: new Date().toISOString() },
+          { onConflict: "camera_id" },
+        );
+        return !rowError;
+      } catch {
+        return false;
+      }
+    }
+
     /** One recognition from a device: the event row, and an alert for a watched person. */
     async function recordEdgeEvent(
       dev: Device,
@@ -1651,6 +1680,37 @@ Deno.serve(async (req) => {
         metadata: { ...trackMeta(body, "recognition"), cosine: Number.isFinite(Number(body.cosine)) ? Number(body.cosine) : null, model_version: body.model_version ?? null },
       });
       return json({ ok: true });
+    }
+
+    // ========================
+    // CAMERA THUMBNAILS (devices, once a minute)
+    // ========================
+    // The last frame of each camera the device reads, for the console's
+    // Cameras page. Only the device's own cameras; a few at a time.
+    const thumbsMatch = path.match(/^\/gateways\/([^/]+)\/thumbnails$/);
+    if (thumbsMatch && method === "POST") {
+      const gwAuth = await deviceFor(thumbsMatch[1]);
+      if (!gwAuth) return err("Unauthorized", 401);
+      const body = await req.json().catch(() => ({}));
+      const items = (Array.isArray(body?.thumbnails) ? body.thumbnails : [])
+        .slice(0, 16)
+        .filter((x: unknown): x is { camera_id: string; image: string } =>
+          !!x && typeof (x as { camera_id?: unknown }).camera_id === "string" && UUID_RE.test((x as { camera_id: string }).camera_id));
+      if (!items.length) return json({ ok: true, stored: 0 });
+      const { data: mine } = await sb
+        .from("cameras")
+        .select("id, tenant_id")
+        .in("id", items.map((x: { camera_id: string }) => x.camera_id))
+        .eq("gateway_id", gwAuth.gateway_id);
+      const hosted = new Map((mine ?? []).map((c: { id: string; tenant_id: string }) => [c.id, c.tenant_id]));
+      let stored = 0;
+      for (const item of items) {
+        const tenantId = hosted.get(item.camera_id);
+        const b64 = imageB64(item.image);
+        if (!tenantId || !b64) continue;
+        if (await storeCameraThumbnail(tenantId as string, item.camera_id, b64)) stored++;
+      }
+      return json({ ok: true, stored });
     }
 
     // ========================

@@ -44,7 +44,7 @@ export function AlertInbox(p: InboxProps) {
     <section data-testid="alert-inbox" aria-labelledby="alert-inbox-title" className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
       <div className="flex items-center gap-3 border-b border-border/60 bg-muted/40 px-6 py-4">
         <Layers className="h-6 w-6 shrink-0 text-foreground" strokeWidth={1.5} aria-hidden />
-        <h2 id="alert-inbox-title" className="font-body text-xl font-semibold tracking-normal text-foreground">{text("inbox")}</h2>
+        <h2 id="alert-inbox-title" className="text-lg font-display text-foreground">{text("inbox")}</h2>
       </div>
 
       <div className="space-y-4 p-4 sm:p-5">
@@ -63,7 +63,7 @@ export function AlertInbox(p: InboxProps) {
                   p.onSearch("");
                 }
               }}
-              className="h-11 w-full rounded-xl border border-border bg-card pe-10 ps-11 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30 [&::-webkit-search-cancel-button]:appearance-none"
+              className="h-10 w-full rounded border border-border bg-card pe-10 ps-10 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30 [&::-webkit-search-cancel-button]:appearance-none"
             />
             {p.search && (
               <button
@@ -77,7 +77,7 @@ export function AlertInbox(p: InboxProps) {
             )}
           </div>
           <Select value={p.severity ?? "all"} onValueChange={(v) => p.onSeverity(v === "all" ? null : (v as AlertSeverity))}>
-            <SelectTrigger aria-label={text("allSeverities")} className="h-11 w-full rounded-xl text-base sm:w-40">
+            <SelectTrigger aria-label={text("allSeverities")} className="h-10 w-full rounded text-sm sm:w-40">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -88,7 +88,7 @@ export function AlertInbox(p: InboxProps) {
             </SelectContent>
           </Select>
           <Select value={p.cameraId ?? "all"} onValueChange={(v) => p.onCamera(v === "all" ? null : v)}>
-            <SelectTrigger aria-label={text("allCameras")} className="h-11 w-full rounded-xl text-base sm:w-40">
+            <SelectTrigger aria-label={text("allCameras")} className="h-10 w-full rounded text-sm sm:w-40">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -112,7 +112,7 @@ export function AlertInbox(p: InboxProps) {
                 data-testid={`alert-tab-${t.status ?? "all"}`}
                 onClick={() => p.onTab(t.status)}
                 className={cn(
-                  "flex-auto whitespace-nowrap rounded-lg border px-3 py-2 text-sm transition-colors sm:text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex-auto whitespace-nowrap rounded border px-3 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   active ? "border-primary bg-primary/10 font-semibold text-primary" : "border-transparent text-foreground hover:bg-accent/50",
                 )}
               >
@@ -132,7 +132,7 @@ function InboxList(p: InboxProps) {
   const text = useAlertsText();
   if (p.loading) {
     return (
-      <p className="flex items-center justify-center gap-2 py-12 text-base text-muted-foreground">
+      <p className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
         <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
         {text("loading")}
       </p>
@@ -146,15 +146,15 @@ function InboxList(p: InboxProps) {
       <div data-testid="alert-empty" className="rounded-xl border border-dashed border-border px-6 py-12 text-center">
         {p.filtered ? (
           <>
-            <p className="text-base text-foreground">{text("emptyFiltered")}</p>
-            <button type="button" onClick={p.onClearFilters} className="mt-3 text-sm font-semibold text-primary hover:underline">
+            <p className="text-sm text-foreground">{text("emptyFiltered")}</p>
+            <button type="button" onClick={p.onClearFilters} className="mt-3 text-xs text-primary hover:underline">
               {text("clearFilters")}
             </button>
           </>
         ) : (
           <>
-            <p className="font-body text-lg font-semibold text-foreground">{text("emptyTitle")}</p>
-            <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{text("emptyText")}</p>
+            <p className="text-sm font-medium text-foreground">{text("emptyTitle")}</p>
+            <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">{text("emptyText")}</p>
           </>
         )}
       </div>
@@ -180,14 +180,14 @@ function InboxList(p: InboxProps) {
               >
                 <AlertPicture alert={a} className="h-16 w-20 shrink-0 sm:h-[72px] sm:w-28" />
                 <span className="min-w-0 flex-1 space-y-1">
-                  <span className="line-clamp-2 text-base font-semibold leading-snug text-foreground">{alertTitle(a, text)}</span>
+                  <span className="line-clamp-2 text-sm font-medium leading-snug text-foreground">{alertTitle(a, text)}</span>
                   {place && (
-                    <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                    <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       <Video className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden />
                       <span className="truncate">{place}</span>
                     </span>
                   )}
-                  <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                  <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                     <CalendarDays className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden />
                     <span className="truncate">{text.when(a.created_at)}</span>
                   </span>
@@ -212,7 +212,7 @@ function InboxList(p: InboxProps) {
             type="button"
             onClick={p.onLoadMore}
             disabled={p.loadingMore}
-            className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-primary hover:bg-primary/5 disabled:opacity-60"
+            className="inline-flex items-center gap-2 rounded px-4 py-2 text-xs text-primary hover:bg-primary/5 disabled:opacity-60"
           >
             {p.loadingMore && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
             {text("loadMore")}

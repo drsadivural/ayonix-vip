@@ -55,6 +55,11 @@ PREVIEW_FPS = _env_fps("AYONIX_EDGE_PREVIEW_FPS", 25.0)
 PREVIEW_MAX_WIDTH = 960
 PREVIEW_SUB_WIDTH = 640
 PREVIEW_QUALITY = 70
+# The camera's last frame, for its thumbnail in the console (manager.py sends
+# it to the server): taken this often, this wide at most.
+THUMBNAIL_INTERVAL = 60.0
+THUMBNAIL_WIDTH = 480
+THUMBNAIL_QUALITY = 70
 # A face missing from the latest search is drawn this long after it was last
 # seen (one found in the latest search, until the next one says otherwise,
 # but never longer than PREVIEW_STALE); its box moves on with it for at most
@@ -353,6 +358,8 @@ class CameraWorker(threading.Thread):
         self._drawn: Dict[int, Tuple[Tuple[float, ...], float]] = {}
         # (number, jpeg, faces): the number goes up with each new frame.
         self.preview: Tuple[int, Optional[bytes], Optional[Dict[str, Any]]] = (0, None, None)
+        # (when, jpeg): the camera's last frame, taken every THUMBNAIL_INTERVAL.
+        self.thumbnail: Tuple[float, Optional[bytes]] = (0.0, None)
         self.stats: Dict[str, Any] = {
             "state": "starting", "frames": 0, "faces": 0, "reports": 0,
             "reconnects": 0, "last_error": None, "fps": 0.0, "since": time.time(),
@@ -392,6 +399,18 @@ class CameraWorker(threading.Thread):
         jpeg, scale, width, height = encoded
         faces = {"size": [width, height], "faces": preview_faces(tracks, now, scale, self._label_for, self._drawn)}
         self.preview = (self.preview[0] + 1, jpeg, faces)
+
+    def take_thumbnail(self, frame: Any) -> None:
+        """Keep `frame` as the camera's thumbnail, small (no faces drawn on it)."""
+        if self._encode is None:
+            return
+        try:
+            encoded = self._encode(frame, THUMBNAIL_WIDTH, THUMBNAIL_QUALITY)
+        except Exception as exc:  # pragma: no cover - depends on OpenCV
+            logger.debug("thumbnail of %s: %s", self.label, exc)
+            return
+        if encoded and encoded[0]:
+            self.thumbnail = (time.time(), encoded[0])
 
     @property
     def stopping(self) -> bool:
@@ -446,6 +465,8 @@ class CameraWorker(threading.Thread):
             interval = 1.0 / self.fps
             next_at = 0.0
             next_preview_at = 0.0
+            # The first frame after (re)connecting, then once a minute.
+            next_thumb_at = 0.0
             misses = 0
             src_fps = recording_fps(cap, cv2)
             played, play_start, replay = 0, time.monotonic(), False
@@ -482,11 +503,15 @@ class CameraWorker(threading.Thread):
                 # next frame. Neither holds up reading the stream.
                 search_due = now >= next_at and search.idle
                 preview_due = now < self._preview_until and now >= next_preview_at and not encoder.waiting
-                if not search_due and not preview_due:
+                thumb_due = now >= next_thumb_at
+                if not search_due and not preview_due and not thumb_due:
                     continue
                 ok, frame = cap.retrieve()
                 if not ok or frame is None:
                     continue
+                if thumb_due:
+                    next_thumb_at = now + THUMBNAIL_INTERVAL
+                    self.take_thumbnail(frame)
                 if search_due and search.offer(frame, now):
                     next_at = now + interval
                 if preview_due:

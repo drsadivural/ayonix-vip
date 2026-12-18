@@ -33,13 +33,13 @@ export function AlertKpis({ summary, onPick }: { summary: AlertSummary | undefin
             i === 2 && "lg:border-s",
           )}
         >
-          <span className={cn("hidden h-11 w-11 shrink-0 place-items-center rounded-xl sm:grid", c.tile)}>
-            <c.icon className="h-6 w-6" strokeWidth={1.75} aria-hidden />
+          <span className={cn("hidden h-9 w-9 shrink-0 place-items-center rounded-lg sm:grid", c.tile)}>
+            <c.icon className="h-5 w-5" strokeWidth={1.5} aria-hidden />
           </span>
           {/* Narrow: the label over the figure; wider: side by side, as the design has them. */}
           <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-            <span className="truncate text-sm font-semibold text-foreground sm:text-base">{text(c.label)}</span>
-            <span className={cn("font-body text-3xl font-bold tabular-nums sm:text-4xl", c.figure)}>
+            <span className="truncate text-xs text-muted-foreground">{text(c.label)}</span>
+            <span className={cn("text-3xl font-display tabular-nums", c.figure)}>
               {summary ? c.value(summary).toLocaleString(text.locale) : "–"}
             </span>
           </span>
