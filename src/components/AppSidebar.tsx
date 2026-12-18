@@ -32,7 +32,7 @@ const coreNav: NavItem[] = [
   { titleKey: "nav.watchlist", path: "/watchlist", icon: Eye, permission: "view_events", menuKey: "watchlist" },
   { titleKey: "nav.gateway", path: "/gateway", icon: Server, permission: "manage_settings", menuKey: "gateway" },
   { titleKey: "nav.integrations", path: "/integrations", icon: Key, permission: "manage_integrations", menuKey: "integrations" },
-  { titleKey: "nav.alerts", path: "/settings/alerts", icon: Bell, permission: "manage_settings", menuKey: "alerts" },
+  { titleKey: "nav.alerts", path: "/alerts", icon: Bell, permission: "view_events", menuKey: "alerts" },
   { titleKey: "nav.settings", path: "/settings", icon: Settings, permission: "manage_settings", menuKey: "settings" },
 ];
 

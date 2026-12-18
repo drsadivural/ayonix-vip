@@ -33,7 +33,7 @@ const EventHistory     = lazyPage(() => import("./pages/EventHistory"));
 const Integrations     = lazyPage(() => import("./pages/Integrations"));
 const SettingsPage     = lazyPage(() => import("./pages/SettingsPage"));
 const GatewaysSettings = lazyPage(() => import("./pages/GatewaysSettings"));
-const AlertsSettings   = lazyPage(() => import("./pages/AlertsSettings"));
+const AlertsPage       = lazyPage(() => import("./pages/AlertsPage"));
 const Onboarding       = lazyPage(() => import("./pages/Onboarding"));
 const ResetPassword    = lazyPage(() => import("./pages/ResetPasswordPage"));
 const PipelineSettings = lazyPage(() => import("./pages/PipelineSettings"));
@@ -91,7 +91,9 @@ const App = () => (
                 <Route path="/events" element={<EventHistory />} />
                 <Route path="/integrations" element={<Integrations />} />
                 <Route path="/settings" element={<SettingsPage />} />
-                <Route path="/settings/alerts" element={<AlertsSettings />} />
+                <Route path="/alerts" element={<AlertsPage />} />
+                <Route path="/settings/alerts" element={<Navigate to="/alerts" replace />} />
+                <Route path="/settings/:section" element={<SettingsPage />} />
                 <Route path="/gateway" element={<GatewaysSettings />} />
                 <Route path="/settings/gateways" element={<Navigate to="/gateway" replace />} />
                 <Route path="/pipeline" element={<PipelineSettings />} />
@@ -106,6 +108,7 @@ const App = () => (
                 <Route path="/admin/audit" element={<AdminAuditLogs />} />
                 <Route path="/admin/system" element={<SystemDesign />} />
                 <Route path="/admin/settings" element={<SettingsPage />} />
+                <Route path="/admin/settings/:section" element={<SettingsPage />} />
                 <Route path="/admin/menu" element={<MenuVisibility />} />
                 <Route path="*" element={<NotFound />} />
               </Route>
