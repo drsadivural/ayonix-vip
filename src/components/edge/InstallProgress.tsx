@@ -35,9 +35,11 @@ interface Props {
   /** Why the sign-in or the device's checks failed. */
   startError: string | null;
   job: InstallJob | undefined;
+  /** Say the device's SSH key once signed in (not in Modify, where it updates a device already added). */
+  showHostKey?: boolean;
 }
 
-export function InstallProgress({ action, host, starting, startError, job }: Props) {
+export function InstallProgress({ action, host, starting, startError, job, showHostKey = true }: Props) {
   const [details, setDetails] = useState(false);
   const signedIn = !!job;
   const failed = !!startError || job?.state === "failed";
@@ -67,12 +69,12 @@ export function InstallProgress({ action, host, starting, startError, job }: Pro
       </ol>
 
       {problem && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">
           {problem}
         </p>
       )}
-      {job?.host_key && (
-        <p className="text-xs text-muted-foreground">
+      {showHostKey && job?.host_key && (
+        <p className="text-xs text-muted-foreground break-all">
           The device's SSH key is {job.host_key}; later sign-ins to it must meet the same key.
         </p>
       )}
