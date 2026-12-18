@@ -67,6 +67,14 @@ describe("the License page", () => {
     expect(h.activated).toEqual(["abc.def"]);
   });
 
+  it("tells a pasted licence ID from a key", () => {
+    page();
+    fireEvent.change(screen.getByLabelText("License key"), { target: { value: "013181ea-20b7-48d2-8b67-a3785dbec514" } });
+    fireEvent.click(screen.getByRole("button", { name: "Activate" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("That is the licence's ID, not its key");
+    expect(h.activated).toEqual([]);
+  });
+
   it("shows what the licence allows and how many cameras are in use", () => {
     h.license = active();
     h.isLicensed = true;

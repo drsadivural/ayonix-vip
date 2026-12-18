@@ -46,8 +46,14 @@ export function resolveRelayUrl(value: string | undefined, origin: string): stri
   }
 }
 
+// A self-hosted server's relay is its own /relay, even if /env.js names none:
+// it never falls back to the hosted relay on the internet.
+const SELF_HOSTED = runtime.supabaseUrl === "same-origin";
+
 export const RELAY_URL: string | null =
-  typeof window === "undefined" ? null : resolveRelayUrl(runtime.relayUrl, window.location.origin);
+  typeof window === "undefined"
+    ? null
+    : resolveRelayUrl(runtime.relayUrl || (SELF_HOSTED ? "/relay" : undefined), window.location.origin);
 
 /** An edge function's URL, e.g. functionUrl("verification-api"). */
 export function functionUrl(name: string): string {

@@ -440,7 +440,12 @@ the server's `.env`). To issue one, with Node.js 18 or later and nothing else:
 # Once, if there is no ~/.ayonix-license-keys.json yet (never replaces one):
 node scripts/generate-license.mjs --keygen
 
-# A licence: how many cameras, for how long, for whom, for which server.
+# A licence: run it, and it asks for the company name, the Server ID, the
+# number of cameras and the number of days; on a Mac the key also goes to the
+# clipboard.
+node scripts/generate-license.mjs
+
+# Or all on one line (for a script):
 node scripts/generate-license.mjs --customer "Acme" --cameras 16 --days 365 \
   --server XXXXX-XXXXX-XXXXX-XXXXX | pbcopy
 ```

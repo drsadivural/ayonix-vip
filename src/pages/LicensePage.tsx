@@ -44,6 +44,11 @@ export default function LicensePage() {
 
   const handleActivate = async () => {
     if (!keyInput.trim()) return;
+    // The generator also prints the licence's ID, which is easy to copy instead.
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(keyInput.trim())) {
+      setError("That is the licence's ID, not its key: paste the long key, one line of about 560 characters that starts with eyJ.");
+      return;
+    }
     setActivating(true);
     setError(null);
     try {
