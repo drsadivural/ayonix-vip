@@ -133,6 +133,8 @@ def arcface_embedder(models_dir: str) -> Callable[[bytes], Optional[List[float]]
 
 def main() -> None:  # pragma: no cover - the service
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # Not a line for every look at the database (every 30 s): only what it made, and problems.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     base = os.environ["SUPABASE_URL"]
     key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
     models_dir = os.environ.get("MODELS_DIR", "/models/arcface")
