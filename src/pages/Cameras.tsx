@@ -4,6 +4,7 @@ import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2
 import { LiveGrid } from "@/components/cameras/LiveGrid";
 import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
+import { useCameraThumbnails, type CameraThumb } from "@/hooks/useCameraThumbnails";
 import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
 import { toast } from "sonner";
 import StableInputField from "@/components/StableInputField";
@@ -158,12 +159,12 @@ const StatusIndicator = ({ status, t }: { status: string; t: (k: string) => stri
 };
 
 /**
- * Live thumbnail for the camera tile. Polls the inference server for the
- * latest decoded JPEG every 5s, keeps the previous frame visible during
- * transient errors, and falls back to a camera glyph when no frame is
- * available (e.g. cloud mode, brand-new camera, or offline stream).
+ * The camera tile's picture. Offline mode: live video, or the inference
+ * server's latest JPEG every 5 s. Otherwise: the camera's last frame, which
+ * its AI box sends every minute (`thumb`, read again as often), shown dimmed
+ * when the camera is not online. A camera glyph when there is no frame yet.
  */
-const CameraThumbnail = ({ cam }: { cam: CameraRow }) => {
+export const CameraThumbnail = ({ cam, thumb }: { cam: CameraRow; thumb?: CameraThumb | null }) => {
   const [tick, setTick] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [errored, setErrored] = useState(false);
@@ -178,13 +179,19 @@ const CameraThumbnail = ({ cam }: { cam: CameraRow }) => {
   );
 
   const url = useMemo(
-    () => (cam.type === "WEBCAM" ? null : getCameraThumbnailUrl(cam.id, { width: 480, quality: 70, cacheBust: tick })),
-    [cam.id, cam.type, tick],
+    () =>
+      cam.type === "WEBCAM"
+        ? null
+        : isOfflineMode
+          ? getCameraThumbnailUrl(cam.id, { width: 480, quality: 70, cacheBust: tick })
+          : thumb?.url ?? null,
+    [cam.id, cam.type, tick, thumb?.url],
   );
 
-  // Poll the still thumbnail only when not streaming live video.
+  // Poll the inference server's still only when not streaming live video
+  // (a server's frames come with the list, read again every minute).
   useEffect(() => {
-    if ((live && mjpegSrc) || !url) return;
+    if (!isOfflineMode || (live && mjpegSrc) || !url) return;
     const id = window.setInterval(() => setTick((n) => n + 1), 5000);
     return () => window.clearInterval(id);
   }, [live, mjpegSrc, url]);
@@ -215,6 +222,7 @@ const CameraThumbnail = ({ cam }: { cam: CameraRow }) => {
     return <Camera className="w-8 h-8 text-muted-foreground/20" strokeWidth={1} />;
   }
 
+  const takenAt = thumb && !isOfflineMode ? new Date(thumb.at) : null;
   return (
     <>
       {!loaded && !errored && (
@@ -223,12 +231,13 @@ const CameraThumbnail = ({ cam }: { cam: CameraRow }) => {
       <img
         src={url}
         alt={`${cam.name} preview`}
+        title={takenAt && !Number.isNaN(takenAt.getTime()) ? `Last frame, ${takenAt.toLocaleString()}` : undefined}
         loading="lazy"
         decoding="async"
         draggable={false}
         onLoad={() => { setLoaded(true); setErrored(false); }}
         onError={() => setErrored(true)}
-        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-500 ${loaded ? "opacity-100" : "opacity-0"} ${cam.status !== "ONLINE" ? "blur-[2px] saturate-50" : ""}`}
+        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-500 ${loaded && !errored ? "opacity-100" : "opacity-0"} ${liveStatus(cam) !== "ONLINE" ? "blur-[2px] saturate-50" : ""}`}
         style={{ willChange: "opacity" }}
       />
       {(!loaded || errored) && (
@@ -238,9 +247,18 @@ const CameraThumbnail = ({ cam }: { cam: CameraRow }) => {
   );
 };
 
+/** When a last frame was taken: the time if today, else the day and the time. */
+export function frameTime(at: string, now = new Date()): string | null {
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toDateString() === now.toDateString()
+    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
 const EDGE_ROLE_LABEL: Record<string, string> = { detection: "Detection", extraction: "Extraction", recognition: "Recognition" };
 
-const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: string) => string; onClick: () => void; delayMs?: number }) => {
+const CameraTile = ({ cam, thumb, t, onClick, delayMs = 0 }: { cam: CameraRow; thumb?: CameraThumb | null; t: (k: string) => string; onClick: () => void; delayMs?: number }) => {
   const status = liveStatus(cam);
   return (
   <div
@@ -248,7 +266,10 @@ const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: s
     style={{ animationDelay: `${delayMs}ms` }}
     onClick={onClick}>
     <div className="aspect-video bg-background relative flex items-center justify-center">
-      <CameraThumbnail cam={cam} />
+      <CameraThumbnail cam={cam} thumb={thumb} />
+      {status !== "ONLINE" && thumb && !isOfflineMode && frameTime(thumb.at) && (
+        <div className="absolute top-2 left-2"><span className="text-10 bg-background/80 px-2 py-0.5 rounded text-muted-foreground">Last frame · {frameTime(thumb.at)}</span></div>
+      )}
       {status === "ONLINE" && (
         <>
           {(cam.resolution || cam.fps) && (
@@ -262,9 +283,9 @@ const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: s
       )}
     </div>
     <div className="p-4 space-y-2">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span className="text-sm text-foreground">{cam.name}</span>
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 truncate text-sm text-foreground">{cam.name}</span>
           {cam.gateway_id && <span className="text-9 px-1.5 py-0.5 rounded bg-primary/10 text-brand border border-primary/20 uppercase tracking-wider">Gateway</span>}
           {cam.edge_role && <span title="What the device that reads it does with its faces" className="text-9 px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">{EDGE_ROLE_LABEL[cam.edge_role] ?? cam.edge_role}</span>}
           {(cam as any).channel_number != null && <span className="text-9 px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">CH {(cam as any).channel_number}</span>}
@@ -276,7 +297,7 @@ const CameraTile = ({ cam, t, onClick, delayMs = 0 }: { cam: CameraRow; t: (k: s
             </span>
           )}
         </div>
-        <StatusIndicator status={status} t={t} />
+        <div className="shrink-0 pt-0.5"><StatusIndicator status={status} t={t} /></div>
       </div>
       <div className="flex items-center justify-between"><span className="text-xs text-muted-foreground font-mono">{cam.ip || "—"}</span><span className="text-xs text-muted-foreground uppercase">{cam.type}</span></div>
     </div>
@@ -289,6 +310,8 @@ const Cameras = () => {
   const queryClient = useQueryClient();
   const [importingNx, setImportingNx] = useState(false);
   const { data: cameras = [], isLoading } = useCameras();
+  // Each camera's last frame, for its tile (read again every minute).
+  const thumbs = useCameraThumbnails();
   const addCamera = useAddCamera();
   const deleteCamera = useDeleteCamera();
   const onlineGateways = useOnlineGateways();
@@ -1641,7 +1664,7 @@ const Cameras = () => {
                 {!collapsed && (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 p-4 pt-0 border-t border-border/30">
                     {children.map((cam) => (
-                      <CameraTile key={cam.id} cam={cam} t={t} onClick={() => setSelectedCamera(cam.id)} />
+                      <CameraTile key={cam.id} cam={cam} thumb={thumbs[cam.id]} t={t} onClick={() => setSelectedCamera(cam.id)} />
                     ))}
                     {children.length === 0 && (
                       <p className="text-xs text-muted-foreground col-span-full py-4 text-center">No channels enumerated.</p>
@@ -1658,7 +1681,7 @@ const Cameras = () => {
       {standaloneCameras.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           {standaloneCameras.map((cam, i) => (
-            <CameraTile key={cam.id} cam={cam} t={t} delayMs={i * 80} onClick={() => setSelectedCamera(cam.id)} />
+            <CameraTile key={cam.id} cam={cam} thumb={thumbs[cam.id]} t={t} delayMs={i * 80} onClick={() => setSelectedCamera(cam.id)} />
           ))}
         </div>
       )}

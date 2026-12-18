@@ -1,7 +1,7 @@
 /**
- * Event history: double-clicking an event shows its face large, beside the
- * matched person's enrolment photo, with zoom and the arrow keys. And the
- * account menu's Change password.
+ * Event history: clicking an event shows its face large, beside the matched
+ * person's enrolment photo, with zoom and the arrow keys; nothing opens under
+ * the row. And the account menu's Change password.
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -35,7 +35,7 @@ vi.mock("@/hooks/useEventHistory", () => ({
     events: [
       {
         id: "e1", timestamp: "2026-12-18T09:30:00Z", cameraId: "c1", cameraName: "Front door", eventType: "RECOGNIZED",
-        personId: "p-ada", personName: "Ada", personTags: [], confidence: 0.912, thumbnailUrl: "https://frs.test/face-1.jpg",
+        personId: "p-ada", personName: "Ada", personTags: ["staff", "night shift"], confidence: 0.912, thumbnailUrl: "https://frs.test/face-1.jpg",
         matched: true, metadata: { source: "edge" }, trackId: "t-9", durationSeconds: 2.5, frameCount: 40,
       },
       {
@@ -63,10 +63,14 @@ beforeEach(() => {
 });
 
 describe("an event, large", () => {
-  it("opens on a double-click, with the face beside the enrolment photo", () => {
+  it("opens on a click, with the face beside the enrolment photo, and nothing opens under the row", () => {
     render(<MemoryRouter><EventHistory /></MemoryRouter>);
-    fireEvent.doubleClick(screen.getAllByTestId("event-row")[0]);
+    fireEvent.click(screen.getAllByTestId("event-row")[0]);
     const dialog = screen.getByTestId("event-face-dialog");
+    // The row's old details are not shown under it; the large view has them.
+    expect(screen.queryByText(/Full timestamp/i)).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: "See the face larger" })).toHaveLength(0);
+    expect(dialog).toHaveTextContent("staff, night shift");
     expect(within(dialog).getByRole("img", { name: "The face the camera caught: Ada" })).toHaveAttribute("src", "https://frs.test/face-1.jpg");
     expect(within(dialog).getByRole("img", { name: "Enrolment photo of Ada" })).toHaveAttribute("src", "https://frs.test/enrolled-ada.jpg");
     expect(dialog).toHaveTextContent("91.2% match");
@@ -76,7 +80,7 @@ describe("an event, large", () => {
 
   it("zooms in on the face, and steps through events with the arrow keys", () => {
     render(<MemoryRouter><EventHistory /></MemoryRouter>);
-    fireEvent.doubleClick(screen.getAllByTestId("event-row")[0]);
+    fireEvent.click(screen.getAllByTestId("event-row")[0]);
     let dialog = screen.getByTestId("event-face-dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Zoom in" }));
     expect(within(dialog).getByRole("button", { name: "Whole face" })).toBeInTheDocument();
@@ -92,10 +96,11 @@ describe("an event, large", () => {
     expect(screen.getByTestId("event-face-dialog")).toHaveTextContent("1 of 2");
   });
 
-  it("is also a button in an event's details, for the keyboard", () => {
+  it("opens from the keyboard too: Enter on an event", () => {
     render(<MemoryRouter><EventHistory /></MemoryRouter>);
-    fireEvent.click(screen.getAllByTestId("event-row")[1]);
-    fireEvent.click(screen.getByRole("button", { name: "See the face larger" }));
+    const row = screen.getAllByTestId("event-row")[1];
+    expect(row).toHaveAttribute("role", "button");
+    fireEvent.keyDown(row, { key: "Enter" });
     expect(screen.getByTestId("event-face-dialog")).toHaveTextContent("2 of 2");
   });
 });

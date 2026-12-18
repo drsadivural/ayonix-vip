@@ -114,6 +114,7 @@ export function EventFaceDialog({ events, index, onIndexChange }: Props) {
           <Fact label="Camera" value={event.cameraName} />
           <Fact label="Identity" value={who} />
           <Fact label="Confidence" value={event.confidence > 0 ? `${(event.confidence * 100).toFixed(2)}%` : "—"} />
+          {event.personTags.length > 0 && <Fact label="Tags" value={event.personTags.join(", ")} />}
           {(event.durationSeconds ?? 0) > 0 && (
             <Fact label="Seen for" value={`${(event.durationSeconds ?? 0).toFixed(1)} s (${event.frameCount ?? 1} frames)`} />
           )}

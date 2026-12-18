@@ -17,6 +17,8 @@ The device's face processing, as the server configures it.
   * The gallery copy (recognition): re-read when its version changes, and
     hourly regardless.
   * The heartbeat carries `capabilities()` and `stats()`.
+  * Every THUMBNAIL_INTERVAL seconds: POST /gateways/<id>/thumbnails - each
+    camera's last frame (taken by its worker), its thumbnail in the console.
   * Live view (relay/control_ws.py): `preview_source(camera_id)` gives the
     camera's frames as its worker reads them, with the faces it follows and
     who each was recognised as (`label_for`, from the answers above).
@@ -51,6 +53,11 @@ ENGINE_INTERVAL = 30.0
 GALLERY_INTERVAL = 60.0
 GALLERY_FULL_RESYNC = 3600.0
 QUEUE_MAX = 200
+THUMBNAIL_INTERVAL = 60.0
+# Thumbnails sent in one request, at most.
+THUMBNAIL_BATCH = 8
+# A server too old to keep thumbnails (404) is asked again after this long.
+THUMBNAIL_RETRY = 600.0
 SENDERS = 4
 DEFAULT_FPS = 5.0
 # How long a face's result is kept for live view: longer than a track lasts.
@@ -111,6 +118,9 @@ class EdgeManager:
         # Track id -> (kind, name, confidence, when): what each face being
         # followed was recognised as, for live view. Read by worker threads.
         self.labels: Dict[int, Tuple[str, Optional[str], Optional[float], float]] = {}
+        # When each camera's last thumbnail sent was taken.
+        self._thumbs_sent: Dict[str, float] = {}
+        self._thumbs_paused_until = 0.0
 
     # ── lifecycle ─────────────────────────────────────────────
     def start(self) -> None:
@@ -122,6 +132,7 @@ class EdgeManager:
         self._tasks += [asyncio.create_task(self._send_loop(), name=f"edge-send-{i}") for i in range(SENDERS)]
         self._tasks.append(asyncio.create_task(self._engine_loop(), name="edge-engine"))
         self._tasks.append(asyncio.create_task(self._gallery_loop(), name="edge-gallery"))
+        self._tasks.append(asyncio.create_task(self._thumbnail_loop(), name="edge-thumbnails"))
         logger.info("Edge processing started")
 
     def stop(self) -> None:
@@ -526,6 +537,46 @@ class EdgeManager:
         if status != 200 or not isinstance(body, dict) or not body.get("embedding"):
             return None
         return list(body["embedding"]), body.get("calibration"), body.get("model_version")
+
+    # ── thumbnails ────────────────────────────────────────────
+    async def _thumbnail_loop(self) -> None:
+        while True:
+            await asyncio.sleep(THUMBNAIL_INTERVAL)
+            try:
+                await self.send_thumbnails()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("Thumbnails not sent: %s", exc)
+
+    async def send_thumbnails(self) -> int:
+        """Send each camera's last frame not sent yet; how many the server kept."""
+        if time.monotonic() < self._thumbs_paused_until or not self.config.gateway_id:
+            return 0
+        fresh = []
+        for cid in list(self.cameras):
+            worker = (self.workers.get(cid) or (None,))[0]
+            at, jpeg = getattr(worker, "thumbnail", None) or (0.0, None)
+            if jpeg and at > self._thumbs_sent.get(cid, 0.0):
+                fresh.append((cid, at, jpeg))
+        stored = 0
+        for i in range(0, len(fresh), THUMBNAIL_BATCH):
+            batch = fresh[i:i + THUMBNAIL_BATCH]
+            body = {"thumbnails": [
+                {"camera_id": cid, "image": base64.b64encode(jpeg).decode("ascii"), "taken_at": _iso(at)}
+                for cid, at, jpeg in batch
+            ]}
+            status, reply = await self._request("POST", f"/gateways/{self.config.gateway_id}/thumbnails", json=body)
+            if status == 404:
+                # A server from before thumbnails: ask again later, not every minute.
+                self._thumbs_paused_until = time.monotonic() + THUMBNAIL_RETRY
+                return stored
+            if status != 200:
+                return stored
+            for cid, at, _jpeg in batch:
+                self._thumbs_sent[cid] = at
+            stored += int((reply or {}).get("stored") or 0)
+        return stored
 
     # ── the gallery copy ──────────────────────────────────────
     async def _gallery_loop(self) -> None:

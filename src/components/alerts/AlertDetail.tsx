@@ -60,7 +60,7 @@ function FaceTile({ url, caption, fallback }: { url: string | null | undefined; 
           </div>
         )}
       </div>
-      <figcaption className="mt-2 whitespace-nowrap text-sm text-muted-foreground">{caption}</figcaption>
+      <figcaption className="mt-2 whitespace-nowrap text-xs text-muted-foreground">{caption}</figcaption>
     </figure>
   );
 }
@@ -121,11 +121,11 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
         <header className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h2 id="alert-detail-title" className="font-body text-2xl font-bold tracking-tight text-foreground">{alertTitle(alert, text)}</h2>
+              <h2 id="alert-detail-title" className="text-2xl font-display text-foreground">{alertTitle(alert, text)}</h2>
               <SeverityBadge severity={alert.severity} />
               <StatusBadge alert={alert} />
             </div>
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-base text-muted-foreground">
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
               <span className="inline-flex items-center gap-2">
                 <CalendarDays className="h-5 w-5" strokeWidth={1.75} aria-hidden />
                 {text.when(alert.created_at)}
@@ -201,20 +201,20 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
             <FaceTile url={reference.data} caption={text("reference")} fallback={text("noPhoto")} />
             <div aria-hidden className="mx-1 hidden h-24 w-px bg-border sm:block" />
             <div>
-              <p className="text-base font-semibold text-foreground">{text("similarity")}</p>
-              <p data-testid="alert-similarity" className="font-body text-4xl font-bold tabular-nums text-primary">
+              <p className="text-xs text-muted-foreground">{text("similarity")}</p>
+              <p data-testid="alert-similarity" className="text-3xl font-display tabular-nums text-primary">
                 {typeof alert.similarity === "number" ? text.percent(alert.similarity) : "–"}
               </p>
             </div>
           </div>
         )}
 
-        <p role="status" className={cn("flex items-start gap-3 rounded-xl border px-4 py-3 text-base", banner.tone)}>
+        <p role="status" className={cn("flex items-start gap-3 rounded border px-4 py-3 text-sm", banner.tone)}>
           <banner.icon className={cn("mt-0.5 h-5 w-5 shrink-0", banner.iconTone)} strokeWidth={1.75} aria-hidden />
           <span>{banner.message}</span>
         </p>
 
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-8 gap-y-2.5 text-base">
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-8 gap-y-2 text-sm">
           {watchlist && d.person_name && <Fact icon={UserRound} label={text("person")}>{d.person_name}</Fact>}
           {(alert.kind === "watchlist_match" || alert.kind === "camera_offline") && place && (
             <Fact icon={MapPin} label={text("location")}>{place}</Fact>
@@ -249,7 +249,7 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
                 onValueChange={(v) => run("assign", { assignee: v === "none" ? null : v })}
                 disabled={busy}
               >
-                <SelectTrigger aria-label={text("assigned")} className="h-9 w-full max-w-xs border-transparent px-2 text-base shadow-none hover:border-border">
+                <SelectTrigger aria-label={text("assigned")} className="h-8 w-full max-w-xs border-transparent px-2 text-sm shadow-none hover:border-border">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -286,7 +286,7 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
               <OutlineButton onClick={() => run("reopen")} disabled={!canAct || busy} icon={RotateCcw}>{text("reopen")}</OutlineButton>
             )}
           </div>
-          {!canAct && <p className="text-sm text-muted-foreground">{text("viewerHint")}</p>}
+          {!canAct && <p className="text-xs text-muted-foreground">{text("viewerHint")}</p>}
         </div>
 
         {noting && canAct && (
@@ -304,13 +304,13 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
               placeholder={text("notePlaceholder")}
               aria-label={text("addNote")}
               rows={3}
-              className="w-full rounded-xl border border-border bg-card px-3 py-2 text-base text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="w-full rounded border border-border bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => { setNoting(false); setNote(""); }} className="rounded-lg px-3 py-1.5 text-sm font-semibold text-muted-foreground hover:bg-accent">
+              <button type="button" onClick={() => { setNoting(false); setNote(""); }} className="rounded px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent">
                 {text("cancel")}
               </button>
-              <button type="submit" disabled={!note.trim() || busy} className="rounded-lg bg-primary px-3 py-1.5 text-sm font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50">
+              <button type="submit" disabled={!note.trim() || busy} className="rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:opacity-90 disabled:opacity-50">
                 {text("saveNote")}
               </button>
             </div>
@@ -318,7 +318,7 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
         )}
 
         <section aria-labelledby="alert-activity-title" className="border-t border-border pt-4">
-          <h3 id="alert-activity-title" className="flex items-center gap-2 font-body text-lg font-semibold tracking-normal text-foreground">
+          <h3 id="alert-activity-title" className="flex items-center gap-2 text-lg font-display text-foreground">
             <History className="h-5 w-5" strokeWidth={1.75} aria-hidden />
             {text("activity")}
           </h3>
@@ -327,12 +327,12 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
               <li key={a.id} className="flex items-start gap-3">
                 <span aria-hidden className={cn("mt-2 h-2.5 w-2.5 shrink-0 rounded-full", i === all.length - 1 ? "bg-primary" : "bg-muted-foreground/40")} />
                 <div className="min-w-0 flex-1">
-                  <p className="text-base text-foreground">{activityLine(a, text)}</p>
+                  <p className="text-sm text-foreground">{activityLine(a, text)}</p>
                   {a.note && a.action !== "auto_resolved" && (
-                    <p className="mt-0.5 whitespace-pre-wrap break-words text-sm text-muted-foreground">{a.note}</p>
+                    <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-muted-foreground">{a.note}</p>
                   )}
                 </div>
-                <time dateTime={a.created_at} className="shrink-0 text-sm tabular-nums text-muted-foreground">{text.when(a.created_at)}</time>
+                <time dateTime={a.created_at} className="shrink-0 text-xs tabular-nums text-muted-foreground">{text.when(a.created_at)}</time>
               </li>
             ))}
           </ol>
@@ -347,7 +347,7 @@ function PrimaryButton({ children, icon: Icon, busy, ...rest }: ButtonHTMLAttrib
     <button
       type="button"
       {...rest}
-      className="inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-primary px-5 text-base font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+      className="inline-flex h-10 items-center justify-center gap-2 rounded bg-primary px-4 text-sm text-primary-foreground shadow-sm transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
     >
       {busy ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : <Icon className="h-5 w-5" strokeWidth={2} aria-hidden />}
       {children}
@@ -360,7 +360,7 @@ function OutlineButton({ children, icon: Icon, ...rest }: ButtonHTMLAttributes<H
     <button
       type="button"
       {...rest}
-      className="inline-flex h-12 items-center justify-center gap-2 rounded-xl border-[1.5px] border-border bg-card px-5 text-base font-semibold text-foreground transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+      className="inline-flex h-10 items-center justify-center gap-2 rounded border border-border bg-card px-4 text-sm text-foreground transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
     >
       <Icon className="h-5 w-5" strokeWidth={2} aria-hidden />
       {children}

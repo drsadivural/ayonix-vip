@@ -9,7 +9,7 @@ export function SeverityBadge({ severity, className }: { severity: AlertRow["sev
   const text = useAlertsText();
   const tone = SEVERITY_TONE[severity];
   return (
-    <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-0.5 text-sm font-semibold", tone.badge, className)}>
+    <span className={cn("inline-flex items-center gap-1.5 whitespace-nowrap rounded px-2 py-0.5 text-xs", tone.badge, className)}>
       <span aria-hidden className={cn("h-2 w-2 rounded-full", tone.dot)} />
       {text(`severity.${severity}`)}
     </span>
@@ -19,7 +19,7 @@ export function SeverityBadge({ severity, className }: { severity: AlertRow["sev
 export function StatusBadge({ alert, className }: { alert: Pick<AlertRow, "status" | "resolution">; className?: string }) {
   const text = useAlertsText();
   const { label, tone } = statusBadge(alert, text);
-  return <span className={cn("inline-flex whitespace-nowrap rounded-md px-2.5 py-0.5 text-sm font-semibold", tone, className)}>{label}</span>;
+  return <span className={cn("inline-flex whitespace-nowrap rounded px-2 py-0.5 text-xs", tone, className)}>{label}</span>;
 }
 
 /**

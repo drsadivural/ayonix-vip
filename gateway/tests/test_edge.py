@@ -844,10 +844,14 @@ def test_live_view_keeps_its_pace_while_a_slow_face_search_runs(monkeypatch):
             _time.sleep(0.25)
             return [face()]
 
+    from gateway.service.edge.worker import THUMBNAIL_WIDTH
+
+    # Live view's frames (the camera's thumbnail, once a minute, is encoded too, smaller).
     previews = []
     w = CameraWorker("cam", "rtsp://x", on_report=lambda *a: None, detector_factory=Slow,
                      crop=lambda f, d: {"jpeg": b"x"}, fps=5.0,
-                     encode=lambda frame, width, q: (previews.append(frame) or b"jpeg", 1.0, 640, 360),
+                     encode=lambda frame, width, q: ((previews.append(frame) if width != THUMBNAIL_WIDTH else None) or b"jpeg",
+                                                     1.0, 640, 360),
                      label_for=lambda tid: None)
     w.start()
     try:
@@ -867,3 +871,91 @@ def test_live_view_keeps_its_pace_while_a_slow_face_search_runs(monkeypatch):
     assert 18 <= w.stats["source_fps"] <= 30, w.stats
     assert w.stats["preview_fps"] >= 8, w.stats
     assert w.stats["state"] == "stopped" and not w.is_alive()
+
+
+# ── thumbnails: each camera's last frame, once a minute ─────────────────
+
+def test_a_worker_keeps_a_small_copy_of_the_frame_as_its_thumbnail():
+    from gateway.service.edge.worker import THUMBNAIL_QUALITY, THUMBNAIL_WIDTH
+
+    asked = []
+
+    def encode(frame, width, quality):
+        asked.append((width, quality))
+        return b"\xff\xd8thumb", 0.5, width, 270
+
+    w = CameraWorker(CAM, "rtsp://cam/live", on_report=lambda *a: None, detector_factory=lambda: None,
+                     crop=lambda *a: None, encode=encode)
+    assert w.thumbnail == (0.0, None)
+    w.take_thumbnail(np.zeros((1080, 1920, 3), dtype=np.uint8))
+    at, jpeg = w.thumbnail
+    assert jpeg == b"\xff\xd8thumb" and at > 0
+    assert asked == [(THUMBNAIL_WIDTH, THUMBNAIL_QUALITY)]
+    # Without an encoder (no OpenCV), there is none.
+    bare = CameraWorker(CAM, "rtsp://cam/live", on_report=lambda *a: None, detector_factory=lambda: None, crop=lambda *a: None)
+    bare.take_thumbnail(np.zeros((10, 10, 3), dtype=np.uint8))
+    assert bare.thumbnail == (0.0, None)
+
+
+async def test_the_manager_sends_each_new_thumbnail_once():
+    m, server = manager([camera("detection")])
+    await m.refresh_config()
+    worker = m.workers[CAM][0]
+    assert await m.send_thumbnails() == 0 and not server.posted("/thumbnails")  # none taken yet
+    worker.thumbnail = (1000.0, b"\xff\xd8one")
+    server_reply = {"ok": True, "stored": 1}
+    sent = []
+
+    async def answer(method, path, json=None, params=None, timeout=60.0):
+        sent.append((path, json))
+        return 200, server_reply
+    m._request = answer
+    assert await m.send_thumbnails() == 1
+    (path, body), = sent
+    assert path == "/gateways/gw-1/thumbnails"
+    (item,) = body["thumbnails"]
+    assert item["camera_id"] == CAM and base64.b64decode(item["image"]) == b"\xff\xd8one"
+    assert item["taken_at"].startswith("1970-01-01T00:16:40")
+    assert await m.send_thumbnails() == 0 and len(sent) == 1      # the same frame: not again
+    worker.thumbnail = (1060.0, b"\xff\xd8two")
+    assert await m.send_thumbnails() == 1 and len(sent) == 2      # a newer one
+
+
+async def test_thumbnails_wait_for_a_server_that_keeps_them():
+    m, _server = manager([camera("detection")])
+    await m.refresh_config()
+    m.workers[CAM][0].thumbnail = (1000.0, b"\xff\xd8one")
+    calls = []
+
+    async def old_server(method, path, json=None, params=None, timeout=60.0):
+        calls.append(path)
+        return 404, {"error": "Not found"}
+    m._request = old_server
+    assert await m.send_thumbnails() == 0 and len(calls) == 1
+    assert await m.send_thumbnails() == 0 and len(calls) == 1      # not asked again every minute
+
+    async def failing(method, path, json=None, params=None, timeout=60.0):
+        calls.append(path)
+        return 503, None
+    m._thumbs_paused_until = 0.0
+    m._request = failing
+    assert await m.send_thumbnails() == 0 and len(calls) == 2
+    assert await m.send_thumbnails() == 0 and len(calls) == 3      # not marked sent: tried again
+
+
+async def test_thumbnails_go_a_few_at_a_time():
+    from gateway.service.edge.manager import THUMBNAIL_BATCH
+
+    cams = [dict(camera("detection"), id=f"11111111-1111-4111-8111-{i:012d}") for i in range(THUMBNAIL_BATCH + 3)]
+    m, _server = manager(cams)
+    await m.refresh_config()
+    for cid, (worker, _sig) in m.workers.items():
+        worker.thumbnail = (1000.0, b"\xff\xd8" + cid.encode())
+    batches = []
+
+    async def answer(method, path, json=None, params=None, timeout=60.0):
+        batches.append(len(json["thumbnails"]))
+        return 200, {"ok": True, "stored": len(json["thumbnails"])}
+    m._request = answer
+    assert await m.send_thumbnails() == THUMBNAIL_BATCH + 3
+    assert batches == [THUMBNAIL_BATCH, 3]

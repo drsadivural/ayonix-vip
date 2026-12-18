@@ -136,24 +136,24 @@ function AlertsView() {
     <div className="mx-auto max-w-[1400px] space-y-6 pb-4" data-testid="alerts-page">
       <header className="flex flex-wrap items-start justify-between gap-x-8 gap-y-4">
         <div className="min-w-0">
-          <h1 className="font-body text-4xl font-bold tracking-tight text-foreground">{text("title")}</h1>
-          <p className="mt-1.5 text-base text-muted-foreground">{text("subtitle")}</p>
+          <h1 className="text-4xl font-display tracking-wide text-foreground">{text("title")}</h1>
+          <p className="mt-2 text-sm tracking-wide text-muted-foreground">{text("subtitle")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <Link
             to="/watchlist"
             title={text("notificationsHint")}
-            className="inline-flex h-12 items-center gap-2 rounded-xl px-4 text-base font-semibold text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex h-10 items-center gap-2 rounded px-3 text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <BellRing className="h-5 w-5" strokeWidth={1.75} aria-hidden />
+            <BellRing className="h-4 w-4" strokeWidth={1.5} aria-hidden />
             {text("notifications")}
           </Link>
           <Select value={range} onValueChange={(v) => update({ range: v === "day" ? null : v, alert: null })}>
             <SelectTrigger
               aria-label={text("rangeLabel")}
-              className="h-12 w-60 justify-start gap-3 rounded-xl border-border bg-card px-4 text-base shadow-sm [&>span]:flex-1 [&>span]:text-start"
+              className="h-10 w-56 justify-start gap-2 rounded border-border bg-card px-3 text-sm shadow-sm [&>span]:flex-1 [&>span]:text-start"
             >
-              <CalendarDays className="h-5 w-5 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden />
+              <CalendarDays className="h-4 w-4 shrink-0 text-muted-foreground" strokeWidth={1.5} aria-hidden />
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -197,7 +197,7 @@ function AlertsView() {
           {selected ? (
             <AlertDetail key={selected.id} alert={selected} canAct={canAct} />
           ) : (
-            <div className="grid min-h-[16rem] place-items-center rounded-2xl border border-dashed border-border bg-card/60 p-8 text-center text-base text-muted-foreground">
+            <div className="grid min-h-[16rem] place-items-center rounded border border-dashed border-border bg-card/60 p-8 text-center text-sm text-muted-foreground">
               {list.isLoading ? text("loading") : text("selectHint")}
             </div>
           )}

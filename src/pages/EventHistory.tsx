@@ -1,5 +1,5 @@
-import { useState, useRef, useCallback } from "react";
-import { Search, ChevronDown, Radio, Loader2, Maximize2 } from "lucide-react";
+import { useState, useRef, useCallback, type KeyboardEvent } from "react";
+import { Search, Radio, Loader2, Maximize2 } from "lucide-react";
 import { EventFaceDialog } from "@/components/events/EventFaceDialog";
 import { useI18n } from "@/contexts/I18nContext";
 import { useEventHistory, type RealEvent } from "@/hooks/useEventHistory";
@@ -9,9 +9,8 @@ type FilterType = "all" | "RECOGNIZED" | "UNKNOWN" | "DETECTED";
 const EventHistory = () => {
   const [filter, setFilter] = useState<FilterType>("all");
   const [search, setSearch] = useState("");
-  const [expandedRow, setExpandedRow] = useState<string | null>(null);
-  // The event shown large (double-click a row): by id, so live events
-  // arriving at the top do not swap it for another.
+  // The event shown large (click a row): by id, so live events arriving at
+  // the top do not swap it for another.
   const [viewingId, setViewingId] = useState<string | null>(null);
   const { t } = useI18n();
   const { events, loading, hasMore, loadMore, isLive } = useEventHistory();
@@ -61,9 +60,11 @@ const EventHistory = () => {
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   };
 
-  const formatFullTime = (iso: string) => {
-    const d = new Date(iso);
-    return d.toLocaleString();
+  const openOnKey = (e: KeyboardEvent<HTMLDivElement>, id: string) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      setViewingId(id);
+    }
   };
 
   const eventTypeBadge = (e: RealEvent) => {
@@ -144,10 +145,13 @@ const EventHistory = () => {
             ref={idx === filtered.length - 1 ? lastRowRef : undefined}
           >
             <div
-              className="grid grid-cols-[60px_140px_1fr_1fr_100px_80px_40px] gap-4 px-6 py-4 border-b border-border/30 hover:bg-accent/30 transition-colors cursor-pointer select-none"
-              onClick={() => setExpandedRow(expandedRow === event.id ? null : event.id)}
-              onDoubleClick={() => setViewingId(event.id)}
-              title="Double-click to see the face larger"
+              role="button"
+              tabIndex={0}
+              className="grid grid-cols-[60px_140px_1fr_1fr_100px_80px_40px] gap-4 px-6 py-4 border-b border-border/30 hover:bg-accent/30 transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:bg-accent/30"
+              onClick={() => setViewingId(event.id)}
+              onKeyDown={(e) => openOnKey(e, event.id)}
+              aria-label={`${event.personName || "Unknown"}, ${event.cameraName}, ${formatTime(event.timestamp)}: see the face larger`}
+              title="See the face larger"
               data-testid="event-row"
             >
               <span className="flex items-center justify-center">
@@ -170,38 +174,8 @@ const EventHistory = () => {
                 {event.confidence > 0 ? `${(event.confidence * 100).toFixed(1)}%` : "—"}
               </span>
               <span className="self-center">{eventTypeBadge(event)}</span>
-              <ChevronDown
-                className={`w-4 h-4 text-muted-foreground transition-transform self-center ${expandedRow === event.id ? "rotate-180" : ""}`}
-                strokeWidth={1.5}
-              />
+              <Maximize2 className="w-4 h-4 text-muted-foreground self-center" strokeWidth={1.5} aria-hidden />
             </div>
-            {expandedRow === event.id && (
-              <div className="px-6 py-4 bg-accent/20 border-b border-border/30 text-sm text-muted-foreground space-y-1 animate-fade-in">
-                <p>{t("events.fullTimestamp")}: {formatFullTime(event.timestamp)}</p>
-                <p>{t("events.camera")}: {event.cameraName}</p>
-                {event.personName && <p>Person: {event.personName}</p>}
-                {event.personTags.length > 0 && <p>Tags: {event.personTags.join(", ")}</p>}
-                {event.confidence > 0 && <p>Confidence: {(event.confidence * 100).toFixed(2)}%</p>}
-                {(event.durationSeconds ?? 0) > 0 && (
-                  <p>Duration: {(event.durationSeconds ?? 0).toFixed(1)}s ({event.frameCount ?? 1} frames)</p>
-                )}
-                {event.isStatic && (
-                  <p className="text-amber-500">⚠ Static face (poster/photo detected)</p>
-                )}
-                {/* Ternary rather than `&&`: metadata.source is unknown, and a
-                    falsy-but-renderable value (0, "") would be rendered raw. */}
-                {event.metadata?.source ? <p>Source: {String(event.metadata.source)}</p> : null}
-                {event.trackId && <p className="font-mono text-xs">Track: {event.trackId}</p>}
-                <button
-                  type="button"
-                  onClick={() => setViewingId(event.id)}
-                  className="mt-2 inline-flex items-center gap-1.5 rounded border border-border px-2.5 py-1 text-xs text-foreground hover:bg-accent"
-                >
-                  <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-                  See the face larger
-                </button>
-              </div>
-            )}
           </div>
         ))}
 
