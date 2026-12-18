@@ -93,8 +93,7 @@ function prune(): void {
   }
 }
 
-// deno-lint-ignore no-explicit-any
-type Conn = any;
+type Conn = InstanceType<typeof Client>;
 
 /** Signs in to the device; resolves once SSH is ready, with its host key's fingerprint. */
 function connect(o: { host: string; port: number; username: string; password: string; expected: string | null }): Promise<{ conn: Conn; hostKey: string }> {
@@ -225,9 +224,21 @@ async function carryOn(job: Job, conn: Conn, facts: DeviceFacts, password: strin
   }
 }
 
+/** What gateway-api sends: every field is checked before it is used. */
+interface JobRequest {
+  action?: unknown;
+  host?: unknown;
+  port?: unknown;
+  username?: unknown;
+  password?: unknown;
+  tenant_id?: unknown;
+  key?: unknown;
+  server?: { url?: unknown };
+  expected_host_key?: unknown;
+}
+
 async function startJob(req: Request): Promise<Response> {
-  // deno-lint-ignore no-explicit-any
-  const body: any = await req.json().catch(() => null);
+  const body = (await req.json().catch(() => null)) as JobRequest | null;
   if (!body || typeof body !== "object") return reply({ error: "a JSON body is needed" }, 400);
   const action: JobAction | null = body.action === "install" || body.action === "uninstall" ? body.action : null;
   const host = checkHost(body.host);
@@ -245,7 +256,7 @@ async function startJob(req: Request): Promise<Response> {
   let server: ServerInfo | null = null;
   if (action === "install") {
     key = typeof body.key === "string" && DEVICE_KEY_RE.test(body.key) ? body.key : null;
-    server = body.server && typeof body.server.url === "string" ? body.server : null;
+    server = body.server && typeof body.server.url === "string" ? (body.server as ServerInfo) : null;
     if (!key || !server) return reply({ error: "an install needs the connection key and the server" }, 400);
   }
   const expected = typeof body.expected_host_key === "string" && body.expected_host_key ? body.expected_host_key : null;

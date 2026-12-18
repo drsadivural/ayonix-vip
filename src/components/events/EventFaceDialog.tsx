@@ -1,0 +1,167 @@
+/**
+ * An event, large: the face the camera caught, big enough to inspect, beside
+ * the matched person's enrolment photo when there is one. Zoom in on the
+ * face; step to the previous or next event with the buttons or the arrow keys.
+ */
+import { useEffect, useState } from "react";
+import { ChevronLeft, ChevronRight, ImageOff, ZoomIn, ZoomOut } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { usePersonThumbnail } from "@/hooks/usePersonThumbnail";
+import type { RealEvent } from "@/hooks/useEventHistory";
+
+interface Props {
+  events: RealEvent[];
+  /** The event shown, as an index into `events`; null: closed. */
+  index: number | null;
+  onIndexChange: (index: number | null) => void;
+}
+
+export function EventFaceDialog({ events, index, onIndexChange }: Props) {
+  const event = index !== null ? events[index] ?? null : null;
+  const [zoom, setZoom] = useState(false);
+  const { data: enrolled } = usePersonThumbnail(event?.personId ?? null);
+  const hasPrev = index !== null && index > 0;
+  const hasNext = index !== null && index < events.length - 1;
+
+  // Another event: back to the whole face.
+  useEffect(() => setZoom(false), [event?.id]);
+
+  useEffect(() => {
+    if (index === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "ArrowLeft" && hasPrev) onIndexChange(index - 1);
+      if (e.key === "ArrowRight" && hasNext) onIndexChange(index + 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [index, hasPrev, hasNext, onIndexChange]);
+
+  if (!event) return null;
+  const who = event.personName || "Unknown";
+  const when = new Date(event.timestamp).toLocaleString();
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onIndexChange(null)}>
+      <DialogContent className="max-w-5xl max-h-[94vh] overflow-y-auto" data-testid="event-face-dialog">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-3 font-body text-xl font-semibold">
+            <span className={event.personName ? "" : "italic text-muted-foreground"}>{who}</span>
+            <TypeBadge type={event.eventType} />
+          </DialogTitle>
+          <DialogDescription>
+            {when} · {event.cameraName}
+            {event.confidence > 0 ? ` · ${(event.confidence * 100).toFixed(1)}% match` : ""}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className={`grid gap-4 ${event.personId ? "md:grid-cols-[2fr_1fr]" : ""}`}>
+          <figure className="space-y-2">
+            <div
+              className={`relative flex items-center justify-center rounded-lg border border-border/50 bg-black/90 ${
+                zoom ? "h-[54vh] overflow-auto" : "h-[54vh] overflow-hidden"
+              }`}
+            >
+              {event.thumbnailUrl ? (
+                <img
+                  src={event.thumbnailUrl}
+                  alt={`The face the camera caught: ${who}`}
+                  onClick={() => setZoom(!zoom)}
+                  className={
+                    zoom
+                      ? "max-w-none w-[200%] cursor-zoom-out [image-rendering:auto]"
+                      : "max-h-full max-w-full object-contain cursor-zoom-in"
+                  }
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-2 text-sm text-muted-foreground">
+                  <ImageOff className="h-8 w-8" strokeWidth={1.5} />
+                  No picture was kept for this event
+                </div>
+              )}
+              {event.thumbnailUrl && (
+                <button
+                  type="button"
+                  onClick={() => setZoom(!zoom)}
+                  className="absolute right-3 top-3 flex items-center gap-1.5 rounded bg-background/80 px-2.5 py-1.5 text-xs text-foreground backdrop-blur hover:bg-background"
+                >
+                  {zoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
+                  {zoom ? "Whole face" : "Zoom in"}
+                </button>
+              )}
+            </div>
+            <figcaption className="text-xs text-muted-foreground">Captured by {event.cameraName}</figcaption>
+          </figure>
+
+          {event.personId && (
+            <figure className="space-y-2">
+              <div className="flex h-[54vh] items-center justify-center rounded-lg border border-border/50 bg-muted/30">
+                {enrolled ? (
+                  <img src={enrolled} alt={`Enrolment photo of ${who}`} className="max-h-full max-w-full object-contain" />
+                ) : (
+                  <div className="flex flex-col items-center gap-2 text-sm text-muted-foreground">
+                    <ImageOff className="h-8 w-8" strokeWidth={1.5} />
+                    No enrolment photo
+                  </div>
+                )}
+              </div>
+              <figcaption className="text-xs text-muted-foreground">Enrolled photo of {who}, to compare</figcaption>
+            </figure>
+          )}
+        </div>
+
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-sm sm:grid-cols-4">
+          <Fact label="Time" value={when} />
+          <Fact label="Camera" value={event.cameraName} />
+          <Fact label="Identity" value={who} />
+          <Fact label="Confidence" value={event.confidence > 0 ? `${(event.confidence * 100).toFixed(2)}%` : "—"} />
+          {(event.durationSeconds ?? 0) > 0 && (
+            <Fact label="Seen for" value={`${(event.durationSeconds ?? 0).toFixed(1)} s (${event.frameCount ?? 1} frames)`} />
+          )}
+          {event.trackId && <Fact label="Track" value={event.trackId} mono />}
+          {event.metadata?.source ? <Fact label="Source" value={String(event.metadata.source)} /> : null}
+          {event.isStatic && <Fact label="Warning" value="Static face: perhaps a poster or a photo" warn />}
+        </dl>
+
+        <div className="flex items-center justify-between border-t border-border/40 pt-3">
+          <button
+            type="button"
+            onClick={() => index !== null && onIndexChange(index - 1)}
+            disabled={!hasPrev}
+            className="flex items-center gap-1 rounded border border-border px-3 py-1.5 text-sm hover:bg-accent disabled:opacity-40"
+          >
+            <ChevronLeft className="h-4 w-4" /> Newer
+          </button>
+          <span className="text-xs text-muted-foreground">
+            {(index ?? 0) + 1} of {events.length} · arrow keys move between events
+          </span>
+          <button
+            type="button"
+            onClick={() => index !== null && onIndexChange(index + 1)}
+            disabled={!hasNext}
+            className="flex items-center gap-1 rounded border border-border px-3 py-1.5 text-sm hover:bg-accent disabled:opacity-40"
+          >
+            Older <ChevronRight className="h-4 w-4" />
+          </button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function TypeBadge({ type }: { type: RealEvent["eventType"] }) {
+  const cls =
+    type === "RECOGNIZED" ? "bg-success/20 text-success" : type === "UNKNOWN" ? "bg-destructive/20 text-destructive" : "bg-muted text-muted-foreground";
+  const label = type === "RECOGNIZED" ? "Match" : type === "UNKNOWN" ? "Unknown" : "Detection";
+  return <span className={`rounded px-2 py-0.5 text-xs font-normal ${cls}`}>{label}</span>;
+}
+
+function Fact({ label, value, mono, warn }: { label: string; value: string; mono?: boolean; warn?: boolean }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className={`truncate ${warn ? "text-amber-500" : "text-foreground"} ${mono ? "font-mono text-xs" : ""}`} title={value}>
+        {value}
+      </dd>
+    </div>
+  );
+}

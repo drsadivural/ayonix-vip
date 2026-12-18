@@ -233,9 +233,13 @@ export class LogBook {
   }
 
   clean(text: string): string {
+    // Terminal escapes and control characters: matching them is the point.
     let t = text
+      // eslint-disable-next-line no-control-regex
       .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+      // eslint-disable-next-line no-control-regex
       .replace(/\x1b[()][0-9A-Za-z]/g, "")
+      // eslint-disable-next-line no-control-regex
       .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
     for (const s of this.secrets) t = t.split(s).join("***");
     return t;

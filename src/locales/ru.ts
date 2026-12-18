@@ -388,6 +388,21 @@ const ru: Record<string, string> = {
   "login.themeDark": "Тёмная тема",
   "login.themeLight": "Светлая тема",
   "login.language": "Язык",
+  // Change password (account menu)
+  "topbar.changePassword": "Сменить пароль",
+  "password.title": "Смена пароля",
+  "password.intro": "Введите текущий пароль, затем новый дважды.",
+  "password.current": "Текущий пароль",
+  "password.new": "Новый пароль",
+  "password.confirm": "Новый пароль ещё раз",
+  "password.save": "Сменить пароль",
+  "password.rules": "Не менее 8 символов.",
+  "password.tooShort": "Новый пароль должен содержать не менее 8 символов.",
+  "password.mismatch": "Новые пароли не совпадают.",
+  "password.wrongCurrent": "Текущий пароль неверен.",
+  "password.same": "Новый пароль должен отличаться от текущего.",
+  "password.done": "Пароль изменён.",
+  "password.show": "Показать пароли",
 };
 
 export default ru;

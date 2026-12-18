@@ -17,7 +17,9 @@ const lifecycle = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
 const authState = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => authState.current }));
-vi.mock("@/contexts/LicenseContext", () => ({ useLicense: () => ({ isLicensed: true, loading: false }) }));
+vi.mock("@/contexts/LicenseContext", () => ({
+  useLicense: () => ({ isLicensed: true, loading: false, license: { status: "active", daysRemaining: 300, cameras: { used: 0, max: 16 } } }),
+}));
 vi.mock("@/lib/offlineMode", () => ({ isOfflineMode: false }));
 vi.mock("@/components/AppLayout", () => ({
   AppLayout: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,

@@ -716,6 +716,21 @@ const ja: Record<string, string> = {
   "login.themeDark": "ダークテーマ",
   "login.themeLight": "ライトテーマ",
   "login.language": "言語",
+  // Change password (account menu)
+  "topbar.changePassword": "パスワードの変更",
+  "password.title": "パスワードの変更",
+  "password.intro": "現在のパスワードと、新しいパスワードを2回入力してください。",
+  "password.current": "現在のパスワード",
+  "password.new": "新しいパスワード",
+  "password.confirm": "新しいパスワード（確認）",
+  "password.save": "パスワードを変更",
+  "password.rules": "8文字以上。",
+  "password.tooShort": "新しいパスワードは8文字以上にしてください。",
+  "password.mismatch": "新しいパスワードが一致しません。",
+  "password.wrongCurrent": "現在のパスワードが正しくありません。",
+  "password.same": "新しいパスワードは現在のものと異なる必要があります。",
+  "password.done": "パスワードを変更しました。",
+  "password.show": "パスワードを表示",
 };
 
 export default ja;

@@ -1,21 +1,22 @@
 /**
- * Scan a device's network for cameras (ONVIF, Hikvision SADP, Dahua), pick
- * the ones to add, and give them their credentials and role. Or add one by
- * its stream address. Before adding, Check has the device open each one and
- * show a snapshot, to confirm it is the right camera, with its frame rate,
- * bitrate and how fast it answers.
+ * Configure cameras: a device's cameras, found on its own network (ONVIF,
+ * Hikvision SADP, Dahua) or given by their stream address, with the login it
+ * uses for them and what it does with their faces. Before adding, Check has
+ * the device open each camera and show a snapshot, to confirm it is the right
+ * one, with its frame rate, bitrate and how fast it answers.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Camera, Loader2, Radar, Plus } from "lucide-react";
+import {
+  AlertTriangle, Camera, CheckCircle2, Cpu, Eye, EyeOff, Info, Link2, Lock, Network, Plus, RefreshCw, ScanFace, Search, UserCheck,
+} from "lucide-react";
 import { toast } from "sonner";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { useAddEdgeCamera, useCreateCommand, usePollCommand, useStartCheck, type Gateway } from "@/hooks/useGateways";
 import type { CameraRow } from "@/hooks/useCameras";
-import { deviceRoles, type EdgeRole } from "@/lib/edgeInstall";
-import { RolePicker } from "./CameraEditorDialog";
-import { cameraName, foundDevices, type FoundDevice } from "./helpers";
+import { useLicense } from "@/contexts/LicenseContext";
+import { deviceRoles, EDGE_ROLES, type EdgeRole } from "@/lib/edgeInstall";
+import { cameraName, foundDevices, type CheckStatus, type FoundDevice } from "./helpers";
 import { CameraCheckResult } from "./CameraCheck";
-import type { CheckStatus } from "./helpers";
 
 interface Props {
   device: Gateway | null;
@@ -23,15 +24,38 @@ interface Props {
   onClose: () => void;
 }
 
+/** What each face mode does, as the mockup words it. */
+const MODES: Record<EdgeRole, { title: string; detail: string; Icon: typeof ScanFace }> = {
+  detection: {
+    title: "Face detection",
+    detail: "Detect and track faces on the edge. Send best face images to the server for matching.",
+    Icon: ScanFace,
+  },
+  extraction: {
+    title: "Face feature extraction",
+    detail: "Create templates on the device; match on the server.",
+    Icon: Cpu,
+  },
+  recognition: {
+    title: "Face recognition",
+    detail: "Match against the gallery on-device; send results to the server.",
+    Icon: UserCheck,
+  },
+};
+
+const MANUAL = "manual";
+
 export function ScanCamerasDialog({ device, existing, onClose }: Props) {
   const createCommand = useCreateCommand();
   const addCamera = useAddEdgeCamera();
+  const licence = useLicense({ optional: true });
   const [commandId, setCommandId] = useState<string | null>(null);
   const { data: command } = usePollCommand(commandId);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [names, setNames] = useState<Record<string, string>>({});
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState<EdgeRole>("detection");
   const [manual, setManual] = useState(false);
   const [manualName, setManualName] = useState("");
@@ -79,6 +103,9 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
       setManual(false);
       setManualName("");
       setManualUrl("");
+      setUsername("");
+      setPassword("");
+      setShowPassword(false);
       setRole("detection");
       scan();
     }
@@ -86,7 +113,8 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
   }, [device?.id]);
 
   if (!device) return null;
-  const allowed = deviceRoles(device.capabilities);
+  const confirmed = deviceRoles(device.capabilities);
+  const online = device.status === "ONLINE";
   const key = (d: FoundDevice) => d.id || `${d.ip}:${d.port ?? 80}`;
 
   const toggle = (d: FoundDevice) =>
@@ -97,6 +125,12 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
       else next.add(k);
       return next;
     });
+
+  // The licence's cameras: how many more fit.
+  const lic = licence?.license;
+  const free = lic && lic.cameras.max !== null ? Math.max(0, lic.cameras.max - lic.cameras.used) : null;
+  const count = manual ? (manualUrl.trim() ? 1 : 0) : selected.size;
+  const overLicence = free !== null && count > free;
 
   const add = async () => {
     setAdding(true);
@@ -138,14 +172,15 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
     } finally {
       setAdding(false);
     }
-    if (done.length) toast.success(`Added ${done.length} camera${done.length === 1 ? "" : "s"} to ${device.name}`);
+    if (done.length) {
+      toast.success(`Added ${done.length} camera${done.length === 1 ? "" : "s"} to ${device.name}`);
+      void licence?.recheck();
+    }
     if (failed.length) toast.error(failed.join("\n"));
     if (!failed.length && done.length) onClose();
   };
 
-  const canAdd = manual ? !!manualUrl.trim() : selected.size > 0;
-  const MANUAL = "manual";
-  const toCheck = manual ? [MANUAL] : found.filter((x) => selected.has(key(x))).map(key);
+  const toCheck = manual ? (manualUrl.trim() ? [MANUAL] : []) : found.filter((x) => selected.has(key(x))).map(key);
   const checked = toCheck.length > 0 && toCheck.every((k) => statuses[k] === "ok" || statuses[k] === "failed");
   const checkingNow = toCheck.some((k) => checks[k] && statuses[k] !== "ok" && statuses[k] !== "failed");
   const failedChecks = toCheck.filter((k) => statuses[k] === "failed").length;
@@ -171,145 +206,336 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
     setChecks((prev) => ({ ...prev, ...started }));
   };
 
-  return (
-    <Dialog open={!!device} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>Cameras for {device.name}</DialogTitle>
-          <DialogDescription>
-            The device looks for cameras on its own network (ONVIF, Hikvision, Dahua). Pick the ones it should run.
-          </DialogDescription>
-        </DialogHeader>
+  const scanState = !online
+    ? { title: "Device offline", detail: "The scan runs when it reconnects." }
+    : scanning
+      ? { title: "Scanning network…", detail: "Usually takes 10 seconds" }
+      : command?.status === "ERROR"
+        ? { title: "The scan failed", detail: command.error || "Try again." }
+        : command?.status === "DONE"
+          ? {
+              title: found.length ? `${found.length} camera${found.length === 1 ? "" : "s"} found` : "No cameras found",
+              detail: found.length ? "Pick the ones to add." : "Check the device's network, or add a stream address.",
+            }
+          : { title: "Starting the scan…", detail: "Usually takes 10 seconds" };
 
-        <div className="flex gap-2">
-          <button type="button" onClick={() => setManual(false)}
-            className={`px-3 py-1.5 text-xs rounded border ${!manual ? "border-primary bg-primary/10" : "border-border/40 text-muted-foreground"}`}>
-            Scan
-          </button>
-          <button type="button" onClick={() => setManual(true)}
-            className={`px-3 py-1.5 text-xs rounded border ${manual ? "border-primary bg-primary/10" : "border-border/40 text-muted-foreground"}`}>
-            Add by stream address
-          </button>
+  return (
+    <Dialog open={!!device} onOpenChange={(o) => !o && !adding && onClose()}>
+      <DialogContent className="flex max-h-[94vh] max-w-[min(1240px,calc(100vw-2rem))] flex-col gap-0 p-0" data-testid="configure-cameras">
+        {/* Header */}
+        <div className="px-8 pt-7 pb-5 space-y-2">
+          <div className="flex flex-wrap items-center gap-3 pr-8">
+            <DialogTitle className="font-body text-3xl font-bold tracking-tight">Configure cameras</DialogTitle>
+            <span className="inline-flex items-center gap-2 rounded-md border border-border bg-background px-3 py-1.5 text-sm text-foreground">
+              <Network className="h-4 w-4 text-muted-foreground" strokeWidth={1.75} />
+              {device.name}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm ${
+                online ? "bg-success/15 text-success" : "bg-muted text-muted-foreground"
+              }`}
+            >
+              <span className={`h-2 w-2 rounded-full ${online ? "bg-success" : "bg-muted-foreground/60"}`} />
+              {online ? "Online" : "Offline"}
+            </span>
+          </div>
+          <DialogDescription className="text-base text-muted-foreground">
+            Discover network cameras or connect a stream manually.
+          </DialogDescription>
+
+          <div className="flex flex-wrap gap-2 pt-3" role="tablist" aria-label="How to add cameras">
+            <ModeTab active={!manual} onClick={() => setManual(false)} icon={<Search className="h-4 w-4" />}>
+              Discover cameras
+            </ModeTab>
+            <ModeTab active={manual} onClick={() => setManual(true)} icon={<Link2 className="h-4 w-4" />}>
+              Add stream address
+            </ModeTab>
+          </div>
         </div>
 
-        {!manual ? (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <p className="text-xs text-muted-foreground">
-                {device.status !== "ONLINE"
-                  ? "This device is offline: the scan runs when it reconnects."
-                  : scanning
-                    ? "Scanning… (about 10 seconds)"
-                    : command?.status === "ERROR"
-                      ? `The scan failed: ${command.error}`
-                      : `${found.length} found`}
-              </p>
-              <button type="button" onClick={scan} disabled={scanning || createCommand.isPending}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs border border-border rounded hover:bg-accent disabled:opacity-50">
-                {scanning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Radar className="w-3.5 h-3.5" />}
-                Scan again
-              </button>
-            </div>
-            {found.length > 0 && (
-              <div className="border border-border/30 rounded divide-y divide-border/20 max-h-72 overflow-y-auto">
-                {found.map((d) => {
-                  const k = key(d);
-                  const already = onDevice.has(d.ip);
-                  return (
-                    <div key={k} className="flex items-center gap-3 px-3 py-2">
-                      <input type="checkbox" checked={selected.has(k)} disabled={already} onChange={() => toggle(d)}
-                        aria-label={`Add ${d.ip}`} />
-                      <div className="flex-1 min-w-0">
-                        <input
-                          value={names[k] ?? cameraName(d)}
-                          onChange={(e) => setNames((n) => ({ ...n, [k]: e.target.value }))}
-                          disabled={already}
-                          className="w-full bg-transparent text-sm text-foreground border-b border-transparent focus:border-border outline-none"
-                          aria-label={`Name for ${d.ip}`}
-                        />
-                        <p className="text-xs text-muted-foreground truncate">
-                          {d.ip} · {[d.vendor, d.model].filter(Boolean).join(" ")}{d.kind === "NVR" ? " · NVR" : ""}
-                          {already ? " · already on this device" : ""}
-                        </p>
-                        {selected.has(k) && checks[k] && (
-                          <div className="mt-2">
-                            <CameraCheckResult commandId={checks[k]} compact offline={device.status !== "ONLINE"} onStatus={onStatus(k)} />
-                          </div>
-                        )}
+        <div className="mx-8 border-t border-border/60" />
+
+        {/* Body: the part that scrolls; the header and the footer stay */}
+        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="grid gap-8 px-8 py-6 md:grid-cols-2 md:gap-0">
+          <div className="space-y-6 md:pr-8 md:border-r md:border-border/60">
+            {!manual ? (
+              <>
+                <section className="space-y-4">
+                  <h3 className="font-body text-xl font-bold text-foreground">Network discovery</h3>
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-4" aria-live="polite">
+                      {scanning ? (
+                        <span className="h-10 w-10 flex-shrink-0 animate-spin rounded-full border-[3px] border-primary/20 border-t-primary" aria-hidden />
+                      ) : command?.status === "ERROR" ? (
+                        <AlertTriangle className="h-10 w-10 flex-shrink-0 p-2 text-warning" />
+                      ) : (
+                        <CheckCircle2 className={`h-10 w-10 flex-shrink-0 p-2 ${found.length ? "text-success" : "text-muted-foreground"}`} />
+                      )}
+                      <div>
+                        <p className="font-medium text-foreground">{scanState.title}</p>
+                        <p className="text-sm text-muted-foreground">{scanState.detail}</p>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block space-y-1.5">
-                <span className="text-xs text-muted-foreground">Camera username</span>
-                <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off"
-                  className="w-full bg-background border border-border rounded px-3 py-2 text-sm text-foreground" />
-              </label>
-              <label className="block space-y-1.5">
-                <span className="text-xs text-muted-foreground">Camera password</span>
-                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password"
-                  className="w-full bg-background border border-border rounded px-3 py-2 text-sm text-foreground" />
-              </label>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              The credentials are kept on the server for this device only; the console does not show them again.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <label className="block space-y-1.5">
-              <span className="text-xs text-muted-foreground">Name</span>
-              <input value={manualName} onChange={(e) => setManualName(e.target.value)} maxLength={100} placeholder="e.g. Lobby entrance"
-                className="w-full bg-background border border-border rounded px-3 py-2 text-sm text-foreground" />
-            </label>
-            <label className="block space-y-1.5">
-              <span className="text-xs text-muted-foreground">Stream address</span>
-              <input value={manualUrl} onChange={(e) => setManualUrl(e.target.value)}
-                placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/101"
-                className="w-full bg-background border border-border rounded px-3 py-2 text-sm font-mono text-foreground" />
-            </label>
-            {checks[MANUAL] && (
-              <CameraCheckResult commandId={checks[MANUAL]} offline={device.status !== "ONLINE"} onStatus={onStatus(MANUAL)} />
-            )}
-          </div>
-        )}
+                    <button
+                      type="button"
+                      onClick={scan}
+                      disabled={scanning || createCommand.isPending || !online}
+                      className="flex items-center gap-2 rounded-md border border-border px-4 py-2 text-sm text-foreground hover:bg-accent disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${scanning ? "animate-spin" : ""}`} />
+                      Scan again
+                    </button>
+                  </div>
 
-        <div className="space-y-1.5">
-          <span className="text-xs text-muted-foreground">What {device.name} does with their faces</span>
-          <RolePicker value={role} onChange={setRole} allowed={allowed} />
+                  {found.length > 0 && (
+                    <div className="max-h-80 divide-y divide-border/40 overflow-y-auto rounded-md border border-border/60">
+                      {found.map((d) => {
+                        const k = key(d);
+                        const already = onDevice.has(d.ip);
+                        return (
+                          <div key={k} className={`flex items-start gap-3 px-3 py-2.5 ${selected.has(k) ? "bg-primary/5" : ""}`}>
+                            <input
+                              type="checkbox"
+                              checked={selected.has(k)}
+                              disabled={already}
+                              onChange={() => toggle(d)}
+                              aria-label={`Add ${d.ip}`}
+                              className="mt-1 h-4 w-4 accent-primary"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <input
+                                value={names[k] ?? cameraName(d)}
+                                onChange={(e) => setNames((n) => ({ ...n, [k]: e.target.value }))}
+                                disabled={already}
+                                className="w-full border-b border-transparent bg-transparent text-sm text-foreground outline-none focus:border-border"
+                                aria-label={`Name for ${d.ip}`}
+                              />
+                              <p className="truncate text-xs text-muted-foreground">
+                                {d.ip} · {[d.vendor, d.model].filter(Boolean).join(" ")}{d.kind === "NVR" ? " · NVR" : ""}
+                                {already ? " · already on this device" : ""}
+                              </p>
+                              {selected.has(k) && checks[k] && (
+                                <div className="mt-2">
+                                  <CameraCheckResult commandId={checks[k]} compact offline={!online} onStatus={onStatus(k)} />
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                <section className="space-y-4">
+                  <div>
+                    <h3 className="font-body text-xl font-bold text-foreground">Camera credentials</h3>
+                    <p className="mt-1 text-sm text-muted-foreground">The credentials are used to access cameras on the network.</p>
+                  </div>
+                  <label className="block space-y-1.5">
+                    <span className="text-sm font-medium text-foreground">Camera username</span>
+                    <input
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      autoComplete="off"
+                      placeholder="Enter username"
+                      aria-label="Camera username"
+                      className="w-full rounded-md border border-border bg-background px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                    />
+                  </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-sm font-medium text-foreground">Camera password</span>
+                    <span className="relative block">
+                      <input
+                        type={showPassword ? "text" : "password"}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        autoComplete="new-password"
+                        placeholder="Enter password"
+                        aria-label="Camera password"
+                        className="w-full rounded-md border border-border bg-background px-4 py-2.5 pr-11 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(!showPassword)}
+                        aria-label={showPassword ? "Hide the password" : "Show the password"}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      >
+                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </span>
+                  </label>
+                  <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Lock className="h-4 w-4" strokeWidth={1.75} />
+                    Credentials are stored securely for this device only.
+                  </p>
+                </section>
+              </>
+            ) : (
+              <section className="space-y-4">
+                <div>
+                  <h3 className="font-body text-xl font-bold text-foreground">Stream address</h3>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    For a camera the scan does not find: its RTSP (or HTTP) address, with its login if it needs one.
+                  </p>
+                </div>
+                <label className="block space-y-1.5">
+                  <span className="text-sm font-medium text-foreground">Name</span>
+                  <input
+                    value={manualName}
+                    onChange={(e) => setManualName(e.target.value)}
+                    maxLength={100}
+                    placeholder="e.g. Lobby entrance"
+                    className="w-full rounded-md border border-border bg-background px-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                  />
+                </label>
+                <label className="block space-y-1.5">
+                  <span className="text-sm font-medium text-foreground">Stream address</span>
+                  <input
+                    value={manualUrl}
+                    onChange={(e) => setManualUrl(e.target.value)}
+                    placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/101"
+                    className="w-full rounded-md border border-border bg-background px-4 py-2.5 font-mono text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                  />
+                </label>
+                <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Lock className="h-4 w-4" strokeWidth={1.75} />
+                  The address is stored securely for this device only.
+                </p>
+                {checks[MANUAL] && (
+                  <CameraCheckResult commandId={checks[MANUAL]} offline={!online} onStatus={onStatus(MANUAL)} />
+                )}
+              </section>
+            )}
+          </div>
+
+          <section className="space-y-4 md:pl-8">
+            <div>
+              <h3 className="font-body text-xl font-bold text-foreground">Face processing mode</h3>
+              <p className="mt-1 text-sm text-muted-foreground">Choose what {device.name} does with faces.</p>
+            </div>
+            <div className="space-y-3" role="radiogroup" aria-label="Face processing mode">
+              {EDGE_ROLES.map((r) => (
+                <ModeCard key={r} role={r} selected={role === r} confirmed={confirmed.includes(r)} onSelect={() => setRole(r)} />
+              ))}
+            </div>
+            {EDGE_ROLES.some((r) => !confirmed.includes(r)) && (
+              <p className="flex items-start gap-2 text-sm text-warning">
+                <Info className="mt-0.5 h-4 w-4 flex-shrink-0" />
+                Falls back to server processing until the Ayonix engine is available.
+              </p>
+            )}
+          </section>
         </div>
 
-        {canAdd && (
-          <p className="text-xs text-muted-foreground">
-            {checked
-              ? failedChecks
-                ? `${failedChecks} camera${failedChecks === 1 ? "" : "s"} gave no picture: fix the login or the address and check again, or leave ${failedChecks === 1 ? "it" : "them"} out.`
-                : "Check that each snapshot is the camera you mean, then add."
-              : "Check first: the device opens each camera and shows what it sees, with its frame rate, bitrate and how fast it answers."}
-          </p>
+        {/* What a check is for, and the licence's room */}
+        {(count > 0 || overLicence) && (
+          <div className="mx-8 space-y-1 pb-3 text-sm">
+            {count > 0 && (
+              <p className="text-muted-foreground">
+                {checked
+                  ? failedChecks
+                    ? `${failedChecks} camera${failedChecks === 1 ? "" : "s"} gave no picture: fix the login or the address and check again, or leave ${failedChecks === 1 ? "it" : "them"} out.`
+                    : "Check that each snapshot is the camera you mean, then add."
+                  : "Check first: the device opens each camera and shows what it sees, with its frame rate, bitrate and how fast it answers."}
+              </p>
+            )}
+            {overLicence && (
+              <p role="alert" className="text-destructive">
+                {free === 0
+                  ? `The licence allows ${lic?.cameras.max} cameras and all are in use: remove one, or activate a licence for more.`
+                  : `The licence has room for ${free} more camera${free === 1 ? "" : "s"}: pick fewer, or activate a licence for more.`}
+              </p>
+            )}
+          </div>
         )}
 
-        <DialogFooter className="gap-2 sm:gap-2">
-          <button type="button" onClick={onClose} className="px-4 py-2 text-sm border border-border rounded hover:bg-accent">Close</button>
-          <button type="button" onClick={check} disabled={!canAdd || checkingNow || adding}
-            className={`flex items-center gap-2 px-4 py-2 text-sm rounded disabled:opacity-50 ${
-              checked ? "border border-border hover:bg-accent" : "bg-primary text-primary-foreground hover:opacity-90"
-            }`}>
-            {checkingNow ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
-            {checked ? "Check again" : manual ? "Check camera" : `Check ${selected.size || ""} camera${selected.size === 1 ? "" : "s"}`}
-          </button>
-          <button type="button" onClick={add} disabled={!canAdd || adding}
-            className={`flex items-center gap-2 px-4 py-2 text-sm rounded disabled:opacity-50 ${
-              checked ? "bg-primary text-primary-foreground hover:opacity-90" : "border border-border hover:bg-accent"
-            }`}>
-            {adding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-            {!checked ? "Add without checking" : manual ? "Add camera" : `Add ${selected.size || ""} camera${selected.size === 1 ? "" : "s"}`}
-          </button>
-        </DialogFooter>
+        </div>
+
+        {/* Footer */}
+        <div className="mx-8 border-t border-border/60" />
+        <div className="flex flex-wrap items-center justify-between gap-3 px-8 py-5">
+          <p className="text-sm text-muted-foreground" data-testid="selected-count">
+            {manual ? (count ? "1 stream address" : "No stream address yet") : `${count} camera${count === 1 ? "" : "s"} selected`}
+            {free !== null && ` · ${free} more allowed by the licence`}
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={adding}
+              className="rounded-md border border-border px-6 py-2.5 text-sm font-medium text-foreground hover:bg-accent disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={check}
+              disabled={!count || checkingNow || adding}
+              className="flex items-center gap-2 rounded-md border border-primary/50 px-5 py-2.5 text-sm font-medium text-primary hover:bg-primary/10 disabled:opacity-50"
+            >
+              <Camera className={`h-4 w-4 ${checkingNow ? "animate-pulse" : ""}`} />
+              {checked ? "Check again" : manual ? "Check camera" : `Check ${count || ""} camera${count === 1 ? "" : "s"}`.replace("  ", " ")}
+            </button>
+            <button
+              type="button"
+              onClick={add}
+              disabled={!count || adding || overLicence}
+              className="flex items-center gap-2 rounded-md bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+            >
+              <Plus className="h-4 w-4" />
+              {adding ? "Adding…" : manual ? "Add camera" : "Add cameras"}
+            </button>
+          </div>
+        </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function ModeTab({ active, onClick, icon, children }: { active: boolean; onClick: () => void; icon: React.ReactNode; children: string }) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      onClick={onClick}
+      className={`flex items-center gap-2.5 rounded-md border px-5 py-2.5 text-sm font-medium transition-colors ${
+        active ? "border-primary bg-primary/10 text-foreground" : "border-border text-foreground hover:bg-accent"
+      }`}
+    >
+      {icon}
+      {children}
+    </button>
+  );
+}
+
+function ModeCard({ role, selected, confirmed, onSelect }: { role: EdgeRole; selected: boolean; confirmed: boolean; onSelect: () => void }) {
+  const { title, detail, Icon } = MODES[role];
+  return (
+    <label
+      className={`flex cursor-pointer items-center gap-4 rounded-lg border p-4 transition-colors ${
+        selected ? "border-primary bg-primary/[0.07]" : "border-border hover:bg-accent/40"
+      }`}
+    >
+      <input type="radio" name="face-mode" checked={selected} onChange={onSelect} className="h-5 w-5 flex-shrink-0 accent-primary" aria-label={title} />
+      <Icon className="h-10 w-10 flex-shrink-0 text-foreground/80" strokeWidth={1.25} />
+      <span className="min-w-0 border-l border-border/70 pl-4">
+        <span className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-foreground">{title}</span>
+          {confirmed ? (
+            <span className="inline-flex items-center gap-1 rounded-md bg-success/15 px-2 py-0.5 text-xs text-success">
+              <CheckCircle2 className="h-3.5 w-3.5" /> Available
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-md bg-warning/15 px-2 py-0.5 text-xs text-warning">
+              <AlertTriangle className="h-3.5 w-3.5" /> Capability unconfirmed
+            </span>
+          )}
+        </span>
+        <span className="mt-1 block text-sm text-muted-foreground">{detail}</span>
+      </span>
+    </label>
   );
 }

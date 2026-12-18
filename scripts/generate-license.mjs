@@ -1,165 +1,190 @@
 #!/usr/bin/env node
 /**
- * Ayonix FRS License Generator (CLI)
+ * Ayonix FRS licence generator. Runs on the vendor's own computer with plain
+ * Node.js (18 or later), nothing to install: copy this one file anywhere.
  *
- * Usage:
- *   node scripts/generate-license.mjs --days 30 --customer "Acme Corp" --edition Enterprise
- *   node scripts/generate-license.mjs --days 7 --machine-id abc123def456
- *   node scripts/generate-license.mjs --verify <license-key>
- *   node scripts/generate-license.mjs --keygen   (generate a new Ed25519 keypair)
+ *   node generate-license.mjs --customer "Microtech BD" --cameras 16 --days 365
+ *   node generate-license.mjs --customer "Acme" --cameras 4 --expires 2027-12-31
+ *   node generate-license.mjs --verify <licence key>
+ *   node generate-license.mjs --public-key
+ *   node generate-license.mjs --keygen            (first time only)
  *
- * IMPORTANT: Keep the PRIVATE KEY secret. Only the PUBLIC KEY goes in the app.
+ * Options:
+ *   --cameras N        how many cameras the company may have (required)
+ *   --days N           valid for N days from now, or
+ *   --expires DATE     valid until the end of that day (UTC), YYYY-MM-DD
+ *   --server ID        bind it to one server: the Server ID its License page
+ *                      shows (without it, the licence works on any server)
+ *   --customer NAME    shown on the console's License page
+ *   --edition NAME     Enterprise (default), Local or Trial
+ *   --keys FILE        the signing key (default ~/.ayonix-license-keys.json)
+ *   --out FILE         also write the licence key to FILE
+ *
+ * The licence key goes to standard output on its own (so `> key.txt` or
+ * `| pbcopy` takes just the key); everything else goes to standard error.
+ *
+ * The signing key file holds the PRIVATE key: whoever has it can issue
+ * licences. It is created readable by you only, and nothing here ever prints
+ * it. Keep a backup somewhere safe. Its public half is built into the server
+ * (supabase/functions/_shared/license.ts), which checks every licence.
+ *
+ * A licence key is base64url(payload JSON) "." base64url(Ed25519 signature).
  */
 
-import nacl from "tweetnacl";
-import pkg from "tweetnacl-util";
-const { encodeBase64, decodeBase64 } = pkg;
-import { readFileSync, writeFileSync, existsSync } from "fs";
-import { resolve } from "path";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 
-const KEYS_FILE = resolve(process.env.HOME || ".", ".ayonix-license-keys.json");
+const PRODUCT = "FRS";
+const EDITIONS = ["Enterprise", "Local", "Trial"];
 
-// ─── Base64url helpers ──────────────────────────────────────────────────────
-function base64ToBase64url(s) {
-  return s.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function base64urlToBase64(s) {
-  let b = s.replace(/-/g, "+").replace(/_/g, "/");
-  while (b.length % 4) b += "=";
-  return b;
-}
-
-// ─── Load / generate keys ───────────────────────────────────────────────────
-function loadKeys() {
-  if (existsSync(KEYS_FILE)) {
-    const data = JSON.parse(readFileSync(KEYS_FILE, "utf8"));
-    return {
-      publicKey: decodeBase64(base64urlToBase64(data.publicKey)),
-      secretKey: decodeBase64(base64urlToBase64(data.secretKey)),
-    };
-  }
-  return null;
-}
-
-function generateKeypair() {
-  const kp = nacl.sign.keyPair();
-  const data = {
-    publicKey: base64ToBase64url(encodeBase64(kp.publicKey)),
-    secretKey: base64ToBase64url(encodeBase64(kp.secretKey)),
-  };
-  writeFileSync(KEYS_FILE, JSON.stringify(data, null, 2));
-  console.log(`\n✅ Keypair saved to: ${KEYS_FILE}`);
-  console.log(`\n🔑 PUBLIC KEY (embed in app src/lib/license.ts):\n   ${data.publicKey}`);
-  console.log(`\n🔒 SECRET KEY (keep private, never share):\n   ${data.secretKey.slice(0, 20)}...`);
-  console.log(`\n⚠️  Keep ${KEYS_FILE} secure and backed up!\n`);
-  return kp;
-}
-
-// ─── Parse args ─────────────────────────────────────────────────────────────
 const args = process.argv.slice(2);
-
-function getArg(name) {
-  const idx = args.indexOf(`--${name}`);
-  if (idx === -1) return null;
-  return args[idx + 1] || null;
+const has = (name) => args.includes(`--${name}`);
+function arg(name) {
+  const i = args.indexOf(`--${name}`);
+  if (i === -1) return null;
+  const v = args[i + 1];
+  if (v === undefined || v.startsWith("--")) fail(`--${name} needs a value`);
+  return v;
 }
-
-function hasFlag(name) {
-  return args.includes(`--${name}`);
+function fail(message) {
+  process.stderr.write(`✗ ${message}\n`);
+  process.exit(1);
 }
+const say = (line = "") => process.stderr.write(`${line}\n`);
 
-// ─── Commands ───────────────────────────────────────────────────────────────
-if (hasFlag("keygen")) {
-  generateKeypair();
-  process.exit(0);
-}
+const b64url = (buf) => Buffer.from(buf).toString("base64url");
+const fromB64url = (s) => Buffer.from(String(s), "base64url");
 
-if (hasFlag("verify")) {
-  const licenseKey = getArg("verify");
-  if (!licenseKey) {
-    console.error("Usage: --verify <license-key>");
-    process.exit(1);
-  }
-  const keys = loadKeys();
-  if (!keys) {
-    console.error(`No keys found at ${KEYS_FILE}. Run --keygen first.`);
-    process.exit(1);
-  }
+const keysFile = resolve(arg("keys") || resolve(homedir(), ".ayonix-license-keys.json"));
 
+/** The signing key, from the file the earlier generator made (tweetnacl's layout: seed + public key). */
+function loadKeys() {
+  if (!existsSync(keysFile)) fail(`No signing key at ${keysFile}. Run with --keygen once, or give --keys.`);
+  let data;
   try {
-    const parts = licenseKey.split(".");
-    const payloadBytes = decodeBase64(base64urlToBase64(parts[0]));
-    const sigBytes = decodeBase64(base64urlToBase64(parts[1]));
-    const valid = nacl.sign.detached.verify(payloadBytes, sigBytes, keys.publicKey);
-    const payload = JSON.parse(new TextDecoder().decode(payloadBytes));
-
-    console.log(`\n✅ Signature valid: ${valid}`);
-    console.log("\n📋 Payload:");
-    console.log(JSON.stringify(payload, null, 2));
-
-    const expiry = new Date(payload.expiryUtc);
-    const now = new Date();
-    console.log(`\n⏰ Expires: ${expiry.toISOString()}`);
-    console.log(`   ${expiry > now ? "ACTIVE" : "EXPIRED"} (${Math.ceil((expiry - now) / 86400000)} days remaining)\n`);
-  } catch (e) {
-    console.error("Failed to verify:", e.message);
+    data = JSON.parse(readFileSync(keysFile, "utf8"));
+  } catch {
+    fail(`${keysFile} is not a signing key file.`);
   }
+  const secret = fromB64url(data.secretKey ?? "");
+  const pub = fromB64url(data.publicKey ?? "");
+  if (secret.length !== 64 || pub.length !== 32) fail(`${keysFile} is not a signing key file.`);
+  const privateKey = createPrivateKey({
+    key: { kty: "OKP", crv: "Ed25519", d: b64url(secret.subarray(0, 32)), x: b64url(pub) },
+    format: "jwk",
+  });
+  // The file's two halves must belong together.
+  if (createPublicKey(privateKey).export({ format: "jwk" }).x !== b64url(pub)) {
+    fail(`${keysFile} is damaged: its private and public keys do not match.`);
+  }
+  return { privateKey, publicKey: b64url(pub) };
+}
+
+function publicKeyObject(x) {
+  return createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" });
+}
+
+// ── --keygen: a new signing key, once ──────────────────────────────────────
+if (has("keygen")) {
+  if (existsSync(keysFile)) {
+    fail(`${keysFile} already exists: it signs the licences already issued, so it is kept. Use --public-key to see its public half.`);
+  }
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const d = fromB64url(privateKey.export({ format: "jwk" }).d);
+  const x = fromB64url(publicKey.export({ format: "jwk" }).x);
+  writeFileSync(keysFile, JSON.stringify({ publicKey: b64url(x), secretKey: b64url(Buffer.concat([d, x])) }, null, 2), { mode: 0o600 });
+  chmodSync(keysFile, 0o600);
+  say(`✓ New signing key in ${keysFile} (readable by you only). Back it up somewhere safe.`);
+  say(`  Its public half, for the server (AYONIX_LICENSE_PUBLIC_KEY, or LICENSE_PUBLIC_KEY in supabase/functions/_shared/license.ts):`);
+  process.stdout.write(`${b64url(x)}\n`);
   process.exit(0);
 }
 
-// ─── Generate license ───────────────────────────────────────────────────────
-const days = parseInt(getArg("days") || "30");
-const customer = getArg("customer") || undefined;
-const edition = getArg("edition") || "Trial";
-const machineId = getArg("machine-id") || undefined;
-const maxCameras = parseInt(getArg("max-cameras") || "10");
-const seats = parseInt(getArg("seats") || "1");
-
-let keys = loadKeys();
-if (!keys) {
-  console.log("No keypair found. Generating one...");
-  const kp = generateKeypair();
-  keys = { publicKey: kp.publicKey, secretKey: kp.secretKey };
+// ── --public-key ───────────────────────────────────────────────────────────
+if (has("public-key")) {
+  process.stdout.write(`${loadKeys().publicKey}\n`);
+  process.exit(0);
 }
+
+// ── --verify KEY ───────────────────────────────────────────────────────────
+if (has("verify")) {
+  const key = String(arg("verify") ?? "").replace(/\s+/g, "");
+  const parts = key.split(".");
+  if (parts.length !== 2) fail("That is not a licence key (two parts with a dot between them).");
+  const { publicKey } = loadKeys();
+  const payloadBytes = fromB64url(parts[0]);
+  const ok = verify(null, payloadBytes, publicKeyObject(publicKey), fromB64url(parts[1]));
+  if (!ok) fail("The signature does not check: this key was not made with this signing key, or it was changed.");
+  const p = JSON.parse(payloadBytes.toString("utf8"));
+  const days = Math.ceil((Date.parse(p.expiryUtc) - Date.now()) / 86_400_000);
+  say(`✓ Signature checks.`);
+  say(`  Licence ${p.licenseId} · ${p.customerName ?? "(no customer)"} · ${p.edition ?? ""}`);
+  say(`  Cameras: ${p.features?.maxCameras ?? 0}`);
+  say(`  Server:  ${p.machineBinding?.enabled ? p.machineBinding.machineId : "any (not bound)"}`);
+  say(`  Expires: ${p.expiryUtc} (${days > 0 ? `${days} days left` : "EXPIRED"})`);
+  process.exit(p.product === PRODUCT && days > 0 ? 0 : 2);
+}
+
+// ── a licence ──────────────────────────────────────────────────────────────
+const camerasArg = arg("cameras") ?? arg("max-cameras");
+if (camerasArg === null) fail("Say how many cameras: --cameras N");
+const cameras = Number(camerasArg);
+if (!Number.isInteger(cameras) || cameras < 0 || cameras > 100000) fail("--cameras must be a whole number from 0 to 100000");
 
 const now = new Date();
-const expiry = new Date(now.getTime() + days * 86400000);
+let expiry;
+const daysArg = arg("days");
+const expiresArg = arg("expires");
+if (daysArg !== null && expiresArg !== null) fail("Give --days or --expires, not both");
+if (daysArg !== null) {
+  const days = Number(daysArg);
+  if (!Number.isInteger(days) || days < 1 || days > 36500) fail("--days must be a whole number from 1 to 36500");
+  expiry = new Date(now.getTime() + days * 86_400_000);
+} else if (expiresArg !== null) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(expiresArg)) fail("--expires must be a date, YYYY-MM-DD");
+  expiry = new Date(`${expiresArg}T23:59:59.000Z`);
+  if (!Number.isFinite(expiry.getTime()) || expiry <= now) fail("--expires must be a real date in the future");
+} else {
+  fail("Say how long it lasts: --days N, or --expires YYYY-MM-DD");
+}
 
+const edition = arg("edition") ?? "Enterprise";
+if (!EDITIONS.includes(edition)) fail(`--edition must be one of ${EDITIONS.join(", ")}`);
+const customer = arg("customer") ?? undefined;
+if (customer !== undefined && (customer.length > 200 || /[\u0000-\u001f]/.test(customer))) fail("--customer is too long or has control characters");
+
+const serverArg = arg("server");
+if (serverArg !== null && !/^[0-9A-F]{5}(-[0-9A-F]{5}){3}$/i.test(serverArg)) {
+  fail("--server must be a Server ID as the License page shows it: XXXXX-XXXXX-XXXXX-XXXXX");
+}
+
+const { privateKey } = loadKeys();
 const payload = {
-  licenseId: crypto.randomUUID(),
+  licenseId: randomUUID(),
   customerName: customer,
-  product: "FRS",
+  product: PRODUCT,
   edition,
-  seats,
+  seats: 1,
   expiryUtc: expiry.toISOString(),
   issuedUtc: now.toISOString(),
-  machineBinding: {
-    enabled: !!machineId,
-    machineId: machineId || undefined,
-  },
-  features: {
-    maxCameras,
-    onvif: true,
-    rtsp: true,
-    faceRecognition: true,
-  },
+  machineBinding: serverArg ? { enabled: true, machineId: serverArg.toUpperCase() } : { enabled: false },
+  features: { maxCameras: cameras, onvif: true, rtsp: true, faceRecognition: true },
 };
+const payloadBytes = Buffer.from(JSON.stringify(payload), "utf8");
+const licenceKey = `${b64url(payloadBytes)}.${b64url(sign(null, payloadBytes, privateKey))}`;
 
-const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
-const signature = nacl.sign.detached(payloadBytes, keys.secretKey);
-
-const licenseKey =
-  base64ToBase64url(encodeBase64(payloadBytes)) +
-  "." +
-  base64ToBase64url(encodeBase64(signature));
-
-console.log("\n════════════════════════════════════════════════════");
-console.log("  Ayonix FRS License Key Generated");
-console.log("════════════════════════════════════════════════════\n");
-console.log("📋 Payload:");
-console.log(JSON.stringify(payload, null, 2));
-console.log(`\n🔑 License Key:\n\n${licenseKey}\n`);
-console.log(`⏰ Valid for: ${days} days (expires ${expiry.toISOString()})`);
-if (machineId) console.log(`🖥️  Bound to machine: ${machineId}`);
-console.log("");
+say(`✓ Licence ${payload.licenseId}`);
+say(`  Customer: ${customer ?? "(none)"} · Edition: ${edition}`);
+say(`  Cameras:  ${cameras}`);
+say(`  Server:   ${serverArg ? serverArg.toUpperCase() : "any (not bound)"}`);
+say(`  Expires:  ${payload.expiryUtc}`);
+say(`  Activate it in the console: License → Activate License → paste the key.`);
+say();
+const out = arg("out");
+if (out) {
+  writeFileSync(resolve(out), `${licenceKey}\n`, { mode: 0o600 });
+  say(`  Also written to ${resolve(out)}`);
+}
+process.stdout.write(`${licenceKey}\n`);

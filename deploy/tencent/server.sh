@@ -721,6 +721,9 @@ check_console() {
         -H 'Content-Type: application/json' --data-binary @- "$url/functions/v1/verification-api/extract-embedding" || true)"
   case "$body" in
     *'"model_version"'*) say "recognition: the functions reach the engine ($(printf '%s' "$body" | sed -n 's/.*"model_version":"\([^"]*\)".*/\1/p'))";;
+    # Up, but the company has no valid licence yet: no face is detected or
+    # recognised until an administrator activates one (License page).
+    *'"licence"'*) say "recognition: waiting for a licence: activate one under License; until then no face is detected or recognised";;
     *)
       say "recognition: the functions could not use the engine: $(printf '%s' "$body" | head -c 300)"
       docker logs --tail 30 ayonix-functions 2>&1 | sed 's/^/  | /'

@@ -58,12 +58,6 @@ describe("one size setting for all text", () => {
     }
     expect(offenders).toEqual([]);
   });
-
-  it("leaves the license fingerprint's canvas font alone", () => {
-    // license.ts draws text to fingerprint the device; a different font size
-    // would change every fingerprint and invalidate issued licenses.
-    expect(read("src/lib/license.ts")).toContain('ctx.font = "14px Arial"');
-  });
 });
 
 describe("sizes set from script", () => {

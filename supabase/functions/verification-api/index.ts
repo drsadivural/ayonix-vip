@@ -1,4 +1,8 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { companyLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
+
+// This server, for licences bound to one (see _shared/license.ts).
+const SERVER_ID = await serverIdFrom(Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -273,6 +277,15 @@ Deno.serve(async (req) => {
     return null;
   }
 
+  // No face is detected or recognised for a company without a valid licence.
+  // Without a company in the request, the caller's own is meant; a platform
+  // administrator with none of their own is the vendor.
+  async function licenceGate(tenantId: string | null): Promise<Response | null> {
+    if (!tenantId) return userIsPlatformAdmin ? null : err("Your account has no company: sign in again", 403);
+    const lic = await companyLicence(sb, tenantId, { publicKey: Deno.env.get("AYONIX_LICENSE_PUBLIC_KEY") || undefined, serverId: SERVER_ID });
+    return lic.ok ? null : json(licenceRefusal(lic), 402);
+  }
+
   try {
     // ========================
     // GET /provider-status — Check what inference backend is available
@@ -358,6 +371,8 @@ Deno.serve(async (req) => {
       if (provider === "disabled") {
         return err(NO_ENGINE, 503);
       }
+      const licErr = await licenceGate(userTenantId);
+      if (licErr) return licErr;
 
       const { image } = await req.json();
       if (!image) return err("image (base64 JPEG) required");
@@ -444,6 +459,8 @@ Deno.serve(async (req) => {
       if (provider === "disabled") {
         return err(NO_ENGINE, 503);
       }
+      const licErr = await licenceGate(userTenantId);
+      if (licErr) return licErr;
 
       // closeup_retry: an enrolment photo; if no face is found, the engine
       // looks again with a margin added (a face that fills the photo and runs
@@ -633,6 +650,8 @@ Deno.serve(async (req) => {
       }
       const tenantErr = enforceTenant(tenant_id);
       if (tenantErr) return tenantErr;
+      const licErr = await licenceGate(tenant_id);
+      if (licErr) return licErr;
       if (!Array.isArray(embedding) || embedding.length < 64) {
         return err("embedding must be a float array of at least 64 dimensions");
       }
@@ -679,6 +698,8 @@ Deno.serve(async (req) => {
       }
       const tenantErr = enforceTenant(tenant_id);
       if (tenantErr) return tenantErr;
+      const licErr = await licenceGate(tenant_id);
+      if (licErr) return licErr;
 
       const { data, error } = await sb.rpc("verify_face", {
         p_tenant_id: tenant_id,
@@ -714,6 +735,8 @@ Deno.serve(async (req) => {
       }
       const tenantErr = enforceTenant(tenant_id);
       if (tenantErr) return tenantErr;
+      const licErr = await licenceGate(tenant_id);
+      if (licErr) return licErr;
 
       const t0 = performance.now();
       const { data, error } = await sb.rpc("identify_face", {
@@ -827,6 +850,8 @@ Deno.serve(async (req) => {
     // POST /youtube-extract-frames — Extract frames from YouTube video
     // ========================
     if (path === "/youtube-extract-frames" && method === "POST") {
+      const licErr = await licenceGate(userTenantId);
+      if (licErr) return licErr;
       const { youtube_url } = await req.json();
       if (!youtube_url) return err("youtube_url required");
 

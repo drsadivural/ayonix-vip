@@ -2,7 +2,8 @@ import { useState, useRef, useEffect } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useNavigate } from "react-router-dom";
 import { useI18n } from "@/contexts/I18nContext";
-import { LogOut, User, Settings, UserCircle } from "lucide-react";
+import { LogOut, User, Settings, UserCircle, KeyRound } from "lucide-react";
+import { ChangePasswordDialog } from "@/components/ChangePasswordDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { MatchAlertsBell } from "@/components/MatchAlertsBell";
 
@@ -11,6 +12,7 @@ export function TopBar() {
   const navigate = useNavigate();
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -64,6 +66,15 @@ export function TopBar() {
                     {t("nav.settings")}
                   </button>
                 </li>
+                <li>
+                  <button
+                    onClick={() => { setOpen(false); setPasswordOpen(true); }}
+                    className="w-full flex items-center gap-2 px-4 py-2 text-xs text-foreground hover:bg-accent/50 transition-colors"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    {t("topbar.changePassword")}
+                  </button>
+                </li>
                 <li className="border-t border-border">
                   <button
                     onClick={() => { setOpen(false); logout(); }}
@@ -78,6 +89,7 @@ export function TopBar() {
           )}
         </div>
       </div>
+      <ChangePasswordDialog open={passwordOpen} onOpenChange={setPasswordOpen} />
     </header>
   );
 }

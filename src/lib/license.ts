@@ -1,350 +1,120 @@
 /**
- * License verification & enforcement system.
- * Uses Ed25519 signatures — the app embeds only the PUBLIC key.
- * License format: base64url(payloadJSON) . base64url(signature)
- * 
- * License keys are stored per-tenant in the database (tenant_licenses table)
- * so they persist across devices/browsers.
+ * The company's licence, as the server sees it (supabase/functions/license-api).
+ *
+ * The server checks each licence key's Ed25519 signature (the vendor signs
+ * them with scripts/generate-license.mjs; only the public key is on the
+ * server), and without a valid licence it detects and recognises no faces and
+ * accepts no cameras. The console only shows the licence, stops when there is
+ * none, and passes a pasted key on to the server.
  */
-
-import nacl from "tweetnacl";
-import { decodeBase64 } from "tweetnacl-util";
 import { supabase } from "@/integrations/supabase/client";
+import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 
-// ─── Ed25519 PUBLIC KEY (replace with your real one from the CLI tool) ──────
-const PUBLIC_KEY_B64 = "UESYk3VkzCIYeKIdrelQv5jBU_YcjcbyanTdHX3fXmI";
-
-// ─── Config ─────────────────────────────────────────────────────────────────
-const REQUIRE_LICENSE = true;
-const CLOCK_ROLLBACK_TOLERANCE_MIN = 5;
-const LICENSE_GRACE_PERIOD_HOURS = 0;
-
-// ─── Storage keys (only for clock anti-rollback, not license key) ───────────
-const LS_LAST_SEEN_UTC = "ayonix_last_seen_utc";
-const LS_MACHINE_ID = "ayonix_machine_id";
+const API_BASE = functionUrl("license-api");
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 export interface LicensePayload {
   licenseId: string;
-  customerName?: string;
-  product: string;
-  edition: "Local" | "Enterprise" | "Trial";
-  seats?: number;
+  customerName?: string | null;
+  edition?: string | null;
+  issuedUtc?: string | null;
   expiryUtc: string;
-  issuedUtc: string;
-  machineBinding?: {
-    enabled: boolean;
-    machineId?: string;
-  };
+  maxCameras?: number | null;
+  /** The server this licence is bound to, if it is. */
+  serverId?: string | null;
   features?: {
     maxCameras?: number;
     onvif?: boolean;
     rtsp?: boolean;
     faceRecognition?: boolean;
-  };
+  } | null;
 }
 
-export type LicenseStatus = "active" | "expired" | "invalid" | "not_activated" | "clock_error" | "machine_mismatch";
+export type LicenseStatus = "active" | "trial" | "expired" | "invalid" | "not_activated" | "unreachable";
 
 export interface LicenseState {
   status: LicenseStatus;
   payload: LicensePayload | null;
   daysRemaining: number;
   expiryDate: string | null;
-  machineId: string;
+  /** Cameras the company has, and how many its licence allows (null: no limit, a free test). */
+  cameras: { used: number; max: number | null };
+  /** This server's ID: a licence bound to it names it (generate-license.mjs --server). */
+  serverId: string | null;
   errorMessage?: string;
+  /** After an activation: something to know, such as more cameras than the licence allows. */
+  warning?: string;
 }
 
-// ─── Base64url helpers ──────────────────────────────────────────────────────
-function base64urlToBase64(s: string): string {
-  let b = s.replace(/-/g, "+").replace(/_/g, "/");
-  while (b.length % 4) b += "=";
-  return b;
+export const NO_LICENSE: LicenseState = {
+  status: "not_activated",
+  payload: null,
+  daysRemaining: 0,
+  expiryDate: null,
+  cameras: { used: 0, max: 0 },
+  serverId: null,
+};
+
+/** A licence the console runs with: a valid one, or a free test. */
+export const isRunnable = (s: LicenseState) => s.status === "active" || s.status === "trial";
+
+// ─── The server ─────────────────────────────────────────────────────────────
+interface StatusReply {
+  status: Exclude<LicenseStatus, "unreachable">;
+  error?: string;
+  warning?: string;
+  license: LicensePayload | null;
+  days_remaining: number | null;
+  cameras: { used: number; max: number | null };
+  server_id?: string;
 }
 
-function decodeBase64url(s: string): Uint8Array {
-  return decodeBase64(base64urlToBase64(s));
+async function call(path: string, init: RequestInit = {}): Promise<StatusReply> {
+  const { data: { session } } = await supabase.auth.getSession();
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${session?.access_token ?? SUPABASE_ANON_KEY}`,
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || `The licence service answered ${res.status}`);
+  return data as StatusReply;
 }
 
-// ─── Machine fingerprint ────────────────────────────────────────────────────
-async function computeMachineId(): Promise<string> {
-  const components: string[] = [];
-  components.push(`${screen.width}x${screen.height}x${screen.colorDepth}`);
-  components.push(Intl.DateTimeFormat().resolvedOptions().timeZone);
-  components.push(navigator.platform || "");
-  components.push(navigator.language || "");
-  components.push(String(navigator.hardwareConcurrency || 0));
+function stateOf(reply: StatusReply): LicenseState {
+  return {
+    status: reply.status,
+    payload: reply.license,
+    daysRemaining: reply.days_remaining ?? 0,
+    expiryDate: reply.license?.expiryUtc ?? null,
+    cameras: reply.cameras ?? { used: 0, max: 0 },
+    serverId: reply.server_id ?? null,
+    errorMessage: reply.error,
+    warning: reply.warning,
+  };
+}
 
+/** The company's licence. A server that cannot be asked reads as "unreachable", not as unlicensed. */
+export async function fetchLicense(tenantId: string): Promise<LicenseState> {
   try {
-    const canvas = document.createElement("canvas");
-    canvas.width = 200;
-    canvas.height = 50;
-    const ctx = canvas.getContext("2d")!;
-    ctx.textBaseline = "top";
-    ctx.font = "14px Arial";
-    ctx.fillStyle = "#f60";
-    ctx.fillRect(125, 1, 62, 20);
-    ctx.fillStyle = "#069";
-    ctx.fillText("AyonixFRS", 2, 15);
-    components.push(canvas.toDataURL());
-  } catch {
-    components.push("no-canvas");
+    return stateOf(await call(`/status?tenant_id=${encodeURIComponent(tenantId)}`));
+  } catch (e) {
+    return { ...NO_LICENSE, status: "unreachable", errorMessage: (e as Error).message };
   }
+}
 
+/** Activates a licence key: the server checks it, and says why if it will not take it. */
+export async function activateLicense(tenantId: string, licenseKey: string): Promise<LicenseState> {
   try {
-    const gl = document.createElement("canvas").getContext("webgl");
-    if (gl) {
-      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
-      if (dbg) components.push(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "");
-    }
-  } catch {
-    components.push("no-webgl");
-  }
-
-  const raw = components.join("|");
-  const encoded = new TextEncoder().encode(raw);
-  const hash = await crypto.subtle.digest("SHA-256", encoded);
-  const arr = new Uint8Array(hash);
-  return Array.from(arr).map(b => b.toString(16).padStart(2, "0")).join("");
-}
-
-let _machineIdCache: string | null = null;
-
-export async function getMachineId(): Promise<string> {
-  if (_machineIdCache) return _machineIdCache;
-  const stored = localStorage.getItem(LS_MACHINE_ID);
-  if (stored) {
-    _machineIdCache = stored;
-    return stored;
-  }
-  const id = await computeMachineId();
-  localStorage.setItem(LS_MACHINE_ID, id);
-  _machineIdCache = id;
-  return id;
-}
-
-// ─── Signature verification ─────────────────────────────────────────────────
-function verifyLicenseSignature(licenseKey: string): LicensePayload | null {
-  try {
-    const parts = licenseKey.trim().split(".");
-    if (parts.length !== 2) return null;
-
-    const payloadBytes = decodeBase64url(parts[0]);
-    const signatureBytes = decodeBase64url(parts[1]);
-    const publicKeyBytes = decodeBase64(base64urlToBase64(PUBLIC_KEY_B64));
-
-    const valid = nacl.sign.detached.verify(payloadBytes, signatureBytes, publicKeyBytes);
-    if (!valid) return null;
-
-    const payloadStr = new TextDecoder().decode(payloadBytes);
-    return JSON.parse(payloadStr) as LicensePayload;
-  } catch {
-    return null;
+    return stateOf(await call("/activate", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, license_key: licenseKey }) }));
+  } catch (e) {
+    return { ...NO_LICENSE, status: "invalid", errorMessage: (e as Error).message };
   }
 }
 
-// ─── Anti-rollback check ────────────────────────────────────────────────────
-function checkClockRollback(): boolean {
-  const lastSeenStr = localStorage.getItem(LS_LAST_SEEN_UTC);
-  if (!lastSeenStr) return true;
-  const lastSeen = new Date(lastSeenStr).getTime();
-  const now = Date.now();
-  const diffMin = (lastSeen - now) / 60000;
-  return diffMin <= CLOCK_ROLLBACK_TOLERANCE_MIN;
-}
-
-function updateLastSeen(): void {
-  const now = new Date().toISOString();
-  const lastSeenStr = localStorage.getItem(LS_LAST_SEEN_UTC);
-  if (lastSeenStr) {
-    const lastSeen = new Date(lastSeenStr).getTime();
-    const nowMs = Date.now();
-    if (nowMs >= lastSeen) {
-      localStorage.setItem(LS_LAST_SEEN_UTC, now);
-    }
-  } else {
-    localStorage.setItem(LS_LAST_SEEN_UTC, now);
-  }
-}
-
-// ─── DB helpers for license key ─────────────────────────────────────────────
-async function getStoredLicenseKeyFromDB(tenantId: string): Promise<string | null> {
-  try {
-    const { data, error } = await supabase
-      .from("tenant_licenses")
-      .select("license_key")
-      .eq("tenant_id", tenantId)
-      .maybeSingle();
-    if (error || !data) return null;
-    return data.license_key;
-  } catch {
-    return null;
-  }
-}
-
-async function saveLicenseKeyToDB(tenantId: string, licenseKey: string): Promise<void> {
-  // Upsert: insert or update if tenant already has a license
-  const { error } = await supabase
-    .from("tenant_licenses")
-    .upsert(
-      { tenant_id: tenantId, license_key: licenseKey, updated_at: new Date().toISOString() },
-      { onConflict: "tenant_id" }
-    );
-  if (error) {
-    console.error("Failed to save license to DB:", error.message);
-  }
-}
-
-async function removeLicenseKeyFromDB(tenantId: string): Promise<void> {
-  await supabase
-    .from("tenant_licenses")
-    .delete()
-    .eq("tenant_id", tenantId);
-}
-
-// ─── Get current user's tenant ID ───────────────────────────────────────────
-async function getCurrentTenantId(): Promise<string | null> {
-  try {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return null;
-    const { data } = await supabase
-      .from("profiles")
-      .select("tenant_id")
-      .eq("id", user.id)
-      .maybeSingle();
-    return data?.tenant_id ?? null;
-  } catch {
-    return null;
-  }
-}
-
-// ─── Main license check ─────────────────────────────────────────────────────
-export async function checkLicense(): Promise<LicenseState> {
-  const machineId = await getMachineId();
-
-  if (!REQUIRE_LICENSE) {
-    return { status: "active", payload: null, daysRemaining: Infinity, expiryDate: null, machineId };
-  }
-
-  const tenantId = await getCurrentTenantId();
-  if (!tenantId) {
-    // No tenant context — can't check license, treat as not activated
-    // Also check localStorage as fallback for backwards compat
-    const legacyKey = localStorage.getItem("ayonix_license_key");
-    if (!legacyKey) {
-      return { status: "not_activated", payload: null, daysRemaining: 0, expiryDate: null, machineId };
-    }
-    // Validate the legacy key
-    return validateLicenseKey(legacyKey, machineId);
-  }
-
-  const storedKey = await getStoredLicenseKeyFromDB(tenantId);
-  
-  // Also check localStorage for migration
-  if (!storedKey) {
-    const legacyKey = localStorage.getItem("ayonix_license_key");
-    if (legacyKey) {
-      // Migrate legacy localStorage key to DB
-      await saveLicenseKeyToDB(tenantId, legacyKey);
-      localStorage.removeItem("ayonix_license_key");
-      localStorage.removeItem("ayonix_license_data");
-      return validateLicenseKey(legacyKey, machineId);
-    }
-    return { status: "not_activated", payload: null, daysRemaining: 0, expiryDate: null, machineId };
-  }
-
-  return validateLicenseKey(storedKey, machineId);
-}
-
-function validateLicenseKey(storedKey: string, machineId: string): LicenseState {
-  // Clock rollback check
-  if (!checkClockRollback()) {
-    return {
-      status: "clock_error",
-      payload: null,
-      daysRemaining: 0,
-      expiryDate: null,
-      machineId,
-      errorMessage: "System clock appears to have been rolled back. Please correct system time.",
-    };
-  }
-
-  const payload = verifyLicenseSignature(storedKey);
-  if (!payload) {
-    return { status: "invalid", payload: null, daysRemaining: 0, expiryDate: null, machineId, errorMessage: "Invalid license key — signature verification failed." };
-  }
-
-  if (payload.product !== "FRS") {
-    return { status: "invalid", payload, daysRemaining: 0, expiryDate: null, machineId, errorMessage: "License is not valid for this product." };
-  }
-
-  // Skip machine binding check — license is now account-based
-  // Machine binding is kept in the payload for display purposes only
-
-  // Expiry check
-  const expiryMs = new Date(payload.expiryUtc).getTime();
-  const graceMs = LICENSE_GRACE_PERIOD_HOURS * 3600000;
-  const nowMs = Date.now();
-  const msRemaining = (expiryMs + graceMs) - nowMs;
-  const daysRemaining = Math.max(0, Math.ceil(msRemaining / 86400000));
-
-  updateLastSeen();
-
-  if (msRemaining <= 0) {
-    return {
-      status: "expired",
-      payload,
-      daysRemaining: 0,
-      expiryDate: payload.expiryUtc,
-      machineId,
-      errorMessage: "License has expired. Please renew.",
-    };
-  }
-
-  return { status: "active", payload, daysRemaining, expiryDate: payload.expiryUtc, machineId };
-}
-
-// ─── Activation ─────────────────────────────────────────────────────────────
-export async function activateLicense(licenseKey: string): Promise<LicenseState> {
-  const trimmed = licenseKey.trim();
-  const machineId = await getMachineId();
-
-  const payload = verifyLicenseSignature(trimmed);
-  if (!payload) {
-    return { status: "invalid", payload: null, daysRemaining: 0, expiryDate: null, machineId, errorMessage: "Invalid license key — signature verification failed." };
-  }
-
-  // Save to DB
-  const tenantId = await getCurrentTenantId();
-  if (tenantId) {
-    await saveLicenseKeyToDB(tenantId, trimmed);
-  } else {
-    // Fallback to localStorage if no tenant context
-    localStorage.setItem("ayonix_license_key", trimmed);
-  }
-  
-  localStorage.setItem(LS_LAST_SEEN_UTC, new Date().toISOString());
-
-  return checkLicense();
-}
-
-// ─── Deactivation ───────────────────────────────────────────────────────────
-export async function deactivateLicense(): Promise<void> {
-  const tenantId = await getCurrentTenantId();
-  if (tenantId) {
-    await removeLicenseKeyFromDB(tenantId);
-  }
-  // Also clean up any legacy localStorage
-  localStorage.removeItem("ayonix_license_key");
-  localStorage.removeItem("ayonix_license_data");
-  localStorage.removeItem(LS_LAST_SEEN_UTC);
-}
-
-// ─── Get stored key ─────────────────────────────────────────────────────────
-export async function getStoredLicenseKey(): Promise<string | null> {
-  const tenantId = await getCurrentTenantId();
-  if (tenantId) {
-    return getStoredLicenseKeyFromDB(tenantId);
-  }
-  return localStorage.getItem("ayonix_license_key");
+export async function deactivateLicense(tenantId: string): Promise<LicenseState> {
+  return stateOf(await call("/deactivate", { method: "POST", body: JSON.stringify({ tenant_id: tenantId }) }));
 }
