@@ -2,7 +2,8 @@
  * Alerts (src/pages/AlertsPage.tsx): the figures, the inbox with its search,
  * filters and tabs, the selected alert, and what people do with it. The
  * database's side (raising, closing, who may act) is
- * supabase/migrations/20261220100000_alerts.sql.
+ * supabase/migrations/20261220100000_alerts.sql, and
+ * 20261223100000_person_match_alerts.sql for everyone recognised.
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -242,6 +243,78 @@ describe("acting on an alert", () => {
     expect(within(detail).getByRole("button", { name: "Dismiss" })).toBeDisabled();
     expect(detail).toHaveTextContent("Viewers can look at alerts but not act on them.");
     expect(within(detail).queryByRole("combobox", { name: "Assigned operator" })).not.toBeInTheDocument();
+  });
+});
+
+describe("everyone a camera recognises", () => {
+  /** A recognised person who is not on the watchlist: one alert for their visit (the newest here). */
+  const visit = (over: Record<string, unknown> = {}) => ({
+    id: "a5", tenant_id: "t1", kind: "person_match", severity: "low", status: "open", resolution: null, camera_id: "c1", gateway_id: null,
+    person_id: "p5", event_id: "e5", similarity: 0.912, occurrences: 4, last_seen_at: ago(2), assigned_to: null,
+    details: { person_name: "Sam Lee", camera_name: "East Lobby", gateway_name: "Lobby AI box", thumbnail_url: "/visit.jpg", last_camera_name: "Server room" },
+    created_at: ago(1), updated_at: ago(2), resolved_at: null, resolved_by: null, ...over,
+  });
+
+  it("lists a low alert for the visit, with the photo and how often they were seen", async () => {
+    h.alerts = [visit(), ...sample()];
+    h.activity.a5 = [
+      { id: "z1", alert_id: "a5", action: "created", actor_id: null, actor_name: null, note: null, details: {}, created_at: ago(25) },
+      { id: "z2", alert_id: "a5", action: "seen_again", actor_id: null, actor_name: null, note: null, details: { camera_name: "Server room" }, created_at: ago(2) },
+    ];
+    renderAt();
+    const row = await screen.findByTestId("alert-row-a5");
+    expect(row).toHaveTextContent("Person recognised");
+    expect(row).toHaveTextContent("East Lobby · Lobby AI box");
+    expect(row).toHaveTextContent("Low");
+    expect(screen.getByTestId("alert-count-a5")).toHaveTextContent("4 sightings");
+    expect(row.querySelector("img")).toHaveAttribute("src", "/visit.jpg");
+    // A watchlist match counts its sightings too; a camera that went offline has none to count.
+    expect(screen.getByTestId("alert-count-a1")).toHaveTextContent("3 sightings");
+    expect(screen.queryByTestId("alert-count-a2")).not.toBeInTheDocument();
+
+    const detail = screen.getByTestId("alert-detail");
+    expect(within(detail).getByRole("heading", { level: 2, name: "Person recognised" })).toBeInTheDocument();
+    expect(screen.getByTestId("alert-similarity")).toHaveTextContent("91.2%");
+    expect(detail).toHaveTextContent("A known person was recognised. The alert closes by itself when they have not been seen for 30 minutes.");
+    expect(detail).not.toHaveTextContent("Manual verification required");
+    expect(detail).toHaveTextContent("Sam Lee");
+    expect(detail).toHaveTextContent("4 times, last at");
+    expect(within(detail).getByRole("img", { name: "Detected face" })).toHaveAttribute("src", "/visit.jpg");
+    expect(within(detail).getByRole("img", { name: "Reference image" })).toHaveAttribute("src", "/reference.jpg");
+    await waitFor(() => expect(screen.getByTestId("alert-activity")).toHaveTextContent("Seen again at Server room"));
+    expect(screen.getByTestId("alert-activity")).not.toHaveTextContent("Awaiting manual verification");
+    expect(within(detail).getByRole("button", { name: "Acknowledge" })).toBeEnabled();
+  });
+
+  it("says a visit that ended closed by itself", async () => {
+    h.alerts = [visit({ status: "resolved", resolution: "auto", resolved_at: ago(1), occurrences: 1 })];
+    h.activity.a5 = [
+      { id: "z1", alert_id: "a5", action: "created", actor_id: null, actor_name: null, note: null, details: {}, created_at: ago(40) },
+      { id: "z3", alert_id: "a5", action: "auto_resolved", actor_id: null, actor_name: null, note: "not_seen", details: {}, created_at: ago(1) },
+    ];
+    renderAt();
+    const detail = await screen.findByTestId("alert-detail");
+    expect(screen.getByTestId("alert-row-a5")).toHaveTextContent("Cleared");
+    expect(screen.queryByTestId("alert-count-a5")).not.toBeInTheDocument();
+    expect(detail).toHaveTextContent("Closed by itself: not seen for 30 minutes.");
+    await waitFor(() => expect(screen.getByTestId("alert-activity")).toHaveTextContent("Not seen for 30 minutes: closed by itself"));
+    expect(within(detail).getByRole("button", { name: "Reopen" })).toBeEnabled();
+  });
+
+  it("one taken up stays open until someone closes it", async () => {
+    h.alerts = [visit({ status: "under_review", assigned_to: "u1" })];
+    renderAt();
+    const detail = await screen.findByTestId("alert-detail");
+    expect(detail).toHaveTextContent("A known person was recognised. It is under review, so it stays open until someone closes it.");
+    expect(detail).not.toHaveTextContent("closes by itself");
+    expect(within(detail).getByRole("button", { name: "Resolve" })).toBeEnabled();
+  });
+
+  it("finds them by the kind's title", async () => {
+    renderAt();
+    await waitFor(() => expect(screen.getByTestId("alert-row-a1")).toBeInTheDocument());
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search alerts" }), { target: { value: "recognised" } });
+    await waitFor(() => expect(listCalls().at(-1)).toMatchObject({ p_query: "recognised", p_kinds: ["person_match"] }), { timeout: 2000 });
   });
 });
 

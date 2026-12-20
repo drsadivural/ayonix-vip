@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import type { AlertRow } from "./data";
-import { KIND_ICON, SEVERITY_TONE, alertLabel, statusBadge } from "./present";
+import { KIND_ICON, SEVERITY_TONE, alertLabel, isMatch, statusBadge } from "./present";
 import { useAlertsText } from "./strings";
 
 export function SeverityBadge({ severity, className }: { severity: AlertRow["severity"]; className?: string }) {
@@ -36,7 +36,7 @@ export function AlertPicture({ alert, className, labelled = true, iconClass = "h
   whole?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
-  const url = alert.kind === "watchlist_match" ? alert.details?.thumbnail_url : undefined;
+  const url = isMatch(alert.kind) ? alert.details?.thumbnail_url : undefined;
   const Icon = KIND_ICON[alert.kind];
   const label = labelled ? alertLabel(alert) : "";
   return (

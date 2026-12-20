@@ -1,7 +1,12 @@
 /** How an alert reads and looks: its title, where it happened, and its badges' colours. */
-import { Cpu, ScanFace, ServerOff, VideoOff, type LucideIcon } from "lucide-react";
+import { Cpu, ScanFace, ServerOff, UserRoundCheck, VideoOff, type LucideIcon } from "lucide-react";
 import type { AlertRow, AlertSeverity, AlertStatus } from "./data";
 import type { AlertsText, AlertsTextKey } from "./strings";
+
+/** A camera recognised someone: on the watchlist (to verify), or anyone else (their visit). */
+export function isMatch(kind: AlertRow["kind"]): boolean {
+  return kind === "watchlist_match" || kind === "person_match";
+}
 
 export function titleKey(alert: Pick<AlertRow, "kind" | "details">): AlertsTextKey {
   if (alert.kind === "gateway_offline") {
@@ -31,6 +36,7 @@ export function alertLabel(alert: Pick<AlertRow, "kind" | "details">): string {
 
 export const KIND_ICON: Record<AlertRow["kind"], LucideIcon> = {
   watchlist_match: ScanFace,
+  person_match: UserRoundCheck,
   camera_offline: VideoOff,
   gateway_offline: ServerOff,
   engine_offline: Cpu,
