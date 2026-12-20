@@ -1,5 +1,6 @@
 /**
- * Alerts from the database (supabase/migrations/20261220100000_alerts.sql):
+ * Alerts from the database (supabase/migrations/20261220100000_alerts.sql,
+ * and 20261223100000_person_match_alerts.sql for everyone recognised):
  * the list and figures for the inbox, one alert's history, who it can be
  * given to, and what people do with it. Live: the page follows changes as
  * they happen, and runs the device check while it is open.
@@ -9,7 +10,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 
-export type AlertKind = "watchlist_match" | "camera_offline" | "gateway_offline" | "engine_offline";
+export type AlertKind = "watchlist_match" | "person_match" | "camera_offline" | "gateway_offline" | "engine_offline";
 export type AlertSeverity = "critical" | "high" | "medium" | "low";
 export type AlertStatus = "open" | "under_review" | "resolved";
 export type AlertRange = "hour" | "day" | "week" | "month" | "all";

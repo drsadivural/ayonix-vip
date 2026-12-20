@@ -2,7 +2,7 @@ import { CalendarDays, ChevronRight, Layers, Loader2, Search, Video, X } from "l
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import type { AlertRow, AlertSeverity, AlertStatus, AlertSummary } from "./data";
-import { alertPlace, alertTitle } from "./present";
+import { alertPlace, alertTitle, isMatch } from "./present";
 import { AlertPicture, SeverityBadge, StatusBadge } from "./parts";
 import { useAlertsText, type AlertsTextKey } from "./strings";
 
@@ -189,7 +189,12 @@ function InboxList(p: InboxProps) {
                   )}
                   <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                     <CalendarDays className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden />
-                    <span className="truncate">{text.when(a.created_at)}</span>
+                    <span className="truncate">
+                      {text.when(a.created_at)}
+                      {isMatch(a.kind) && a.occurrences > 1 && (
+                        <span data-testid={`alert-count-${a.id}`}> · {text("seenCount", { n: a.occurrences.toLocaleString(text.locale) })}</span>
+                      )}
+                    </span>
                   </span>
                   <span className="flex flex-wrap gap-1.5 pt-0.5 sm:hidden">
                     <SeverityBadge severity={a.severity} />

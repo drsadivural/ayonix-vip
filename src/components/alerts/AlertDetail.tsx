@@ -1,6 +1,6 @@
 import { useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import {
-  CalendarDays, Check, CheckCheck, CircleCheck, EllipsisVertical, History, Link2, Loader2, MapPin, RotateCcw, ScanFace,
+  CalendarDays, Check, CheckCheck, CircleCheck, EllipsisVertical, History, Info, Link2, Loader2, MapPin, RotateCcw, ScanFace,
   Server, StickyNote, TriangleAlert, UserRound, Video, X,
 } from "lucide-react";
 import {
@@ -12,7 +12,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { usePersonThumbnail } from "@/hooks/usePersonThumbnail";
 import { cn } from "@/lib/utils";
 import { useAlertAction, useAlertActivity, useAlertAssignees, type AlertActivity, type AlertAction, type AlertRow } from "./data";
-import { alertPlace, alertTitle } from "./present";
+import { alertPlace, alertTitle, isMatch } from "./present";
 import { AlertPicture, SeverityBadge, StatusBadge } from "./parts";
 import { useAlertsText, type AlertsText, type AlertsTextKey } from "./strings";
 
@@ -73,7 +73,9 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
   const activity = useAlertActivity(alert.id);
   const assignees = useAlertAssignees();
   const watchlist = alert.kind === "watchlist_match";
-  const reference = usePersonThumbnail(watchlist ? alert.person_id : null);
+  // Someone recognised: on the watchlist (to verify) or anyone else (their visit).
+  const match = isMatch(alert.kind);
+  const reference = usePersonThumbnail(match ? alert.person_id : null);
   const [noting, setNoting] = useState(false);
   const [note, setNote] = useState("");
   const d = alert.details ?? {};
@@ -98,8 +100,16 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
         iconTone: alert.resolution === "dismissed" ? "text-muted-foreground" : "text-success",
         message:
           alert.resolution === "auto"
-            ? text("closed.auto")
+            ? text(alert.kind === "person_match" ? "closed.visit" : "closed.auto")
             : text(alert.resolution === "dismissed" ? "closed.dismissed" : "closed.resolved", { name: closer?.actor_name || text("someone") }),
+      }
+    : alert.kind === "person_match"
+    ? {
+        // Nothing to verify: it says who is here, until they leave (or, taken up, until it is closed).
+        tone: "border-primary/30 bg-primary/5 text-foreground",
+        icon: Info,
+        iconTone: "text-primary",
+        message: text(alert.status === "under_review" ? "matchReview" : "matchInfo"),
       }
     : {
         tone: "border-warning/40 bg-warning/10 text-foreground",
@@ -191,11 +201,11 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
           alert={alert}
           whole
           labelled={false}
-          className={cn("w-full rounded-xl", watchlist ? "aspect-[2.35/1]" : "aspect-[4/1]")}
+          className={cn("w-full rounded-xl", match ? "aspect-[2.35/1]" : "aspect-[4/1]")}
           iconClass="h-12 w-12"
         />
 
-        {watchlist && (
+        {match && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-4">
             <FaceTile url={d.thumbnail_url} caption={text("detected")} fallback={text("noPhoto")} />
             <FaceTile url={reference.data} caption={text("reference")} fallback={text("noPhoto")} />
@@ -215,8 +225,8 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
         </p>
 
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-8 gap-y-2 text-sm">
-          {watchlist && d.person_name && <Fact icon={UserRound} label={text("person")}>{d.person_name}</Fact>}
-          {(alert.kind === "watchlist_match" || alert.kind === "camera_offline") && place && (
+          {match && d.person_name && <Fact icon={UserRound} label={text("person")}>{d.person_name}</Fact>}
+          {(match || alert.kind === "camera_offline") && place && (
             <Fact icon={MapPin} label={text("location")}>{place}</Fact>
           )}
           {alert.kind === "camera_offline" && d.camera_status && (
@@ -232,8 +242,8 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
             </>
           )}
           {alert.kind === "engine_offline" && d.detail && <Fact icon={TriangleAlert} label={text("detail")}>{d.detail}</Fact>}
-          <Fact icon={CalendarDays} label={watchlist ? text("eventTime") : text("since")}>{text.when(alert.created_at)}</Fact>
-          {watchlist && alert.occurrences > 1 && (
+          <Fact icon={CalendarDays} label={match ? text("eventTime") : text("since")}>{text.when(alert.created_at)}</Fact>
+          {match && alert.occurrences > 1 && (
             <Fact icon={ScanFace} label={text("sightings")}>
               {text("seenTimes", { n: alert.occurrences, time: text.when(alert.last_seen_at) })}
             </Fact>

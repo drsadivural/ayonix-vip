@@ -3,10 +3,11 @@
  * resolved), the inbox with its search, filters and tabs, and the selected
  * alert with its faces, facts, actions and history.
  *
- * The alerts are the database's (supabase/migrations/20261220100000_alerts.sql):
- * raised where things are recorded — a sighting of someone on the watchlist, a
- * camera or device going offline, the face engine not answering — and acted on
- * here. The filters and the selected alert are in the address, so a link (and
+ * The alerts are the database's (supabase/migrations/20261220100000_alerts.sql,
+ * 20261223100000_person_match_alerts.sql): raised where things are recorded —
+ * a camera recognising someone (on the watchlist: to verify; anyone else: one
+ * alert per visit), a camera or device going offline, the face engine not
+ * answering — and acted on here. The filters and the selected alert are in the address, so a link (and
  * the browser's Back) brings them back.
  *
  * The console built for the offline server (VITE_OFFLINE_MODE) keeps that
