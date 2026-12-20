@@ -78,6 +78,33 @@ The console is then `https://192.168.3.10:9443` from the network. Its
 certificate is self-signed, so the browser warns once. Nothing else in the
 distro is opened: not the database, the engine or Studio.
 
+The forward is Windows' own (`netsh interface portproxy`, run by the IP Helper
+service). Windows opens it only if the address is on the PC when IP Helper
+starts or when the rule is added. After a restart, an address that comes up a
+few seconds later, such as a Tailscale address, gets no listener and nothing
+tries again: the forward and the firewall rule are still there, but the
+console can't be reached from the network. So `open-port.ps1` also adds a
+scheduled task, "Ayonix FRS console forward (ADDRESS, TCP PORT)". It runs
+`watch-port.ps1` as SYSTEM at startup and every minute. When the address is up
+and nothing listens on it, the task takes the forward out and adds it back,
+and records this in the Application event log (source "Ayonix FRS console
+forward"). It leaves alone a forward that someone removed, and it never
+restarts IP Helper. Tailscale's service depends on IP Helper, so restarting
+it restarts Tailscale too, which drops Tailscale's connections and starts the
+same race again.
+
+`watch-port.ps1` is copied to `C:\AyonixFRS\forward` (`-Root`). Only SYSTEM
+and Administrators can change that folder, because SYSTEM runs what is in it.
+To see what it would do, without changing anything:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\AyonixFRS\forward\watch-port.ps1 -Address 192.168.3.10 -Port 9443 -WhatIf
+```
+
+Running `open-port.ps1` again is safe, and immediately restores a forward that
+stopped listening. `deploy\windows\test-port-forward.ps1` tests both scripts
+against stand-ins for the Windows commands they use, without changing the PC.
+
 ## Running it
 
 Every command runs inside the distro:
@@ -99,6 +126,9 @@ whole database without a sign-in, to anyone signed in to that PC, so keep
 the PC's accounts to people who may see everything.
 
 ## Removing it
+
+`open-port.ps1 -Remove` takes away the forward, its firewall rule and its task.
+It also removes `watch-port.ps1` once no other forward uses it.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File deploy\windows\open-port.ps1 -Address 192.168.3.10 -Port 9443 -Remove
