@@ -97,10 +97,10 @@ if (-not $added) {
 }
 Start-Sleep -Seconds 2
 if (Test-Listening) {
-  $message = "Nothing listened on $where, the console's forward to $to: it was added back, and it listens now."
+  $message = "Nothing listened on $where, the console's forward to ${to}: it was added back, and it listens now."
   Write-Note 'WARNING' 100 $message
 } else {
-  $message = "Nothing listened on $where, the console's forward to $to: it was added back, and it still does not listen. The next run tries again."
+  $message = "Nothing listened on $where, the console's forward to ${to}: it was added back, and it still does not listen. The next run tries again."
   Write-Note 'ERROR' 102 $message
 }
 $message
