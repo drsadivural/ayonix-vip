@@ -9,10 +9,14 @@ import {
   DEVICE_KEY_RE,
   base64ToFloat32,
   edgeCameraStatuses,
+  faceViews,
   float32ToBase64,
   formatCode,
+  gateAt,
   generateDeviceKey,
+  learnDecision,
   matchFloor,
+  networkWeights,
   normalizeCode,
   parseEmbedding,
   pickKind,
@@ -20,6 +24,7 @@ import {
   pickRole,
   randomCode,
   reportedConfidence,
+  updateRule,
 } from "../../supabase/functions/_shared/edge";
 import { matchFloor as consoleFloor, type Calibration } from "@/lib/calibration";
 
@@ -117,5 +122,59 @@ describe("camera status from a device's heartbeat", () => {
     expect(edgeCameraStatuses({ cameras: { "1; drop table": { state: "running" }, [A]: null } })).toEqual({ online: [], error: [] });
     expect(edgeCameraStatuses(null)).toEqual({ online: [], error: [] });
     expect(edgeCameraStatuses({ cameras: [{ state: "running" }] })).toEqual({ online: [], error: [] });
+  });
+});
+
+describe("several views of a face", () => {
+  const ok = (x: unknown) => (typeof x === "string" && /^[A-Za-z0-9+/=]+$/.test(x) ? x : null);
+
+  it("takes the photo then the other views, each with how good the device judged it", () => {
+    const v = faceViews({
+      image: "AAAA", more_images: ["BBBB", "not base64!", "CCCC", "DDDD", "EEEE"],
+      views: [{ quality: 0.9, sharpness: 2.1, yaw: 0.05 }, { quality: 0.6 }, { quality: 0.5 }, { quality: 0.02 }, {}],
+    }, ok);
+    expect(v.images).toEqual(["AAAA", "BBBB", "CCCC", "DDDD"]);
+    expect(v.weights).toEqual([0.9, 0.6, 0.05, 1]);
+    expect(v.meta[0]).toEqual({ quality: 0.9, sharpness: 2.1, yaw: 0.05 });
+  });
+
+  it("reads an older device's single photo as one view", () => {
+    expect(faceViews({ image: "AAAA", quality: 0.7 }, ok)).toEqual({ images: ["AAAA"], weights: [1], meta: [{}] });
+  });
+});
+
+describe("learning from sure matches", () => {
+  const ENGINE = { ...CAL, mu: 0.01, sd: 0.05, gates: { "1e-3": 0.2424, "1e-5": 0.3391, "1e-6": 0.3764 }, update: { K: 3, shift: 0.0524 } };
+  const POLICY = { fmr: "1e-6", confidence: 0.9, margin: 0.06 };
+
+  it("reads the engine's update rule and gates", () => {
+    expect(updateRule(ENGINE)).toEqual({ K: 3, shift: 0.0524 });
+    expect(updateRule({ ...ENGINE, update: { K: 0, shift: 0.05 } })).toBeNull();
+    expect(updateRule(CAL)).toBeNull();
+    expect(gateAt(ENGINE, "1e-6")).toBe(0.3764);
+    expect(gateAt(ENGINE, "1e-9")).toBeNull();
+  });
+
+  it("learns a match past the stricter gate, sure and clear of everyone else, anchored to the enrolment photo", () => {
+    expect(learnDecision(ENGINE, 0.45, null, POLICY)).toEqual({ learn: true, keep: 3, shift: 0.0524, minCard: 0.2424 });
+    expect(learnDecision(ENGINE, 0.45, 0.30, POLICY).learn).toBe(true);
+  });
+
+  it("does not learn what only just matched, what is not sure, or what another person came close to", () => {
+    expect(learnDecision(ENGINE, 0.36, null, POLICY)).toEqual({ learn: false, reason: "not past the stricter gate" });
+    expect(learnDecision({ ...ENGINE, mu: 0.1 }, 0.40, null, POLICY)).toEqual({ learn: false, reason: "not sure enough" });
+    expect(learnDecision(ENGINE, 0.45, 0.41, POLICY)).toEqual({ learn: false, reason: "another person is too close" });
+  });
+
+  it("never learns for an engine without the rule (ArcFace, the video profile)", () => {
+    expect(learnDecision(null, 0.9, null, POLICY).learn).toBe(false);
+    expect(learnDecision(CAL, 0.9, null, POLICY).learn).toBe(false);
+  });
+
+  it("knows how a template divides between the engine's networks", () => {
+    expect(networkWeights([[512, 0.7071], [512, 0.5], [512, 0.5]], "ayonix-frs-003", 1536)).toEqual([0.7071, 0.5, 0.5]);
+    expect(networkWeights(undefined, "ayonix-frs-003", 1536)).toEqual([1]);     // none published: one whole
+    expect(networkWeights(undefined, "arcface-v1.0", 512)).toEqual([1]);
+    expect(networkWeights([[500, 0.7], [1036, 0.7]], "x", 1536)).toBeNull();
   });
 });

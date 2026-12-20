@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   license: {} as Record<string, unknown>,
   theme: "light" as string | undefined,
   setTheme: vi.fn(),
+  learning: true,
+  setLearning: vi.fn(),
 }));
 vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ ...h.auth, hasPermission: () => h.auth.can }),
@@ -22,6 +24,18 @@ vi.mock("@/contexts/TenantContext", () => ({
 }));
 vi.mock("@/contexts/LicenseContext", () => ({ useLicense: () => ({ license: h.license }) }));
 vi.mock("next-themes", () => ({ useTheme: () => ({ resolvedTheme: h.theme, setTheme: h.setTheme }) }));
+// The company's learning switch is on the server.
+vi.mock("@/hooks/useLearnedFaces", () => ({
+  useLearnSetting: () => ({ data: h.learning, isLoading: false }),
+  useSetLearnSetting: () => ({
+    isPending: false,
+    mutate: (on: boolean, opts?: { onSuccess?: (v: boolean) => void }) => {
+      h.setLearning(on);
+      h.learning = on;
+      opts?.onSuccess?.(on);
+    },
+  }),
+}));
 
 import SettingsPage from "@/pages/SettingsPage";
 import { filterGroups } from "@/components/settings/search";
@@ -76,6 +90,8 @@ beforeEach(() => {
   h.license = license();
   h.theme = "light";
   h.setTheme.mockReset();
+  h.learning = true;
+  h.setLearning.mockReset();
 });
 
 describe("the Settings page", () => {
@@ -234,6 +250,25 @@ describe("a section's settings", () => {
     const handle = screen.getByRole("slider", { name: "Match Threshold" });
     fireEvent.keyDown(handle, { key: "ArrowRight" });
     expect(getSettings().matchThreshold).toBeCloseTo(threshold + 0.01, 5);
+  });
+
+  it("switches learning from cameras for the whole company, an administrator only", () => {
+    h.learning = true;
+    renderAt("/settings/face-recognition");
+    const sw = screen.getByLabelText("Learn faces from sure camera matches");
+    expect(sw).toBeChecked();
+    fireEvent.click(sw);
+    expect(h.setLearning).toHaveBeenCalledWith(false);
+    h.auth = { ...h.auth, currentRole: "operator" };
+    renderAt("/settings/face-recognition");
+    expect(screen.getAllByLabelText("Learn faces from sure camera matches").at(-1)).toBeDisabled();
+    expect(screen.getByText("Only an administrator can change this.")).toBeInTheDocument();
+  });
+
+  it("finds learning from cameras by searching for it", () => {
+    renderAt("/settings");
+    fireEvent.change(search(), { target: { value: "learn" } });
+    expect(row("face-recognition")).toBeInTheDocument();
   });
 
   it("shows the three roles without invented counts, and the way to manage them", () => {

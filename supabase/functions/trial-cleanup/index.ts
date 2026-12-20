@@ -91,7 +91,8 @@ Deno.serve(async (req) => {
 
       for (const tid of tenantIds) {
         // Delete in order: embeddings, images, persons, cameras, events, verification_logs
-        await admin.from("face_embeddings").delete().eq("tenant_id", tid);
+        await admin.from("face_embeddings").delete().eq("tenant_id", tid);   // and the faces they learned (cascade)
+        await admin.from("recognition_settings").delete().eq("tenant_id", tid);
         await admin.from("enrollment_images").delete().eq("tenant_id", tid);
         await admin.from("verification_logs").delete().eq("tenant_id", tid);
         await admin.from("event_logs").delete().eq("tenant_id", tid);

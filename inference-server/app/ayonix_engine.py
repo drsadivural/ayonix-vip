@@ -31,7 +31,7 @@ import os
 import sys
 import threading
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -180,10 +180,47 @@ class AyonixEngine:
             mu = float(p @ self.frs._cm)
             sd = float(np.sqrt(max(p @ self.frs._cS @ p, 0.0))) + 1e-9
         out: Dict[str, Any] = {"mu": mu, "sd": sd, "A": float(self.frs.A), "B": float(self.frs.B), "profile": self.profile}
-        gate = (getattr(self.frs, "thr_1to1", None) or {}).get("1e-5")
+        thr = getattr(self.frs, "thr_1to1", None) or {}
+        gate = thr.get("1e-5")
         if gate is not None:
             out["gate"] = float(gate)
+        if thr:
+            # Every calibrated 1:1 threshold (false-match rate -> cosine): a
+            # stricter one decides when a match is sure enough to learn from.
+            out["gates"] = {k: float(v) for k, v in thr.items()}
+        upd = self.update_rule()
+        if upd:
+            out["update"] = upd
         return out
+
+    def update_rule(self) -> Optional[Dict[str, Any]]:
+        """The SDK's template-updating rule, when the profile has one: keep the
+        `K` latest captures of a person accepted at the 1e-5 gate, fuse them
+        with the enrolment template per network, and score that template
+        `shift` lower (thr_upd less the 1e-5 gate), which keeps the false-match
+        rate at the enrolment-only level."""
+        upd = getattr(self.frs, "upd", None)
+        thr = getattr(self.frs, "thr_1to1", None) or {}
+        if not isinstance(upd, dict) or "thr_upd" not in upd or "1e-5" not in thr:
+            return None
+        return {"K": int(upd.get("K", 3)), "shift": round(float(upd["thr_upd"]) - float(thr["1e-5"]), 6)}
+
+    def segments(self) -> Optional[List[Tuple[int, float]]]:
+        """Each network's part of a template and its weight in it ((size,
+        weight) per network): how the SDK fuses templates, per network."""
+        sw = getattr(self.frs, "_sw", None)
+        if sw is None:
+            return None
+        sw = [float(x) for x in np.asarray(sw).ravel()]
+        if not sw or DIM % len(sw):
+            return None
+        return [(DIM // len(sw), w) for w in sw]
+
+    def same_person_cosine(self) -> float:
+        """A cosine below which two views are not of the same person (the
+        1e-3 gate): used to leave a stray view out of a fused template."""
+        thr = getattr(self.frs, "thr_1to1", None) or {}
+        return float(thr.get("1e-3", 0.24))
 
     def close(self) -> None:
         self.frs.close()

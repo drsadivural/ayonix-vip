@@ -1,9 +1,17 @@
 """
-Faces in frames, with OpenCV: the YuNet detector, and the face crops sent on.
+Faces in frames, with OpenCV: the YuNet detector, how good each face's
+picture is, and the face crops sent on.
 
 YuNet (OpenCV Zoo, MIT licence) finds faces and their five landmarks fast
 enough on a CPU for several cameras at a few frames a second. The model comes
 from the server with the agent (/edge/models/yunet.onnx).
+
+Blur and light are measured, not corrected. Sharpening, deblurring and
+exposure fixes were tried on real camera faces against their enrolment photos
+and lowered the engine's scores about as often as they raised them: the
+engine reads a face better from its own pixels than from pixels made up for
+it. What helps is choosing: a track keeps its sharpest, best-lit views
+(tracking.py), and the server fuses them into one template.
 """
 from __future__ import annotations
 
@@ -11,7 +19,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .tracking import FaceDet
+from .tracking import FaceDet, face_pose
 
 # Frames are searched at most this size (the longer side): enough for faces
 # about 20 px wide in a 1080p frame, and far cheaper than full resolution.
@@ -94,6 +102,49 @@ class YuNet:
                 score=float(f[14]),
             ))
         return out
+
+
+# Sharpness is measured with the face scaled so its eyes are this far apart
+# (never enlarged): about the engine's own scale, where blur that matters to
+# it shows and blur that does not (a large face slightly soft) does not.
+SHARP_EYES = 32.0
+
+
+def face_metrics(frame, det: FaceDet) -> Dict[str, float]:
+    """What a face's pixels say about it: how sharp it is (tracking.SHARP_*),
+    how bright (0..255), and what share of it is washed out or in shadow.
+
+    The face's middle (eyes to chin, cheek to cheek) is measured, not its box,
+    which takes in hair and background. Sharpness is the fine detail
+    (Laplacian) over the contrast, so a dim face and a bright one compare."""
+    import cv2
+    import numpy as np
+
+    pose = face_pose(det)
+    if pose is None:
+        return {}
+    eye_dist = pose[2]
+    h, w = frame.shape[:2]
+    x, y, bw, bh = det.box
+    x0, x1 = int(max(0, x + 0.15 * bw)), int(min(w, x + 0.85 * bw))
+    y0, y1 = int(max(0, y + 0.2 * bh)), int(min(h, y + 0.9 * bh))
+    if x1 - x0 < 6 or y1 - y0 < 6:
+        return {}
+    region = frame[y0:y1, x0:x1]
+    gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY) if region.ndim == 3 else region
+    s = min(1.0, SHARP_EYES / eye_dist)
+    g = gray
+    if s < 1.0:
+        g = cv2.resize(gray, (max(6, round(gray.shape[1] * s)), max(6, round(gray.shape[0] * s))),
+                       interpolation=cv2.INTER_AREA)
+    g = g.astype(np.float32)
+    sharpness = float(cv2.Laplacian(g, cv2.CV_32F, ksize=3).var()) / (float(g.var()) + 25.0)
+    return {
+        "sharpness": round(sharpness, 4),
+        "brightness": round(float(gray.mean()), 1),
+        "clipped": round(float((gray >= 250).mean()), 3),
+        "dark": round(float((gray <= 10).mean()), 3),
+    }
 
 
 def crop_face(frame, det: FaceDet, margin: float = 0.6, max_side: int = 400, jpeg_quality: int = 90) -> Optional[Dict[str, Any]]:

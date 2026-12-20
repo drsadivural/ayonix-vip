@@ -126,6 +126,122 @@ export function reportedConfidence(cal: unknown, cosine: number): number {
   return isCalibration(cal) ? calibratedConfidence(cal, cosine) : cosine;
 }
 
+// ── Several views of one face ─────────────────────────────────
+// A device sends a track's photo (`image`) and its other best views
+// (`more_images`), and how it judged each (`views`, in the same order): the
+// engine fuses them into one template (inference-server/app/fusion.py).
+
+export const MAX_FACE_VIEWS = 4;
+const VIEW_FIELDS = ["quality", "score", "yaw", "pitch", "eyes", "sharpness", "brightness", "clipped", "dark"] as const;
+
+export interface FaceViews {
+  /** base64 JPEGs, the photo first */
+  images: string[];
+  /** how good each is (the device's view quality), for the fused template's weights */
+  weights: number[];
+  /** what the device measured of each, for the event's record */
+  meta: Record<string, number>[];
+}
+
+export function faceViews(body: Record<string, unknown>, imageB64: (x: unknown) => string | null): FaceViews {
+  const sent = [body.image, ...(Array.isArray(body.more_images) ? body.more_images : [])];
+  const judged = Array.isArray(body.views) ? body.views : [];
+  const out: FaceViews = { images: [], weights: [], meta: [] };
+  sent.forEach((x, i) => {
+    if (out.images.length >= MAX_FACE_VIEWS) return;
+    const b64 = imageB64(x);
+    if (!b64) return;
+    const v = (judged[i] && typeof judged[i] === "object" ? judged[i] : {}) as Record<string, unknown>;
+    const meta: Record<string, number> = {};
+    for (const k of VIEW_FIELDS) {
+      const n = Number(v[k]);
+      if (v[k] != null && Number.isFinite(n)) meta[k] = Math.round(n * 10000) / 10000;
+    }
+    const q = meta.quality;
+    out.images.push(b64);
+    out.weights.push(q !== undefined && q > 0 ? Math.max(0.05, Math.min(1, q)) : 1);
+    out.meta.push(meta);
+  });
+  return out;
+}
+
+// ── Learning from sure matches (template updating) ─────────────
+// The Ayonix SDK's rule, which its engine publishes with each calibration:
+// keep the K latest sure camera faces of a template, fuse them with it, and
+// score it `shift` lower (supabase/migrations/..._learned_faces.sql). The
+// SDK learns from a 1:1 gate's accepted claims; a camera claims nobody, so a
+// face is learned from only when its match is surer than that: past a
+// stricter gate, calibrated as a true match, and clear of everyone else.
+
+export interface UpdateRule {
+  K: number;
+  shift: number;
+}
+
+export function updateRule(cal: unknown): UpdateRule | null {
+  const u = (cal as { update?: { K?: unknown; shift?: unknown } } | null)?.update;
+  const K = Number(u?.K);
+  const shift = Number(u?.shift);
+  if (!u || !Number.isInteger(K) || K < 1 || K > 10 || !Number.isFinite(shift) || shift < 0 || shift > 0.5) return null;
+  return { K, shift };
+}
+
+/** The engine's 1:1 threshold (cosine) at a false-match rate, e.g. "1e-6"; null if it has none. */
+export function gateAt(cal: unknown, fmr: string): number | null {
+  const v = Number((cal as { gates?: Record<string, unknown> } | null)?.gates?.[fmr]);
+  return Number.isFinite(v) && v > 0 && v < 1 ? v : null;
+}
+
+export interface LearnPolicy {
+  /** the stricter gate a learned face must pass, as a false-match rate */
+  fmr: string;
+  /** the calibrated confidence it must reach */
+  confidence: number;
+  /** how far (score) above the next person it must be */
+  margin: number;
+}
+
+export type LearnDecision =
+  | { learn: true; keep: number; shift: number; minCard: number }
+  | { learn: false; reason: string };
+
+/**
+ * Whether a match is sure enough to learn the face from. `score` is what the
+ * template matched with (its cosine less its shift), `runnerUp` the best
+ * other person's score if anyone came within the margin.
+ */
+export function learnDecision(cal: unknown, score: number, runnerUp: number | null, policy: LearnPolicy): LearnDecision {
+  const rule = updateRule(cal);
+  if (!isCalibration(cal) || !rule) return { learn: false, reason: "the engine has no template-updating rule" };
+  const strict = gateAt(cal, policy.fmr);
+  if (strict === null) return { learn: false, reason: `the engine has no ${policy.fmr} gate` };
+  if (!(score >= strict)) return { learn: false, reason: "not past the stricter gate" };
+  if (calibratedConfidence(cal, score) < policy.confidence) return { learn: false, reason: "not sure enough" };
+  if (runnerUp !== null && score - runnerUp < policy.margin) return { learn: false, reason: "another person is too close" };
+  // Each learned face must still look like the enrolment photo, at the loosest gate.
+  return { learn: true, keep: rule.K, shift: rule.shift, minCard: gateAt(cal, "1e-3") ?? 0 };
+}
+
+/**
+ * How a template divides between an engine's networks, as each network's
+ * weight (its parts are equal); [1] for one network. From what the engine
+ * published (`segments`: [size, weight] each). An engine that published none
+ * is fused as one whole (the mean of unit templates): close to the per-network
+ * rule for faces alike, and never a guess at weights an engine version might
+ * have changed.
+ */
+export function networkWeights(segments: unknown, _modelVersion: string | null, dim: number): number[] | null {
+  if (Array.isArray(segments) && segments.length) {
+    const ok = segments.every((s) => Array.isArray(s) && s.length === 2 && Number(s[0]) > 0 && Number(s[1]) > 0);
+    const sizes = ok ? segments.map((s) => Number(s[0])) : [];
+    if (ok && sizes.every((n) => n === sizes[0]) && sizes.reduce((a, b) => a + b, 0) === dim) {
+      return segments.map((s) => Number(s[1]));
+    }
+    return null;
+  }
+  return dim > 0 ? [1] : null;
+}
+
 // ── Templates on the wire ──────────────────────────────────
 // A 1536-float template is ~16 KB as JSON numbers and 6 KB as base64 of its
 // float32 bytes: a recognition device copies the whole gallery this way.

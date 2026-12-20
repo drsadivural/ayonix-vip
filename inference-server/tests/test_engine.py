@@ -206,6 +206,25 @@ class TestWrapper:
         cal = engine.calibration(np.ones(1536, np.float32) / math.sqrt(1536))
         assert "gate" not in cal and set(cal) >= {"mu", "sd", "A", "B"}
 
+    def test_calibration_carries_every_gate_and_the_sdks_update_rule(self, engine):
+        # What learning from sure camera matches goes by: the stricter gates,
+        # and the SDK's template-updating rule (K captures, scored `shift` lower).
+        engine.frs.upd = {"K": 3, "card_weight": "equal", "thr_upd": 0.3915}
+        cal = engine.calibration(np.ones(1536, np.float32) / math.sqrt(1536))
+        assert cal["gates"]["1e-6"] == pytest.approx(0.3764) and cal["gates"]["1e-3"] == pytest.approx(0.2424)
+        assert cal["update"]["K"] == 3 and cal["update"]["shift"] == pytest.approx(0.0524)
+        engine.frs.upd = None                     # a profile without updating (video): no rule
+        assert "update" not in engine.calibration(np.ones(1536, np.float32) / math.sqrt(1536))
+
+    def test_the_networks_weights_divide_the_template(self, engine):
+        engine.frs._sw = np.sqrt(np.array([0.5, 0.25, 0.25], np.float32))
+        segs = engine.segments()
+        assert [s for s, _w in segs] == [512, 512, 512]
+        assert [w for _s, w in segs] == pytest.approx([math.sqrt(0.5), 0.5, 0.5])
+        assert engine.same_person_cosine() == pytest.approx(0.2424)
+        del engine.frs._sw
+        assert engine.segments() is None
+
     def test_one_to_one_uses_the_gate_confidence(self, engine):
         probe = np.ones(1536, np.float32) / math.sqrt(1536)
         _, conf = engine.score_1to1(probe, probe[None, :])

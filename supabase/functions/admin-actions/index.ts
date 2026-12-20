@@ -126,8 +126,9 @@ Deno.serve(async (req) => {
         console.log(`[move_enrollments] Persons updated: count=${c1}, error=${e1?.message}`);
         if (e1) return json({ error: e1.message }, 500);
 
-        // Update face_embeddings
+        // Update face_embeddings, and the camera faces they learned
         await sb.from("face_embeddings").update({ tenant_id: new_tenant_id }).in("person_id", batch);
+        await sb.from("face_captures").update({ tenant_id: new_tenant_id }).in("person_id", batch);
 
         // Update enrollment_images
         await sb.from("enrollment_images").update({ tenant_id: new_tenant_id }).in("person_id", batch);

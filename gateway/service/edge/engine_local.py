@@ -22,17 +22,26 @@ import hashlib
 import logging
 import os
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from . import arcface
+from . import arcface, fusion
 
 logger = logging.getLogger("ayonix.edge.engine")
 
 # How often a ready engine asks whether the server has new model files.
 RECHECK_SECONDS = 3600.0
 CHUNK = 1 << 20
+# Several views of one face (POST /extract with `images`): at most this many,
+# fused into one template; a view less alike with the others than this
+# (ArcFace cosine; the same person on the same camera is far above it) is
+# left out. The faces of the last few images are remembered: a track's best
+# views come again with each of its reports.
+MAX_VIEWS = 6
+FUSE_MIN_COSINE = 0.2
+FACE_CACHE = 64
 
 Fetch = Callable[..., Awaitable[Tuple[int, Optional[bytes]]]]
 
@@ -104,6 +113,8 @@ class LocalEngine:
         self._task: Optional[asyncio.Task] = None
         self._checked_at = 0.0
         self._retry_at = 0.0
+        # Image (its bytes) -> the face in it: see _face.
+        self._faces: "OrderedDict[str, Any]" = OrderedDict()
 
     # ── what the server offers ───────────────────────────────
     def set_offer(self, offer: Any) -> None:
@@ -254,27 +265,79 @@ class LocalEngine:
         return 404, None
 
     async def extract(self, body: Dict[str, Any]) -> Tuple[int, Any]:
+        """The template of the face in `image`; with `images` (several views of
+        one face, `weights` saying how good each is), the views fused into one
+        template (fusion.py), as the server's engine does."""
         engine = self.engine
         if engine is None or self.status.get("state") != "ready":
             return 503, {"detail": "the face engine is not ready"}
         image = body.get("image")
-        if not isinstance(image, str) or not image:
-            return 400, {"detail": "image required"}
-        b64 = image.split(",", 1)[1] if "," in image else image
+        many = body.get("images")
+        sources = [x for x in many if isinstance(x, str) and x][:MAX_VIEWS] if isinstance(many, list) and many else []
+        if not sources:
+            if not isinstance(image, str) or not image:
+                return 400, {"detail": "image required"}
+            sources = [image]
+        raw_w = body.get("weights") if isinstance(body.get("weights"), list) else []
+        closeup = bool(body.get("closeup_retry"))
+        faces: List[Optional[Dict[str, Any]]] = []
+        for i, src in enumerate(sources):
+            face = await self._face(engine, src, closeup)
+            if face == "unreadable":
+                if i == 0 and len(sources) == 1:
+                    return 400, {"detail": "the image could not be read"}
+                face = None
+            faces.append(face)
+        meta = {"model_version": arcface.MODEL_VERSION, "calibration": None}
+        found = [(i, f) for i, f in enumerate(faces) if f is not None]
+        if not found:
+            return 200, {"embedding": None, "no_face": True, **meta}
+        first = found[0][1]
+        if len(sources) == 1:
+            emb: List[float] = [float(v) for v in first["embedding"]]
+            return 200, {"embedding": emb, "no_face": False, "confidence": first["confidence"], "bbox": first["bbox"],
+                         "landmarks": first["landmarks"], "dim": len(emb), **meta}
+        vecs = [f["embedding"] for _i, f in found]
+        weights = [_weight(raw_w, i) for i, _f in found]
+        keep = fusion.agreeing(vecs, weights, min_cosine=FUSE_MIN_COSINE)
+        used = [k for k, ok in enumerate(keep) if ok]
+        fused = fusion.fuse([vecs[k] for k in used], [weights[k] for k in used])
+        emb = [float(v) for v in fused]
+        return 200, {"embedding": emb, "no_face": False, "confidence": first["confidence"], "bbox": first["bbox"],
+                     "landmarks": first["landmarks"], "dim": len(emb),
+                     "fused": {"views": len(sources), "faces": len(found), "used": len(used)}, **meta}
+
+    async def _face(self, engine: Any, src: str, closeup: bool) -> Any:
+        """The face in one image (its template and where it is), None if there
+        is none, "unreadable" if the image is not one. Remembered by the
+        image's bytes: a track's views come again with each of its reports."""
+        b64 = src.split(",", 1)[1] if "," in src else src
+        key = hashlib.sha1(f"{int(closeup)}:{b64}".encode("ascii", "ignore")).hexdigest()
+        if key in self._faces:
+            self._faces.move_to_end(key)
+            return self._faces[key]
         try:
             data = base64.b64decode(b64, validate=False)
         except (binascii.Error, ValueError):
-            return 400, {"detail": "the image is not valid base64"}
+            return "unreadable"
         import cv2
         import numpy as np
 
         img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
         if img is None:
-            return 400, {"detail": "the image could not be read"}
-        face = await asyncio.to_thread(engine.embed, img, bool(body.get("closeup_retry")))
-        meta = {"model_version": arcface.MODEL_VERSION, "calibration": None}
-        if face is None:
-            return 200, {"embedding": None, "no_face": True, **meta}
-        emb: List[float] = [float(v) for v in face["embedding"]]
-        return 200, {"embedding": emb, "no_face": False, "confidence": face["confidence"], "bbox": face["bbox"],
-                     "landmarks": face["landmarks"], "dim": len(emb), **meta}
+            return "unreadable"
+        face = await asyncio.to_thread(engine.embed, img, closeup)
+        self._faces[key] = face
+        while len(self._faces) > FACE_CACHE:
+            self._faces.popitem(last=False)
+        return face
+
+
+def _weight(weights: List[Any], i: int) -> float:
+    """How much a view counts in the fused template: its quality tilts the mean
+    (half to full weight), it does not decide it, as on the server's engine."""
+    try:
+        w = float(weights[i])
+    except (IndexError, TypeError, ValueError):
+        return 1.0
+    return 0.5 + 0.5 * min(1.0, w) if w > 0 and w == w and w != float("inf") else 1.0

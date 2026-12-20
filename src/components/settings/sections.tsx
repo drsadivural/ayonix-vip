@@ -1,6 +1,11 @@
 /** Each section's own page: the settings it holds (listed in registry.ts), drawn as the design's cards. */
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import { Link } from "react-router-dom";
+import { Switch } from "@/components/ui/switch";
+import { toast } from "@/components/ui/sonner";
+import { useTenant } from "@/contexts/TenantContext";
+import { useLearnSetting, useSetLearnSetting } from "@/hooks/useLearnedFaces";
+import { isOfflineMode } from "@/lib/offlineMode";
 import { Check, ChevronRight, Lock, ShieldCheck, Users, type LucideIcon } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useI18n } from "@/contexts/I18nContext";
@@ -112,6 +117,46 @@ function LinkRow({ to, icon: Icon, label }: { to: string; icon: LucideIcon; labe
   );
 }
 
+/**
+ * Whether the company's templates learn faces from sure camera matches: a
+ * setting on the server (every console and device of the company), not this
+ * browser's; administrators change it.
+ */
+function LearningPanel() {
+  const text = useSettingsText();
+  const { currentTenant } = useTenant();
+  const { currentRole, isPlatformAdmin } = useAuth();
+  const tenantId = currentTenant?.id ?? null;
+  const { data: on = true, isLoading } = useLearnSetting(tenantId);
+  const save = useSetLearnSetting(tenantId);
+  const canChange = isPlatformAdmin || currentRole === "admin";
+  const id = useId();
+  if (isOfflineMode) return null;
+  return (
+    <SettingsPanel title={text("learning")}>
+      <div className="space-y-2 px-6 py-4">
+        <div className="flex items-center justify-between gap-6">
+          <label htmlFor={id} className={cn("text-base text-foreground", canChange && "cursor-pointer")}>
+            {text("learnFromCameras")}
+          </label>
+          <Switch
+            id={id}
+            checked={on}
+            disabled={!canChange || isLoading || save.isPending}
+            onCheckedChange={(checked) =>
+              save.mutate(checked, {
+                onSuccess: (v) => toast(text(v ? "learnOn" : "learnOff"), { id: "settings-saved", duration: 1600 }),
+                onError: (e) => toast.error(e instanceof Error ? e.message : String(e)),
+              })}
+          />
+        </div>
+        <p className="max-w-prose text-sm text-muted-foreground">{text("learnFromCamerasHint")}</p>
+        {!canChange && <p className="text-sm text-muted-foreground">{text("learnAdminOnly")}</p>}
+      </div>
+    </SettingsPanel>
+  );
+}
+
 function Panel({ title, controls }: { title?: SettingsTextKey; controls: Control[] }) {
   const text = useSettingsText();
   return (
@@ -133,6 +178,7 @@ export function SectionBody({ id }: { id: SectionId }) {
     case "face-recognition":
       return (
         <>
+          <LearningPanel />
           <Panel title="matching" controls={MATCHING} />
           <Panel title="display" controls={DISPLAY} />
           <Panel title="strictValidation" controls={STRICT_VALIDATION} />
