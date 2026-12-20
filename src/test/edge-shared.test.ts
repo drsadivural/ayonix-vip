@@ -173,7 +173,7 @@ describe("learning from sure matches", () => {
 
   it("knows how a template divides between the engine's networks", () => {
     expect(networkWeights([[512, 0.7071], [512, 0.5], [512, 0.5]], "ayonix-frs-003", 1536)).toEqual([0.7071, 0.5, 0.5]);
-    expect(networkWeights(undefined, "ayonix-frs-003", 1536)).toEqual([Math.SQRT1_2, 0.5, 0.5]);
+    expect(networkWeights(undefined, "ayonix-frs-003", 1536)).toEqual([1]);     // none published: one whole
     expect(networkWeights(undefined, "arcface-v1.0", 512)).toEqual([1]);
     expect(networkWeights([[500, 0.7], [1036, 0.7]], "x", 1536)).toBeNull();
   });

@@ -225,9 +225,12 @@ export function learnDecision(cal: unknown, score: number, runnerUp: number | nu
 /**
  * How a template divides between an engine's networks, as each network's
  * weight (its parts are equal); [1] for one network. From what the engine
- * published (`segments`: [size, weight] each), else what is known of it.
+ * published (`segments`: [size, weight] each). An engine that published none
+ * is fused as one whole (the mean of unit templates): close to the per-network
+ * rule for faces alike, and never a guess at weights an engine version might
+ * have changed.
  */
-export function networkWeights(segments: unknown, modelVersion: string | null, dim: number): number[] | null {
+export function networkWeights(segments: unknown, _modelVersion: string | null, dim: number): number[] | null {
   if (Array.isArray(segments) && segments.length) {
     const ok = segments.every((s) => Array.isArray(s) && s.length === 2 && Number(s[0]) > 0 && Number(s[1]) > 0);
     const sizes = ok ? segments.map((s) => Number(s[0])) : [];
@@ -236,7 +239,6 @@ export function networkWeights(segments: unknown, modelVersion: string | null, d
     }
     return null;
   }
-  if (modelVersion === "ayonix-frs-003" && dim === 1536) return [Math.SQRT1_2, 0.5, 0.5];
   return dim > 0 ? [1] : null;
 }
 
