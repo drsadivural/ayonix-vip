@@ -22,6 +22,7 @@ import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
 import ImageMethodPanel from "./ImageMethodPanel";
 import CameraMethodPanel from "./CameraMethodPanel";
 import YouTubeMethodPanel from "./YouTubeMethodPanel";
+import LearnedFaces from "./LearnedFaces";
 import { cosineSimilarity } from "@/lib/faceProcessing";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 import { engineLabel, parseEngineInfo, type EngineInfo } from "@/lib/engineInfo";
@@ -787,6 +788,11 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
                 ))}
               </div>
             </div>
+          )}
+
+          {/* Camera faces the person's templates learned (edit mode, server consoles) */}
+          {isEditMode && !isOfflineMode && (
+            <LearnedFaces personId={editPerson!.id} name={[name, surname].filter(Boolean).join(" ") || editPerson!.display_name} />
           )}
 
           {/* Extraction Error */}

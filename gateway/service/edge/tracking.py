@@ -30,6 +30,11 @@ own width between two searches. So each track has:
     longer gap; confirmed, it is kept `max_age` seconds without a sighting,
     so a face that is briefly hidden comes back as the same track.
 
+Each track also keeps its best few views (`max_views`), each of them a
+different moment and pose: the server fuses them into one template, which
+matches far more surely than any single view of a face that is blurred, turned
+or badly lit (see edge/vision.py for how a view is measured).
+
 No OpenCV or numpy here: the caller passes in how good a view is and how to
 capture it, so this is plain logic and tested as such.
 """
@@ -38,7 +43,7 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass, field
-from typing import Any, Callable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 # x, y, width, height in frame pixels
 Box = Tuple[float, float, float, float]
@@ -53,6 +58,10 @@ class FaceDet:
     # Five points, image-left first: eye, eye, nose tip, mouth corner, mouth corner.
     landmarks: List[Point]
     score: float
+    # What the face's pixels say (edge/vision.py, face_metrics): sharpness,
+    # brightness, clipped and dark shares. Measured only for a face that may
+    # become a view; None until then (and on devices that do not measure).
+    metrics: Optional[Dict[str, float]] = field(default=None, compare=False)
 
 
 def iou(a: Box, b: Box) -> float:
@@ -65,22 +74,74 @@ def iou(a: Box, b: Box) -> float:
     return inter / union if union > 0 else 0.0
 
 
+# Head pose from the five landmarks. Pitch: where the nose tip falls between
+# the eyes and the mouth, along the face's own up-down line; about this far
+# down when the face looks straight at the camera (YuNet's points), further
+# when it looks down, less when it looks up.
+PITCH_FRONTAL = 0.57
+# Sharpness (edge/vision.py): the face's fine detail at the engine's own scale,
+# relative to its contrast. A blurred face measures about 0.5, a sharp one 1.5
+# or more; the score runs from SHARP_BLURRED (none) to SHARP_SHARP (full).
+SHARP_BLURRED = 0.3
+SHARP_SHARP = 1.5
+
+
+def face_pose(det: FaceDet) -> Optional[Tuple[float, float, float]]:
+    """(yaw, pitch, eye distance) from the landmarks, or None.
+
+    Yaw: how far the nose tip is from midway between the eyes, along the eye
+    line, in eye distances (signed: 0 facing the camera, about +-0.5 in
+    profile). Pitch: how far it is from where a face looking at the camera has
+    it, along the face's up-down line, in eye-to-mouth distances (positive:
+    looking down)."""
+    if len(det.landmarks) < 5:
+        if len(det.landmarks) < 3:
+            return None
+        (lx, ly), (rx, ry), (nx, ny) = det.landmarks[0], det.landmarks[1], det.landmarks[2]
+        ed = math.hypot(rx - lx, ry - ly)
+        if ed <= 1e-6:
+            return None
+        yaw = ((nx - (lx + rx) / 2.0) * (rx - lx) + (ny - (ly + ry) / 2.0) * (ry - ly)) / (ed * ed)
+        return yaw, 0.0, ed
+    (lx, ly), (rx, ry), (nx, ny), (ax, ay), (bx, by) = det.landmarks[:5]
+    ed = math.hypot(rx - lx, ry - ly)
+    if ed <= 1e-6:
+        return None
+    ex, ey = (lx + rx) / 2.0, (ly + ry) / 2.0
+    yaw = ((nx - ex) * (rx - lx) + (ny - ey) * (ry - ly)) / (ed * ed)
+    mx, my = (ax + bx) / 2.0, (ay + by) / 2.0
+    em2 = (mx - ex) ** 2 + (my - ey) ** 2
+    pitch = (((nx - ex) * (mx - ex) + (ny - ey) * (my - ey)) / em2 - PITCH_FRONTAL) if em2 > 1e-6 else 0.0
+    return yaw, pitch, ed
+
+
 def view_quality(det: FaceDet) -> float:
     """How useful this view is for recognition, 0..1.
 
-    Bigger (eyes further apart, up to 60 px), more frontal (the nose midway
-    between the eyes) and more certain (the detector's score) is better.
+    Bigger (eyes further apart, up to 60 px), more frontal (turned and tilted
+    less), more certain (the detector's score), sharper and better lit is
+    better. Sharpness and light come from the face's pixels (`det.metrics`);
+    without them only the landmarks count, as on devices that do not measure.
     """
-    if len(det.landmarks) < 3:
+    pose = face_pose(det)
+    if pose is None:
         return 0.0
-    (lx, ly), (rx, ry), (nx, _ny) = det.landmarks[0], det.landmarks[1], det.landmarks[2]
-    eye_dist = math.hypot(rx - lx, ry - ly)
-    if eye_dist <= 1e-6:
-        return 0.0
-    yaw = abs(nx - (lx + rx) / 2.0) / eye_dist   # 0 facing the camera, ~0.5 in profile
-    frontal = max(0.0, 1.0 - 2.0 * yaw)
+    yaw, pitch, eye_dist = pose
+    frontal = max(0.0, 1.0 - 2.0 * abs(yaw))
+    level = max(0.0, 1.0 - max(0.0, abs(pitch) - 0.03) / 0.2)
     size = min(eye_dist / 60.0, 1.0)
-    return max(0.0, min(1.0, det.score)) * (0.25 + 0.75 * frontal) * (0.2 + 0.8 * size)
+    q = (max(0.0, min(1.0, det.score)) * (0.25 + 0.75 * frontal) * (0.5 + 0.5 * level)
+         * (0.2 + 0.8 * size))
+    m = det.metrics or {}
+    sharp = m.get("sharpness")
+    if isinstance(sharp, (int, float)) and sharp >= 0:
+        s = math.log(max(sharp, 1e-6) / SHARP_BLURRED) / math.log(SHARP_SHARP / SHARP_BLURRED)
+        q *= 0.3 + 0.7 * max(0.0, min(1.0, s))
+    clipped, dark = m.get("clipped"), m.get("dark")
+    if isinstance(clipped, (int, float)) and isinstance(dark, (int, float)):
+        # Washed out or in shadow: the engine still often reads it, so less, not nothing.
+        q *= max(0.35, 1.0 - 0.6 * max(0.0, clipped) - 0.6 * max(0.0, dark))
+    return max(0.0, min(1.0, q))
 
 
 # ── motion ────────────────────────────────────────────────────────────────
@@ -297,6 +358,10 @@ class Track:
     reported_quality: float = -1.0
     reports: int = 0
     retries: int = 0
+    # The track's best few views so far, each a different moment and pose
+    # (best first), and how many were added since the last report.
+    views: List["View"] = field(default_factory=list)
+    new_views: int = 0
     motion: Optional[Motion] = field(default=None, repr=False, compare=False)
 
     def box_at(self, at: float, horizon: float = 0.5) -> Box:
@@ -305,8 +370,23 @@ class Track:
 
 
 @dataclass
+class View:
+    """One kept view of a track: what `capture` made of it, and how good it is."""
+
+    payload: Any
+    det: FaceDet
+    quality: float
+    at: float
+
+
+@dataclass
 class Report:
-    """A view to send: the track it belongs to and what `capture` made of it."""
+    """A view to send: the track it belongs to and what `capture` made of it.
+
+    `payload` is the best view since the last report (the event's photo);
+    `views` the track's best few views so far, best first, which the server
+    fuses into one template (`payload` among them unless a better view of the
+    same moment and pose is)."""
 
     track_id: int
     payload: Any
@@ -314,6 +394,7 @@ class Report:
     quality: float
     seen_at: float
     final: bool = False
+    views: List[View] = field(default_factory=list)
 
 
 @dataclass
@@ -350,6 +431,18 @@ class FaceTracker:
     retry_gain: float = 0.1
     max_retries: int = 3
     re_report_every: float = 30.0
+    # Views kept per track for the server to fuse: at most `max_views`, no two
+    # within `view_gap` seconds or `pose_gap` of each other's pose (turn and
+    # tilt, face_pose): a better one replaces its like. While nobody has
+    # recognised the face, `retry_views` new ones are reason to report again.
+    # A confirmed track's less sure detections down to `view_score` give views
+    # too: a face looking down or half covered is often scored under
+    # `high_score`, and is still worth fusing.
+    max_views: int = 4
+    view_gap: float = 0.5
+    pose_gap: float = 0.06
+    retry_views: int = 2
+    view_score: float = 0.6
     # Where a track is looked for: carried along its motion this long at
     # most past its last sighting (live view draws it for less, PREVIEW_FACE_AGE).
     predict_horizon: float = 1.0
@@ -422,7 +515,7 @@ class FaceTracker:
     def flush(self, now: float) -> List[Report]:
         """End every track (the stream stopped): their unreported best views."""
         out = [
-            Report(t.id, t.best, t.best_det, t.best_quality, t.best_at, final=True)
+            Report(t.id, t.best, t.best_det, t.best_quality, t.best_at, final=True, views=list(t.views))
             for t in self.tracks
             if t.confirmed and t.best is not None
         ]
@@ -457,23 +550,27 @@ class FaceTracker:
         elif now - t.reported_at >= self.re_report_every:
             due = True
         else:
+            # A clearly better view, or more views to fuse with those sent.
+            gained = (t.best_quality >= t.reported_quality + self.retry_gain
+                      or t.new_views >= self.retry_views)
             retry = (
                 identified is not None
                 and t.retries < self.max_retries
                 and now - t.reported_at >= self.retry_every
-                and t.best_quality >= t.reported_quality + self.retry_gain
+                and gained
                 and not identified(t.id)
             )
             due = retry
         if not due:
             return None
-        report = Report(t.id, t.best, t.best_det, t.best_quality, t.best_at, final=ended)
+        report = Report(t.id, t.best, t.best_det, t.best_quality, t.best_at, final=ended, views=list(t.views))
         t.reported_at = now
         t.reported_quality = max(t.reported_quality, t.best_quality)
         t.reports += 1
+        t.new_views = 0
         if retry:
             t.retries += 1
-        # The next report is the best view after this one.
+        # The next report's photo is the best view after this one.
         t.best, t.best_det, t.best_quality = None, None, -1.0
         return report
 
@@ -488,10 +585,44 @@ class FaceTracker:
         t.hits += 1
         if t.hits >= self.min_hits:
             t.confirmed = True
-        if not sure:
+        if not sure and det.score < self.view_score:
             return  # it keeps the track going; its view is not one to send
         q = quality(det)
-        if q > t.best_quality:
-            payload = capture(det)
-            if payload is not None:
-                t.best, t.best_det, t.best_quality, t.best_at = payload, det, q, now
+        best = q > t.best_quality
+        keep = self._keepable(t, det, q, now)
+        if not best and not keep:
+            return
+        payload = capture(det)
+        if payload is None:
+            return
+        if best:
+            t.best, t.best_det, t.best_quality, t.best_at = payload, det, q, now
+        if keep:
+            self._keep(t, View(payload, det, q, now))
+
+    # ── kept views ──────────────────────────────────────────
+    def _alike(self, v: View, det: FaceDet, at: float) -> bool:
+        """The same moment, or the same pose: one of the two is enough to keep."""
+        if abs(at - v.at) < self.view_gap:
+            return True
+        a, b = face_pose(v.det), face_pose(det)
+        if a is None or b is None:
+            return False
+        return abs(a[0] - b[0]) < self.pose_gap and abs(a[1] - b[1]) < self.pose_gap
+
+    def _keepable(self, t: Track, det: FaceDet, q: float, at: float) -> bool:
+        for v in t.views:
+            if self._alike(v, det, at):
+                return q > v.quality + 0.02
+        return len(t.views) < self.max_views or q > t.views[-1].quality
+
+    def _keep(self, t: Track, view: View) -> None:
+        for i, v in enumerate(t.views):
+            if self._alike(v, view.det, view.at):
+                t.views[i] = view
+                break
+        else:
+            t.views.append(view)
+            t.new_views += 1
+        t.views.sort(key=lambda v: -v.quality)
+        del t.views[self.max_views:]

@@ -32,7 +32,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .tracking import FaceTracker, Report, Track
+from .tracking import FaceDet, FaceTracker, Report, Track, view_quality
 
 logger = logging.getLogger("ayonix.edge.worker")
 
@@ -151,9 +151,13 @@ class FaceSearch:
         on_error: Callable[[str], None],
         name: str = "edge-search",
         identified: Optional[Callable[[int], bool]] = None,
+        measure: Optional[Callable[[Any, FaceDet], Dict[str, float]]] = None,
     ):
         self._detector = detector
         self._crop = crop
+        # `measure(frame, face)`: what the face's pixels say (vision.face_metrics),
+        # for how good a view it is; without it only the landmarks count.
+        self._measure = measure
         self._emit = emit
         self._stats = stats
         self._on_error = on_error
@@ -239,9 +243,17 @@ class FaceSearch:
         # The detector also returns less sure faces, which only keep a track
         # going: the count is of the sure ones, as before.
         stats["faces"] += sum(1 for d in dets if d.score >= self.tracker.high_score)
+        def quality(d: FaceDet) -> float:
+            if self._measure is not None and d.metrics is None:
+                try:
+                    d.metrics = self._measure(frame, d) or {}
+                except Exception:  # a face at the frame's edge, an odd frame: landmarks only
+                    d.metrics = {}
+            return view_quality(d)
+
         with self._lock:
             reports = self.tracker.update(dets, at, capture=lambda d: self._crop(frame, d),
-                                          identified=self._identified)
+                                          quality=quality, identified=self._identified)
         for r in reports:
             self._emit(r)
 
@@ -336,8 +348,10 @@ class CameraWorker(threading.Thread):
         label: str = "",
         encode: Optional[Callable[[Any, int, int], Optional[Tuple[bytes, float, int, int]]]] = None,
         label_for: Optional[Callable[[int], Any]] = None,
+        measure: Optional[Callable[[Any, Any], Dict[str, float]]] = None,
     ):
         super().__init__(daemon=True, name=f"edge-camera-{camera_id[:8]}")
+        self._measure = measure
         self.camera_id = camera_id
         self.url = url
         self.fps = max(0.5, min(float(fps), 25.0))
@@ -434,7 +448,8 @@ class CameraWorker(threading.Thread):
         identified = (lambda tid: (label_for(tid) or ("",))[0] == "match") if label_for else None
         search = FaceSearch(detector, self._crop, self._emit, self.stats,
                             on_error=lambda m: self._set(last_error=m),
-                            name=f"edge-search-{self.camera_id[:8]}", identified=identified)
+                            name=f"edge-search-{self.camera_id[:8]}", identified=identified,
+                            measure=self._measure)
         encoder = PreviewEncoder(lambda frame, at: self.publish_preview(frame, search.tracks(), at),
                                  name=f"edge-preview-{self.camera_id[:8]}")
         try:

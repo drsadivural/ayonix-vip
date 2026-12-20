@@ -1,9 +1,9 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { bearerToken, timingSafeEqual } from "../_shared/timing-safe-equal.ts";
 import {
-  DEVICE_KEY_RE, deviceEngineOffer, EDGE_RECOGNITION_LIMIT_DEFAULT, edgeCameraStatuses, float32ToBase64, formatCode,
-  galleryEngines, generateDeviceKey, matchFloor, normalizeCode, parseEmbedding, pickKind, pickPlatform, pickRole,
-  randomCode, recognitionAllowed, reportedConfidence, scrubSecrets,
+  DEVICE_KEY_RE, deviceEngineOffer, EDGE_RECOGNITION_LIMIT_DEFAULT, edgeCameraStatuses, faceViews, float32ToBase64,
+  formatCode, galleryEngines, generateDeviceKey, learnDecision, matchFloor, networkWeights, normalizeCode,
+  parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, recognitionAllowed, reportedConfidence, scrubSecrets,
 } from "../_shared/edge.ts";
 import { companyLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
 
@@ -40,6 +40,15 @@ function envNumber(name: string, fallback: number): number {
 // for one that does not. The console's own default threshold.
 const EDGE_MATCH_CONFIDENCE = envNumber("EDGE_MATCH_CONFIDENCE", 0.48);
 const EDGE_RAW_THRESHOLD = envNumber("EDGE_RAW_THRESHOLD", 0.48);
+// Learning from sure camera matches (template updating, _shared/edge.ts
+// learnDecision): a face is learned from when its match passes the engine's
+// gate at this false-match rate, reads at least this calibrated confidence,
+// and is this far (score) above the next person; one face per template a
+// visit (this many seconds).
+const EDGE_LEARN_FMR = Deno.env.get("EDGE_LEARN_FMR") || "1e-6";
+const EDGE_LEARN_CONFIDENCE = envNumber("EDGE_LEARN_CONFIDENCE", 0.9);
+const EDGE_LEARN_MARGIN = envNumber("EDGE_LEARN_MARGIN", 0.06);
+const EDGE_LEARN_GAP_SECONDS = envNumber("EDGE_LEARN_GAP_SECONDS", 600);
 // The most faces a device keeps a copy of (the face recognition mode); above
 // it, devices make templates and the server matches them.
 const EDGE_RECOGNITION_LIMIT = envNumber("EDGE_RECOGNITION_LIMIT", EDGE_RECOGNITION_LIMIT_DEFAULT);
@@ -1501,9 +1510,9 @@ Deno.serve(async (req) => {
       dev: Device,
       cam: { id: string; name: string },
       ev: { person_id: string | null; confidence: number; photo: string | null; metadata: Record<string, unknown> },
-    ): Promise<void> {
+    ): Promise<{ id: string | null; photoPath: string | null }> {
       const photo = await storeEventPhoto(dev.tenant_id, ev.photo);
-      const { error } = await sb.from("verification_logs").insert({
+      const { data: row, error } = await sb.from("verification_logs").insert({
         tenant_id: dev.tenant_id,
         camera_id: cam.id,
         person_id: ev.person_id,
@@ -1519,7 +1528,7 @@ Deno.serve(async (req) => {
           thumbnail_path: photo.path,
           ...ev.metadata,
         },
-      });
+      }).select("id").single();
       if (error) throw new Error(error.message);
       if (ev.person_id) {
         background(fetch(`${supabaseUrl}/functions/v1/watchlist-api?action=trigger`, {
@@ -1531,32 +1540,120 @@ Deno.serve(async (req) => {
           }),
         }).then((r) => r.body?.cancel()), "watchlist trigger");
       }
+      return { id: (row as { id?: string } | null)?.id ?? null, photoPath: photo.path };
+    }
+
+    interface GalleryHit {
+      person_id: string;
+      display_name: string;
+      /** what it matched with: the cosine, less the template's shift if it learned */
+      confidence: number;
+      cosine?: number;
+      template_id?: string;
+      learned?: boolean;
+    }
+
+    /** The company's people whose best template scores at least `threshold`, best first. */
+    async function searchGallery(tenantId: string, embedding: number[], threshold: number, limit: number, modelVersion?: string) {
+      const { data, error } = modelVersion
+        ? await sb.rpc("identify_face_version", {
+          p_tenant_id: tenantId, p_embedding: embedding, p_model_version: modelVersion, p_threshold: threshold, p_limit: limit,
+        })
+        : await sb.rpc("identify_face", { p_tenant_id: tenantId, p_embedding: embedding, p_threshold: threshold, p_limit: limit });
+      if (error) throw new Error(error.message);
+      return (data ?? []) as GalleryHit[];
     }
 
     /** Search the company's gallery for one template, at the edge match floor. */
     async function identifyTemplate(tenantId: string, embedding: number[], calibration: unknown, modelVersion?: string) {
       const floor = matchFloor(calibration, EDGE_MATCH_CONFIDENCE, EDGE_RAW_THRESHOLD);
-      const { data, error } = modelVersion
-        ? await sb.rpc("identify_face_version", {
-          p_tenant_id: tenantId,
-          p_embedding: embedding,
-          p_model_version: modelVersion,
-          p_threshold: floor,
-          p_limit: 1,
-        })
-        : await sb.rpc("identify_face", {
-          p_tenant_id: tenantId,
-          p_embedding: embedding,
-          p_threshold: floor,
-          p_limit: 1,
-        });
-      if (error) throw new Error(error.message);
-      const top = (data ?? [])[0] as { person_id: string; display_name: string; confidence: number } | undefined;
+      const top = (await searchGallery(tenantId, embedding, floor, 1, modelVersion))[0];
       return {
         top: top ?? null,
         floor,
         confidence: top ? reportedConfidence(calibration, top.confidence) : 0,
       };
+    }
+
+    const learnSetting = new Map<string, { at: number; on: boolean }>();
+    /** Whether the company's templates learn from camera matches (on unless turned off); read every 30 s at most. */
+    async function learningOn(tenantId: string): Promise<boolean> {
+      const hit = learnSetting.get(tenantId);
+      if (hit && Date.now() - hit.at < 30_000) return hit.on;
+      const { data } = await sb.from("recognition_settings").select("learn_from_cameras").eq("tenant_id", tenantId).maybeSingle();
+      const on = (data as { learn_from_cameras?: boolean } | null)?.learn_from_cameras !== false;
+      learnSetting.set(tenantId, { at: Date.now(), on });
+      return on;
+    }
+
+    /**
+     * Learn a sure match's face (template updating, see learnDecision): kept
+     * with the template it matched and fused into it. Returns what happened,
+     * for the event's record; never fails the request.
+     */
+    async function learnFrom(
+      dev: Device,
+      cam: { id: string },
+      m: {
+        top: GalleryHit | null; calibration: unknown; embedding: number[]; modelVersion: string | null;
+        segments: unknown; eventId: string | null; photoPath: string | null; versioned: boolean;
+      },
+    ): Promise<{ learned: boolean; reason: string | null; captures?: number }> {
+      try {
+        const top = m.top;
+        if (!top?.template_id || !m.modelVersion) return { learned: false, reason: "no template to learn" };
+        if (!(await learningOn(dev.tenant_id))) return { learned: false, reason: "learning is off" };
+        const near = await searchGallery(dev.tenant_id, m.embedding, top.confidence - EDGE_LEARN_MARGIN, 3,
+          m.versioned ? m.modelVersion : undefined);
+        const other = near.find((h) => h.person_id !== top.person_id);
+        const decision = learnDecision(m.calibration, top.confidence, other ? other.confidence : null, {
+          fmr: EDGE_LEARN_FMR, confidence: EDGE_LEARN_CONFIDENCE, margin: EDGE_LEARN_MARGIN,
+        });
+        if (!decision.learn) return { learned: false, reason: decision.reason };
+        const weights = networkWeights(m.segments, m.modelVersion, m.embedding.length);
+        if (!weights) return { learned: false, reason: "the engine's networks are not known" };
+        const { data, error } = await sb.rpc("learn_face_capture", {
+          p_tenant_id: dev.tenant_id,
+          p_template_id: top.template_id,
+          p_embedding: m.embedding,
+          p_model_version: m.modelVersion,
+          p_weights: weights,
+          p_shift: decision.shift,
+          p_keep: decision.keep,
+          p_gap_seconds: EDGE_LEARN_GAP_SECONDS,
+          p_camera_id: cam.id,
+          p_event_id: m.eventId,
+          p_photo_path: m.photoPath,
+          p_cosine: top.cosine ?? top.confidence,
+          p_confidence: reportedConfidence(m.calibration, top.confidence),
+          p_min_card: decision.minCard,
+        });
+        if (error) return { learned: false, reason: error.message };
+        const row = (Array.isArray(data) ? data[0] : data) as { learned?: boolean; captures?: number; reason?: string | null } | null;
+        const out = { learned: !!row?.learned, reason: row?.reason ?? null, captures: Number(row?.captures) || 0 };
+        if (out.learned && m.eventId) {
+          // The event says it taught the template (the console shows it).
+          const { data: ev } = await sb.from("verification_logs").select("metadata").eq("id", m.eventId).maybeSingle();
+          const meta = ((ev as { metadata?: Record<string, unknown> } | null)?.metadata ?? {}) as Record<string, unknown>;
+          await sb.from("verification_logs").update({ metadata: { ...meta, learned: true, learned_captures: out.captures } })
+            .eq("id", m.eventId);
+        }
+        return out;
+      } catch (e) {
+        return { learned: false, reason: e instanceof Error ? e.message : String(e) };
+      }
+    }
+
+    /** What the event records of how it was matched: the views fused, and the template that matched. */
+    function matchMeta(top: GalleryHit | null, views: Record<string, number>[], fused: { used?: number } | null) {
+      const out: Record<string, unknown> = {};
+      if (views.length) out.views = views;
+      if (fused) out.fused = fused;
+      if (top) {
+        out.raw_cosine = top.cosine ?? top.confidence;
+        out.template_learned = !!top.learned;
+      }
+      return out;
     }
 
     function trackMeta(body: Record<string, unknown>, role: string): Record<string, unknown> {
@@ -1591,10 +1688,18 @@ Deno.serve(async (req) => {
       if (!photo) return err("image (base64 JPEG) required");
       if (!INFERENCE_SERVER_URL) return err("No recognition engine configured on the server", 503);
 
+      // The track's other best views come too (agents from 1.0.99): the engine
+      // fuses them into one template, far surer than one blurred or turned view.
+      const views = faceViews(body, imageB64);
+      const many = views.images.length > 1;
       const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
         method: "POST",
         headers: inferenceHeaders(),
-        body: JSON.stringify({ image: `data:image/jpeg;base64,${photo}`, closeup_retry: true }),
+        body: JSON.stringify({
+          image: `data:image/jpeg;base64,${photo}`,
+          closeup_retry: true,
+          ...(many ? { images: views.images.map((b) => `data:image/jpeg;base64,${b}`), weights: views.weights } : {}),
+        }),
         signal: AbortSignal.timeout(60_000),
       });
       if (!res.ok) {
@@ -1606,13 +1711,26 @@ Deno.serve(async (req) => {
       if (!embedding) return json({ no_face: true });
 
       const { top, floor, confidence } = await identifyTemplate(dev.tenant_id, embedding, extracted.calibration);
-      await recordEdgeEvent(dev, cam, {
+      const fused = extracted?.fused && typeof extracted.fused === "object" ? extracted.fused : null;
+      const event = await recordEdgeEvent(dev, cam, {
         person_id: top?.person_id ?? null,
         confidence,
         photo,
-        metadata: { ...trackMeta(body, "detection"), cosine: top?.confidence ?? null, floor, model_version: extracted.model_version ?? null },
+        metadata: {
+          ...trackMeta(body, "detection"), cosine: top?.confidence ?? null, floor, model_version: extracted.model_version ?? null,
+          ...matchMeta(top, views.meta, fused),
+        },
       });
-      return json({ matched: !!top, person_id: top?.person_id ?? null, display_name: top?.display_name ?? null, confidence });
+      const learned = top
+        ? await learnFrom(dev, cam, {
+          top, calibration: extracted.calibration, embedding, modelVersion: extracted.model_version ?? null,
+          segments: extracted.segments, eventId: event.id, photoPath: event.photoPath, versioned: false,
+        })
+        : null;
+      return json({
+        matched: !!top, person_id: top?.person_id ?? null, display_name: top?.display_name ?? null, confidence,
+        views: fused?.used ?? 1, learned: !!learned?.learned,
+      });
     }
 
     // ========================
@@ -1644,13 +1762,26 @@ Deno.serve(async (req) => {
         );
       }
       const { top, floor, confidence } = await identifyTemplate(dev.tenant_id, embedding, body.calibration, mv ?? undefined);
-      await recordEdgeEvent(dev, cam, {
+      const fused = body.fused && typeof body.fused === "object" ? body.fused as { used?: number } : null;
+      const event = await recordEdgeEvent(dev, cam, {
         person_id: top?.person_id ?? null,
         confidence,
         photo: imageB64(body.image),
-        metadata: { ...trackMeta(body, "extraction"), cosine: top?.confidence ?? null, floor, model_version: body.model_version ?? null },
+        metadata: {
+          ...trackMeta(body, "extraction"), cosine: top?.confidence ?? null, floor, model_version: body.model_version ?? null,
+          ...matchMeta(top, faceViews(body, imageB64).meta, fused),
+        },
       });
-      return json({ matched: !!top, person_id: top?.person_id ?? null, display_name: top?.display_name ?? null, confidence });
+      const learned = top
+        ? await learnFrom(dev, cam, {
+          top, calibration: body.calibration, embedding, modelVersion: mv, segments: body.segments,
+          eventId: event.id, photoPath: event.photoPath, versioned: true,
+        })
+        : null;
+      return json({
+        matched: !!top, person_id: top?.person_id ?? null, display_name: top?.display_name ?? null, confidence,
+        learned: !!learned?.learned,
+      });
     }
 
     // ========================
@@ -1751,7 +1882,23 @@ Deno.serve(async (req) => {
         .eq("tenant_id", dev.tenant_id)
         .order("updated_at", { ascending: false })
         .limit(1);
-      return json({ version: `${count ?? 0}:${newest?.[0]?.created_at ?? ""}:${renamed?.[0]?.updated_at ?? ""}`, count: count ?? 0 });
+      // A template that learned (or forgot) a camera face changes too.
+      const { data: learnedRow } = await sb
+        .from("face_embeddings")
+        .select("learned_at")
+        .eq("tenant_id", dev.tenant_id)
+        .eq("model_version", mv)
+        .not("learned_at", "is", null)
+        .order("learned_at", { ascending: false })
+        .limit(1);
+      const { count: learnedCount } = await sb
+        .from("face_embeddings")
+        .select("id", { count: "exact", head: true })
+        .eq("tenant_id", dev.tenant_id)
+        .eq("model_version", mv)
+        .gt("score_shift", 0);
+      const learned = learnedCount ? `:${learnedCount}:${learnedRow?.[0]?.learned_at ?? ""}` : "";
+      return json({ version: `${count ?? 0}:${newest?.[0]?.created_at ?? ""}:${renamed?.[0]?.updated_at ?? ""}${learned}`, count: count ?? 0 });
     }
 
     const galleryMatch = path.match(/^\/gateways\/([^/]+)\/gallery$/);
@@ -1766,7 +1913,7 @@ Deno.serve(async (req) => {
       const limit = Math.min(1000, Math.max(1, Number(url.searchParams.get("limit")) || 500));
       let q = sb
         .from("face_embeddings")
-        .select("id, person_id, embedding")
+        .select("id, person_id, embedding, score_shift")
         .eq("tenant_id", dev.tenant_id)
         .eq("model_version", mv)
         .order("id", { ascending: true })
@@ -1784,8 +1931,10 @@ Deno.serve(async (req) => {
       return json({
         templates: (rows ?? [])
           .filter((r: { embedding: number[] | null }) => Array.isArray(r.embedding) && r.embedding.length > 0)
-          .map((r: { id: string; person_id: string; embedding: number[] }) => ({
+          .map((r: { id: string; person_id: string; embedding: number[]; score_shift?: number | null }) => ({
             id: r.id, person_id: r.person_id, embedding: float32ToBase64(r.embedding),
+            // A template that learned camera faces scores this much lower (as the server scores it).
+            ...(r.score_shift ? { shift: r.score_shift } : {}),
           })),
         persons: persons ?? [],
         next: rows && rows.length === limit ? rows[rows.length - 1].id : null,

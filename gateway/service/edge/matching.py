@@ -68,11 +68,16 @@ class Gallery:
 
     Replaced whole on every sync (a new object is built, then swapped in), so
     matching never sees a half-loaded gallery.
+
+    A template that has learned its person's camera faces (the server's
+    template updating) comes with a `shift`: it is scored that much lower, as
+    the server scores it, so learning keeps the false-match rate where it was.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._matrix = np.zeros((0, 0), dtype=np.float32)
+        self._shift = np.zeros((0,), dtype=np.float32)
         self._person_ids: List[str] = []
         self.names: Dict[str, str] = {}
         self.version: Optional[str] = None
@@ -84,35 +89,42 @@ class Gallery:
 
     def load(
         self,
-        templates: Iterable[Tuple[str, np.ndarray]],
+        templates: Iterable[Tuple[Any, ...]],
         names: Dict[str, str],
         version: Optional[str],
         model_version: Optional[str],
     ) -> None:
+        """`templates`: (person id, vector) or (person id, vector, shift)."""
         rows: List[np.ndarray] = []
+        shifts: List[float] = []
         pids: List[str] = []
         dim: Optional[int] = None
-        for pid, vec in templates:
+        for t in templates:
+            pid, vec = t[0], t[1]
+            shift = float(t[2]) if len(t) > 2 and t[2] is not None else 0.0
             v = np.asarray(vec, dtype=np.float32).ravel()
             if dim is None:
                 dim = v.size
-            if v.size != dim or not np.all(np.isfinite(v)):
+            if v.size != dim or not np.all(np.isfinite(v)) or not math.isfinite(shift):
                 continue
             n = float(np.linalg.norm(v))
             if n <= 0:
                 continue
             rows.append(v / n)
+            shifts.append(max(0.0, shift))
             pids.append(pid)
         matrix = np.vstack(rows) if rows else np.zeros((0, dim or 0), dtype=np.float32)
+        shift_arr = np.asarray(shifts, dtype=np.float32)
         with self._lock:
-            self._matrix, self._person_ids = matrix, pids
+            self._matrix, self._shift, self._person_ids = matrix, shift_arr, pids
             self.names = dict(names)
             self.version, self.model_version = version, model_version
 
     def best(self, probe: Iterable[float]) -> Tuple[Optional[str], float]:
-        """The closest person and the cosine (their best template); (None, 0) if empty."""
+        """The closest person and the cosine (their best template, less its
+        shift); (None, 0) if empty."""
         with self._lock:
-            matrix, pids = self._matrix, self._person_ids
+            matrix, shift, pids = self._matrix, self._shift, self._person_ids
         if not pids:
             return None, 0.0
         p = np.asarray(list(probe) if not isinstance(probe, np.ndarray) else probe, dtype=np.float32).ravel()
@@ -121,6 +133,6 @@ class Gallery:
         n = float(np.linalg.norm(p))
         if n <= 0:
             return None, 0.0
-        scores = matrix @ (p / n)
+        scores = matrix @ (p / n) - shift
         i = int(np.argmax(scores))
         return pids[i], float(scores[i])

@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from . import matching
 from .streams import resolve_stream_url
 from .sysinfo import SystemMonitor
-from .tracking import Report
+from .tracking import FaceDet, Report, face_pose
 
 logger = logging.getLogger("ayonix.edge")
 
@@ -68,12 +68,49 @@ RECOGNITION_LIMIT = 1_000_000
 # A gallery copy may take at most this share of the memory the device has
 # free (each face: its template's values as 4-byte floats, plus its id).
 GALLERY_MEMORY_SHARE = 0.6
+# Views of a face sent with each report, its photo first: the engine fuses
+# them into one template (a blurred or turned face is read far more surely
+# from several views than from its best one alone).
+MAX_VIEWS = 4
 # What a camera's stream address is made from (GET /config).
 _STREAM_FIELDS = ("stream_url", "rtsp_url", "ip", "port", "xaddr", "vendor", "channel_number", "username", "password")
 
 
 def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+
+def report_views(report: Report) -> List[Tuple[Dict[str, Any], Optional[FaceDet], float]]:
+    """The views to send with a report: its photo, then the track's other best
+    views (best first), at most MAX_VIEWS, each once."""
+    out: List[Tuple[Dict[str, Any], Optional[FaceDet], float]] = []
+    seen = set()
+    for payload, det, quality in [(report.payload, report.det, report.quality)] + [
+            (v.payload, v.det, v.quality) for v in report.views]:
+        if len(out) >= MAX_VIEWS:
+            break
+        if not isinstance(payload, dict) or not payload.get("jpeg") or id(payload) in seen:
+            continue
+        seen.add(id(payload))
+        out.append((payload, det, float(quality)))
+    return out
+
+
+def view_meta(det: Optional[FaceDet], quality: float) -> Dict[str, Any]:
+    """How a view was judged, for the server's records: its quality, the
+    detector's score, the head's turn and tilt, sharpness and light."""
+    meta: Dict[str, Any] = {"quality": round(max(0.0, quality), 4)}
+    if det is None:
+        return meta
+    meta["score"] = round(float(det.score), 4)
+    pose = face_pose(det)
+    if pose is not None:
+        meta.update(yaw=round(pose[0], 3), pitch=round(pose[1], 3), eyes=round(pose[2], 1))
+    for k in ("sharpness", "brightness", "clipped", "dark"):
+        v = (det.metrics or {}).get(k)
+        if isinstance(v, (int, float)):
+            meta[k] = v
+    return meta
 
 
 class EdgeManager:
@@ -449,7 +486,9 @@ class EdgeManager:
         if not cam:
             return {"skipped": "camera no longer hosted here"}
         crop = report.payload or {}
-        image = base64.b64encode(crop.get("jpeg", b"")).decode("ascii")
+        views = report_views(report)
+        images = [base64.b64encode(p["jpeg"]).decode("ascii") for p, _d, _q in views]
+        image = images[0] if images else base64.b64encode(crop.get("jpeg", b"")).decode("ascii")
         common = {
             "camera_id": camera_id,
             "track_id": report.track_id,
@@ -458,8 +497,13 @@ class EdgeManager:
             "bbox": crop.get("bbox"),
             "score": round(float(report.det.score), 4) if report.det else None,
             "quality": round(float(report.quality), 4),
+            # The photo; then the track's other views, which a server that fuses
+            # views reads too (one that does not ignores them).
             "image": image,
+            "more_images": images[1:],
+            "views": [view_meta(d, q) for _p, d, q in views],
         }
+        weights = [max(0.05, q) for _p, _d, q in views] or [1.0]
         role, why = self.effective_role(cam.get("role") or "detection")
         st = self.camera_stats.setdefault(camera_id, {})
         st["effective_role"] = role
@@ -472,18 +516,24 @@ class EdgeManager:
             self._label_from_server(report, status, body)
             return out
 
-        extracted = await self._extract(image)
+        extracted = await self._extract(images or [image], weights)
         if extracted is None:
             self.counters["no_face"] += 1
             return {"no_face": True}
-        emb, cal, mv = extracted
+        emb, cal, mv, fused, segments = extracted
 
         if role == "extraction":
             status, body = await self._request("POST", f"/gateways/{gid}/embeddings", json={
                 **common,
+                # The device's engine fused the views already: the photo is enough.
+                "more_images": [],
+                "fused": fused,
                 "embedding": matching.encode_template(emb),
                 "model_version": mv,
                 "calibration": cal,
+                # How its template divides between the engine's networks: what
+                # the server goes by to learn the face into a template.
+                "segments": segments,
             })
             out = self._after(camera_id, status, body)
             self._label_from_server(report, status, body)
@@ -497,6 +547,8 @@ class EdgeManager:
                     person if matched else None)
         status, body = await self._request("POST", f"/gateways/{gid}/events", json={
             **common,
+            "more_images": [],
+            "fused": fused,
             "person_id": person if matched else None,
             "confidence": matching.reported_confidence(cal, cosine) if matched else 0.0,
             "cosine": round(cosine, 5),
@@ -526,17 +578,25 @@ class EdgeManager:
         st["send_error"] = f"HTTP {status}" + (f": {detail}" if detail else "")
         return {"error": st["send_error"]}
 
-    async def _extract(self, image_b64: str) -> Optional[Tuple[List[float], Any, Optional[str]]]:
+    async def _extract(self, images_b64: List[str], weights: List[float]
+                       ) -> Optional[Tuple[List[float], Any, Optional[str], Optional[Dict[str, Any]], Any]]:
+        """The template of a face from its views: (embedding, calibration, engine,
+        what was fused, the engine's networks). An engine that fuses views makes
+        one template of them all (`images`); one that does not reads the first
+        (`image`)."""
         engine = self._engine()
-        if engine is None:
+        if engine is None or not images_b64:
             return None
-        status, body = await engine("POST", "/extract", json={
-            "image": f"data:image/jpeg;base64,{image_b64}",
-            "closeup_retry": True,
-        })
+        urls = [f"data:image/jpeg;base64,{b}" for b in images_b64]
+        body_out: Dict[str, Any] = {"image": urls[0], "closeup_retry": True}
+        if len(urls) > 1:
+            body_out.update(images=urls, weights=[round(float(w), 4) for w in weights[:len(urls)]])
+        status, body = await engine("POST", "/extract", json=body_out)
         if status != 200 or not isinstance(body, dict) or not body.get("embedding"):
             return None
-        return list(body["embedding"]), body.get("calibration"), body.get("model_version")
+        fused = body.get("fused") if isinstance(body.get("fused"), dict) else None
+        segments = body.get("segments") if isinstance(body.get("segments"), list) else None
+        return list(body["embedding"]), body.get("calibration"), body.get("model_version"), fused, segments
 
     # ── thumbnails ────────────────────────────────────────────
     async def _thumbnail_loop(self) -> None:
@@ -609,7 +669,7 @@ class EdgeManager:
         stale = time.monotonic() - self._gallery_synced_at > GALLERY_FULL_RESYNC
         if not force and not stale and version == self.gallery.version and self.gallery.model_version == mv:
             return False
-        templates: List[Tuple[str, Any]] = []
+        templates: List[Tuple[str, Any, float]] = []
         names: Dict[str, str] = {}
         after: Optional[str] = None
         while True:
@@ -620,7 +680,8 @@ class EdgeManager:
             if status != 200 or not isinstance(page, dict):
                 raise RuntimeError(f"gallery: HTTP {status}")
             for t in page.get("templates") or []:
-                templates.append((t["person_id"], matching.decode_template(t["embedding"])))
+                templates.append((t["person_id"], matching.decode_template(t["embedding"]),
+                                  float(t.get("shift") or 0.0)))
             for p in page.get("persons") or []:
                 names[p["id"]] = p.get("display_name") or ""
             after = page.get("next")
@@ -639,7 +700,7 @@ class EdgeManager:
         return detector_status()
 
     def _default_worker(self, camera_id: str, url: str, fps: float, label: str):  # pragma: no cover - device
-        from .vision import YuNet, crop_face, encode_preview, find_model
+        from .vision import YuNet, crop_face, encode_preview, face_metrics, find_model
         from .worker import CameraWorker
 
         def detector():
@@ -650,4 +711,4 @@ class EdgeManager:
 
         return CameraWorker(camera_id, url, on_report=self.enqueue, detector_factory=detector,
                             crop=crop_face, fps=fps, label=label,
-                            encode=encode_preview, label_for=self.label_for)
+                            encode=encode_preview, label_for=self.label_for, measure=face_metrics)

@@ -122,6 +122,13 @@ export function EventFaceDialog({ events, index, onIndexChange, scope }: Props) 
           )}
           {event.trackId && <Fact label="Track" value={event.trackId} mono />}
           {event.metadata?.source ? <Fact label="Source" value={String(event.metadata.source)} /> : null}
+          {fusedViews(event.metadata) > 1 && <Fact label="Read from" value={`${fusedViews(event.metadata)} views of the face, fused`} />}
+          {sharpness(event.metadata) && <Fact label="Photo" value={sharpness(event.metadata)!} />}
+          {event.metadata?.learned ? (
+            <Fact label="Learning" value={`Taught ${who}'s template how this camera sees them`} />
+          ) : event.metadata?.template_learned ? (
+            <Fact label="Learning" value={`Matched by what ${who}'s template learned from cameras`} />
+          ) : null}
           {event.isStatic && <Fact label="Warning" value="Static face: perhaps a poster or a photo" warn />}
         </dl>
 
@@ -150,6 +157,25 @@ export function EventFaceDialog({ events, index, onIndexChange, scope }: Props) 
       </DialogContent>
     </Dialog>
   );
+}
+
+/** How many views of the face the engine fused into the template it matched (1: one photo). */
+function fusedViews(meta: Record<string, unknown> | null | undefined): number {
+  const used = Number((meta?.fused as { used?: unknown } | undefined)?.used);
+  return Number.isFinite(used) && used > 0 ? used : 1;
+}
+
+/** What the device measured of the photo, in words: sharp or blurred, well lit or not. */
+function sharpness(meta: Record<string, unknown> | null | undefined): string | null {
+  const first = Array.isArray(meta?.views) ? (meta!.views as Record<string, unknown>[])[0] : null;
+  if (!first) return null;
+  const words: string[] = [];
+  const sharp = Number(first.sharpness);
+  if (Number.isFinite(sharp)) words.push(sharp >= 1.2 ? "sharp" : sharp >= 0.7 ? "slightly blurred" : "blurred");
+  const clipped = Number(first.clipped), dark = Number(first.dark);
+  if (Number.isFinite(clipped) && clipped >= 0.25) words.push("washed out");
+  else if (Number.isFinite(dark) && dark >= 0.25) words.push("in shadow");
+  return words.length ? words.join(", ") : null;
 }
 
 function TypeBadge({ type }: { type: RealEvent["eventType"] }) {

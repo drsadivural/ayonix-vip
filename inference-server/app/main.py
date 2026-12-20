@@ -10,6 +10,8 @@ import os
 import threading
 import time
 import json
+import hashlib
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from typing import Optional, Any
 
@@ -21,7 +23,7 @@ from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import ayonix_engine, enrollment_files, reembed
+from . import ayonix_engine, enrollment_files, fusion, reembed
 from .ayonix_engine import EngineUnavailable
 from .auth import ApiKeyMiddleware
 from .config import settings
@@ -109,6 +111,11 @@ def _engine_meta(embedding: Optional[list] = None) -> dict:
         eng = ayonix_engine.active()
         if eng is not None:
             meta["calibration"] = eng.calibration(embedding)
+            segs = eng.segments()
+            if segs:
+                # How a template divides between the engine's networks: what
+                # fusing templates (views, learned captures) goes by.
+                meta["segments"] = [[size, weight] for size, weight in segs]
     return meta
 
 
@@ -2284,6 +2291,10 @@ class EmbeddingRequest(BaseModel):
     # An enrolment photo: if no face is found, look again with a margin added
     # (see detect_with_closeup_retry). Off for live frames.
     closeup_retry: bool = False
+    # Several views of one face (a camera track's best few, the first being
+    # `image` again), and how good each is: fused into one template.
+    images: Optional[list[str]] = None
+    weights: Optional[list[float]] = None
 
 
 class RegisterEmbeddingRequest(BaseModel):
@@ -2360,6 +2371,9 @@ async def extract(req: EmbeddingRequest):
     `{image}`), and forwards to the browser as-is. It did not exist, so that
     provider failed every extraction with a 404 relayed as a 502.
     """
+    sources = [x for x in (req.images or []) if isinstance(x, str) and x][:EXTRACT_MAX_VIEWS]
+    if len(sources) > 1:
+        return await _extract_views(sources, req.weights or [], req.closeup_retry)
     img = image_from_base64(req.image)
     faces = await _detect_one_async(img, req.closeup_retry)
     embedding = faces[0].get("embedding") if faces else None
@@ -2367,6 +2381,80 @@ async def extract(req: EmbeddingRequest):
         return {"embedding": None, "no_face": True, **_engine_meta()}
     return {"embedding": embedding, "no_face": False, "confidence": faces[0].get("confidence", 0),
             "bbox": faces[0].get("bbox"), "closeup_margin": bool(faces[0].get("closeup_margin")),
+            **_engine_meta(embedding)}
+
+
+# Several views of one face, fused (/extract with `images`): at most this many;
+# the faces found in the last few hundred images are remembered, since a
+# camera track's best views come again with each of its reports.
+EXTRACT_MAX_VIEWS = 6
+VIEW_CACHE_SIZE = 256
+_view_faces: "OrderedDict[str, Optional[dict]]" = OrderedDict()
+
+
+async def _view_face(source: str, closeup: bool) -> Optional[dict]:
+    """The main face of one view (its template and where it is), or None."""
+    key = hashlib.sha1(f"{_model_version()}|{int(closeup)}|{source}".encode("utf-8", "ignore")).hexdigest()
+    if key in _view_faces:
+        _view_faces.move_to_end(key)
+        return _view_faces[key]
+    try:
+        img = image_from_base64(source)
+    except ImageDecodeError:
+        return None
+    faces = await _detect_one_async(img, closeup)
+    face = faces[0] if faces and faces[0].get("embedding") else None
+    found = None if face is None else {
+        "embedding": face["embedding"], "confidence": face.get("confidence", 0),
+        "bbox": face.get("bbox"), "closeup_margin": bool(face.get("closeup_margin")),
+    }
+    _view_faces[key] = found
+    while len(_view_faces) > VIEW_CACHE_SIZE:
+        _view_faces.popitem(last=False)
+    return found
+
+
+async def _extract_views(sources: list, weights: list, closeup: bool) -> dict:
+    """
+    One template from several views of a face: each view's own, those that
+    agree with the others fused (fusion.py: per network, weighted by how
+    good each view is), and the calibration of the fused template, so it is
+    matched exactly as a single view's would be. `views` says, per view,
+    whether a face was found, whether it was fused, and how alike it is with
+    the fused template.
+    """
+    faces = [await _view_face(src, closeup) for src in sources]
+    found = [(i, f) for i, f in enumerate(faces) if f is not None]
+    summary = {"views": len(sources), "faces": len(found), "used": 0}
+    if not found:
+        return {"embedding": None, "no_face": True, "fused": summary, **_engine_meta()}
+    eng = ayonix_engine.active()
+    segments = eng.segments() if eng is not None else None
+    same_person = eng.same_person_cosine() if eng is not None else 0.2
+
+    def weight(i: int) -> float:
+        # The device's quality tilts the mean (a view counts half to fully),
+        # it does not decide it: the views were chosen for being good already,
+        # and the SDK fuses its own captures equally.
+        try:
+            w = float(weights[i])
+        except (IndexError, TypeError, ValueError):
+            return 1.0
+        return 0.5 + 0.5 * min(1.0, w) if np.isfinite(w) and w > 0 else 1.0
+
+    vecs = [f["embedding"] for _i, f in found]
+    ws = [weight(i) for i, _f in found]
+    keep = fusion.agreeing(vecs, ws, min_cosine=same_person, segments=segments)
+    used = [k for k, ok in enumerate(keep) if ok]
+    fused = fusion.fuse([vecs[k] for k in used], [ws[k] for k in used], segments)
+    embedding = [float(v) for v in fused]
+    summary["used"] = len(used)
+    per_view: list = [{"face": False, "used": False} for _ in sources]
+    for k, (i, _f) in enumerate(found):
+        per_view[i] = {"face": True, "used": keep[k], "cosine": round(fusion.cosine(vecs[k], fused), 4)}
+    first = found[0][1]
+    return {"embedding": embedding, "no_face": False, "confidence": first["confidence"], "bbox": first["bbox"],
+            "closeup_margin": first["closeup_margin"], "fused": summary, "views": per_view,
             **_engine_meta(embedding)}
 
 

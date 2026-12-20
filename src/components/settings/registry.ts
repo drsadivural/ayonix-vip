@@ -198,7 +198,10 @@ export function useSettingsGroups(base: string): SettingsGroup[] {
         icon: ScanFace,
         title: text("groupRecognition"),
         rows: [
-          row("face-recognition", [text("matching"), text("display"), text("strictValidation"), ...labels(MATCHING, DISPLAY, STRICT_VALIDATION)]),
+          row("face-recognition", [
+            text("learning"), text("learnFromCameras"), text("matching"), text("display"), text("strictValidation"),
+            ...labels(MATCHING, DISPLAY, STRICT_VALIDATION),
+          ]),
           row("privacy", labels(PRIVACY)),
         ],
       },
