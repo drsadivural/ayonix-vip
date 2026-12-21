@@ -121,7 +121,9 @@ set_env() {
   mv "$tmp" "$file"
 }
 
-get_env() { sed -n "s/^$1=//p" "$ROOT/.env" 2>/dev/null | tail -n1; }
+# These read files a fresh install does not have yet: nothing, then (set -e
+# would stop the script at a failed read).
+get_env() { { sed -n "s/^$1=//p" "$ROOT/.env" 2>/dev/null || true; } | tail -n1; }
 
 # ── secrets ──────────────────────────────────────────────────
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
@@ -206,8 +208,8 @@ install_packages() {
   docker info >/dev/null 2>&1 || die "Docker is installed but not running: systemctl status docker"
 }
 
-admin_email() { sed -n 1p "$ROOT/admin-login" 2>/dev/null; }
-admin_password() { sed -n 2p "$ROOT/admin-login" 2>/dev/null; }
+admin_email() { sed -n 1p "$ROOT/admin-login" 2>/dev/null || true; }
+admin_password() { sed -n 2p "$ROOT/admin-login" 2>/dev/null || true; }
 
 write_admin_login() {
   ( umask 077; printf '%s\n%s\n' "$1" "$2" > "$ROOT/admin-login.new" )
