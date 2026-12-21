@@ -10,7 +10,7 @@ import { useTenant } from "@/contexts/TenantContext";
 import { useSettings } from "@/stores/settingsStore";
 import { fetchPersonThumbnailUrl, peekPersonThumbnailUrl } from "@/hooks/usePersonThumbnail";
 import { calibratedConfidence, isCalibration, matchFloor, type Calibration } from "@/lib/calibration";
-import { generateIdentityThumbnail } from "@/lib/identityThumbnail";
+import { generateIdentityThumbnail, identityShot } from "@/lib/identityThumbnail";
 import { supabase } from "@/integrations/supabase/client";
 import { getAuthHeadersOrPublic } from "@/lib/apiAuth";
 import {
@@ -218,6 +218,9 @@ export const CROP_FACE_PX = 160;
 
 export interface CropBox { x: number; y: number; side: number; outSide: number }
 
+/** A face's identity shot is its square already: all of it makes the thumbnail. */
+const WHOLE_SHOT = { x: 0, y: 0, w: 1, h: 1 };
+
 /**
  * Where to crop a face from a frame: a square CROP_FACE_SCALE times the face's
  * size around its centre, kept inside the frame, and the size to draw it at.
@@ -282,7 +285,7 @@ function cropFace(
  * in itself: used for the first frames after the camera starts, before the
  * browser's own face detector has reported anything.
  */
-function captureFrameForEngine(video: HTMLVideoElement): { image: string; width: number; height: number } | null {
+function captureFrameForEngine(video: HTMLVideoElement): { image: string; width: number; height: number; canvas: HTMLCanvasElement } | null {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   if (!vw || !vh || video.readyState < 2) return null;
@@ -293,7 +296,7 @@ function captureFrameForEngine(video: HTMLVideoElement): { image: string; width:
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
   ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-  return { image: canvas.toDataURL("image/jpeg", 0.85), width: canvas.width, height: canvas.height };
+  return { image: canvas.toDataURL("image/jpeg", 0.85), width: canvas.width, height: canvas.height, canvas };
 }
 
 function captureUnmirroredFrame(video: HTMLVideoElement): string | null {
@@ -649,6 +652,9 @@ export function useWebcamRecognition(
     const wholeFrame = givenFace ? null : captureFrameForEngine(video);
     const rawImage = crop?.raw ?? wholeFrame?.image;
     if (!rawImage) return { detection: null, match: null };
+    // The face's photo, cut now from the frame the engine reads: by the time it
+    // answers, the person may have moved, or the camera stopped.
+    const shot = givenFace ? identityShot(video, givenFace.bbox) : null;
 
     const trackId = givenFace?.trackId ?? "first-frames";
 
@@ -721,10 +727,15 @@ export function useWebcamRecognition(
     const face: DetectedFace = givenFace
       ?? faceFromIdentifyFramePayload({ bbox: attempt1.bbox, confidence: attempt1.confidence }, null,
         wholeFrame!.width, wholeFrame!.height, trackId);
-    // A clean identity thumbnail (head and shoulders) for the UI; the crop
-    // sent to the engine is tight, and does not look like a profile photo.
+    // A clean identity photo (head and shoulders) for the UI and the event;
+    // the crop sent to the engine is tight, and does not look like a profile
+    // photo. Without the browser's face, it is cut from the frame sent whole.
+    const faceShot = shot ?? (wholeFrame ? identityShot(wholeFrame.canvas, face.bbox) : null);
     const identityThumb =
-      generateIdentityThumbnail(video, face.bbox)?.dataUrl || rawImage;
+      (faceShot && generateIdentityThumbnail(faceShot, WHOLE_SHOT)?.dataUrl) || rawImage;
+    // An event keeps the photo at its own size (up to 480 px, not the list's
+    // 192): sharp when the event is opened large.
+    const eventPhoto = () => faceShot?.toDataURL("image/jpeg", 0.9) || identityThumb;
 
     // Multi-frame embedding stabilisation is for engines that report a raw
     // cosine. A calibrated engine's numbers describe this exact probe:
@@ -794,7 +805,7 @@ export function useWebcamRecognition(
       // Persist match event (fire-and-forget) with cooldown
       if (canEmitEvent(currentMatch.personId) && !isOfflineMode) {
         // The photo as the devices keep theirs: its path, and a link for 30 days.
-        storeEventPhoto(tenantId, identityThumb).then((photo) => {
+        storeEventPhoto(tenantId, eventPhoto()).then((photo) => {
           supabase
             .from("verification_logs")
             .insert({
@@ -835,7 +846,7 @@ export function useWebcamRecognition(
         // 10 minutes), as the dashboard's "unknown today" counts them.
         if (!isOfflineMode && canEmitEvent(`unknown_${unkRecord.key}`)) {
           // With its photo, as a match: Event History shows the face.
-          storeEventPhoto(tenantId, identityThumb).then((photo) => {
+          storeEventPhoto(tenantId, eventPhoto()).then((photo) => {
             supabase
               .from("verification_logs")
               .insert({

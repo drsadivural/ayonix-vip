@@ -45,7 +45,7 @@ vi.mock("@/lib/apiAuth", () => ({
     : { "Content-Type": "application/json", apikey: "anon" }),
 }));
 vi.mock("@/hooks/usePersonThumbnail", () => ({ fetchPersonThumbnailUrl: async () => null, peekPersonThumbnailUrl: () => null }));
-vi.mock("@/lib/identityThumbnail", () => ({ generateIdentityThumbnail: () => null }));
+vi.mock("@/lib/identityThumbnail", () => ({ generateIdentityThumbnail: () => null, identityShot: () => null }));
 
 afterEach(() => {
   vi.restoreAllMocks();
