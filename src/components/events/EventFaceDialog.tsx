@@ -1,14 +1,17 @@
 /**
- * An event, large: the face the camera caught, big enough to inspect, beside
- * the matched person's enrolment photo when there is one. Zoom in on the
- * face; step to the previous or next event with the buttons or the arrow keys.
+ * An event, large: the face the camera caught, filling its panel, beside the
+ * matched person's enrolment photo when there is one. A dark photo is shown
+ * lifted so the face can be seen (the original is a click away). Zoom in on
+ * the face; step to the previous or next event with the buttons or the arrow
+ * keys.
  */
-import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, ImageOff, ZoomIn, ZoomOut } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, ImageOff, Sun, ZoomIn, ZoomOut } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { usePersonThumbnail } from "@/hooks/usePersonThumbnail";
 import type { RealEvent } from "@/hooks/useEventHistory";
 import { useStoredPhoto } from "@/lib/eventPhotos";
+import { useViewablePhoto } from "@/hooks/useViewablePhoto";
 
 interface Props {
   events: RealEvent[];
@@ -24,11 +27,21 @@ export function EventFaceDialog({ events, index, onIndexChange, scope }: Props) 
   const [zoom, setZoom] = useState(false);
   const { data: enrolled } = usePersonThumbnail(event?.personId ?? null);
   const photo = useStoredPhoto(event?.thumbnailUrl, event?.thumbnailPath);
+  const view = useViewablePhoto(photo.src);
+  const viewport = useRef<HTMLDivElement>(null);
   const hasPrev = index !== null && index > 0;
   const hasNext = index !== null && index < events.length - 1;
 
   // Another event: back to the whole face.
   useEffect(() => setZoom(false), [event?.id]);
+
+  // Zoomed in: start at the middle of the face, not the photo's top left corner.
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (!zoom || !el) return;
+    el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
+    el.scrollTop = (el.scrollHeight - el.clientHeight) / 2;
+  }, [zoom]);
 
   useEffect(() => {
     if (index === null) return;
@@ -59,49 +72,71 @@ export function EventFaceDialog({ events, index, onIndexChange, scope }: Props) 
         </DialogHeader>
 
         <div className={`grid gap-4 ${event.personId ? "md:grid-cols-[2fr_1fr]" : ""}`}>
-          <figure className="space-y-2">
-            <div
-              className={`relative flex items-center justify-center rounded-lg border border-border/50 bg-black/90 ${
-                zoom ? "h-[54vh] overflow-auto" : "h-[54vh] overflow-hidden"
-              }`}
-            >
-              {photo.src ? (
-                <img
-                  src={photo.src}
-                  alt={`The face the camera caught: ${who}`}
-                  onError={photo.onError}
-                  onClick={() => setZoom(!zoom)}
-                  className={
-                    zoom
-                      ? "max-w-none w-[200%] cursor-zoom-out [image-rendering:auto]"
-                      : "max-h-full max-w-full object-contain cursor-zoom-in"
-                  }
-                />
-              ) : (
-                <div className="flex flex-col items-center gap-2 text-sm text-muted-foreground">
-                  <ImageOff className="h-8 w-8" strokeWidth={1.5} />
-                  No picture was kept for this event
+          {/* min-w-0: the zoomed photo scrolls in its column, and does not widen it. */}
+          <figure className="min-w-0 space-y-2">
+            <div className="relative">
+              <div
+                ref={viewport}
+                className={`h-[54vh] rounded-lg border border-border/50 bg-muted/30 ${
+                  zoom ? "overflow-auto" : "flex items-center justify-center overflow-hidden"
+                }`}
+              >
+                {view.src ? (
+                  // The photo fills the panel, however small it was stored.
+                  <img
+                    src={view.src}
+                    alt={`The face the camera caught: ${who}`}
+                    onError={photo.onError}
+                    onClick={() => setZoom(!zoom)}
+                    className={
+                      zoom
+                        ? "block h-[108vh] w-auto max-w-none cursor-zoom-out"
+                        : "h-full w-full object-contain cursor-zoom-in"
+                    }
+                  />
+                ) : (
+                  <div className="flex flex-col items-center gap-2 text-sm text-muted-foreground">
+                    <ImageOff className="h-8 w-8" strokeWidth={1.5} />
+                    No picture was kept for this event
+                  </div>
+                )}
+              </div>
+              {view.src && (
+                <div className="absolute right-3 top-3 flex gap-2">
+                  {view.lifted && (
+                    <button
+                      type="button"
+                      onClick={view.toggleOriginal}
+                      aria-pressed={view.showingOriginal}
+                      className="flex items-center gap-1.5 rounded bg-background/80 px-2.5 py-1.5 text-xs text-foreground backdrop-blur hover:bg-background"
+                    >
+                      <Sun className="h-3.5 w-3.5" />
+                      {view.showingOriginal ? "Brighten" : "Show original"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setZoom(!zoom)}
+                    className="flex items-center gap-1.5 rounded bg-background/80 px-2.5 py-1.5 text-xs text-foreground backdrop-blur hover:bg-background"
+                  >
+                    {zoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
+                    {zoom ? "Whole face" : "Zoom in"}
+                  </button>
                 </div>
               )}
-              {photo.src && (
-                <button
-                  type="button"
-                  onClick={() => setZoom(!zoom)}
-                  className="absolute right-3 top-3 flex items-center gap-1.5 rounded bg-background/80 px-2.5 py-1.5 text-xs text-foreground backdrop-blur hover:bg-background"
-                >
-                  {zoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
-                  {zoom ? "Whole face" : "Zoom in"}
-                </button>
-              )}
             </div>
-            <figcaption className="text-xs text-muted-foreground">Captured by {event.cameraName}</figcaption>
+            <figcaption className="text-xs text-muted-foreground">
+              Captured by {event.cameraName}
+              {view.lifted && !view.showingOriginal && " · taken in low light: shown brighter so the face can be seen"}
+              {view.nearlyBlack && " · almost no light reached the camera"}
+            </figcaption>
           </figure>
 
           {event.personId && (
             <figure className="space-y-2">
               <div className="flex h-[54vh] items-center justify-center rounded-lg border border-border/50 bg-muted/30">
                 {enrolled ? (
-                  <img src={enrolled} alt={`Enrolment photo of ${who}`} className="max-h-full max-w-full object-contain" />
+                  <img src={enrolled} alt={`Enrolment photo of ${who}`} className="h-full w-full object-contain" />
                 ) : (
                   <div className="flex flex-col items-center gap-2 text-sm text-muted-foreground">
                     <ImageOff className="h-8 w-8" strokeWidth={1.5} />

@@ -12,8 +12,11 @@
  *
  * The crop is then center-fit into a square canvas (default 192px for
  * crispness on retina; CSS displays it at 96px) using high-quality
- * resampling.  Results are cached by a stable key for one frame so that
- * repeated calls within a tick don't re-encode JPEGs.
+ * resampling.
+ *
+ * identityShot keeps the same square as a canvas, at up to 480 px: taken
+ * when the face is sent to the engine, so the photo an event keeps is of the
+ * frame that was matched, and sharp enough to be shown large.
  */
 
 export interface IdentityBBoxNorm {
@@ -78,72 +81,75 @@ export function expandFaceBox(
   return { x: ex1, y: ey1, w: ex2 - ex1, h: ey2 - ey1 };
 }
 
-export function generateIdentityThumbnail(
-  source: Source,
+/** Where the identity square of a face lies in a frame, in its pixels: the expanded box made square, inside the frame. */
+export function identitySquare(
+  srcW: number,
+  srcH: number,
   bboxNorm: IdentityBBoxNorm,
   options: IdentityThumbnailOptions = {},
-): IdentityThumbnailResult | null {
-  const { w: srcW, h: srcH } = getSourceSize(source);
+): { sx: number; sy: number; ss: number; box: { x: number; y: number; w: number; h: number } } | null {
   if (!srcW || !srcH) return null;
-
-  const size = options.size ?? 192;
-  const quality = options.quality ?? 0.9;
-
-  const pxBox = {
+  const box = {
     x: bboxNorm.x * srcW,
     y: bboxNorm.y * srcH,
     w: bboxNorm.w * srcW,
     h: bboxNorm.h * srcH,
   };
 
-  const expanded = expandFaceBox(
-    pxBox,
-    srcW,
-    srcH,
-    options.padX,
-    options.padTop,
-    options.padBottom,
-  );
-
+  const expanded = expandFaceBox(box, srcW, srcH, options.padX, options.padTop, options.padBottom);
   if (expanded.w <= 4 || expanded.h <= 4) return null;
 
-  // Make the crop square by widening the shorter dimension symmetrically.
-  // Falls back to recentering inside the source frame if we'd overflow.
-  let cx = expanded.x + expanded.w / 2;
-  let cy = expanded.y + expanded.h / 2;
-  let side = Math.max(expanded.w, expanded.h);
+  // Make the crop square by widening the shorter dimension symmetrically,
+  // then keep the square inside the source frame.
+  const side = Math.min(Math.max(expanded.w, expanded.h), srcW, srcH);
+  const cx = Math.min(Math.max(expanded.x + expanded.w / 2, side / 2), srcW - side / 2);
+  const cy = Math.min(Math.max(expanded.y + expanded.h / 2, side / 2), srcH - side / 2);
+  return { sx: Math.round(cx - side / 2), sy: Math.round(cy - side / 2), ss: Math.round(side), box };
+}
 
-  // Clamp the centered square inside the source frame.
-  side = Math.min(side, srcW, srcH);
-  cx = Math.min(Math.max(cx, side / 2), srcW - side / 2);
-  cy = Math.min(Math.max(cy, side / 2), srcH - side / 2);
-
-  const sx = Math.round(cx - side / 2);
-  const sy = Math.round(cy - side / 2);
-  const ss = Math.round(side);
-
+/** The square drawn at `size` px, with high-quality resampling. */
+function drawSquare(source: Source, sq: { sx: number; sy: number; ss: number }, size: number): HTMLCanvasElement | null {
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
-
-  // High-quality downsample.
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
-
   try {
-    ctx.drawImage(source, sx, sy, ss, ss, 0, 0, size, size);
+    ctx.drawImage(source, sq.sx, sq.sy, sq.ss, sq.ss, 0, 0, size, size);
   } catch {
     return null;
   }
+  return canvas;
+}
+
+/** The face's identity square as the frame holds it now, at up to `max` px (never enlarged), as a canvas. */
+export function identityShot(source: Source, bboxNorm: IdentityBBoxNorm, max = 480): HTMLCanvasElement | null {
+  const { w, h } = getSourceSize(source);
+  const sq = identitySquare(w, h, bboxNorm);
+  return sq ? drawSquare(source, sq, Math.max(1, Math.min(max, sq.ss))) : null;
+}
+
+export function generateIdentityThumbnail(
+  source: Source,
+  bboxNorm: IdentityBBoxNorm,
+  options: IdentityThumbnailOptions = {},
+): IdentityThumbnailResult | null {
+  const { w: srcW, h: srcH } = getSourceSize(source);
+  const sq = identitySquare(srcW, srcH, bboxNorm, options);
+  if (!sq) return null;
+
+  const size = options.size ?? 192;
+  const canvas = drawSquare(source, sq, size);
+  if (!canvas) return null;
 
   return {
-    dataUrl: canvas.toDataURL("image/jpeg", quality),
+    dataUrl: canvas.toDataURL("image/jpeg", options.quality ?? 0.9),
     meta: {
       thumbnailType: "expanded_face",
-      originalBBox: pxBox,
-      expandedBBox: { x: sx, y: sy, w: ss, h: ss },
+      originalBBox: sq.box,
+      expandedBBox: { x: sq.sx, y: sq.sy, w: sq.ss, h: sq.ss },
       sourceSize: { width: srcW, height: srcH },
       outputSize: size,
     },

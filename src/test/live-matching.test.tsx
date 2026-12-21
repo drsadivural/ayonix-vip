@@ -12,6 +12,8 @@
  *  4. While the camera's first frame is with the engine, the browser's face
  *     models wait to be warmed up: priming them holds the page's main thread,
  *     and the answer would otherwise wait behind it.
+ *  5. An event's photo is cut from the frame the engine read, not a later one,
+ *     and kept at its own size, sharp when the event is opened large.
  */
 import { renderHook, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -20,6 +22,9 @@ import type { DetectedFace } from "@/types/verification";
 
 const inserts = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[] }));
 const warmup = vi.hoisted(() => ({ events: [] as string[] }));
+// The face's photo (identityShot): a canvas `side` px square when set, its
+// taking recorded among the engine calls; none (null) otherwise.
+const shots = vi.hoisted(() => ({ side: 0, order: [] as string[], sources: [] as unknown[] }));
 
 vi.mock("@/lib/offlineMode", () => ({ isOfflineMode: false, API_BASE: "" }));
 vi.mock("@/contexts/TenantContext", () => ({ useTenant: () => ({ currentTenant: { id: "tenant-1" } }) }));
@@ -58,7 +63,18 @@ vi.mock("@/hooks/usePersonThumbnail", () => ({
   fetchPersonThumbnailUrl: async () => null,
   peekPersonThumbnailUrl: () => null,
 }));
-vi.mock("@/lib/identityThumbnail", () => ({ generateIdentityThumbnail: () => null }));
+vi.mock("@/lib/identityThumbnail", () => ({
+  generateIdentityThumbnail: () => null,
+  identityShot: (source: unknown) => {
+    if (!shots.side) return null;
+    shots.order.push("shot");
+    shots.sources.push(source);
+    const c = document.createElement("canvas");
+    c.width = shots.side;
+    c.height = shots.side;
+    return c;
+  },
+}));
 
 import { useWebcamRecognition, faceCropBox, CROP_FACE_SCALE, CROP_FACE_PX, FIRST_ANSWER_HOLD_MS } from "@/hooks/useWebcamRecognition";
 
@@ -68,6 +84,7 @@ beforeEach(() => {
   drawn.length = 0;
   inserts.rows.length = 0;
   warmup.events.length = 0;
+  Object.assign(shots, { side: 0, order: [], sources: [] });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
     return { drawImage: () => {}, getImageData: () => ({ data: new Uint8ClampedArray(4) }), putImageData: () => {} } as unknown as CanvasRenderingContext2D;
   } as never);
@@ -107,6 +124,7 @@ function stubBackend(match: boolean, personId = "p1") {
     const path = new URL(url, "https://frs.test").pathname.replace(/.*verification-api/, "");
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     calls.push({ path, body });
+    shots.order.push(path);
     const json = path === "/extract-embedding"
       ? { embedding: new Array(512).fill(0.044), no_face: false, bbox: [200, 120, 330, 270], confidence: 0.9, model_version: "arcface-v1.0" }
       : match
@@ -221,6 +239,30 @@ describe("the live loop", () => {
     expect(warmup.events).toEqual([`hold ${FIRST_ANSWER_HOLD_MS}`]);
     unmount();
     expect(warmup.events).toEqual([`hold ${FIRST_ANSWER_HOLD_MS}`, "release"]);
+  });
+
+  it("cuts the event's photo from the frame the engine reads, and keeps it at its own size", async () => {
+    shots.side = 300;
+    const calls = stubBackend(true, "p-shot");
+    renderHook(() => useHarness([face], liveVideo()));
+    await runFor(250);
+    // Taken from the video before the face went to the engine, not when it answered.
+    expect(shots.sources[0]).toBeInstanceOf(HTMLVideoElement);
+    expect(shots.order.indexOf("shot")).toBeGreaterThanOrEqual(0);
+    expect(shots.order.indexOf("shot")).toBeLessThan(shots.order.indexOf("/extract-embedding"));
+    // The event keeps the shot at its own size, not the 192 px list thumbnail.
+    expect(inserts.rows.filter((r) => r.matched === true)).toHaveLength(1);
+    expect(calls.filter((c) => c.path.endsWith("base64,300x300"))).toHaveLength(1);
+  });
+
+  it("without the browser's face, cuts the photo from the frame it sent whole", async () => {
+    shots.side = 200;
+    stubBackend(true, "p-frame");
+    renderHook(() => useHarness([], liveVideo()));
+    await runFor(100);
+    const source = shots.sources[0] as HTMLCanvasElement;
+    expect(source).toBeInstanceOf(HTMLCanvasElement);
+    expect([source.width, source.height]).toEqual([640, 480]);
   });
 
   it("records an unknown face once", async () => {

@@ -60,7 +60,7 @@ vi.mock("@/integrations/supabase/client", () => ({
 }));
 vi.mock("@/lib/apiAuth", () => ({ getAuthHeadersOrPublic: async () => ({}) }));
 vi.mock("@/hooks/usePersonThumbnail", () => ({ fetchPersonThumbnailUrl: async () => null }));
-vi.mock("@/lib/identityThumbnail", () => ({ generateIdentityThumbnail: () => null }));
+vi.mock("@/lib/identityThumbnail", () => ({ generateIdentityThumbnail: () => null, identityShot: () => null }));
 
 import { useWebcamRecognition, FACE_POLL_MS } from "@/hooks/useWebcamRecognition";
 

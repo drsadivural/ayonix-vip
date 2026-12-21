@@ -194,7 +194,7 @@ describe("the webcam's events", () => {
     expect(code).not.toContain("uploadDetectedFace");
     expect(code).not.toMatch(/createSignedUrl\(path, 600\)/);
     // Both inserts take the stored photo: its link and its path in the metadata.
-    expect(code.match(/storeEventPhoto\(tenantId, identityThumb\)/g)).toHaveLength(2);
+    expect(code.match(/storeEventPhoto\(tenantId, eventPhoto\(\)\)/g)).toHaveLength(2);
     expect(code.match(/thumbnail_url: photo\.url/g)).toHaveLength(2);
     expect(code.match(/metadata: webcamMetadata\(trackId, photo\.path\)/g)).toHaveLength(2);
   });
