@@ -27,7 +27,7 @@ vi.mock("@/lib/license", async (importOriginal) => {
   };
 });
 
-import { LicenseProvider, UNREACHABLE_GRACE_MS, useLicense } from "@/contexts/LicenseContext";
+import { LicenseProvider, MAX_FAILING_STEP_MS, UNREACHABLE_GRACE_MS, useLicense } from "@/contexts/LicenseContext";
 
 let seen: { status: string; loading: boolean }[] = [];
 function Probe() {
@@ -49,7 +49,17 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  setPage("visible");
+  setOnline(true);
 });
+
+/** The page in view or not, as the browser says. */
+function setPage(state: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+}
+function setOnline(on: boolean) {
+  Object.defineProperty(navigator, "onLine", { configurable: true, get: () => on });
+}
 
 describe("the licence check, when the server cannot be asked", () => {
   it("keeps a valid licence through a restart, and asks again within seconds", async () => {
@@ -97,5 +107,62 @@ describe("the licence check, when the server cannot be asked", () => {
     });
     await pass(0);
     expect(h.calls).toBe(2);
+  });
+
+  it("does not count the time a computer sleeps as the server failing", async () => {
+    h.answers = ["active", "unreachable", "unreachable", "unreachable", "active"];
+    render(<LicenseProvider><Probe /></LicenseProvider>);
+    await pass(0);
+    await pass(5 * 60 * 1000); // fails as the lid closes
+    expect(h.calls).toBe(2);
+    // Three hours asleep: the clock moves on, the timers do not run.
+    await act(async () => {
+      vi.setSystemTime(Date.now() + 3 * 3600 * 1000);
+    });
+    await pass(2_000); // awake, the network not back yet
+    await pass(5_000);
+    expect(h.calls).toBe(4);
+    expect(MAX_FAILING_STEP_MS + 5_000).toBeLessThan(UNREACHABLE_GRACE_MS);
+    expect(seen.some((s) => s.status === "unreachable")).toBe(false);
+    await pass(10_000); // back
+    expect(now()).toEqual({ status: "active", loading: false });
+  });
+
+  it("does not say so while the page is out of sight, and starts counting when it is back", async () => {
+    h.answers = ["active", "unreachable"];
+    render(<LicenseProvider><Probe /></LicenseProvider>);
+    await pass(0);
+    setPage("hidden");
+    await pass(5 * 60 * 1000);
+    await pass(15 * 60 * 1000);
+    expect(h.calls).toBeGreaterThan(2);
+    expect(now().status).toBe("active");
+    setPage("visible");
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await pass(30_000);
+    expect(now().status).toBe("active");
+    await pass(UNREACHABLE_GRACE_MS + 30_000);
+    expect(now().status).toBe("unreachable");
+  });
+
+  it("does not ask while the computer is offline, and asks as soon as it is back online", async () => {
+    h.answers = ["active", "unreachable", "active"];
+    render(<LicenseProvider><Probe /></LicenseProvider>);
+    await pass(0);
+    expect(h.calls).toBe(1);
+    setOnline(false);
+    await pass(5 * 60 * 1000);
+    await pass(10 * 60 * 1000);
+    expect(h.calls).toBe(1);
+    expect(now().status).toBe("active");
+    setOnline(true);
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await pass(0);
+    expect(h.calls).toBe(2);
+    expect(now().status).toBe("active");
   });
 });

@@ -18,6 +18,13 @@ import { scaledPx } from "@/lib/typography";
 import { getCachedProvider, whenProviderKnown } from "@/lib/preloader";
 import { engineDescription } from "@/lib/engineInfo";
 import { GatewayHealth } from "@/components/dashboard/GatewayHealth";
+import { EventFaceDialog } from "@/components/events/EventFaceDialog";
+import { EventThumb } from "@/components/events/EventThumb";
+import { useLiveActivity } from "@/hooks/useLiveActivity";
+import type { RealEvent } from "@/hooks/useEventHistory";
+
+/** Face, time, who, camera, confidence, type. */
+const ACTIVITY_COLUMNS = "grid-cols-[56px_96px_minmax(0,1.2fr)_minmax(0,1fr)_96px_104px]";
 
 interface KPI {
   label: string;
@@ -63,7 +70,11 @@ const Dashboard = () => {
   const [cameras, setCameras] = useState<number | null>(null);
   const [matchesToday, setMatchesToday] = useState<number | null>(null);
   const [unknownToday, setUnknownToday] = useState<number | null>(null);
-  const [recentEvents, setRecentEvents] = useState<any[]>([]);
+  // The latest events with their faces, live; a click shows one large (by
+  // id, so events arriving at the top do not swap it for another).
+  const activity = useLiveActivity();
+  const [viewingId, setViewingId] = useState<string | null>(null);
+  const viewingIndex = viewingId ? activity.events.findIndex((e) => e.id === viewingId) : -1;
   const [chartData, setChartData] = useState<{ time: string; matches: number }[]>([]);
 
   useEffect(() => {
@@ -103,15 +114,6 @@ const Dashboard = () => {
         .eq("matched", false)
         .gte("created_at", todayStart.toISOString());
       setUnknownToday(uCount ?? 0);
-
-      // Recent events
-      const { data: events } = await supabase
-        .from("verification_logs")
-        .select("id, created_at, matched, confidence, person_id, camera_id, mode")
-        .eq("tenant_id", tenantId)
-        .order("created_at", { ascending: false })
-        .limit(20);
-      setRecentEvents(events ?? []);
 
       // Chart: last 24h grouped by hour
       const past24 = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
@@ -267,39 +269,101 @@ const Dashboard = () => {
         </div>
       </div>
 
-      {/* Recent Activity */}
-      <div>
-        <h2 className="text-2xl font-display text-foreground mb-6">{t("dashboard.liveActivity")}</h2>
-        <div className="glass-card rounded overflow-hidden">
-          <div className="grid grid-cols-[100px_1fr_100px_80px] gap-4 px-6 py-3 text-xs text-muted-foreground tracking-widest uppercase border-b border-border/50">
-            <span>{t("dashboard.time")}</span><span>{t("dashboard.identity")}</span><span>{t("dashboard.confidence")}</span><span>{t("audit.mode")}</span>
+      {/* Live activity: the latest events, each with the face it caught */}
+      <section aria-labelledby="live-activity-title">
+        <div className="mb-6 flex items-center justify-between gap-4">
+          <h2 id="live-activity-title" className="text-2xl font-display text-foreground">{t("dashboard.liveActivity")}</h2>
+          <div className="flex items-center gap-3">
+            {activity.live && (
+              <span className="inline-flex items-center gap-1.5 text-xs text-success" data-testid="activity-live">
+                <span aria-hidden className="h-2 w-2 rounded-full bg-success animate-pulse" />
+                {t("dashboard.liveNow")}
+              </span>
+            )}
+            <Button variant="ghost" size="sm" onClick={() => navigate("/events")}>
+              {t("dashboard.viewAll")}
+            </Button>
           </div>
-          {recentEvents.length === 0 ? (
-            <div className="p-8 text-center text-muted-foreground text-sm">{t("common.noData")}</div>
-          ) : (
-            recentEvents.map((event, i) => (
-              <div key={event.id} className="grid grid-cols-[100px_1fr_100px_80px] gap-4 px-6 py-4 border-b border-border/30 last:border-0 hover:bg-accent/30 transition-colors duration-300 opacity-0 animate-fade-in" style={{ animationDelay: `${i * 40}ms` }}>
-                <span className="text-sm text-muted-foreground font-mono">
-                  {new Date(event.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-                </span>
-                <span className={`text-sm ${event.matched ? "text-foreground" : "text-muted-foreground italic"}`}>
-                  {event.matched ? t("dashboard.match") : t("dashboard.unknown")}
-                </span>
-                <span className="text-sm text-muted-foreground">
-                  {event.confidence > 0 ? `${(event.confidence * 100).toFixed(1)}%` : "—"}
-                </span>
-                <span>
-                  <span className={`text-xs px-2 py-0.5 rounded ${event.matched ? "bg-success/20 text-success" : "bg-muted text-muted-foreground"}`}>
-                    {event.mode}
-                  </span>
-                </span>
-              </div>
-            ))
-          )}
         </div>
-      </div>
+        <div className="glass-card rounded overflow-x-auto">
+          <div className="min-w-[640px]">
+            <div className={`grid ${ACTIVITY_COLUMNS} gap-4 px-6 py-3 text-xs text-muted-foreground tracking-widest uppercase border-b border-border/50`}>
+              <span>{t("dashboard.face")}</span>
+              <span>{t("dashboard.time")}</span>
+              <span>{t("dashboard.identity")}</span>
+              <span>{t("dashboard.camera")}</span>
+              <span>{t("dashboard.confidence")}</span>
+              <span>{t("dashboard.type")}</span>
+            </div>
+            {activity.loading && activity.events.length === 0 ? (
+              Array.from({ length: 3 }, (_, i) => (
+                <div key={i} className={`grid ${ACTIVITY_COLUMNS} gap-4 px-6 py-3 border-b border-border/30 last:border-0`}>
+                  <Skeleton className="h-10 w-10" />
+                  <Skeleton className="h-4 w-16 self-center" />
+                  <Skeleton className="h-4 w-28 self-center" />
+                  <Skeleton className="h-4 w-20 self-center" />
+                  <Skeleton className="h-4 w-12 self-center" />
+                  <Skeleton className="h-5 w-16 self-center" />
+                </div>
+              ))
+            ) : activity.events.length === 0 ? (
+              <div className="p-8 text-center text-muted-foreground text-sm">{t("common.noData")}</div>
+            ) : (
+              activity.events.map((event, i) => (
+                <ActivityRow key={event.id} event={event} index={i} onOpen={() => setViewingId(event.id)} />
+              ))
+            )}
+          </div>
+        </div>
+      </section>
+
+      <EventFaceDialog
+        events={activity.events}
+        index={viewingIndex >= 0 ? viewingIndex : null}
+        onIndexChange={(i) => setViewingId(i === null ? null : activity.events[i]?.id ?? null)}
+      />
     </div>
   );
 };
+
+/** One event in the live activity: its face, when, who, where, how sure, and whether it was a match. */
+function ActivityRow({ event, index, onOpen }: { event: RealEvent; index: number; onOpen: () => void }) {
+  const { t } = useI18n();
+  const matched = event.matched && !!event.personId;
+  const who = matched ? event.personName || t("dashboard.match") : t("dashboard.unknown");
+  const time = new Date(event.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+      aria-label={`${who}, ${event.cameraName}, ${time}: see the face larger`}
+      className={`grid ${ACTIVITY_COLUMNS} gap-4 px-6 py-3 border-b border-border/30 last:border-0 hover:bg-accent/30 transition-colors duration-300 cursor-pointer focus-visible:outline-none focus-visible:bg-accent/30 opacity-0 animate-fade-in`}
+      style={{ animationDelay: `${Math.min(index, 10) * 40}ms` }}
+      data-testid="activity-row"
+    >
+      <span className="flex items-center">
+        <EventThumb event={event} />
+      </span>
+      <span className="self-center text-sm text-muted-foreground font-mono">{time}</span>
+      <span className={`self-center truncate text-sm ${matched ? "text-foreground" : "text-muted-foreground italic"}`}>{who}</span>
+      <span className="self-center truncate text-sm text-muted-foreground">{event.cameraName}</span>
+      <span className="self-center text-sm text-muted-foreground tabular-nums">
+        {event.confidence > 0 ? `${(event.confidence * 100).toFixed(1)}%` : "—"}
+      </span>
+      <span className="self-center">
+        <span className={`text-xs px-2 py-0.5 rounded ${matched ? "bg-success/20 text-success" : "bg-muted text-muted-foreground"}`}>
+          {matched ? t("dashboard.match") : t("dashboard.unknown")}
+        </span>
+      </span>
+    </div>
+  );
+}
 
 export default Dashboard;

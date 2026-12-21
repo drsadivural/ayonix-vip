@@ -8,6 +8,7 @@ import { ChevronLeft, ChevronRight, ImageOff, ZoomIn, ZoomOut } from "lucide-rea
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { usePersonThumbnail } from "@/hooks/usePersonThumbnail";
 import type { RealEvent } from "@/hooks/useEventHistory";
+import { useStoredPhoto } from "@/lib/eventPhotos";
 
 interface Props {
   events: RealEvent[];
@@ -22,6 +23,7 @@ export function EventFaceDialog({ events, index, onIndexChange, scope }: Props) 
   const event = index !== null ? events[index] ?? null : null;
   const [zoom, setZoom] = useState(false);
   const { data: enrolled } = usePersonThumbnail(event?.personId ?? null);
+  const photo = useStoredPhoto(event?.thumbnailUrl, event?.thumbnailPath);
   const hasPrev = index !== null && index > 0;
   const hasNext = index !== null && index < events.length - 1;
 
@@ -63,10 +65,11 @@ export function EventFaceDialog({ events, index, onIndexChange, scope }: Props) 
                 zoom ? "h-[54vh] overflow-auto" : "h-[54vh] overflow-hidden"
               }`}
             >
-              {event.thumbnailUrl ? (
+              {photo.src ? (
                 <img
-                  src={event.thumbnailUrl}
+                  src={photo.src}
                   alt={`The face the camera caught: ${who}`}
+                  onError={photo.onError}
                   onClick={() => setZoom(!zoom)}
                   className={
                     zoom
@@ -80,7 +83,7 @@ export function EventFaceDialog({ events, index, onIndexChange, scope }: Props) 
                   No picture was kept for this event
                 </div>
               )}
-              {event.thumbnailUrl && (
+              {photo.src && (
                 <button
                   type="button"
                   onClick={() => setZoom(!zoom)}

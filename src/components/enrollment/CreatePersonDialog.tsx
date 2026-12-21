@@ -1,8 +1,8 @@
 /**
- * CreatePersonDialog — Full enrollment modal with 3 methods: Image, Camera, YouTube.
+ * CreatePersonDialog — Full enrollment modal with 3 methods: Image, Camera, Video.
  * Includes embedding engine status, extraction diagnostics, and post-enrollment verification.
  */
-import { useState, useCallback, useEffect, useMemo } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { ImageIcon, Camera, Youtube, Loader2, X, AlertCircle, CheckCircle, Trash2, ShieldCheck, ShieldAlert, Cpu, Info } from "lucide-react";
+import { ImageIcon, Camera, Video, Loader2, X, AlertCircle, CheckCircle, Trash2, ShieldCheck, ShieldAlert, Cpu, Info } from "lucide-react";
 import { toast } from "sonner";
 import { useCreatePerson, uploadEnrollmentPhoto, useUpdatePerson, usePersonImages, useDeleteEnrollmentImage } from "@/hooks/useEnrollment";
 import { storeFacesAsPhotos } from "@/lib/enrolFaces";
@@ -21,8 +21,10 @@ import { getAuthHeaders, AuthSessionError } from "@/lib/apiAuth";
 import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
 import ImageMethodPanel from "./ImageMethodPanel";
 import CameraMethodPanel from "./CameraMethodPanel";
-import YouTubeMethodPanel from "./YouTubeMethodPanel";
+import VideoMethodPanel from "./VideoMethodPanel";
 import LearnedFaces from "./LearnedFaces";
+import DuplicatePersonDialog from "./DuplicatePersonDialog";
+import { detailsToFill, fillPersonDetails, findDuplicates, type DuplicateCandidate, type DuplicateDecision } from "@/lib/enrolDuplicates";
 import { cosineSimilarity } from "@/lib/faceProcessing";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 import { engineLabel, parseEngineInfo, type EngineInfo } from "@/lib/engineInfo";
@@ -46,7 +48,7 @@ export interface EnrollmentFace {
   /** The engine's calibration for `embedding`, when it publishes one. */
   calibration?: Calibration | null;
   confidence: number;
-  source: "image" | "camera" | "youtube";
+  source: "image" | "camera" | "video";
 }
 
 interface QuickMatchResult {
@@ -153,6 +155,28 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
   const [quickMatch, setQuickMatch] = useState<QuickMatchResult>({ status: "idle", minSim: 0, avgSim: 0, outlierIds: [] });
   const [enrolling, setEnrolling] = useState(false);
   const [extractingEmbeddings, setExtractingEmbeddings] = useState(false);
+
+  // Already enrolled? The people who may be this one, while the user decides.
+  const [duplicates, setDuplicates] = useState<{ candidates: DuplicateCandidate[]; faceChecked: boolean } | null>(null);
+  const decideRef = useRef<((d: DuplicateDecision) => void) | null>(null);
+  const askAboutDuplicates = useCallback(
+    (candidates: DuplicateCandidate[], faceChecked: boolean) =>
+      new Promise<DuplicateDecision>((resolve) => {
+        decideRef.current = resolve;
+        setDuplicates({ candidates, faceChecked });
+      }),
+    [],
+  );
+  const decideDuplicates = useCallback((decision: DuplicateDecision) => {
+    const resolve = decideRef.current;
+    decideRef.current = null;
+    setDuplicates(null);
+    resolve?.(decision);
+  }, []);
+  // Closing the enrolment dialog while asking: cancelled.
+  useEffect(() => {
+    if (!open && decideRef.current) decideDuplicates({ action: "cancel" });
+  }, [open, decideDuplicates]);
 
   // Embedding engine status
   const [engineStatus, setEngineStatus] = useState<EmbeddingEngineStatus>({
@@ -510,7 +534,43 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
       const displayName = `${name.trim()} ${surname.trim()}`;
       let personId: string;
 
-      if (isEditMode) {
+      // 4. A new person: are they enrolled already? Their face (the best few)
+      // and their name are looked for; if someone matches, the user chooses:
+      // add these photos to that record, enroll a new person, or go back.
+      let mergeInto: DuplicateCandidate | null = null;
+      if (!isEditMode) {
+        const probes = [bestFace, ...validFaces.filter((f) => f !== bestFace)]
+          .slice(0, 3)
+          .map((f) => ({ embedding: f.embedding!, calibration: f.calibration ?? null }));
+        const found = await findDuplicates({
+          tenantId,
+          displayName,
+          probes,
+          threshold: sameFaceThreshold(validFaces.map((f) => f.calibration), SAME_PERSON_THRESHOLD),
+          funcUrl: FUNC_URL,
+          headers: await apiHeaders(),
+          offline: isOfflineMode,
+        });
+        if (found.candidates.length > 0) {
+          const decision = await askAboutDuplicates(found.candidates, found.faceChecked);
+          if (decision.action === "cancel") return;
+          if (decision.action === "merge") {
+            mergeInto = found.candidates.find((c) => c.personId === decision.personId) ?? null;
+          }
+        }
+      }
+
+      if (mergeInto) {
+        // Merged: the photos go to that record; its name and category stay,
+        // and only the details it lacks are filled in from the form.
+        personId = mergeInto.personId;
+        await fillPersonDetails(
+          personId,
+          tenantId,
+          detailsToFill(mergeInto, { email, phone, notes, externalId }),
+          isOfflineMode,
+        );
+      } else if (isEditMode) {
         // Edit mode: update existing person
         personId = editPerson!.id;
         await updatePerson.mutateAsync({
@@ -598,8 +658,14 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
       }
       queryClient.invalidateQueries({ queryKey: ["persons", tenantId] });
 
-      toast.success(`${displayName} enrolled successfully with ${validFaces.length} embedding(s)`);
-      onEnrolled?.({ id: personId, displayName });
+      if (mergeInto) {
+        toast.success(`Added ${validFaces.length} photo${validFaces.length === 1 ? "" : "s"} to ${mergeInto.displayName}`);
+        queryClient.invalidateQueries({ queryKey: ["person-thumbnail", tenantId, personId] });
+        onEnrolled?.({ id: personId, displayName: mergeInto.displayName });
+      } else {
+        toast.success(`${displayName} enrolled successfully with ${validFaces.length} embedding(s)`);
+        onEnrolled?.({ id: personId, displayName });
+      }
       handleClose();
     } catch (err: any) {
       if (createdPersonId) {
@@ -609,7 +675,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
     } finally {
       setEnrolling(false);
     }
-  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, updatePerson, extractEmbeddings, extractionError, engineStatus.engine, isEditMode, editPerson, queryClient, rollbackCreatedPerson, onEnrolled]);
+  }, [canEnroll, enrolling, enrollmentSet, name, surname, email, phone, notes, category, externalId, tenantId, createPerson, updatePerson, extractEmbeddings, extractionError, engineStatus.engine, isEditMode, editPerson, queryClient, rollbackCreatedPerson, onEnrolled, askAboutDuplicates]);
 
   // Handle edit-mode profile-only save (no new faces)
   const handleSaveProfile = useCallback(async () => {
@@ -753,7 +819,7 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
             <TabsList className="w-full grid grid-cols-3">
               <TabsTrigger value="image" className="gap-2"><ImageIcon className="w-4 h-4" />Image</TabsTrigger>
               <TabsTrigger value="camera" className="gap-2"><Camera className="w-4 h-4" />Camera</TabsTrigger>
-              <TabsTrigger value="youtube" className="gap-2"><Youtube className="w-4 h-4" />YouTube</TabsTrigger>
+              <TabsTrigger value="video" className="gap-2"><Video className="w-4 h-4" />Video</TabsTrigger>
             </TabsList>
             <TabsContent value="image">
               <ImageMethodPanel onAddFaces={addFaces} initialFiles={initialFiles} />
@@ -761,8 +827,8 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
             <TabsContent value="camera">
               <CameraMethodPanel onAddFaces={addFaces} />
             </TabsContent>
-            <TabsContent value="youtube">
-              <YouTubeMethodPanel onAddFaces={addFaces} />
+            <TabsContent value="video">
+              <VideoMethodPanel onAddFaces={addFaces} />
             </TabsContent>
           </Tabs>
 
@@ -931,6 +997,13 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
             </div>
           </div>
         </div>
+
+        <DuplicatePersonDialog
+          candidates={duplicates?.candidates ?? null}
+          faceChecked={duplicates?.faceChecked ?? true}
+          newName={`${name.trim()} ${surname.trim()}`.trim()}
+          onDecide={decideDuplicates}
+        />
       </DialogContent>
     </Dialog>
   );

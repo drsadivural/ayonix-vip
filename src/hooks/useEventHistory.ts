@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
+import { photoUrl, signPhotoPath, storagePathOf } from "@/lib/eventPhotos";
 
 export interface RealEvent {
   id: string;
@@ -14,6 +15,8 @@ export interface RealEvent {
   personTags: string[];
   confidence: number;
   thumbnailUrl: string | null;
+  /** The photo's storage path, when known: a new link can be signed from it. */
+  thumbnailPath?: string | null;
   matched: boolean;
   metadata: Record<string, unknown> | null;
   // Tracking fields
@@ -27,7 +30,11 @@ export interface RealEvent {
 
 const PAGE_SIZE = 50;
 
-function mapRow(row: any): RealEvent {
+/** What an event row is read with: the person's name and tags too. */
+export const EVENT_SELECT =
+  "id, created_at, camera_id, confidence, matched, mode, thumbnail_url, metadata, person_id, persons(display_name, tags)";
+
+export function mapRow(row: any): RealEvent {
   const meta = (row.metadata as Record<string, unknown>) || {};
   const cameraName = (meta.camera_name as string) || "Unknown Camera";
   let eventType: RealEvent["eventType"] = "DETECTED";
@@ -44,14 +51,25 @@ function mapRow(row: any): RealEvent {
     personName: row.persons?.display_name ?? null,
     personTags: row.persons?.tags ?? [],
     confidence: row.confidence,
-    thumbnailUrl: row.thumbnail_url,
+    thumbnailUrl: photoUrl(row.thumbnail_url),
+    thumbnailPath: storagePathOf(row.thumbnail_url, meta),
     matched: row.matched,
     metadata: meta,
   };
 }
 
+/**
+ * Events with photo links that work now: a stored link expires (the webcam's
+ * lasted ten minutes), so a new one is signed from the photo's path, for the
+ * whole page in one request. As stored where that cannot be done.
+ */
+export async function withFreshPhotos(events: RealEvent[]): Promise<RealEvent[]> {
+  const links = await Promise.all(events.map((e) => (e.thumbnailPath ? signPhotoPath(e.thumbnailPath) : null)));
+  return events.map((e, i) => (links[i] ? { ...e, thumbnailUrl: links[i] } : e));
+}
+
 /** Map an offline API verification_log row to RealEvent */
-function mapOfflineRow(row: any): RealEvent {
+export function mapOfflineRow(row: any): RealEvent {
   let meta: Record<string, unknown> = {};
   try {
     meta = typeof row.metadata === "string" ? JSON.parse(row.metadata) : (row.metadata || {});
@@ -140,7 +158,7 @@ export function useEventHistory() {
 
     const { data, error } = await supabase
       .from("verification_logs")
-      .select("id, created_at, camera_id, confidence, matched, mode, thumbnail_url, metadata, person_id, persons(display_name, tags)")
+      .select(EVENT_SELECT)
       .eq("tenant_id", tenantId)
       .order("created_at", { ascending: false })
       .range(from, to);
@@ -151,7 +169,7 @@ export function useEventHistory() {
       return;
     }
 
-    const mapped = (data || []).map(mapRow);
+    const mapped = await withFreshPhotos((data || []).map(mapRow));
     if (reset) {
       setEvents(mapped);
     } else {
@@ -204,12 +222,12 @@ export function useEventHistory() {
         async (payload) => {
           const { data } = await supabase
             .from("verification_logs")
-            .select("id, created_at, camera_id, confidence, matched, mode, thumbnail_url, metadata, person_id, persons(display_name, tags)")
+            .select(EVENT_SELECT)
             .eq("id", payload.new.id)
             .single();
 
           if (data) {
-            const mapped = mapRow(data);
+            const [mapped] = await withFreshPhotos([mapRow(data)]);
             setEvents((prev) => {
               if (prev.some((e) => e.id === mapped.id)) return prev;
               return [mapped, ...prev].slice(0, 500);

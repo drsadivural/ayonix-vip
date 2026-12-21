@@ -20,7 +20,7 @@ interface FaceTileGridProps {
   onAddSelected: (selectedIds: string[]) => void;
   /** Label for the add button, default: "Add X Face(s) to Enrollment Set" */
   addLabel?: string;
-  /** Optional clear all handler (e.g. YouTube panel) */
+  /** Optional clear all handler (e.g. the Video panel) */
   onClearAll?: () => void;
   /** Show timestamp badge on tiles */
   showTimestamp?: boolean;

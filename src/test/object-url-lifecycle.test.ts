@@ -22,7 +22,7 @@ import { describe, it, expect } from "vitest";
 
 const ENROLLMENT_SOURCES = {
   CameraMethodPanel: () => import("../components/enrollment/CameraMethodPanel.tsx?raw"),
-  YouTubeMethodPanel: () => import("../components/enrollment/YouTubeMethodPanel.tsx?raw"),
+  VideoMethodPanel: () => import("../components/enrollment/VideoMethodPanel.tsx?raw"),
   ImageMethodPanel: () => import("../components/enrollment/ImageMethodPanel.tsx?raw"),
   WebcamCapturePanel: () => import("../components/enrollment/WebcamCapturePanel.tsx?raw"),
   CreatePersonDialog: () => import("../components/enrollment/CreatePersonDialog.tsx?raw"),
@@ -87,5 +87,22 @@ describe("Object URL lifecycle in the enrollment flow", () => {
     // The F5 regression: allocation inside JSX scales with render count.
     expect(code).not.toMatch(/src=\{URL\.createObjectURL/);
     expect(code).not.toMatch(/<img[^>]*URL\.createObjectURL/s);
+  });
+
+  it("VideoMethodPanel releases the video it played, and its faces, when it goes", async () => {
+    const code = await sourceOf("VideoMethodPanel");
+    // A replaced video's URL goes before the new one is made.
+    const open = code.slice(code.indexOf("const openFile"), code.indexOf("const onDrop"));
+    expect(open).toMatch(/revokeObjectURL\(videoUrlRef\.current\)[\s\S]*createObjectURL\(file\)/);
+    // And on unmount: the video and the faces it shows.
+    const cleanup = /return\s*\(\)\s*=>\s*\{[^}]*revokeObjectURL\(videoUrlRef\.current\)[\s\S]*?revokeObjectURL\(f\.thumbnail\)/;
+    expect(cleanup.test(code)).toBe(true);
+  });
+
+  it("VideoMethodPanel hands the parent its own URL, not the one it displays", async () => {
+    const code = await sourceOf("VideoMethodPanel");
+    const addSelected = code.slice(code.indexOf("const handleAddSelected"), code.indexOf("const faceTileItems"));
+    expect(addSelected).toContain("URL.createObjectURL(f.blob)");
+    expect(addSelected).not.toMatch(/thumbnail:\s*f\.thumbnail/);
   });
 });

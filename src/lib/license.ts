@@ -69,16 +69,36 @@ interface StatusReply {
   server_id?: string;
 }
 
+/** How long a call to the licence service may take before it counts as not answered. */
+export const LICENCE_CALL_TIMEOUT_MS = 20_000;
+
+async function send(path: string, init: RequestInit, token: string | undefined): Promise<Response> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), LICENCE_CALL_TIMEOUT_MS);
+  try {
+    return await fetch(`${API_BASE}${path}`, {
+      ...init,
+      signal: abort.signal,
+      headers: {
+        "Content-Type": "application/json",
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${token ?? SUPABASE_ANON_KEY}`,
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function call(path: string, init: RequestInit = {}): Promise<StatusReply> {
   const { data: { session } } = await supabase.auth.getSession();
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      apikey: SUPABASE_ANON_KEY,
-      Authorization: `Bearer ${session?.access_token ?? SUPABASE_ANON_KEY}`,
-    },
-  });
+  let res = await send(path, init, session?.access_token);
+  // A sign-in that ran out while the computer slept or the page waited in the
+  // background (its renewal timer slowed): renewed, and asked once more.
+  if (res.status === 401 && session) {
+    const { data: renewed } = await supabase.auth.refreshSession();
+    if (renewed.session?.access_token) res = await send(path, init, renewed.session.access_token);
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data?.error || `The licence service answered ${res.status}`);
   return data as StatusReply;

@@ -23,6 +23,7 @@ import {
 import { holdBrowserModelWarmup, warmupRecognitionPipeline } from "@/lib/preloader";
 import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
+import { storeEventPhoto } from "@/lib/eventPhotoStore";
 
 // FUNC_URL and ANON_KEY used for per-face embedding/identify calls.
 // In offline mode, route to the local inference server instead of the cloud edge function.
@@ -312,27 +313,14 @@ function captureUnmirroredFrame(video: HTMLVideoElement): string | null {
   return canvas.toDataURL("image/jpeg", 0.9);
 }
 
-/** Upload detected face crop to storage, return public URL */
-async function uploadDetectedFace(tenantId: string, faceDataUrl: string): Promise<string | null> {
-  try {
-    const res = await fetch(faceDataUrl);
-    const blob = await res.blob();
-    const path = `match-captures/${tenantId}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.jpg`;
-    const { error } = await supabase.storage.from("enrollment-images").upload(path, blob, {
-      contentType: "image/jpeg",
-    });
-    if (error) {
-      console.warn("[Recognition] Thumbnail upload failed:", error.message);
-      return null;
-    }
-    const { data: signedData, error: signErr } = await supabase.storage
-      .from("enrollment-images")
-      .createSignedUrl(path, 600); // 10 min TTL
-    if (signErr || !signedData?.signedUrl) return null;
-    return signedData.signedUrl;
-  } catch {
-    return null;
-  }
+/** A webcam event's metadata: where it was seen, and its photo's storage path (for a new link later). */
+function webcamMetadata(trackId: string, photoPath: string | null): Record<string, string> {
+  return {
+    camera_name: "Local Webcam",
+    source: "webcam",
+    track_id: trackId,
+    ...(photoPath ? { thumbnail_path: photoPath } : {}),
+  };
 }
 
 // Module-level singletons (survive re-renders, reset on page reload)
@@ -805,7 +793,8 @@ export function useWebcamRecognition(
 
       // Persist match event (fire-and-forget) with cooldown
       if (canEmitEvent(currentMatch.personId) && !isOfflineMode) {
-        uploadDetectedFace(tenantId, identityThumb).then((thumbUrl) => {
+        // The photo as the devices keep theirs: its path, and a link for 30 days.
+        storeEventPhoto(tenantId, identityThumb).then((photo) => {
           supabase
             .from("verification_logs")
             .insert({
@@ -815,8 +804,8 @@ export function useWebcamRecognition(
               confidence: currentMatch.confidence,
               matched: true,
               mode: "identify",
-              thumbnail_url: thumbUrl,
-              metadata: { camera_name: "Local Webcam", source: "webcam", track_id: trackId },
+              thumbnail_url: photo.url,
+              metadata: webcamMetadata(trackId, photo.path),
             })
             .then(({ error: logErr }) => {
               if (logErr) console.warn("[Recognition] Failed to persist match event:", logErr.message);
@@ -845,20 +834,24 @@ export function useWebcamRecognition(
         // One event per unknown face (the cache merges repeat sightings for
         // 10 minutes), as the dashboard's "unknown today" counts them.
         if (!isOfflineMode && canEmitEvent(`unknown_${unkRecord.key}`)) {
-          supabase
-            .from("verification_logs")
-            .insert({
-              tenant_id: tenantId,
-              person_id: null,
-              camera_id: null,
-              confidence: 0,
-              matched: false,
-              mode: "identify",
-              metadata: { camera_name: "Local Webcam", source: "webcam", track_id: trackId },
-            })
-            .then(({ error: logErr }) => {
-              if (logErr) console.warn("[Recognition] Failed to persist unknown event:", logErr.message);
-            });
+          // With its photo, as a match: Event History shows the face.
+          storeEventPhoto(tenantId, identityThumb).then((photo) => {
+            supabase
+              .from("verification_logs")
+              .insert({
+                tenant_id: tenantId,
+                person_id: null,
+                camera_id: null,
+                confidence: 0,
+                matched: false,
+                mode: "identify",
+                thumbnail_url: photo.url,
+                metadata: webcamMetadata(trackId, photo.path),
+              })
+              .then(({ error: logErr }) => {
+                if (logErr) console.warn("[Recognition] Failed to persist unknown event:", logErr.message);
+              });
+          });
         }
       } else {
         const existingIdx = detectionsRef.current.findIndex((d) => d.id === `unknown_${unkRecord.key}`);

@@ -8,7 +8,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 
@@ -102,6 +102,16 @@ function renderAt(path = "/alerts") {
 
 const listCalls = () => h.rpc.mock.calls.filter(([fn]) => fn === "alert_list").map(([, args]) => args as Record<string, unknown>);
 
+// Midday: the sample's times (minutes ago) are all today, whenever the tests run.
+// Only the date is pinned; timers run as usual.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 18, 12, 0, 0));
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(() => {
   localStorage.clear();
   h.role = "admin";
@@ -150,7 +160,7 @@ describe("the Alerts page", () => {
     expect(detail).toHaveTextContent("Manual verification required — not a confirmed match.");
     expect(detail).toHaveTextContent("Alex Morgan");
     expect(detail).toHaveTextContent("3 times, last at");
-    expect(within(detail).getByRole("img", { name: "Reference image" })).toHaveAttribute("src", "/reference.jpg");
+    expect(within(detail).getByRole("img", { name: "Reference image" })).toHaveAttribute("src", expect.stringMatching(/\/reference\.jpg$/));
     await waitFor(() => expect(screen.getByTestId("alert-activity")).toHaveTextContent("Seen again at Main Entrance"));
     expect(screen.getByTestId("alert-activity")).toHaveTextContent("Alert createdToday");
     expect(screen.getByTestId("alert-activity")).toHaveTextContent("Awaiting manual verification");
@@ -267,7 +277,7 @@ describe("everyone a camera recognises", () => {
     expect(row).toHaveTextContent("East Lobby · Lobby AI box");
     expect(row).toHaveTextContent("Low");
     expect(screen.getByTestId("alert-count-a5")).toHaveTextContent("4 sightings");
-    expect(row.querySelector("img")).toHaveAttribute("src", "/visit.jpg");
+    expect(row.querySelector("img")).toHaveAttribute("src", expect.stringMatching(/\/visit\.jpg$/));
     // A watchlist match counts its sightings too; a camera that went offline has none to count.
     expect(screen.getByTestId("alert-count-a1")).toHaveTextContent("3 sightings");
     expect(screen.queryByTestId("alert-count-a2")).not.toBeInTheDocument();
@@ -279,8 +289,8 @@ describe("everyone a camera recognises", () => {
     expect(detail).not.toHaveTextContent("Manual verification required");
     expect(detail).toHaveTextContent("Sam Lee");
     expect(detail).toHaveTextContent("4 times, last at");
-    expect(within(detail).getByRole("img", { name: "Detected face" })).toHaveAttribute("src", "/visit.jpg");
-    expect(within(detail).getByRole("img", { name: "Reference image" })).toHaveAttribute("src", "/reference.jpg");
+    expect(within(detail).getByRole("img", { name: "Detected face" })).toHaveAttribute("src", expect.stringMatching(/\/visit\.jpg$/));
+    expect(within(detail).getByRole("img", { name: "Reference image" })).toHaveAttribute("src", expect.stringMatching(/\/reference\.jpg$/));
     await waitFor(() => expect(screen.getByTestId("alert-activity")).toHaveTextContent("Seen again at Server room"));
     expect(screen.getByTestId("alert-activity")).not.toHaveTextContent("Awaiting manual verification");
     expect(within(detail).getByRole("button", { name: "Acknowledge" })).toBeEnabled();
