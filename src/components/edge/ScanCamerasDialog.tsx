@@ -20,9 +20,8 @@ import {
 import type { CameraRow } from "@/hooks/useCameras";
 import { useLicense } from "@/contexts/LicenseContext";
 import { agentAtLeast, EDGE_ROLES, modeStates, type EdgeRole, type ModeState } from "@/lib/edgeInstall";
-import {
-  cameraName, describeStream, foundDevices, sameStream, STREAM_CHOICE_AGENT, streamLabel, type CheckStatus, type FoundDevice,
-} from "./helpers";
+import { cameraName, foundDevices, type CheckStatus, type FoundDevice } from "./helpers";
+import { describeStream, distinctStreams, sameStream, STREAM_CHOICE_AGENT, streamLabel } from "./streamChoice";
 import { CameraCheckResult } from "./CameraCheck";
 
 interface Props {
@@ -90,7 +89,7 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
   const onProbe = useCallback(
     (k: string) => (p: CameraProbe) => {
       if (p.streams?.length) {
-        const list = p.streams;
+        const list = distinctStreams(p.streams);
         setStreamLists((prev) => (JSON.stringify(prev[k]) === JSON.stringify(list) ? prev : { ...prev, [k]: list }));
         return;
       }

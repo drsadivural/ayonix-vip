@@ -3,7 +3,7 @@
  * device, the Devices tree's nodes, and reading a scan's result.
  */
 import { Cpu, HardDrive, Router } from "lucide-react";
-import type { CameraProbe, CameraStream, Gateway, GatewayCommand, InstallAction, InstallJob } from "@/hooks/useGateways";
+import type { CameraProbe, Gateway, GatewayCommand, InstallAction, InstallJob } from "@/hooks/useGateways";
 import type { CameraRow } from "@/hooks/useCameras";
 import type { CameraRunStats, EdgeKind } from "@/lib/edgeInstall";
 
@@ -100,49 +100,6 @@ export function describeProbe(p: CameraProbe): { label: string; value: string }[
   }
   if (typeof p.connect_ms === "number") out.push({ label: "Answers in", value: `${(p.connect_ms / 1000).toFixed(1)} s` });
   return out;
-}
-
-/** The agent from which a camera check lists the camera's streams, to choose one. */
-export const STREAM_CHOICE_AGENT = "1.0.100";
-
-/** A stream's name in words: the camera's own ("mainStream", "Profile_2") made plain where it says which it is. */
-export function streamLabel(s: Pick<CameraStream, "name">): string {
-  const n = s.name || "";
-  if (/main/i.test(n)) return "Main stream";
-  if (/sub/i.test(n)) return "Sub stream";
-  if (/third|3rd/i.test(n)) return "Third stream";
-  return n || "Stream";
-}
-
-/** What a stream gives, as far as the camera said: picture, codec, frame rate, bitrate. */
-export function describeStream(s: CameraStream): string {
-  const parts: string[] = [];
-  if (s.width && s.height) parts.push(`${s.width} × ${s.height}`);
-  if (s.codec) parts.push(s.codec);
-  if (s.fps) parts.push(`${s.fps} fps`);
-  if (s.bitrate_kbps) parts.push(s.bitrate_kbps >= 1000 ? `${(s.bitrate_kbps / 1000).toFixed(1)} Mbit/s` : `${s.bitrate_kbps} kbit/s`);
-  return parts.join(" · ");
-}
-
-const DEFAULT_PORTS: Record<string, string> = { "rtsp:": "554", "rtsps:": "322", "http:": "80", "https:": "443" };
-
-/** Whether two addresses open the same stream: as the device decides (edge/streams.py same_stream). */
-export function sameStream(a: string | null | undefined, b: string | null | undefined): boolean {
-  if (!a || !b) return false;
-  let ua: URL, ub: URL;
-  try {
-    ua = new URL(a);
-    ub = new URL(b);
-  } catch {
-    return a === b;
-  }
-  const port = (u: URL) => u.port || DEFAULT_PORTS[u.protocol] || "";
-  if (ua.hostname.toLowerCase() !== ub.hostname.toLowerCase() || port(ua) !== port(ub)) return false;
-  if (ua.pathname.replace(/\/+$/, "") !== ub.pathname.replace(/\/+$/, "")) return false;
-  const pairs = (u: URL) => new Set([...u.searchParams].map(([k, v]) => `${k.toLowerCase()}=${v}`));
-  const qa = pairs(ua), qb = pairs(ub);
-  const within = (x: Set<string>, y: Set<string>) => [...x].every((p) => y.has(p));
-  return within(qa, qb) || within(qb, qa);
 }
 
 /** Why a check failed, in words (an agent too old for the check says so). */

@@ -93,7 +93,8 @@ vi.mock("@/contexts/LicenseContext", () => ({
 
 import GatewaysSettings from "@/pages/GatewaysSettings";
 import { ApiError } from "@/hooks/useGateways";
-import { checkError, describeProbe, describeStream, installOutcome, sameStream, streamLabel } from "@/components/edge/helpers";
+import { checkError, describeProbe, installOutcome } from "@/components/edge/helpers";
+import { describeStream, distinctStreams, sameStream, streamLabel } from "@/components/edge/streamChoice";
 import { jobProgress } from "@/components/edge/jobProgress";
 import { updatedDeviceBack } from "@/lib/deviceJobs";
 import type { InstallJob } from "@/hooks/useGateways";
@@ -635,6 +636,16 @@ describe("a device and its cameras, once added", () => {
       expect(h.checks[1].params).toEqual(expect.objectContaining({ rtsp_url: SUB }));
     });
 
+    it("lists each stream once, under a plain name", async () => {
+      const dialog = await checking();
+      const twin = { ...STREAMS[0], token: "hdwitnessP", name: "hdwitnessP", stream: MAIN.replace("Profile_1", "hdwitnessP") };
+      h.commands["check-1"] = { status: "DONE", result: { ...SHOT, width: 3840, height: 2160, stream: MAIN, streams: [...STREAMS, twin] } };
+      poll(dialog);
+      const picker = await within(dialog).findByRole("group", { name: "Stream for 192.168.1.64" });
+      expect(within(picker).getAllByRole("radio")).toHaveLength(2);
+      expect(picker).not.toHaveTextContent("hdwitness");
+    });
+
     it("needs an agent that lists streams: an older one says to update it", async () => {
       const dialog = await checking("1.0.99");
       h.commands["check-1"] = { status: "DONE", result: { ...SHOT, width: 3840, height: 2160, stream: MAIN } };
@@ -794,6 +805,8 @@ describe("a camera's streams in words", () => {
     expect(streamLabel({ name: "mainStream" })).toBe("Main stream");
     expect(streamLabel({ name: "subStream" })).toBe("Sub stream");
     expect(streamLabel({ name: "thirdStream" })).toBe("Third stream");
+    expect(streamLabel({ name: "secondStream" })).toBe("Second stream");
+    expect(streamLabel({ name: "MediaProfile_Channel1_SubStream1" })).toBe("Sub stream");
     expect(streamLabel({ name: "MediaProfile00001" })).toBe("MediaProfile00001");
   });
 
@@ -801,6 +814,29 @@ describe("a camera's streams in words", () => {
     expect(describeStream({ name: "x", stream: "rtsp://a/1", width: 3840, height: 2160, codec: "H.265", fps: 25, bitrate_kbps: 6144 }))
       .toBe("3840 × 2160 · H.265 · 25 fps · 6.1 Mbit/s");
     expect(describeStream({ name: "Sub stream", stream: "rtsp://a/2" })).toBe("");
+  });
+
+  it("are listed once: profiles a video system added to the camera, on its own streams, are left out", () => {
+    // As a camera with HD Witness profiles lists them (fictional address).
+    const at = (ch: number, profile: string) => `rtsp://192.0.2.10:554/Streaming/Channels/${ch}?transportmode=unicast&profile=${profile}`;
+    const s = (name: string, ch: number, w: number, h: number, fps: number, dflt = false) =>
+      ({ name, stream: at(ch, name), width: w, height: h, codec: "H.264", fps, default: dflt });
+    const listed = distinctStreams([
+      s("mainStream", 101, 3840, 2160, 23, true), s("secondStream", 102, 720, 480, 7), s("thirdStream", 103, 720, 480, 7),
+      s("hdwitnessS", 102, 720, 480, 7), s("hdwitnessP", 101, 3840, 2160, 23, true),
+    ]);
+    expect(listed.map((x) => [x.name, x.default])).toEqual([["mainStream", true], ["secondStream", false], ["thirdStream", false]]);
+    // A twin that was the default makes the stream kept the default.
+    expect(distinctStreams([s("mainStream", 101, 3840, 2160, 23), s("hdwitnessP", 101, 3840, 2160, 23, true)])[0].default).toBe(true);
+  });
+
+  it("are not merged when they differ: a maker's main and sub stream, or one profile's other picture", () => {
+    const dahua = (subtype: number, w: number, h: number) =>
+      ({ name: `MediaProfile0000${subtype}`, stream: `rtsp://192.0.2.11:554/cam/realmonitor?channel=1&subtype=${subtype}&unicast=true`, width: w, height: h, codec: "H.264", fps: 15 });
+    expect(distinctStreams([dahua(0, 2560, 1440), dahua(1, 640, 480)])).toHaveLength(2);
+    const axis = (profile: string, w: number, h: number) =>
+      ({ name: profile, stream: `rtsp://192.0.2.12/onvif-media/media.amp?profile=${profile}`, width: w, height: h, codec: "H.264", fps: 25 });
+    expect(distinctStreams([axis("profile_1_h264", 1920, 1080), axis("profile_2_h264", 640, 360)])).toHaveLength(2);
   });
 
   it("are known by their address, as the device knows them", () => {
