@@ -110,9 +110,17 @@ EOF
 
 # ── 2. The images ──────────────────────────────────────────
 step "Building ayonix-frs/server:$TAG (engine, compiled) and ayonix-frs/web:$TAG (console)"
-docker build -q -f "$SRC/docker/Dockerfile.offline" -t "ayonix-frs/server-src:$TAG" "$SRC" >/dev/null
-docker build -q -f "$HERE/server.Dockerfile" --build-arg "BASE=ayonix-frs/server-src:$TAG" -t "ayonix-frs/server:$TAG" "$HERE" >/dev/null
-docker build -q -f "$SRC/deploy/tencent/web.Dockerfile" -t "ayonix-frs/web:$TAG" "$SRC" >/dev/null
+# Quiet, but a failed build shows its end.
+build_image() {
+  local log="$WORK/build-$1.log"
+  shift
+  docker build --progress=plain "$@" > "$log" 2>&1 && return 0
+  tail -n 40 "$log" >&2
+  die "the image build failed (its last lines are above)"
+}
+build_image server-src -f "$SRC/docker/Dockerfile.offline" -t "ayonix-frs/server-src:$TAG" "$SRC"
+build_image server -f "$HERE/server.Dockerfile" --build-arg "BASE=ayonix-frs/server-src:$TAG" -t "ayonix-frs/server:$TAG" "$HERE"
+build_image web -f "$SRC/deploy/tencent/web.Dockerfile" -t "ayonix-frs/web:$TAG" "$SRC"
 docker image rm "ayonix-frs/server-src:$TAG" >/dev/null 2>&1 || true
 # No source in the engine: not one .py file of ours.
 left="$(docker run --rm --entrypoint sh "ayonix-frs/server:$TAG" -c 'find /app -name "*.py" | head -5')"

@@ -9,7 +9,8 @@
 #   docker build -f packaging/server.Dockerfile --build-arg BASE=ayonix-frs/server-src:TAG -t ayonix-frs/server:TAG packaging
 ARG BASE
 FROM ${BASE} AS build
-RUN pip install --no-cache-dir cython==3.0.11
+# setuptools: Python 3.12 has no distutils, which cythonize builds with.
+RUN pip install --no-cache-dir cython==3.0.11 setuptools==75.6.0
 WORKDIR /app
 # Built as part of the package (app/__init__.py), so its relative imports hold.
 RUN cythonize -3 -q -i app/licence.py app/edition.py \
