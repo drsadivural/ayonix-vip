@@ -106,9 +106,9 @@ node scripts/generate-license.mjs --clock-reset FRSC-eyJtIjoi...
 ```
 
 The customer pastes the reset in the licence box like a key. A reset works
-once, within a week, only on that machine, and only while its clock is still
-where the code says; it brings the server's clock mark back to now, never
-earlier. A clock that is simply behind needs no reset: setting it right is
+once, only on that machine, within a week of the code being taken (as the
+server's own clock counts that week), and not after another reset; it brings
+the server's clock mark back to when you issued it, never earlier. A clock that is simply behind needs no reset: setting it right is
 enough (the generator says so).
 
 ## 5. The signing key

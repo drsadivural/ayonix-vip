@@ -143,7 +143,7 @@ itself. Setting the clock back never extends a licence.
 If the clock was once set far **ahead** by mistake and is right again now, the
 License page shows a **clock code** (it starts with `FRSC-`). Send it to
 Ayonix: you receive a clock reset, which you paste in the licence box like a
-key. It can be used once, on this PC.
+key. It can be used once, on this PC, within a week.
 
 ### 4.4 Renewing
 

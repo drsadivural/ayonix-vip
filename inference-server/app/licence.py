@@ -525,6 +525,11 @@ def parse_time(text: object) -> Optional[float]:
     return t.timestamp()
 
 
+# How long a clock code is good for a reset, as the engine's own clock counts:
+# the mark moves on with real time while the clock is behind it.
+RESET_WINDOW = 7 * 86400.0
+
+
 class Clock:
     """The latest time this machine has been seen at, and how far behind it the clock is."""
 
@@ -601,14 +606,21 @@ class Clock:
         return float(self._load().get("hwm") or 0.0)
 
     def reset(self, reset_id: str, reset_from: float, reset_to: float) -> Tuple[bool, str]:
-        """Bring the mark back down to reset_to: only from exactly reset_from, once per reset."""
+        """Bring the mark back down to reset_to, once per reset.
+
+        The clock code showed the mark at reset_from. While the clock is behind
+        the mark, the mark moves on with real time, so by the time the reset
+        comes it is past reset_from: it is taken for up to RESET_WINDOW after.
+        A mark below reset_from (another reset since) refuses it.
+        """
         with self.lock:
             st = self._load()
             done = list(st.get("resets") or [])
             if reset_id in done:
                 return False, "This clock reset has been used already."
             hwm = float(st.get("hwm") or 0.0)
-            if abs(hwm - reset_from) > 2.0:
+            since = hwm - reset_from
+            if since < -2.0 or since > RESET_WINDOW:
                 return False, ("This clock reset is for another state of this server's clock: ask for a new one "
                                f"(this server's mark is {_iso(hwm)}).")
             st.update({"hwm": reset_to, "est": reset_to, "anchored": False, "resets": (done + [reset_id])[-50:]})

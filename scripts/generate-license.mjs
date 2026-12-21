@@ -33,9 +33,10 @@
  *   --clock-reset CODE a clock reset, for a server whose clock was set far
  *                      ahead once by mistake and now refuses its licence after
  *                      the clock was put right: the clock code its License page
- *                      shows (FRSC-...). Valid for a week, once, on that machine,
- *                      and only while its clock's mark is still where the code
- *                      says; it can only bring the mark back to now.
+ *                      shows (FRSC-...). Once, on that machine, within a week of
+ *                      the code being taken (as that server's own clock counts),
+ *                      and not after another reset; it can only bring the mark
+ *                      back to now.
  *   --customer NAME    shown on the console's License page
  *   --edition NAME     Enterprise (default), Local or Trial
  *   --keys FILE        the signing key (default ~/.ayonix-license-keys.json)

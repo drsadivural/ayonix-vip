@@ -291,6 +291,44 @@ def test_a_clock_reset_brings_the_mark_back_once_and_only_from_where_it_was(vend
     assert licence.apply_clock_reset(v2(vendor), identity=MACHINE_A, clk=clk) == (False, "That is a licence, not a clock reset.")
 
 
+def _reset_for(vendor, mark, rid="reset-2"):
+    return vendor({"type": "clock-reset", "licenseId": rid, "product": "FRS",
+                   "machine": {"v": 2, "parts": [list(p) for p in licence.machine_parts(MACHINE_A)]},
+                   "resetFrom": licence._iso(mark), "resetTo": licence._iso(NOW),
+                   "issuedUtc": licence._iso(NOW), "expiryUtc": licence._iso(NOW + 7 * DAY)})
+
+
+def test_a_clock_reset_holds_though_the_mark_moved_on_since_the_code(vendor, clk):
+    clk.tick(now=NOW + 30 * DAY)  # once far ahead
+    clk.fake.up += 60
+    assert clk.tick(now=NOW)["problem"] == "clock"
+    code_mark = clk.mark()  # what the License page's clock code shows
+    # The vendor answers hours later; the server checked its licence meanwhile.
+    for _ in range(5):
+        clk.fake.up += 3600
+        clk.tick(now=NOW + 3600)
+    assert clk.mark() > code_mark + 4 * 3600
+    ok, said = licence.apply_clock_reset(_reset_for(vendor, code_mark), identity=MACHINE_A, clk=clk)
+    assert ok, said
+    clk.fake.up += 60
+    assert clk.tick(now=NOW + 5 * 3600 + 60)["problem"] is None
+
+
+def test_a_clock_reset_is_refused_a_week_after_its_code_or_after_another_reset(vendor, clk):
+    clk.tick(now=NOW + 30 * DAY)
+    clk.fake.up += 60
+    clk.tick(now=NOW)
+    code_mark = clk.mark()
+    clk.fake.up += 8 * DAY
+    clk.tick(now=NOW + 8 * DAY)
+    late = licence.apply_clock_reset(_reset_for(vendor, code_mark, "late"), identity=MACHINE_A, clk=clk)
+    assert late[0] is False and "another state" in late[1]
+    # A newer code's reset brings the mark down; an older code is then stale.
+    assert licence.apply_clock_reset(_reset_for(vendor, clk.mark(), "newer"), identity=MACHINE_A, clk=clk)[0]
+    stale = licence.apply_clock_reset(_reset_for(vendor, code_mark, "older"), identity=MACHINE_A, clk=clk)
+    assert stale[0] is False
+
+
 def test_the_clock_code_names_the_machine_and_the_mark(clk):
     clk.tick(now=NOW)
     code = licence.clock_code(MACHINE_A, clk)
