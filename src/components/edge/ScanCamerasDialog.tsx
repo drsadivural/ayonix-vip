@@ -3,7 +3,9 @@
  * Hikvision SADP, Dahua) or given by their stream address, with the login it
  * uses for them and what it does with their faces. Before adding, Check has
  * the device open each camera and show a snapshot, to confirm it is the right
- * one, with its frame rate, bitrate and how fast it answers.
+ * one, with its frame rate, bitrate and how fast it answers. The check lists
+ * the camera's streams (main, sub...: agents from 1.0.100) to choose one; the
+ * chosen one is checked again, and the camera is added with it.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -11,11 +13,15 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { useAddEdgeCamera, useCreateCommand, useEdgeGallery, usePollCommand, useStartCheck, type Gateway } from "@/hooks/useGateways";
+import {
+  useAddEdgeCamera, useCreateCommand, useEdgeGallery, usePollCommand, useStartCheck,
+  type CameraProbe, type CameraProbeParams, type CameraStream, type Gateway,
+} from "@/hooks/useGateways";
 import type { CameraRow } from "@/hooks/useCameras";
 import { useLicense } from "@/contexts/LicenseContext";
-import { EDGE_ROLES, modeStates, type EdgeRole, type ModeState } from "@/lib/edgeInstall";
+import { agentAtLeast, EDGE_ROLES, modeStates, type EdgeRole, type ModeState } from "@/lib/edgeInstall";
 import { cameraName, foundDevices, type CheckStatus, type FoundDevice } from "./helpers";
+import { describeStream, distinctStreams, sameStream, STREAM_CHOICE_AGENT, streamLabel } from "./streamChoice";
 import { CameraCheckResult } from "./CameraCheck";
 
 interface Props {
@@ -66,12 +72,37 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
   const startCheck = useStartCheck();
   const [checks, setChecks] = useState<Record<string, string>>({});
   const [statuses, setStatuses] = useState<Record<string, CheckStatus>>({});
+  // Each camera's streams (from its first check), and the one chosen, by its address.
+  const [streamLists, setStreamLists] = useState<Record<string, CameraStream[]>>({});
+  const [chosen, setChosen] = useState<Record<string, string>>({});
   const forgetChecks = () => {
     setChecks({});
     setStatuses({});
+    setStreamLists({});
+    setChosen({});
   };
   const onStatus = useCallback(
     (k: string) => (st: CheckStatus) => setStatuses((prev) => (prev[k] === st ? prev : { ...prev, [k]: st })),
+    [],
+  );
+  // A check's answer: a new camera's streams, or what the device read of a chosen one.
+  const onProbe = useCallback(
+    (k: string) => (p: CameraProbe) => {
+      if (p.streams?.length) {
+        const list = distinctStreams(p.streams);
+        setStreamLists((prev) => (JSON.stringify(prev[k]) === JSON.stringify(list) ? prev : { ...prev, [k]: list }));
+        return;
+      }
+      if (!p.stream || !p.width || !p.height) return;
+      setStreamLists((prev) => {
+        const list = prev[k];
+        const at = list?.findIndex((s) => sameStream(s.stream, p.stream) && !(s.width && s.codec)) ?? -1;
+        if (!list || at < 0) return prev;
+        const next = [...list];
+        next[at] = { ...list[at], width: list[at].width ?? p.width, height: list[at].height ?? p.height, codec: list[at].codec ?? p.codec ?? null };
+        return { ...prev, [k]: next };
+      });
+    },
     [],
   );
 
@@ -122,6 +153,17 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
   const states = modeStates(device, gallery);
   const online = device.status === "ONLINE";
   const key = (d: FoundDevice) => d.id || `${d.ip}:${d.port ?? 80}`;
+  // The stream the device checks by default, and the one to add the camera with: null for the default.
+  const defaultStream = (k: string) => streamLists[k]?.find((s) => s.default)?.stream ?? null;
+  const pickedStream = (k: string) => (chosen[k] && !sameStream(chosen[k], defaultStream(k)) ? chosen[k] : null);
+  const probeParams = (d: FoundDevice): CameraProbeParams => {
+    const picked = pickedStream(key(d));
+    return {
+      ip: d.ip, port: d.port, vendor: d.vendor ?? null, model: d.model ?? null, xaddr: d.onvif_xaddr ?? null,
+      username: username.trim() || null, password: password || null,
+      ...(picked ? { rtsp_url: picked } : {}),
+    };
+  };
 
   const toggle = (d: FoundDevice) =>
     setSelected((prev) => {
@@ -168,6 +210,8 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
               xaddr: d.onvif_xaddr ?? null,
               username: username.trim() || null,
               password: password || null,
+              // The stream chosen: kept as the camera's address. Else the device's default.
+              ...(pickedStream(key(d)) ? { rtsp_url: pickedStream(key(d)) } : {}),
             });
             done.push(name);
           } catch (e) {
@@ -197,12 +241,7 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
       ? [startCheck(device.id, { rtsp_url: manualUrl.trim() }).then((id) => { started[MANUAL] = id; })]
       : found
           .filter((x) => selected.has(key(x)))
-          .map((d) =>
-            startCheck(device.id, {
-              ip: d.ip, port: d.port, vendor: d.vendor ?? null, model: d.model ?? null, xaddr: d.onvif_xaddr ?? null,
-              username: username.trim() || null, password: password || null,
-            }).then((id) => { started[key(d)] = id; }),
-          );
+          .map((d) => startCheck(device.id, probeParams(d)).then((id) => { started[key(d)] = id; }));
     await Promise.allSettled(jobs);
     setStatuses((prev) => {
       const next = { ...prev };
@@ -211,6 +250,30 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
     });
     setChecks((prev) => ({ ...prev, ...started }));
   };
+
+  // Another stream: the device checks it, and the camera is added with it.
+  const chooseStream = (d: FoundDevice, s: CameraStream) => {
+    const k = key(d);
+    if (sameStream(chosen[k] ?? defaultStream(k), s.stream)) return;
+    setChosen((prev) => ({ ...prev, [k]: s.stream }));
+    const params: CameraProbeParams = { ...probeParams(d) };
+    if (sameStream(s.stream, defaultStream(k))) delete params.rtsp_url;
+    else params.rtsp_url = s.stream;
+    startCheck(device.id, params).then(
+      (id) => {
+        setStatuses((prev) => {
+          const next = { ...prev };
+          delete next[k];
+          return next;
+        });
+        setChecks((prev) => ({ ...prev, [k]: id }));
+      },
+      () => undefined,
+    );
+  };
+  // Agents before 1.0.100 check one stream and list none.
+  const oldAgent = !agentAtLeast(device.version, STREAM_CHOICE_AGENT);
+  const checkedWithoutStreams = !manual && oldAgent && toCheck.some((k) => statuses[k] === "ok" && !streamLists[k]);
 
   const scanState = !online
     ? { title: "Device offline", detail: "The scan runs when it reconnects." }
@@ -295,7 +358,7 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
                   </div>
 
                   {found.length > 0 && (
-                    <div className="max-h-80 divide-y divide-border/40 overflow-y-auto rounded-md border border-border/60">
+                    <div className="max-h-[30rem] divide-y divide-border/40 overflow-y-auto rounded-md border border-border/60">
                       {found.map((d) => {
                         const k = key(d);
                         const already = onDevice.has(d.ip);
@@ -322,8 +385,23 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
                                 {already ? " · already on this device" : ""}
                               </p>
                               {selected.has(k) && checks[k] && (
-                                <div className="mt-2">
-                                  <CameraCheckResult commandId={checks[k]} compact offline={!online} onStatus={onStatus(k)} />
+                                <div className="mt-2 space-y-2">
+                                  <CameraCheckResult
+                                    commandId={checks[k]}
+                                    compact
+                                    offline={!online}
+                                    onStatus={onStatus(k)}
+                                    onProbe={onProbe(k)}
+                                  />
+                                  {(streamLists[k]?.length ?? 0) > 1 && (
+                                    <StreamPicker
+                                      name={`stream-${k}`}
+                                      label={`Stream for ${d.ip}`}
+                                      streams={streamLists[k]}
+                                      selected={chosen[k] ?? defaultStream(k)}
+                                      onChoose={(s) => chooseStream(d, s)}
+                                    />
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -441,6 +519,11 @@ export function ScanCamerasDialog({ device, existing, onClose }: Props) {
                   : "Check first: the device opens each camera and shows what it sees, with its frame rate, bitrate and how fast it answers."}
               </p>
             )}
+            {checkedWithoutStreams && (
+              <p className="text-muted-foreground">
+                To choose a camera&apos;s stream (main or sub, and so its resolution), update {device.name}&apos;s agent: Modify → Update the agent.
+              </p>
+            )}
             {overLicence && (
               <p role="alert" className="text-destructive">
                 {free === 0
@@ -554,5 +637,37 @@ function ModeCard({ role, selected, state, onSelect }: { role: EdgeRole; selecte
         )}
       </span>
     </label>
+  );
+}
+
+/** A camera's streams, to choose the one it runs: the camera's own names and what each gives. */
+function StreamPicker({ name, label, streams, selected, onChoose }: {
+  name: string;
+  label: string;
+  streams: CameraStream[];
+  selected: string | null;
+  onChoose: (s: CameraStream) => void;
+}) {
+  return (
+    <fieldset className="space-y-1" aria-label={label}>
+      <legend className="text-xs font-medium text-foreground">Stream</legend>
+      {streams.map((s) => {
+        const facts = describeStream(s);
+        return (
+          <label key={s.stream} className="flex cursor-pointer items-baseline gap-2 text-xs">
+            <input
+              type="radio"
+              name={name}
+              checked={sameStream(s.stream, selected)}
+              onChange={() => onChoose(s)}
+              className="h-3.5 w-3.5 flex-shrink-0 translate-y-0.5 accent-primary"
+            />
+            <span className="text-foreground">{streamLabel(s)}</span>
+            {facts && <span className="text-muted-foreground">{facts}</span>}
+          </label>
+        );
+      })}
+      <p className="text-xs text-muted-foreground">A larger picture finds smaller faces; a smaller one asks less of the device.</p>
+    </fieldset>
   );
 }

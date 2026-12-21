@@ -24,6 +24,7 @@ logger = logging.getLogger("ayonix.onvif")
 _executor = ThreadPoolExecutor(max_workers=4)
 ONVIF_PROFILES_TIMEOUT_SEC = 20
 ONVIF_STREAM_URI_TIMEOUT_SEC = 20
+ONVIF_LIST_STREAMS_TIMEOUT_SEC = 12
 
 
 def _get_onvif_wsdl_dir() -> str | None:
@@ -415,6 +416,50 @@ def _get_stream_uri_sync(xaddr: str, username: str, password: str, profile_token
     except Exception as e:
         logger.error(f"ONVIF stream URI error: {e}")
         return {"error": str(e)}
+
+
+def _list_streams_sync(xaddr: str, username: str, password: str) -> Dict[str, Any]:
+    """Every media profile of the camera with its stream address, over one
+    ONVIF connection. The profiles are returned as the camera gave them, for
+    edge/streams.py to read their encoder (codec, size, frame rate, bitrate)."""
+    try:
+        from onvif import ONVIFCamera
+        from urllib.parse import urlparse
+
+        parsed = urlparse(xaddr)
+        wsdl_dir = _get_onvif_wsdl_dir()
+        cam_kwargs = {"wsdl_dir": wsdl_dir} if wsdl_dir else {}
+        cam = ONVIFCamera(parsed.hostname, parsed.port or 80, username, password, **cam_kwargs)
+        media = cam.create_media_service()
+        setup = {"Stream": "RTP-Unicast", "Transport": {"Protocol": "RTSP"}}
+        streams = []
+        for profile in media.GetProfiles():
+            try:
+                uri = media.GetStreamUri({"StreamSetup": setup, "ProfileToken": profile.token}).Uri
+            except Exception as e:  # one profile without a stream does not hide the others
+                logger.info("ONVIF stream URI for profile %s: %s", getattr(profile, "token", "?"), e)
+                uri = None
+            streams.append({"profile": profile, "uri": uri})
+        return {"streams": streams}
+    except Exception as e:
+        logger.error(f"ONVIF streams error: {e}")
+        return {"error": str(e)}
+
+
+async def list_streams(params: Dict[str, Any]) -> Dict[str, Any]:
+    """The camera's profiles with their stream addresses (see _list_streams_sync)."""
+    xaddr = params.get("xaddr", "")
+    if not xaddr:
+        return {"error": "xaddr required"}
+    loop = asyncio.get_event_loop()
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(_executor, _list_streams_sync, xaddr, params.get("username", ""), params.get("password", "")),
+            timeout=ONVIF_LIST_STREAMS_TIMEOUT_SEC,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("ONVIF streams timed out for %s", xaddr)
+        return {"error": f"Timed out listing the camera's streams after {ONVIF_LIST_STREAMS_TIMEOUT_SEC}s"}
 
 
 async def get_profiles(params: Dict[str, Any]) -> Dict[str, Any]:

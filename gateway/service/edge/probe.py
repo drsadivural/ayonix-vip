@@ -13,6 +13,12 @@ The command is CAMERA_PROBE (main.py). Its parameters are either
 {camera_id} — a camera this device hosts, with the credentials the server
 gave it — or what the console knows of a new one: {ip, port, vendor, model,
 xaddr, channel_number, rtsp_url, username, password}.
+
+A new camera given by its address and login also says which streams it
+offers ("streams": its ONVIF profiles, or its maker's main and sub streams,
+each with its address without the login and what it streams), the one
+checked marked "default": the console lets the user choose, and checks the
+chosen one again by its address (rtsp_url).
 """
 from __future__ import annotations
 
@@ -26,7 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 
-from .streams import resolve_stream_url
+from .streams import camera_streams, resolve_stream_url, same_stream, stream_url, with_credentials
 
 SNAPSHOT_WIDTH = 640
 MEASURE_SECONDS = 3
@@ -230,7 +236,33 @@ async def probe_camera(params: Dict[str, Any], edge: Any = None) -> Dict[str, An
     else:
         cam = {k: params.get(k) for k in _CAMERA_FIELDS if params.get(k) not in (None, "")}
         live = None
-    url = await resolve_stream_url(cam)
+    # A new camera given by its address and login: the streams it offers, to
+    # choose one (asked while its default stream is checked). One given by a
+    # stream address is that stream.
+    listing = asyncio.ensure_future(camera_streams(cam)) if not camera_id and not cam.get("rtsp_url") else None
+    url = stream_url(cam)
+    streams: List[Dict[str, Any]] = []
+    if url is None and listing is not None:
+        # Only ONVIF knows its address: its first profile, the main stream.
+        streams, listing = await listing, None
+        if streams:
+            url = with_credentials(streams[0]["stream"], cam.get("username"), cam.get("password"))
+    elif url is None:
+        url = await resolve_stream_url(cam)
+    try:
+        result = await _check_stream(url, live)
+    finally:
+        if listing is not None:
+            streams = await listing
+    if streams:
+        opened = result.get("stream")
+        result["streams"] = [{**s, "default": bool(opened) and same_stream(s["stream"], opened)} for s in streams]
+    return result
+
+
+async def _check_stream(url: Optional[str], live: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The check of one stream: from the running worker when there is one,
+    else a snapshot and a few seconds of its packets."""
     if not url:
         return {"error": "No stream address: give the camera's RTSP address, or its username and password so the device can ask the camera (ONVIF)"}
     problem = url_problem(url)
