@@ -57,7 +57,8 @@
 #                                 registry; fails if the server cannot
 #   activate <tag> --site S [--tls acme|internal|proxy] [--port N]
 #            [--https-port N] [--http-port N] [--studio-port N]
-#            [--engine ayonix|arcface] [--skip-jwt a,b] [--recreate]
+#            [--also A[,B]] [--engine ayonix|arcface] [--skip-jwt a,b]
+#            [--recreate]
 #                                 --tls proxy: another web server on this
 #                                 machine already has 80/443; the console
 #                                 listens on 127.0.0.1:N (default 8780) for
@@ -66,6 +67,11 @@
 #                                 address on other ports than 443 / 80 when
 #                                 something that cannot forward holds them
 #                                 (IIS). Kept by later deploys until changed
+#                                 --also: more addresses the console answers
+#                                 on (another IP of this machine, such as its
+#                                 Tailscale address), on the same port.
+#                                 Devices and links keep --site. Kept by
+#                                 later deploys; --also none removes them
 #                                 load the shipped images, bring the database
 #                                 up to date, start everything, make the
 #                                 administrator, and check it all answers
@@ -828,6 +834,38 @@ cmd_use_engine() {
 # ── activate ─────────────────────────────────────────────────
 valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
 
+# --also's addresses, checked and tidied: an IPv4 address or a host name each,
+# separated by commas or spaces, in lower case, each once and none the site.
+# Prints them comma-separated; fails on anything else (a port, a scheme, IPv6).
+also_list() {
+  local site="$1" list="$2" a out=""
+  # Only these characters: nothing the shell would expand when it splits them.
+  [[ "$list" =~ ^[A-Za-z0-9.,\ -]*$ ]] || return 1
+  for a in ${list//,/ }; do
+    a="$(printf '%s' "$a" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$a" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+      local n
+      for n in "${BASH_REMATCH[@]:1}"; do [ "$n" -le 255 ] || return 1; done
+    elif [[ "$a" =~ ^[0-9.]+$ ]] || ! [[ "$a" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+      # Numbers and dots that are not an IPv4 address ("1.2.3") are no name either.
+      return 1
+    fi
+    [ "$a" = "$site" ] && continue
+    case ",$out," in *",$a,"*) continue;; esac
+    out="${out:+$out,}$a"
+  done
+  printf '%s' "$out"
+}
+
+# What Caddy's site block answers for (AYONIX_LISTEN): the site and the --also
+# addresses, each with the port when it is not 443 ("a:9443, b:9443").
+listen_on() {
+  local site="$1" port="$2" also="$3" a out
+  out="$site${port:+:$port}"
+  for a in ${also//,/ }; do out="$out, $a${port:+:$port}"; done
+  printf '%s' "$out"
+}
+
 # The devices' built-in face engine (ArcFace, gateway/service/edge/arcface.py)
 # where its two model files are installed here (install-arcface): Caddy serves
 # them to devices at /edge/models/arcface/, each with its SHA-256 beside it;
@@ -854,7 +892,7 @@ device_engine_setup() {
 
 cmd_activate() {
   local tag="$1" site="" tls="" port="" https_port="" http_port="" studio_port="" engine="" skip_jwt="" recreate=""
-  local previous previous_tls public_url
+  local also="" also_given="" previous previous_tls public_url
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -864,6 +902,7 @@ cmd_activate() {
       --https-port) https_port="$2"; shift 2;;
       --http-port) http_port="$2"; shift 2;;
       --studio-port) studio_port="$2"; shift 2;;
+      --also) also="$2"; also_given=1; shift 2;;
       --engine) engine="$2"; shift 2;;
       --skip-jwt) skip_jwt="$2"; shift 2;;
       --recreate) recreate=1; shift;;
@@ -899,6 +938,17 @@ cmd_activate() {
     fi
   fi
   [ -z "$studio_port" ] || valid_port "$studio_port" || die "--studio-port wants a port number, not '$studio_port'"
+  # More addresses for the console: kept by later deploys until given again.
+  if [ -n "$also_given" ]; then
+    [ "$also" = none ] && also=""
+  else
+    also="$(get_env AYONIX_ALSO)"
+  fi
+  also="$(also_list "$site" "$also")" \
+    || die "--also wants IPv4 addresses or host names, comma-separated, without a scheme or port (or none), not '$also'"
+  if [ "$tls" = proxy ] && [ -n "$also" ]; then
+    die "--also: behind another web server (--tls proxy), that server answers for its addresses; drop --also (--also none)"
+  fi
   # An engine elsewhere has its own files; one here needs them here.
   engine_is_external || require_engine "$engine"
 
@@ -917,13 +967,13 @@ cmd_activate() {
     set_env AYONIX_TRUSTED_PROXIES private_ranges
   else
     if [ "$https_port" = 443 ]; then
-      set_env AYONIX_LISTEN ""
+      if [ -n "$also" ]; then set_env AYONIX_LISTEN "$(listen_on "$site" "" "$also")"; else set_env AYONIX_LISTEN ""; fi
       set_env AYONIX_HTTPS_PORT ""
     else
       # Caddy listens for the site on that port (so its redirect from plain
       # HTTP names it), and Docker publishes the same port.
       public_url="https://$site:$https_port"
-      set_env AYONIX_LISTEN "$site:$https_port"
+      set_env AYONIX_LISTEN "$(listen_on "$site" "$https_port" "$also")"
       set_env AYONIX_HTTPS_PORT "$https_port"
     fi
     if [ "$http_port" = 80 ]; then set_env AYONIX_HTTP_PORT ""; else set_env AYONIX_HTTP_PORT "$http_port"; fi
@@ -931,6 +981,9 @@ cmd_activate() {
     set_env AYONIX_TRUSTED_PROXIES ""
   fi
   set_env PUBLIC_URL "$public_url"
+  # Devices, links and the certificate a browser is first given stay on the
+  # site; the console also answers on these.
+  set_env AYONIX_ALSO "$also"
   if [ -n "$studio_port" ]; then
     if [ "$studio_port" = 3000 ]; then set_env AYONIX_STUDIO_PORT ""; else set_env AYONIX_STUDIO_PORT "$studio_port"; fi
   fi

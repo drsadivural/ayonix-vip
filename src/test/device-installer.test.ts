@@ -3,6 +3,7 @@
  * on a device over SSH to add it, update it or remove its agent, and that the
  * password and key never reach a command line or the job's log.
  */
+import { execFileSync, spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
   checkHost,
@@ -13,7 +14,9 @@ import {
   installScript,
   jobIdFrom,
   LogBook,
+  reachScript,
   readPrecheck,
+  readReach,
   sudoRefusal,
   uninstallScript,
   type DeviceFacts,
@@ -123,6 +126,23 @@ describe("the install it runs", () => {
     expect(() => installScript({ server: { ...internal, ca_sha256: null }, key: KEY, facts: linux("root") })).toThrow(/fingerprint/);
   });
 
+  it("says which download failed, from where, with curl's code", () => {
+    const script = installScript({ server: internal, key: KEY, facts: linux("password") });
+    expect(script).toContain(
+      `-o ayx-ca.crt || { echo "✗ The device could not download the server's certificate from https://192.168.3.10:9443 (curl error $?)." >&2; exit 4; }`,
+    );
+    expect(script).toContain(`-o ayonix-edge.sh || { echo "✗ The device could not download the install script from https://192.168.3.10:9443 (curl error $?)." >&2; exit 4; }`);
+  });
+
+  it.runIf(hasCurl())("stops at the first download it cannot make, with that line (run in sh)", () => {
+    // A closed port on this machine: curl is refused at once (error 7); nothing is installed.
+    const script = installScript({ server: { url: "https://127.0.0.1:9", tls: "public", ca_sha256: null }, key: KEY, facts: linux("root") });
+    const run = spawnSync("sh", ["-c", script], { encoding: "utf8" });
+    expect(run.status).toBe(4);
+    // curl's own line, then the one the job shows as its error.
+    expect(run.stderr.trim().split("\n").at(-1)).toBe("✗ The device could not download the install script from https://127.0.0.1:9 (curl error 7).");
+  });
+
   it("removes the agent with its uninstaller, or by hand on a Mac", () => {
     expect(uninstallScript(linux("password"))).toMatch(/^sudo -k; sudo -S -p '' sh -c '.*\/opt\/ayonix-gateway\/uninstall\.sh --purge/);
     expect(uninstallScript({ os: "Darwin", arch: "arm64", root: true, sudo: "root" })).toMatch(/^sh -c '.*launchctl bootout system\/com\.ayonix\.gateway/);
@@ -188,5 +208,66 @@ describe("a command's parameters once the device has used them", () => {
         timeoutSec: 8,
       }),
     ).toEqual({ ip: "192.168.1.64", username: "admin", rtsp_url: "rtsp://***:***@192.168.1.64:554/live", timeoutSec: 8 });
+  });
+});
+
+function hasCurl(): boolean {
+  return spawnSync("sh", ["-c", "command -v curl"], { encoding: "utf8" }).status === 0;
+}
+
+describe("whether the device reaches this server", () => {
+  const tailnet = "https://100.112.54.44:9443";
+  const lan = "https://192.168.1.18:9443";
+
+  it("asks for the agent's version file, with curl's code and the HTTP status on one line", () => {
+    expect(reachScript({ url: `${lan}/`, tls: "internal", ca_sha256: "ab".repeat(32) })).toBe(
+      `code=$(curl -sk -o /dev/null --connect-timeout 10 --max-time 20 -w '%{http_code}' 'https://192.168.1.18:9443/edge/version.json'); printf 'reach=%s %s\\n' "$?" "$code"`,
+    );
+    expect(() => reachScript({ url: "https://x/';reboot;'", tls: "public", ca_sha256: null })).toThrow();
+  });
+
+  it.runIf(hasCurl())("prints curl's code when nothing answers (run in sh)", () => {
+    const out = execFileSync("sh", ["-c", reachScript({ url: "https://127.0.0.1:9", tls: "public", ca_sha256: null })], { encoding: "utf8" });
+    expect(out).toBe("reach=7 000\n");
+  });
+
+  it("passes a device that reaches it", () => {
+    expect(readReach("reach=0 200\n", "192.168.1.79", lan)).toBeNull();
+  });
+
+  it("says a Tailscale address is out of the device's reach, and what to do", () => {
+    const why = readReach("reach=28 000", "192.168.1.79", tailnet);
+    expect(why).toMatch(/^The device at 192\.168\.1\.79 cannot reach this server at https:\/\/100\.112\.54\.44:9443: nothing answered within 10 seconds\./);
+    expect(why).toContain("That is a Tailscale address");
+    expect(why).toContain("--site set to its address on the device's network");
+    expect(why).toContain("install Tailscale on the device");
+  });
+
+  it("says a refused or unknown address in words, with the general advice", () => {
+    const refused = readReach("reach=7 000", "10.0.0.5", lan);
+    expect(refused).toContain("cannot connect to this server at https://192.168.1.18:9443: the connection was refused, or there is no route to it.");
+    expect(refused).toContain("needs a route there");
+    expect(refused).not.toContain("Tailscale");
+    expect(readReach("reach=6 000", "10.0.0.5", "https://frs.example.com")).toMatch(/^The device at 10\.0\.0\.5 cannot look up the name in https:\/\/frs\.example\.com\./);
+    expect(readReach("reach=52 000", "10.0.0.5", lan)).toContain("(curl error 52)");
+  });
+
+  it("tells another web server, or a failed secure connection, from no route", () => {
+    expect(readReach("reach=0 404", "10.0.0.5", lan)).toBe(
+      "https://192.168.1.18:9443 answered the device at 10.0.0.5 with HTTP 404, not as this server does: is that address this server?",
+    );
+    const tls = readReach("reach=35 000", "10.0.0.5", lan);
+    expect(tls).toContain("could not open a secure connection there (curl error 35)");
+    expect(tls).not.toContain("needs a route");
+  });
+
+  it("leaves the install to report when the check printed nothing it can read", () => {
+    expect(readReach("", "10.0.0.5", lan)).toBeNull();
+    expect(readReach("sh: curl: not found", "10.0.0.5", lan)).toBeNull();
+  });
+
+  it("does not take other 100.x addresses for Tailscale's", () => {
+    expect(readReach("reach=28 000", "10.0.0.5", "https://100.20.1.1")).not.toContain("Tailscale");
+    expect(readReach("reach=28 000", "10.0.0.5", "https://100.127.255.1")).toContain("Tailscale");
   });
 });

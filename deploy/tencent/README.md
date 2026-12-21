@@ -156,6 +156,24 @@ certificate. A domain's Let's Encrypt certificate needs 80 and 443, so use
 443 --http-port 80` goes back. `--studio-port N` moves Supabase Studio off
 `127.0.0.1:3000` when something else uses that port.
 
+### More than one address
+
+`--also` makes the console answer on more addresses, on the same port:
+another IP of the machine, or another name. AI boxes and NVRs keep the
+server's own address (`TENCENT_HOST`, or `--domain`). They download their
+agent from it and report to it, so it must be an address they can reach. A
+machine that devices reach on its LAN while you reach it over Tailscale is
+deployed with the LAN address:
+
+```bash
+sudo TENCENT_HOST=192.168.1.18 deploy/tencent/deploy.sh --local \
+     --https-port 9443 --http-port 9080 --also 100.112.54.44
+```
+
+The certificate a browser is given is the LAN address's, so on the other
+address the browser also warns that the name differs. Later deploys keep the
+addresses; `--also none` removes them.
+
 ### On a Windows PC
 
 The server runs in WSL 2 there, with Windows keeping the distro running and

@@ -30,10 +30,11 @@ STUB="$NET-stub"
 WEB="$NET-web"
 BEHIND="$NET-behind"
 PORTED="$NET-ported"
+ALSO="$NET-also"
 ROOT_TMP="$(mktemp -d)"
 as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@"; fi; }
 cleanup() {
-  docker rm -f "$STUB" "$WEB" "$BEHIND" "$PORTED" >/dev/null 2>&1 || true
+  docker rm -f "$STUB" "$WEB" "$BEHIND" "$PORTED" "$ALSO" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   as_root rm -rf "$ROOT_TMP" >/dev/null 2>&1 || true
 }
@@ -74,6 +75,12 @@ elif mode == "ports":
     public, studio = "https://frs.example.com:9443", "3330"
     assert ports("web") == ["*:9080/tcp", "*:9443/tcp", "*:9443/udp"], ports("web")
     assert listen == "frs.example.com:9443", listen
+elif mode == "also":
+    # --also: the console answers on another address too, on the same port;
+    # devices and links keep the site.
+    public, studio = "https://frs.example.com:9443", "3330"
+    assert ports("web") == ["*:9080/tcp", "*:9443/tcp", "*:9443/udp"], ports("web")
+    assert listen == "frs.example.com:9443, 100.112.54.44:9443", listen
 else:
     assert ports("web") == ["*:443/tcp", "*:443/udp", "*:80/tcp"], ports("web")
     assert listen == "frs.example.com", listen
@@ -122,6 +129,7 @@ render direct
 render proxy AYONIX_LISTEN=:80 AYONIX_BIND=127.0.0.1 AYONIX_HTTP_PORT=8780 AYONIX_HTTPS_PORT=8781 AYONIX_TRUSTED_PROXIES=private_ranges
 render ports AYONIX_LISTEN=frs.example.com:9443 AYONIX_HTTPS_PORT=9443 AYONIX_HTTP_PORT=9080 AYONIX_STUDIO_PORT=3330 PUBLIC_URL=https://frs.example.com:9443
 render external AYONIX_ENGINE_URL=http://192.0.2.10:8100 AYONIX_ENGINE_REPLICAS=0
+render also "AYONIX_LISTEN=frs.example.com:9443, 100.112.54.44:9443" AYONIX_HTTPS_PORT=9443 AYONIX_HTTP_PORT=9080 AYONIX_STUDIO_PORT=3330 PUBLIC_URL=https://frs.example.com:9443
 
 # ── 1b. The engine's healthcheck ───────────────────────────
 # The command compose.yml gives ayonix-server, run against a stand-in for the
@@ -190,6 +198,27 @@ server.server_close()
 assert not healthy(payload), "healthcheck: an engine that does not answer must be unhealthy"
 print("healthcheck: %d engine states judged correctly (Ayonix and ArcFace)" % (len(cases) + 1))
 '
+
+# ── 1b'. server.sh: --also's addresses ────────────────────
+# The two helpers activate uses, taken out of server.sh as they are.
+(
+  eval "$(sed -n '/^also_list() {/,/^}/p; /^listen_on() {/,/^}/p' "$HERE/server.sh")"
+  check() {  # check WHAT WANT GOT
+    [ "$2" = "$3" ] || { echo "FAIL: --also: $1: got '$3', expected '$2'"; exit 1; }
+  }
+  check "two addresses, tidied" "100.112.54.44,lan.example" "$(also_list 192.168.1.18 ' 100.112.54.44, LAN.example ')"
+  check "the site and repeats dropped" "10.0.0.2" "$(also_list 10.0.0.1 '10.0.0.1,10.0.0.2,10.0.0.2')"
+  check "none given" "" "$(also_list 10.0.0.1 '')"
+  # '$(reboot)' stays as written: that it is refused is the point.
+  # shellcheck disable=SC2016
+  for bad in '10.0.0.300' '1.2.3' 'https://10.0.0.2' '10.0.0.2:9443' 'fd00::1' 'a b*' '$(reboot)' '-x.example'; do
+    if also_list 10.0.0.1 "$bad" >/dev/null; then echo "FAIL: --also accepted '$bad'"; exit 1; fi
+  done
+  check "Caddy's list, on a port of its own" "192.168.1.18:9443, 100.112.54.44:9443" "$(listen_on 192.168.1.18 9443 100.112.54.44)"
+  check "Caddy's list, on 443" "frs.example.com, www.frs.example.com" "$(listen_on frs.example.com "" www.frs.example.com)"
+  check "Caddy's list, the site alone" "192.168.1.18:9443" "$(listen_on 192.168.1.18 9443 "")"
+)
+echo "ok: --also takes IPv4 addresses and names, tidies them, refuses the rest, and Caddy answers on each"
 
 # ── 1c. server.sh: the ArcFace models ──────────────────────
 # What install-arcface does with an archive that is not the pinned pack. (The
@@ -267,6 +296,11 @@ docker run -d --name "$BEHIND" --network "$NET" -p 127.0.0.1:28780:80 \
 # sets it up: Caddy on the same port inside as outside.
 docker run -d --name "$PORTED" --network "$NET" -p 127.0.0.1:28943:28943 -p 127.0.0.1:28980:80 \
   -e AYONIX_SITE=frs.test -e AYONIX_LISTEN=frs.test:28943 -e AYONIX_TLS=internal \
+  -e ANON_KEY="$ANON" -e SERVICE_ROLE_KEY="$SERVICE" "$WEB_IMAGE" >/dev/null
+# And on two addresses, as activate --site 127.0.0.1 --https-port 28944 --also
+# 127.0.0.2 sets it up (a machine's LAN and Tailscale addresses, say).
+docker run -d --name "$ALSO" --network "$NET" -p 127.0.0.1:28944:28944 \
+  -e AYONIX_SITE=127.0.0.1 -e "AYONIX_LISTEN=127.0.0.1:28944, 127.0.0.2:28944" -e AYONIX_TLS=internal \
   -e ANON_KEY="$ANON" -e SERVICE_ROLE_KEY="$SERVICE" "$WEB_IMAGE" >/dev/null
 
 B=https://frs.test:28443
@@ -347,4 +381,21 @@ where="$("${CURL[@]}" -o /dev/null -w '%{http_code} %{redirect_url}' --resolve f
 case "$where" in
   "30"[178]" https://frs.test:28943/people") echo "ok: on its own port: plain HTTP redirects to $Q";;
   *) fail "on its own port: plain HTTP answered '$where', expected a redirect to $Q/people";;
+esac
+
+# On two addresses (--also): devices use the site, whose certificate the
+# server's own authority vouches for; the console answers on the other
+# address too (a browser warns there, as for any self-signed certificate);
+# an address not in the list gets no console.
+A=https://127.0.0.1:28944
+for _ in $(seq 1 30); do [ "$("${CURL[@]}" -o /dev/null -w '%{http_code}' "$A/" || true)" = 200 ] && break; sleep 1; done
+"${CURL[@]}" -o "$ROOT_TMP/also-ca.crt" "$A/edge/ca.crt" || fail "--also: no certificate authority at $A/edge/ca.crt"
+case "$(curl -s --noproxy "*" --max-time 5 --cacert "$ROOT_TMP/also-ca.crt" "$A/" || true)" in
+  *'<div id="root">'*) echo "ok: --also: a device verifies the site's certificate against the server's authority";;
+  *) fail "--also: the site's certificate did not verify against /edge/ca.crt";;
+esac
+expect "--also: the console on the other address" 200 '<div id="root">' --connect-to 127.0.0.2:28944:127.0.0.1:28944 https://127.0.0.2:28944/
+case "$("${CURL[@]}" --connect-to 127.0.0.3:28944:127.0.0.1:28944 https://127.0.0.3:28944/ || true)" in
+  *'<div id="root">'*) fail "--also: an address not in the list got the console";;
+  *) echo "ok: --also: an address not in the list gets no console";;
 esac

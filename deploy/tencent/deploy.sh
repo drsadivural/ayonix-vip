@@ -36,6 +36,14 @@
 #                     listens instead of 80
 #   --studio-port N   Supabase Studio's port on the server's loopback instead
 #                     of 3000
+#   --also A[,B]      more addresses the console answers on, on the same
+#                     port: another IP of the server (its Tailscale address,
+#                     say) or another name. Devices and links keep the
+#                     server's own address (TENCENT_HOST or --domain), which
+#                     its devices must reach: on a machine with a LAN and a
+#                     Tailscale address, deploy with the LAN address and give
+#                     the Tailscale one here. Later deploys keep them;
+#                     --also none removes them
 #   --engine NAME     the face recogniser: ayonix (the Ayonix FRS package;
 #                     x86-64 servers only) or arcface (InsightFace's models,
 #                     fetched and verified for you; any server, ARM too).
@@ -76,6 +84,7 @@ PROXY_PORT=""
 HTTPS_PORT=""
 HTTP_PORT=""
 STUDIO_PORT=""
+ALSO=""
 ENGINE_CHOICE=""
 UPDATE_ENGINE=""
 TAG=""
@@ -88,6 +97,7 @@ while [ $# -gt 0 ]; do
     --https-port) HTTPS_PORT="${2:?--https-port needs a port number}"; shift 2;;
     --http-port) HTTP_PORT="${2:?--http-port needs a port number}"; shift 2;;
     --studio-port) STUDIO_PORT="${2:?--studio-port needs a port number}"; shift 2;;
+    --also) ALSO="${2:?--also needs addresses, comma-separated, or none}"; shift 2;;
     --engine) ENGINE_CHOICE="${2:?--engine is ayonix or arcface}"; shift 2;;
     --update-engine) UPDATE_ENGINE=1; shift;;
     --tag) TAG="${2:?--tag needs a value}"; shift 2;;
@@ -110,6 +120,11 @@ done
 if [ -n "$PROXY_PORT" ] && [ -n "$HTTPS_PORT$HTTP_PORT" ]; then
   die "--https-port and --http-port serve the console directly; behind another web server (--behind-proxy) it has neither"
 fi
+if [ -n "$PROXY_PORT" ] && [ -n "$ALSO" ] && [ "$ALSO" != none ]; then
+  die "--also: behind another web server (--behind-proxy), that server answers for its addresses"
+fi
+# Checked again on the server (activate); here only so a typing mistake fails before the build.
+[ -z "$ALSO" ] || [[ "$ALSO" =~ ^[A-Za-z0-9.,\ -]+$ ]] || die "--also wants IP addresses or host names, comma-separated (or none), not '$ALSO'"
 if [ -n "$DOMAIN" ] && { [ "${HTTPS_PORT:-443}" != 443 ] || [ "${HTTP_PORT:-80}" != 80 ]; }; then
   die "a domain's certificate needs ports 80 and 443. On other ports, serve the IP address (no --domain), or put the domain behind the web server that has them (--behind-proxy)"
 fi
@@ -327,6 +342,7 @@ activate=(activate "$TAG" --site "$SITE" --tls "$TLS" --engine "$FACE_ENGINE" --
 [ -n "$HTTPS_PORT" ] && activate+=(--https-port "$HTTPS_PORT")
 [ -n "$HTTP_PORT" ] && activate+=(--http-port "$HTTP_PORT")
 [ -n "$STUDIO_PORT" ] && activate+=(--studio-port "$STUDIO_PORT")
+[ -n "$ALSO" ] && activate+=(--also "$ALSO")
 [ -n "$RECREATE" ] && activate+=(--recreate)
 on_server "${activate[@]}" </dev/null
 
@@ -397,11 +413,17 @@ else
   where="the password from: ssh $DEST sudo ayonix-frs login"
 fi
 email="$(as_root "sed -n 1p $REMOTE_ROOT/admin-login" </dev/null)"
+# The other addresses the console answers on (--also), as the server kept them.
+also_on=""
+for a in $(as_root "sed -n 's/^AYONIX_ALSO=//p' $REMOTE_ROOT/.env | tail -n 1" </dev/null | tr ',' ' '); do
+  if [ "$CONSOLE_PORT" = 443 ]; then a="https://$a"; else a="https://$a:$CONSOLE_PORT"; fi
+  also_on="${also_on:+$also_on, }$a"
+done
 cat <<EOF
 
 Deployed $TAG to $DEST.
 
-  Console:  $URL
+  Console:  $URL${also_on:+ (also $also_on)}
   Sign in:  $email, with $where
   Engine:   $FACE_ENGINE
 EOF

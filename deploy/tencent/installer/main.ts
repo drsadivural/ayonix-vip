@@ -37,7 +37,10 @@ import {
   LogBook,
   needsPassword,
   PRECHECK,
+  reachScript,
   readPrecheck,
+  readReach,
+  SERVER_URL_RE,
   type ServerInfo,
   shellQuote,
   SUDO_CHECK,
@@ -278,6 +281,7 @@ async function startJob(req: Request): Promise<Response> {
     key = typeof body.key === "string" && DEVICE_KEY_RE.test(body.key) ? body.key : null;
     server = body.server && typeof body.server.url === "string" ? (body.server as ServerInfo) : null;
     if (!key || !server) return reply({ error: "an install needs the connection key and the server" }, 400);
+    if (!SERVER_URL_RE.test(server.url.replace(/\/+$/, ""))) return reply({ error: "the server's address is not one a device can use" }, 400);
   }
   const expected = typeof body.expected_host_key === "string" && body.expected_host_key ? body.expected_host_key : null;
   if (busy.has(host)) return reply({ error: `Something is already being done on ${host}: wait for it to finish.` }, 409);
@@ -320,6 +324,14 @@ async function startJob(req: Request): Promise<Response> {
     if (facts.sudo === "password") {
       const check = await run(conn, SUDO_CHECK, { input: `${password}\n`, timeoutMs: CHECK_TIMEOUT_MS });
       if (check.code !== 0) throw new Error(`precheck:${sudoRefusal(job.book.clean(check.stderr), username)}`);
+    }
+    // The device downloads the agent from this server and reports to it: it
+    // must reach the server's address before anything is installed.
+    if (action === "install" && server) {
+      const reach = await run(conn, `sh -c ${shellQuote(reachScript(server))}`, { timeoutMs: CHECK_TIMEOUT_MS });
+      const problem = readReach(reach.stdout, host, server.url.replace(/\/+$/, ""));
+      if (problem) throw new Error(`precheck:${problem}`);
+      job.book.note(`It reaches this server at ${server.url.replace(/\/+$/, "")}`);
     }
   } catch (e) {
     const message = (e as Error).message || String(e);
