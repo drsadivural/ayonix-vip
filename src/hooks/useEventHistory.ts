@@ -19,6 +19,12 @@ export interface RealEvent {
   thumbnailPath?: string | null;
   matched: boolean;
   metadata: Record<string, unknown> | null;
+  /** The event's last rescan (Event History's Rescan), when it had one. */
+  rescan?: Rescan | null;
+  /** The event's own result, when it matched nobody and a rescan found who it was. */
+  original?: { personId: string | null; eventType: RealEvent["eventType"]; confidence: number } | null;
+  /** How alike its face is to a searched one (Search by photo). */
+  similarity?: number | null;
   // Tracking fields
   trackId?: string | null;
   firstSeen?: string | null;
@@ -28,11 +34,42 @@ export interface RealEvent {
   isStatic?: boolean;
 }
 
+/** What a rescan found: who (nobody: null), how surely, and when; or why it could not look. */
+export interface Rescan {
+  personId: string | null;
+  personName: string | null;
+  personTags: string[];
+  confidence: number | null;
+  at: string;
+  missing: "no_photo" | "no_face" | null;
+}
+
 const PAGE_SIZE = 50;
 
 /** What an event row is read with: the person's name and tags too. */
 export const EVENT_SELECT =
   "id, created_at, camera_id, confidence, matched, mode, thumbnail_url, metadata, person_id, persons(display_name, tags)";
+
+/**
+ * Event History reads its last rescan as well (event_faces, never the
+ * template). As gateway-api's search by photo reads them (_shared/events.ts).
+ */
+export const EVENT_HISTORY_SELECT =
+  `${EVENT_SELECT}, event_faces(rematch_person_id, rematch_confidence, rematched_at, missing, persons(display_name, tags))`;
+
+/** The rescan an event row carries (one-to-one: an object, or a list of one). */
+function rescanOf(row: any): Rescan | null {
+  const f = Array.isArray(row?.event_faces) ? row.event_faces[0] : row?.event_faces;
+  if (!f?.rematched_at) return null;
+  return {
+    personId: f.rematch_person_id ?? null,
+    personName: f.persons?.display_name ?? null,
+    personTags: f.persons?.tags ?? [],
+    confidence: typeof f.rematch_confidence === "number" ? f.rematch_confidence : null,
+    at: f.rematched_at,
+    missing: f.missing === "no_photo" || f.missing === "no_face" ? f.missing : null,
+  };
+}
 
 export function mapRow(row: any): RealEvent {
   const meta = (row.metadata as Record<string, unknown>) || {};
@@ -41,7 +78,7 @@ export function mapRow(row: any): RealEvent {
   if (row.matched && row.person_id) eventType = "RECOGNIZED";
   else if (!row.matched) eventType = "UNKNOWN";
 
-  return {
+  const event: RealEvent = {
     id: row.id,
     timestamp: row.created_at,
     cameraId: row.camera_id,
@@ -55,6 +92,28 @@ export function mapRow(row: any): RealEvent {
     thumbnailPath: storagePathOf(row.thumbnail_url, meta),
     matched: row.matched,
     metadata: meta,
+    rescan: rescanOf(row),
+  };
+  if (typeof row.similarity === "number") event.similarity = row.similarity;
+  return withRescan(event);
+}
+
+/**
+ * An event that matched nobody, which a rescan found the person of, shows
+ * that person (and keeps its own result as `original`). One that matched
+ * someone keeps its match: a rescan that disagrees is shown beside it.
+ */
+export function withRescan(e: RealEvent): RealEvent {
+  const r = e.rescan;
+  if (!r?.personId || e.personId) return e;
+  return {
+    ...e,
+    original: { personId: e.personId, eventType: e.eventType, confidence: e.confidence },
+    eventType: "RECOGNIZED",
+    personId: r.personId,
+    personName: r.personName,
+    personTags: r.personTags,
+    confidence: r.confidence ?? 0,
   };
 }
 
@@ -158,7 +217,7 @@ export function useEventHistory() {
 
     const { data, error } = await supabase
       .from("verification_logs")
-      .select(EVENT_SELECT)
+      .select(EVENT_HISTORY_SELECT)
       .eq("tenant_id", tenantId)
       .order("created_at", { ascending: false })
       .range(from, to);
@@ -222,7 +281,7 @@ export function useEventHistory() {
         async (payload) => {
           const { data } = await supabase
             .from("verification_logs")
-            .select(EVENT_SELECT)
+            .select(EVENT_HISTORY_SELECT)
             .eq("id", payload.new.id)
             .single();
 
@@ -245,5 +304,44 @@ export function useEventHistory() {
     };
   }, [tenantId]);
 
-  return { events, loading, hasMore, loadMore, isLive, refetch: () => fetchEvents(true) };
+  /** What a rescan found, shown on the events listed (its own results are kept as they were). */
+  const applyRescan = useCallback((found: RescanFound[]) => {
+    if (found.length) setEvents((prev) => applyRescanTo(prev, found));
+  }, []);
+
+  return { events, loading, hasMore, loadMore, isLive, refetch: () => fetchEvents(true), applyRescan, tenantId };
+}
+
+/** Events with what a rescan found for them (the others as they were). */
+export function applyRescanTo(events: RealEvent[], found: RescanFound[], at = new Date().toISOString()): RealEvent[] {
+  const byId = new Map(found.filter((f) => !f.error).map((f) => [f.id, f]));
+  if (!byId.size) return events;
+  return events.map((e) => {
+    const f = byId.get(e.id);
+    if (!f) return e;
+    // A person found by an earlier rescan gives way to what this one found.
+    const own: RealEvent = e.original ? { ...e, ...e.original, personName: null, personTags: [], original: null } : e;
+    return withRescan({
+      ...own,
+      rescan: {
+        personId: f.person?.id ?? null,
+        personName: f.person?.display_name ?? null,
+        personTags: f.person?.tags ?? [],
+        confidence: f.confidence,
+        at,
+        missing: f.missing,
+      },
+    });
+  });
+}
+
+/** One event's rescan, as gateway-api answers it (_shared/events.ts RescanResult). */
+export interface RescanFound {
+  id: string;
+  before: string | null;
+  person: { id: string; display_name: string; tags: string[] } | null;
+  confidence: number | null;
+  missing: "no_photo" | "no_face" | null;
+  changed: boolean;
+  error?: string;
 }

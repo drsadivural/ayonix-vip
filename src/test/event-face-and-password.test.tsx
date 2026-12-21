@@ -16,7 +16,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("@/contexts/I18nContext", () => ({ useI18n: () => ({ t: (k: string) => en[k] ?? k }) }));
-vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", email: "tushar@example.com" } }) }));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", email: "tushar@example.com" }, hasPermission: () => false }) }));
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     auth: {
@@ -31,7 +31,7 @@ vi.mock("@/hooks/usePersonThumbnail", () => ({
 }));
 vi.mock("@/hooks/useEventHistory", () => ({
   useEventHistory: () => ({
-    loading: false, hasMore: false, loadMore: () => {}, isLive: false,
+    loading: false, hasMore: false, loadMore: () => {}, isLive: false, applyRescan: () => {}, tenantId: "t1",
     events: [
       {
         id: "e1", timestamp: "2026-12-18T09:30:00Z", cameraId: "c1", cameraName: "Front door", eventType: "RECOGNIZED",

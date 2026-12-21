@@ -12,8 +12,6 @@ import {
 } from "lucide-react";
 import type { Permission } from "@/contexts/AuthContext";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
-import { isOfflineMode } from "@/lib/offlineMode";
-import { DevicesTree } from "@/components/edge/DevicesTree";
 
 interface NavItem {
   titleKey: string;
@@ -132,10 +130,6 @@ export function AppSidebar() {
       </div>
       <nav className="flex-1 py-4 px-2 space-y-1 overflow-y-auto">
         {renderNav(coreNav, "nav.core")}
-        {/* The server, its edge devices and their cameras, as in a VMS. */}
-        {!collapsed && !isTrial && !isOfflineMode && hasPermission("view_cameras") && isMenuItemVisible("devices") && (
-          <DevicesTree canManage={hasPermission("manage_settings")} />
-        )}
         {renderNav(newNav, "nav.new")}
       </nav>
       <button onClick={toggle} className="flex items-center justify-center h-12 border-t border-sidebar-border text-muted-foreground hover:text-foreground transition-colors">

@@ -286,6 +286,11 @@ async def handle_command(command_type: str, params: Dict[str, Any]) -> Dict[str,
         return await probe_camera(params, edge)
     if command_type == "HYBRID_SCAN":
         return await _hybrid_scan(params)
+    if command_type == "NVR_PROBE":
+        # The console's NVR check: its channels over ONVIF, nothing added.
+        from .nvr.probe import probe_nvr
+
+        return await probe_nvr(params)
     if command_type == "NVR_ENUMERATE":
         return await _nvr_enumerate_cmd(params)
     if command_type == "NVR_ADD":

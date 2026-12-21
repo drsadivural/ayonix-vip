@@ -95,7 +95,7 @@ beforeEach(() => {
 });
 
 describe("the Settings page", () => {
-  it("has the design's title, search, theme switch, licence and four cards of rows", () => {
+  it("has the design's title, search, theme switch and four cards of rows, the licence one of them", () => {
     renderAt("/settings");
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
     expect(screen.getByText("Manage your Ayonix FRS system, devices and security.")).toBeInTheDocument();
@@ -104,7 +104,7 @@ describe("the Settings page", () => {
     expect(screen.getByRole("button", { name: "Dark theme" })).toHaveAttribute("aria-pressed", "false");
 
     const groups = [
-      ["system", "System & preferences", [["System Settings", "General system configuration"], ["Language", "Interface language preference"]]],
+      ["system", "System & preferences", [["License", "3,650 days remaining"], ["System Settings", "General system configuration"], ["Language", "Interface language preference"]]],
       ["devices", "Devices & cameras", [["Camera Gateways", "Install, pair, and manage gateways"], ["Camera Defaults", "Default camera configuration"]]],
       ["recognition", "Recognition & privacy", [["Face Recognition", "Detection & matching thresholds"], ["Privacy & Data Retention", "Compliance settings"]]],
       ["access", "Access & security", [["Security", "Access control & compliance"], ["User Roles & Access", "Admin, Operator, Viewer"]]],
@@ -119,29 +119,41 @@ describe("the Settings page", () => {
     expect(row("security")).toHaveTextContent("Enterprise");
   });
 
-  it("shows the licence: its state, the days it has left, and the way to it", () => {
+  it("shows the licence as one row of System & preferences: Active, the days it has left, and the way to it", () => {
     renderAt("/settings");
-    const card = screen.getByTestId("settings-license");
-    expect(within(card).getByRole("heading", { name: "License" })).toBeInTheDocument();
-    expect(screen.getByTestId("settings-license-status")).toHaveTextContent("Active");
-    expect(screen.getByTestId("settings-license-days")).toHaveTextContent("3,650days remaining");
-    fireEvent.click(within(card).getByRole("link", { name: "View license" }));
+    // No card of its own above the groups any more.
+    expect(screen.queryByTestId("settings-license")).not.toBeInTheDocument();
+    const licence = within(screen.getByTestId("settings-group-system")).getAllByRole("link")[0];
+    expect(licence).toBe(row("license"));
+    expect(licence).toHaveTextContent("License");
+    expect(licence).toHaveTextContent("Active");
+    expect(licence).toHaveTextContent("3,650 days remaining");
+    // Active is drawn in the success colour, not the usual badge's.
+    expect(within(licence).getAllByText("Active")[0]).toHaveClass("text-success");
+    fireEvent.click(licence);
     expect(where()).toBe("/license");
   });
 
   it.each([
-    [{ status: "trial", daysRemaining: 1 }, "Free test", "1day remaining", "View license"],
-    [{ status: "active", daysRemaining: Infinity }, "Active", "No expiry date", "View license"],
-    [{ status: "expired", daysRemaining: 0, expiryDate: "2026-11-30T12:00:00Z" }, "Expired", "Expired on November 30, 2026", "Activate license"],
-    [{ status: "not_activated", daysRemaining: 0, expiryDate: null }, "Not activated", "No license has been activated", "Activate license"],
-    [{ status: "invalid", daysRemaining: 0 }, "Invalid", "This license key is not valid", "Activate license"],
-    [{ status: "unreachable" }, "Could not be checked", "The server is checking it again", "View license"],
-  ])("says what the licence is when it is %o", (over, status, days, action) => {
+    [{ status: "trial", daysRemaining: 1 }, "Free test", "1 day remaining"],
+    [{ status: "active", daysRemaining: Infinity }, "Active", "No expiry date"],
+    [{ status: "expired", daysRemaining: 0, expiryDate: "2026-11-30T12:00:00Z" }, "Expired", "Expired on November 30, 2026"],
+    [{ status: "not_activated", daysRemaining: 0, expiryDate: null }, "Not activated", "No license has been activated"],
+    [{ status: "invalid", daysRemaining: 0 }, "Invalid", "This license key is not valid"],
+    [{ status: "unreachable" }, "Could not be checked", "The server is checking it again"],
+  ])("says what the licence is when it is %o", (over, status, days) => {
     h.license = license(over);
     renderAt("/settings");
-    expect(screen.getByTestId("settings-license-status")).toHaveTextContent(status);
-    expect(screen.getByTestId("settings-license-days")).toHaveTextContent(days);
-    expect(within(screen.getByTestId("settings-license")).getByRole("link", { name: action })).toHaveAttribute("href", "/license");
+    expect(row("license")).toHaveTextContent(status);
+    expect(row("license")).toHaveTextContent(days);
+    expect(row("license")).toHaveAttribute("href", "/license");
+  });
+
+  it("finds the licence by searching for it", () => {
+    renderAt("/settings");
+    fireEvent.change(search(), { target: { value: "licen" } });
+    expect(row("license")).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-row-system")).not.toBeInTheDocument();
   });
 
   it("opens each row's own page, and goes back", () => {
@@ -316,7 +328,7 @@ describe("in other languages", () => {
     localStorage.setItem("sentinel_locale", "ru");
     renderAt("/settings");
     expect(screen.getByRole("heading", { level: 1, name: "Настройки" })).toBeInTheDocument();
-    expect(screen.getByTestId("settings-license-days").textContent?.replace(/\s/g, " ")).toBe("3 650дней осталось");
+    expect(row("license").textContent?.replace(/\s/g, " ")).toContain("3 650 дней осталось");
   });
 
   it("writes Arabic right to left, its chevrons turned", () => {

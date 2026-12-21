@@ -6,6 +6,11 @@ import {
   parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, recognitionAllowed, reportedConfidence, scrubSecrets,
 } from "../_shared/edge.ts";
 import { companyLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
+import {
+  EVENT_HISTORY_SELECT, MAX_PHOTO_BYTES, PHOTO_BUCKET, bytesToBase64, eventPhoto, parseRescanRequest, parseSearchRequest,
+  rescanResult, searchFloor, type FoundPerson, type RescanResult,
+} from "../_shared/events.ts";
+import { maskLogin, parseNvrRequest, streamHost, streamPort } from "../_shared/nvrs.ts";
 
 // This server, for licences bound to one (see _shared/license.ts).
 const SERVER_ID = await serverIdFrom(Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
@@ -1546,6 +1551,7 @@ Deno.serve(async (req) => {
     interface GalleryHit {
       person_id: string;
       display_name: string;
+      tags?: string[] | null;
       /** what it matched with: the cosine, less the template's shift if it learned */
       confidence: number;
       cosine?: number;
@@ -1721,6 +1727,7 @@ Deno.serve(async (req) => {
           ...matchMeta(top, views.meta, fused),
         },
       });
+      keepEventFace(dev.tenant_id, event.id, extracted.model_version, embedding, extracted.calibration);
       const learned = top
         ? await learnFrom(dev, cam, {
           top, calibration: extracted.calibration, embedding, modelVersion: extracted.model_version ?? null,
@@ -1772,6 +1779,9 @@ Deno.serve(async (req) => {
           ...matchMeta(top, faceViews(body, imageB64).meta, fused),
         },
       });
+      // A search by photo compares the server engine's templates: the device's
+      // own engine's are left for a rescan to make again from the photo.
+      if (mv && mv === engine.model_version) keepEventFace(dev.tenant_id, event.id, mv, embedding, body.calibration);
       const learned = top
         ? await learnFrom(dev, cam, {
           top, calibration: body.calibration, embedding, modelVersion: mv, segments: body.segments,
@@ -1819,6 +1829,220 @@ Deno.serve(async (req) => {
         metadata: { ...trackMeta(body, "recognition"), cosine: Number.isFinite(Number(body.cosine)) ? Number(body.cosine) : null, model_version: body.model_version ?? null },
       });
       return json({ ok: true });
+    }
+
+    /** An event's face template, kept for rescans and searches by photo (after the response). */
+    function keepEventFace(tenantId: string, eventId: string | null, modelVersion: unknown, embedding: number[], calibration: unknown) {
+      if (!eventId || typeof modelVersion !== "string" || !modelVersion) return;
+      background(
+        sb.from("event_faces").upsert({
+          event_id: eventId, tenant_id: tenantId, model_version: modelVersion, embedding,
+          calibration: calibration && typeof calibration === "object" ? calibration : null, missing: null,
+        }, { onConflict: "event_id" }).then(({ error }) => {
+          if (error) throw new Error(error.message);
+        }),
+        "event face",
+      );
+    }
+
+    /** A company's licence, for the console's recognition requests. */
+    async function companyLicensed(tenantId: string): Promise<Response | null> {
+      const lic = await companyLicence(sb, tenantId, { publicKey: Deno.env.get("AYONIX_LICENSE_PUBLIC_KEY") || undefined, serverId: SERVER_ID });
+      return lic.ok ? null : json(licenceRefusal(lic), 402);
+    }
+
+    /** A face's template from the engine: none when it finds no face. */
+    async function extractFace(b64: string): Promise<{ embedding: number[] | null; calibration: unknown; modelVersion: string | null }> {
+      const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
+        method: "POST",
+        headers: inferenceHeaders(),
+        body: JSON.stringify({ image: `data:image/jpeg;base64,${b64}`, closeup_retry: true }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        // 4xx: the photo itself (not an image, too large); 5xx: the engine.
+        throw Object.assign(new Error(`The engine could not read the face (HTTP ${res.status}): ${text.slice(0, 200)}`), { status: res.status });
+      }
+      const out = await res.json();
+      return {
+        embedding: parseEmbedding(out?.embedding),
+        calibration: out?.calibration ?? null,
+        modelVersion: typeof out?.model_version === "string" ? out.model_version : null,
+      };
+    }
+
+    interface QueuedEvent {
+      id: string;
+      created_at: string;
+      person_id: string | null;
+      thumbnail_url: string | null;
+      metadata: Record<string, unknown> | null;
+    }
+    interface KeptFace {
+      event_id: string;
+      model_version: string | null;
+      embedding: number[] | null;
+      calibration: unknown;
+    }
+
+    /** An event's photo as base64, read back from storage: null when it kept none. */
+    async function eventPhotoB64(tenantId: string, ev: QueuedEvent): Promise<string | null> {
+      const photo = eventPhoto(tenantId, ev.thumbnail_url, ev.metadata);
+      if (!photo) return null;
+      if ("b64" in photo) return photo.b64;
+      const { data, error } = await sb.storage.from(PHOTO_BUCKET).download(photo.path);
+      if (error || !data) return null;
+      const bytes = new Uint8Array(await data.arrayBuffer());
+      return bytes.length > 0 && bytes.length <= MAX_PHOTO_BYTES ? bytesToBase64(bytes) : null;
+    }
+
+    /**
+     * Match one event again against the people enrolled now: with its kept
+     * template when the server's engine made it, else from its photo. What it
+     * finds is kept beside the event's own result; no alert, nothing learned.
+     */
+    async function rescanEvent(tenantId: string, ev: QueuedEvent, kept: KeptFace | null, engineVersion: string | null): Promise<RescanResult> {
+      const now = new Date().toISOString();
+      const save = async (row: Record<string, unknown>) => {
+        const { error } = await sb.from("event_faces").upsert(
+          { event_id: ev.id, tenant_id: tenantId, rematched_at: now, updated_at: now, ...row },
+          { onConflict: "event_id" },
+        );
+        if (error) throw new Error(error.message);
+      };
+      try {
+        let face: { embedding: number[] | null; calibration: unknown; modelVersion: string | null } | null = null;
+        const keptTemplate = kept?.embedding ? parseEmbedding(kept.embedding) : null;
+        if (keptTemplate && kept?.model_version && kept.model_version === engineVersion) {
+          face = { embedding: keptTemplate, calibration: kept.calibration ?? null, modelVersion: kept.model_version };
+        } else {
+          const photo = await eventPhotoB64(tenantId, ev);
+          const missing = photo ? null : "no_photo";
+          if (photo) face = await extractFace(photo);
+          if (missing || !face?.embedding) {
+            const why = missing ?? "no_face";
+            await save({
+              model_version: null, embedding: null, calibration: null, missing: why,
+              rematch_person_id: null, rematch_confidence: null, rematch_cosine: null,
+            });
+            return rescanResult(ev.id, ev.person_id, { missing: why });
+          }
+        }
+        const embedding = face.embedding!;
+        const { top, confidence } = await identifyTemplate(tenantId, embedding, face.calibration);
+        await save({
+          model_version: face.modelVersion ?? engineVersion,
+          embedding,
+          calibration: face.calibration && typeof face.calibration === "object" ? face.calibration : null,
+          missing: null,
+          rematch_person_id: top?.person_id ?? null,
+          rematch_confidence: top ? confidence : null,
+          rematch_cosine: top ? top.cosine ?? top.confidence : null,
+        });
+        const person: FoundPerson | null = top
+          ? { id: top.person_id, display_name: top.display_name, tags: Array.isArray(top.tags) ? top.tags : [] }
+          : null;
+        return rescanResult(ev.id, ev.person_id, { person, confidence: top ? confidence : null });
+      } catch (e) {
+        return { ...rescanResult(ev.id, ev.person_id, { person: null, confidence: null }), error: e instanceof Error ? e.message : String(e) };
+      }
+    }
+
+    // ========================
+    // EVENT HISTORY: RESCAN (UI, administrators)
+    // ========================
+    // Past events matched again against the people enrolled now, a page at a
+    // time, newest first: the console asks for the page after the last event
+    // it got until there is none. Each event keeps its own result; what the
+    // rescan finds is kept beside it (event_faces).
+    if (path === "/events/rescan" && method === "POST") {
+      const ask = parseRescanRequest(await req.json().catch(() => null));
+      if ("error" in ask) return err(ask.error);
+      const tErr = enforceUiTenant(ask.tenantId);
+      if (tErr) return tErr;
+      if (!uiUserIsPlatformAdmin && !uiUserIsAdmin) return err("Only an administrator can rescan events", 403);
+      const range = { p_tenant_id: ask.tenantId, p_scope: ask.scope, p_since: ask.since, p_until: ask.until };
+      if (ask.countOnly) {
+        const { data, error } = await sb.rpc("event_rescan_count", range);
+        if (error) return err(error.message, 500);
+        return json({ total: Number(data) || 0 });
+      }
+      const licErr = await companyLicensed(ask.tenantId);
+      if (licErr) return licErr;
+      if (!INFERENCE_SERVER_URL) return err("No recognition engine configured on the server", 503);
+      const engine = await serverEngine();
+      const { data: rows, error } = await sb.rpc("event_rescan_queue", {
+        ...range, p_after_created: ask.after?.created_at ?? null, p_after_id: ask.after?.id ?? null, p_limit: ask.limit,
+      });
+      if (error) return err(error.message, 500);
+      const queue = (rows ?? []) as QueuedEvent[];
+      const kept = new Map<string, KeptFace>();
+      if (queue.length) {
+        const { data: faces } = await sb.from("event_faces")
+          .select("event_id, model_version, embedding, calibration")
+          .in("event_id", queue.map((r) => r.id));
+        for (const f of (faces ?? []) as KeptFace[]) kept.set(f.event_id, f);
+      }
+      const results: RescanResult[] = [];
+      for (const ev of queue) results.push(await rescanEvent(ask.tenantId, ev, kept.get(ev.id) ?? null, engine.model_version));
+      const last = queue[queue.length - 1];
+      return json({
+        results,
+        next: last && queue.length === ask.limit ? { created_at: last.created_at, id: last.id } : null,
+      });
+    }
+
+    // ========================
+    // EVENT HISTORY: SEARCH BY PHOTO (UI)
+    // ========================
+    // The events a face appears in: the photo's largest face against the
+    // events' kept templates (the server engine's), most alike first, with
+    // how much of the period could be searched.
+    if (path === "/events/search" && method === "POST") {
+      const body = await req.json().catch(() => null);
+      const ask = parseSearchRequest(body);
+      if ("error" in ask) return err(ask.error);
+      const tErr = enforceUiTenant(ask.tenantId);
+      if (tErr) return tErr;
+      const photo = imageB64((body as Record<string, unknown>).image);
+      if (!photo) return err("image (a photo, base64) required");
+      const licErr = await companyLicensed(ask.tenantId);
+      if (licErr) return licErr;
+      if (!INFERENCE_SERVER_URL) return err("No recognition engine configured on the server", 503);
+      let face;
+      try {
+        face = await extractFace(photo);
+      } catch (e) {
+        const status = (e as { status?: number }).status ?? 502;
+        if (status >= 400 && status < 500) return err("The photo could not be read as an image: choose a JPEG or PNG photo", 400);
+        return err(e instanceof Error ? e.message : String(e), 502);
+      }
+      if (!face.embedding) return json({ face: false, events: [], indexed: 0, total: 0 });
+      const modelVersion = face.modelVersion ?? (await serverEngine()).model_version;
+      const floor = searchFloor(face.calibration, ask.closeness, EDGE_MATCH_CONFIDENCE, EDGE_RAW_THRESHOLD);
+      const [hits, coverage] = await Promise.all([
+        sb.rpc("search_event_faces", {
+          p_tenant_id: ask.tenantId, p_embedding: face.embedding, p_model_version: modelVersion, p_threshold: floor,
+          p_limit: ask.limit, p_since: ask.since, p_until: ask.until,
+        }),
+        sb.rpc("event_search_coverage", { p_tenant_id: ask.tenantId, p_model_version: modelVersion, p_since: ask.since, p_until: ask.until }),
+      ]);
+      if (hits.error) return err(hits.error.message, 500);
+      const found = (hits.data ?? []) as { event_id: string; cosine: number }[];
+      const cov = (Array.isArray(coverage.data) ? coverage.data[0] : coverage.data) as { total?: number; indexed?: number } | null;
+      let events: Record<string, unknown>[] = [];
+      if (found.length) {
+        const { data, error } = await sb.from("verification_logs").select(EVENT_HISTORY_SELECT)
+          .eq("tenant_id", ask.tenantId).in("id", found.map((h) => h.event_id));
+        if (error) return err(error.message, 500);
+        const byId = new Map(((data ?? []) as unknown as Record<string, unknown>[]).map((r) => [r.id as string, r]));
+        events = found.flatMap((h) => {
+          const row = byId.get(h.event_id);
+          return row ? [{ ...row, similarity: reportedConfidence(face.calibration, h.cosine), cosine: h.cosine }] : [];
+        });
+      }
+      return json({ face: true, events, indexed: Number(cov?.indexed) || 0, total: Number(cov?.total) || 0, floor });
     }
 
     // ========================
@@ -2025,6 +2249,99 @@ Deno.serve(async (req) => {
       const secErr = await saveSecrets(cam.id, body.tenant_id, body);
       if (secErr) return err(secErr.message, 500);
       return json(cam);
+    }
+
+    // ========================
+    // NVRS (UI, administrators)
+    // ========================
+    // An NVR and the channels chosen from its check (the device's NVR_PROBE):
+    // the NVR as a camera of kind NVR, which streams nothing itself, and each
+    // channel a camera under it, read by the same device. The NVR's login is
+    // kept with each (camera_secrets), as a camera's is. A channel the licence
+    // has no room for, or whose name is taken, is said and left out.
+    if (path === "/nvrs" && method === "POST") {
+      const ask = parseNvrRequest(await req.json().catch(() => null));
+      if ("error" in ask) return err(ask.error);
+      const tErr = enforceUiTenant(ask.tenantId);
+      if (tErr) return tErr;
+      const aErr = requireAdmin();
+      if (aErr) return aErr;
+      const device = await companyDevice(ask.tenantId, ask.gatewayId);
+      if (device instanceof Response) return device;
+      for (const role of new Set(ask.channels.map((c) => c.edge_role))) {
+        const recErr = await recognitionRefusal(ask.tenantId, role);
+        if (recErr) return recErr;
+      }
+      const login = { username: ask.username, password: ask.password };
+      const { data: nvr, error: nvrError } = await sb.from("cameras").insert({
+        tenant_id: ask.tenantId,
+        gateway_id: device.id,
+        name: ask.name,
+        kind: "NVR",
+        type: "ONVIF",
+        ip: ask.ip,
+        port: ask.port,
+        vendor: ask.vendor,
+        model: ask.model,
+        serial: ask.serial,
+        firmware: ask.firmware,
+        xaddr: `http://${ask.ip.includes(":") && !ask.ip.startsWith("[") ? `[${ask.ip}]` : ask.ip}:${ask.port}/onvif/device_service`,
+        onvif_username: ask.username,
+        edge_role: null,
+        status: "UNKNOWN",
+      }).select().single();
+      if (nvrError) {
+        if ((nvrError as { code?: string }).code === "23505") return err(`A camera named "${ask.name}" is already on that device`, 409);
+        return err(nvrError.message, 500);
+      }
+      const nvrSecret = await saveSecrets(nvr.id, ask.tenantId, login);
+      if (nvrSecret) return err(nvrSecret.message, 500);
+
+      const added: Record<string, unknown>[] = [];
+      const refused: { channel_number: number; error: string; licence?: boolean }[] = [];
+      for (const ch of ask.channels) {
+        const { data: cam, error } = await sb.from("cameras").insert({
+          tenant_id: ask.tenantId,
+          gateway_id: device.id,
+          parent_camera_id: nvr.id,
+          name: ch.name,
+          kind: "CAMERA",
+          type: "RTSP",
+          ip: streamHost(ch.rtsp_url) ?? ask.ip,
+          port: streamPort(ch.rtsp_url),
+          vendor: ask.vendor,
+          model: ask.model,
+          channel_number: ch.channel_number,
+          rtsp_url: maskLogin(ch.rtsp_url),
+          substream_url: maskLogin(ch.substream_url),
+          onvif_username: ask.username,
+          edge_role: ch.edge_role,
+          status: "UNKNOWN",
+        }).select().single();
+        if (error) {
+          const code = (error as { code?: string }).code;
+          if (code === "PT402") {
+            // No room left on the licence: neither for this channel nor for the ones after it.
+            for (const rest of ask.channels.filter((c) => c.channel_number >= ch.channel_number)) {
+              refused.push({ channel_number: rest.channel_number, error: error.message, licence: true });
+            }
+            break;
+          }
+          refused.push({
+            channel_number: ch.channel_number,
+            error: code === "23505" ? `A camera named "${ch.name}" is already on that device` : error.message,
+          });
+          continue;
+        }
+        const secErr = await saveSecrets(cam.id, ask.tenantId, { ...login, rtsp_url: ch.rtsp_url });
+        if (secErr) {
+          refused.push({ channel_number: ch.channel_number, error: secErr.message });
+          await sb.from("cameras").delete().eq("id", cam.id);
+          continue;
+        }
+        added.push(cam);
+      }
+      return json({ nvr, channels: added, refused });
     }
 
     const camPatchMatch = path.match(/^\/cameras\/([^/]+)$/);

@@ -18,6 +18,7 @@ import { ScanCamerasDialog } from "@/components/edge/ScanCamerasDialog";
 import { CameraEditorDialog } from "@/components/edge/CameraEditorDialog";
 import { CameraCheckDialog } from "@/components/edge/CameraCheck";
 import { DeviceSettingsDialog, RemoveDeviceDialog } from "@/components/edge/DeviceDialogs";
+import { AddNvrDialog } from "@/components/edge/AddNvrDialog";
 
 const GatewaysSettings = () => {
   const { currentTenant } = useTenant();
@@ -37,6 +38,7 @@ const GatewaysSettings = () => {
   };
   const [removing, setRemoving] = useState<Gateway | null>(null);
   const [checking, setChecking] = useState<CameraRow | null>(null);
+  const [addingNvr, setAddingNvr] = useState<Gateway | null>(null);
   // A device just added: its cameras open once the list has it.
   const [scanNext, setScanNext] = useState<string | null>(null);
   useEffect(() => {
@@ -107,12 +109,14 @@ const GatewaysSettings = () => {
         onUpdateWithPassword={(d) => modify(d, true)}
         onRemove={setRemoving}
         onCheckCamera={setChecking}
+        onAddNvr={setAddingNvr}
       />
 
       <ScanCamerasDialog device={scanning} existing={cameras} onClose={() => setScanning(null)} />
       <CameraEditorDialog camera={canManage ? editing : null} devices={devices} onClose={closeEditor} />
       <DeviceSettingsDialog device={canManage ? modifying : null} forUpdate={modifyForUpdate} onClose={() => setModifying(null)} />
       <RemoveDeviceDialog device={canManage ? removing : null} cameras={cameras} onClose={() => setRemoving(null)} />
+      {canManage && addingNvr && <AddNvrDialog device={addingNvr} onClose={() => setAddingNvr(null)} />}
       <CameraCheckDialog
         camera={checking}
         device={checking ? devices.find((d) => d.id === checking.gateway_id) ?? null : null}

@@ -42,6 +42,9 @@ export interface CameraRow {
   model?: string | null;
   kind?: string | null;
   parent_camera_id?: string | null;
+  /** An NVR channel's number on its NVR, and the channel's second stream. */
+  channel_number?: number | null;
+  substream_url?: string | null;
 }
 
 export function useCameras() {

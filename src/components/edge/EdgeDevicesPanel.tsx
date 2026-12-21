@@ -6,12 +6,12 @@
  * bitrate), edited and removed.
  */
 import { useState, type KeyboardEvent } from "react";
-import { Wifi, WifiOff, Radar, Pencil, X, Router, Check, Settings2, Trash2, Camera } from "lucide-react";
+import { Wifi, WifiOff, Radar, Pencil, X, Router, Check, Settings2, Trash2, Camera, HardDrive } from "lucide-react";
 import { toast } from "sonner";
 import { useUpdateGateway, useUpdateEdgeCamera, type Gateway } from "@/hooks/useGateways";
 import { useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
 import { KIND_LABEL, PLATFORM_LABEL, ROLE_INFO, deviceRoles, type EdgeKind } from "@/lib/edgeInstall";
-import { KIND_ICON, cameraState } from "./helpers";
+import { KIND_ICON, cameraState, deviceCameraRows } from "./helpers";
 import { AgentUpdateButton } from "./AgentUpdateButton";
 
 
@@ -35,6 +35,8 @@ interface Props {
   onUpdateWithPassword?: (d: Gateway) => void;
   onRemove?: (d: Gateway) => void;
   onCheckCamera?: (c: CameraRow) => void;
+  /** Add an NVR to the device: its channels over ONVIF. */
+  onAddNvr?: (d: Gateway) => void;
 }
 
 /** A name that edits in place: the pencil opens it, Enter saves, Escape leaves it. */
@@ -88,7 +90,7 @@ const ACTION = "flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-bo
 const ICON_ACTION = "p-1 rounded hover:bg-accent";
 
 export function EdgeDevicesPanel({
-  devices, cameras, isLoading, highlight, canManage, onScan, onEditCamera, onModify, onUpdateWithPassword, onRemove, onCheckCamera,
+  devices, cameras, isLoading, highlight, canManage, onScan, onEditCamera, onModify, onUpdateWithPassword, onRemove, onCheckCamera, onAddNvr,
 }: Props) {
   const updateGw = useUpdateGateway();
   const updateCam = useUpdateEdgeCamera();
@@ -99,7 +101,8 @@ export function EdgeDevicesPanel({
   const renameCamera = (c: CameraRow, name: string) =>
     updateCam.mutate({ id: c.id, name }, { onSuccess: () => toast.success(`Renamed to ${name}`) });
   const removeCamera = (c: CameraRow) => {
-    if (confirm(`Remove the camera ${c.name}? Its past events stay.`)) deleteCam.mutate(c.id);
+    const what = c.kind === "NVR" ? `the NVR ${c.name} and its channels` : `the camera ${c.name}`;
+    if (confirm(`Remove ${what}? Past events stay.`)) deleteCam.mutate(c.id);
   };
 
   return (
@@ -170,6 +173,11 @@ export function EdgeDevicesPanel({
                         <button type="button" onClick={() => onScan(gw)} className={ACTION}>
                           <Radar className="w-3.5 h-3.5" /> Add cameras
                         </button>
+                        {onAddNvr && (
+                          <button type="button" onClick={() => onAddNvr(gw)} className={ACTION}>
+                            <HardDrive className="w-3.5 h-3.5" /> Add NVR
+                          </button>
+                        )}
                         {onModify && (
                           <button type="button" onClick={() => onModify(gw)} className={ACTION}>
                             <Settings2 className="w-3.5 h-3.5" /> Modify
@@ -188,10 +196,28 @@ export function EdgeDevicesPanel({
 
               {mine.length > 0 && (
                 <div className="border-t border-border/20 pt-2 space-y-1">
-                  {mine.map((c) => {
+                  {deviceCameraRows(mine).map(({ cam: c, depth }) => {
+                    if (c.kind === "NVR") {
+                      const count = mine.filter((x) => x.parent_camera_id === c.id).length;
+                      return (
+                        <div key={c.id} className="flex items-center gap-3 text-xs py-1" data-testid="device-nvr">
+                          <HardDrive className="w-3.5 h-3.5 flex-shrink-0 text-brand" strokeWidth={1.5} />
+                          <InlineName value={c.name} label={c.name} canEdit={canManage} onSave={(n) => renameCamera(c, n)}
+                            className="text-foreground max-w-[40%]" />
+                          <span className="text-muted-foreground truncate flex-1">
+                            NVR{c.vendor ? ` · ${c.vendor}` : ""}{c.ip ? ` · ${c.ip}` : ""} · {count} channel{count === 1 ? "" : "s"}
+                          </span>
+                          {canManage && (
+                            <button type="button" onClick={() => removeCamera(c)} className={ICON_ACTION} aria-label={`Remove ${c.name}`} title="Remove the NVR and its channels">
+                              <Trash2 className="w-3.5 h-3.5 text-destructive/80" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    }
                     const st = cameraState(gw.stats?.cameras?.[c.id], online);
                     return (
-                      <div key={c.id} className="flex items-center gap-3 text-xs py-1">
+                      <div key={c.id} className={`flex items-center gap-3 text-xs py-1 ${depth ? "pl-6" : ""}`}>
                         <span className={`w-2 h-2 rounded-full flex-shrink-0 ${TONE[st.tone]}`} />
                         <InlineName value={c.name} label={c.name} canEdit={canManage} onSave={(n) => renameCamera(c, n)}
                           className="text-foreground max-w-[40%]" />

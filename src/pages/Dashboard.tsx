@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { useLicense } from "@/contexts/LicenseContext";
 import { scaledPx } from "@/lib/typography";
@@ -25,6 +26,23 @@ import type { RealEvent } from "@/hooks/useEventHistory";
 
 /** Face, time, who, camera, confidence, type. */
 const ACTIVITY_COLUMNS = "grid-cols-[56px_96px_minmax(0,1.2fr)_minmax(0,1fr)_96px_104px]";
+
+// Whether the live activity shows matches only: this browser remembers it.
+const MATCHED_ONLY_KEY = "ayonix:dashboard:matched-only";
+function readMatchedOnly(): boolean {
+  try {
+    return localStorage.getItem(MATCHED_ONLY_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function saveMatchedOnly(on: boolean): void {
+  try {
+    localStorage.setItem(MATCHED_ONLY_KEY, on ? "1" : "0");
+  } catch {
+    // Not kept (a private window): it still applies until the page is left.
+  }
+}
 
 interface KPI {
   label: string;
@@ -71,8 +89,10 @@ const Dashboard = () => {
   const [matchesToday, setMatchesToday] = useState<number | null>(null);
   const [unknownToday, setUnknownToday] = useState<number | null>(null);
   // The latest events with their faces, live; a click shows one large (by
-  // id, so events arriving at the top do not swap it for another).
-  const activity = useLiveActivity();
+  // id, so events arriving at the top do not swap it for another). With
+  // "Matched only", the latest matches.
+  const [matchedOnly, setMatchedOnly] = useState(readMatchedOnly);
+  const activity = useLiveActivity(undefined, { matchedOnly });
   const [viewingId, setViewingId] = useState<string | null>(null);
   const viewingIndex = viewingId ? activity.events.findIndex((e) => e.id === viewingId) : -1;
   const [chartData, setChartData] = useState<{ time: string; matches: number }[]>([]);
@@ -274,6 +294,20 @@ const Dashboard = () => {
         <div className="mb-6 flex items-center justify-between gap-4">
           <h2 id="live-activity-title" className="text-2xl font-display text-foreground">{t("dashboard.liveActivity")}</h2>
           <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2">
+              <Switch
+                id="activity-matched-only"
+                checked={matchedOnly}
+                onCheckedChange={(on) => {
+                  setMatchedOnly(on);
+                  saveMatchedOnly(on);
+                }}
+                data-testid="activity-matched-only"
+              />
+              <label htmlFor="activity-matched-only" className="cursor-pointer text-sm text-muted-foreground">
+                {t("dashboard.matchedOnly")}
+              </label>
+            </div>
             {activity.live && (
               <span className="inline-flex items-center gap-1.5 text-xs text-success" data-testid="activity-live">
                 <span aria-hidden className="h-2 w-2 rounded-full bg-success animate-pulse" />
@@ -307,7 +341,7 @@ const Dashboard = () => {
                 </div>
               ))
             ) : activity.events.length === 0 ? (
-              <div className="p-8 text-center text-muted-foreground text-sm">{t("common.noData")}</div>
+              <div className="p-8 text-center text-muted-foreground text-sm">{matchedOnly ? t("dashboard.noMatchesYet") : t("common.noData")}</div>
             ) : (
               activity.events.map((event, i) => (
                 <ActivityRow key={event.id} event={event} index={i} onOpen={() => setViewingId(event.id)} />

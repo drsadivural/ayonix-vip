@@ -13,8 +13,10 @@ const h = vi.hoisted(() => ({ events: [] as unknown[] }));
 
 vi.mock("@/contexts/I18nContext", () => ({ useI18n: () => ({ t: (k: string) => en[k] ?? k }) }));
 vi.mock("@/hooks/usePersonThumbnail", () => ({ usePersonThumbnail: () => ({ data: null }) }));
-vi.mock("@/hooks/useEventHistory", () => ({
-  useEventHistory: () => ({ loading: false, hasMore: false, loadMore: () => {}, isLive: true, events: h.events }),
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ hasPermission: () => true }) }));
+vi.mock("@/hooks/useEventHistory", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useEventHistory")>()),
+  useEventHistory: () => ({ loading: false, hasMore: false, loadMore: () => {}, isLive: true, events: h.events, applyRescan: () => {}, tenantId: "t1" }),
 }));
 
 import EventHistory from "@/pages/EventHistory";
