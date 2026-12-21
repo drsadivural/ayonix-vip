@@ -53,3 +53,17 @@ describe("server.sh on a fresh install", () => {
     expect(out.stdout.trim()).toBe("admin@example.com|secret-pass|10.0.0.5|");
   });
 });
+
+describe("install.sh", () => {
+  const INSTALL = readFileSync("packaging/linux/install.sh", "utf8");
+
+  it("keeps its own VERSION while it looks at which Ubuntu this is", () => {
+    // /etc/os-release sets VERSION too ("24.04.5 LTS (Noble Numbat)").
+    expect(INSTALL).not.toMatch(/^\. \/etc\/os-release/m);
+    const lines = INSTALL.split("\n").filter((l) => /^os(_name)?="\$\(\. \/etc\/os-release/.test(l));
+    expect(lines).toHaveLength(2);
+    const out = spawnSync("bash", ["-c", `set -euo pipefail\nVERSION=2026.12.21\n${lines.join("\n")}\necho "$VERSION"`], { encoding: "utf8" });
+    expect(out.status).toBe(0);
+    expect(out.stdout.trim()).toBe("2026.12.21");
+  });
+});

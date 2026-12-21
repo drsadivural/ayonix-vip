@@ -96,6 +96,27 @@ describe("the License page, for a licence bound to this machine", () => {
     expect(screen.getByTestId("clock-code")).toHaveTextContent("FRSC-eyJtIjoiRlJTMi0uLi4iLCJoIjoxfQ");
   });
 
+  it("expired only by a date seen ahead: offers the clock code too", () => {
+    h.license = {
+      ...none, status: "expired", problem: "expired", machine,
+      errorMessage: "This licence expired on 2026-12-22: renew it to carry on.",
+      clock: { trusted: "2026-12-31T13:00:00Z", behind: 864_000, problem: "clock", code: "FRSC-eyJtIjoiRlJTMi0uLi4iLCJoIjoyfQ" },
+    };
+    page();
+    expect(screen.getByTestId("clock-code")).toHaveTextContent("FRSC-eyJtIjoiRlJTMi0uLi4iLCJoIjoyfQ");
+    expect(screen.getByTestId("clock-code")).toHaveTextContent(/seen a later date than its clock shows/);
+  });
+
+  it("expired, with the clock as it should be: no clock code", () => {
+    h.license = {
+      ...none, status: "expired", problem: "expired", machine,
+      errorMessage: "This licence expired on 2026-12-22: renew it to carry on.",
+      clock: null,
+    };
+    page();
+    expect(screen.queryByTestId("clock-code")).toBeNull();
+  });
+
   it("takes a clock reset in the same box and says what it did", async () => {
     const { toast } = await import("@/components/ui/sonner");
     h.activateResult = { ...active(), message: "The clock's mark is back at 2026-12-21T09:00:00Z." };

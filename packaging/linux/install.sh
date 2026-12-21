@@ -55,11 +55,13 @@ say "Ayonix FRS $VERSION"
 
 # ── 1. This PC ─────────────────────────────────────────────
 step "Checking this PC"
-. /etc/os-release
-case "${ID:-}:${VERSION_ID:-}" in
-  ubuntu:22.04|ubuntu:24.04) say "$PRETTY_NAME";;
-  ubuntu:*) say "warning: $PRETTY_NAME: made for Ubuntu 22.04 and 24.04";;
-  *) die "this installs on Ubuntu 22.04 or 24.04 (this is ${PRETTY_NAME:-unknown})";;
+# Read in a subshell: os-release sets VERSION, which here is this package's.
+os="$(. /etc/os-release 2>/dev/null; printf '%s:%s' "${ID:-}" "${VERSION_ID:-}")"
+os_name="$(. /etc/os-release 2>/dev/null; printf '%s' "${PRETTY_NAME:-unknown}")"
+case "$os" in
+  ubuntu:22.04|ubuntu:24.04) say "$os_name";;
+  ubuntu:*) say "warning: $os_name: made for Ubuntu 22.04 and 24.04";;
+  *) die "this installs on Ubuntu 22.04 or 24.04 (this is $os_name)";;
 esac
 [ "$(uname -m)" = x86_64 ] || die "this package is for x86-64 PCs (Intel or AMD); this one is $(uname -m)"
 cpus="$(nproc)"

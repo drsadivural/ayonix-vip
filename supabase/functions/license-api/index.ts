@@ -66,7 +66,12 @@ function shown(p: LicensePayload | undefined | null) {
 /** What the License page shows of the licence's binding and clock. */
 async function machineFacts(lic: CompanyLicence) {
   const machine = await engine.machine();
-  const clock = !lic.ok && lic.problem === "clock" ? await engine.clock() : null;
+  // A licence seen as expired may be expired only by a date this server saw
+  // ahead (its clock set forward once, then put right): the engine's clock
+  // says so, and its clock code is shown for a reset.
+  const problem = lic.ok ? null : lic.problem;
+  const asked = problem === "clock" || problem === "expired" ? await engine.clock() : null;
+  const clock = asked && (problem === "clock" || asked.problem === "clock") ? asked : null;
   return {
     machine: machine
       ? { code: machine.code, platform: machine.platform, enough: machine.enough, note: machine.note ?? null }

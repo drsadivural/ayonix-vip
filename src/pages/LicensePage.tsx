@@ -173,12 +173,13 @@ export default function LicensePage() {
               </div>
             )}
 
-            {license.problem === "clock" && license.clock?.code && (
+            {(license.problem === "clock" || license.clock?.problem === "clock") && license.clock?.code && (
               <div className="space-y-2 pt-2 border-t border-border/20" data-testid="clock-code">
                 <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <Clock className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  The clock is right, and was set ahead once by mistake? Send Ayonix this clock code for a clock reset,
-                  then paste the reset below as you would a licence.
+                  {license.problem === "clock"
+                    ? "The clock is right, and was set ahead once by mistake? Send Ayonix this clock code for a clock reset, then paste the reset below as you would a licence."
+                    : "This server has seen a later date than its clock shows: the licence may have run out only by that date. If the clock was set ahead once by mistake and is right now, send Ayonix this clock code for a clock reset, then paste the reset below as you would a licence."}
                 </p>
                 <CopyCode code={license.clock.code} label="Copy the clock code" />
               </div>
