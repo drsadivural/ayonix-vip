@@ -38,6 +38,15 @@ whenever it stops (`wsl --shutdown`, a WSL update). It stores no password. Do
 this before the deploy: a deploy takes several minutes, and WSL would stop
 the distro under it.
 
+Each time the task starts the distro it first tells the server which PC
+this is, for its licence: `machine-id.ps1` (copied to `C:\AyonixFRS\bin`,
+which only SYSTEM and Administrators can change) reads the firmware's system
+UUID, the board's and the PC's serial numbers, the TPM's endorsement key, the
+disks, the network cards, Windows' installation ID and the CPU, and writes them
+into the distro (`/var/lib/ayonix/host/machine.json`), where the engine keeps
+only their hashes. Inside WSL the server sees only the virtual machine WSL
+makes anew at each start. `machine-id.ps1 -Print` says which of them it found.
+
 It also makes the distro's folder (found from the distro's registration, so
 `C:\AyonixFRS` here) private to SYSTEM, Administrators and the account that
 owns the distro. That folder holds the distro's disk, `ext4.vhdx`, which is

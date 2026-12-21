@@ -1,15 +1,22 @@
 import { useEffect, useState } from "react";
 import { formatDistanceToNowStrict } from "date-fns";
-import { Loader2, ScanFace, UserCheck, UserX } from "lucide-react";
+import { Loader2, ScanFace, UserCheck, UserPlus, UserX } from "lucide-react";
 import { useCameraFaces, type CameraFace } from "@/hooks/useCameraFaces";
+import { EnrolFaceDialog } from "@/components/cameras/EnrolFaceDialog";
 
 /**
  * The faces a camera saw and who each was, newest first, live: beside the
  * camera's video (the Cameras page). Each is one event, as Event History
- * lists them; this keeps to one camera.
+ * lists them; this keeps to one camera. Whoever may enrol people clicks a
+ * face to enrol it: into someone enrolled already, or as a new person.
  */
-export function CameraFaces({ cameraId }: { cameraId: string }) {
+export function CameraFaces({ cameraId, enrolFor = null }: {
+  cameraId: string;
+  /** The company faces are enrolled into; null: the faces are only shown. */
+  enrolFor?: string | null;
+}) {
   const { faces, loading, live } = useCameraFaces(cameraId);
+  const [enrolling, setEnrolling] = useState<CameraFace | null>(null);
   // Keep "12 s ago" true without new events.
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -32,6 +39,7 @@ export function CameraFaces({ cameraId }: { cameraId: string }) {
       {faces.length > 0 && (
         <p className="text-10 text-muted-foreground mb-2">
           Last {faces.length}: {matched} recognised, {faces.length - matched} unknown
+          {enrolFor ? ". Click a face to enroll it." : ""}
         </p>
       )}
       {loading ? (
@@ -45,19 +53,20 @@ export function CameraFaces({ cameraId }: { cameraId: string }) {
       ) : (
         <ul className="space-y-1.5 overflow-y-auto max-h-[420px] pr-1" aria-label="Faces this camera saw">
           {faces.map((f) => (
-            <FaceRow key={f.id} face={f} />
+            <FaceRow key={f.id} face={f} onEnrol={enrolFor ? () => setEnrolling(f) : undefined} />
           ))}
         </ul>
       )}
+      {enrolling && enrolFor && <EnrolFaceDialog face={enrolling} tenantId={enrolFor} onClose={() => setEnrolling(null)} />}
     </div>
   );
 }
 
-function FaceRow({ face }: { face: CameraFace }) {
+function FaceRow({ face, onEnrol }: { face: CameraFace; onEnrol?: () => void }) {
   const [broken, setBroken] = useState(false);
   const when = new Date(face.at);
-  return (
-    <li className="flex items-center gap-2 rounded border border-border/30 bg-background/40 p-1.5">
+  const body = (
+    <>
       {face.photo && !broken ? (
         <img
           src={face.photo}
@@ -80,11 +89,26 @@ function FaceRow({ face }: { face: CameraFace }) {
           {formatDistanceToNowStrict(when, { addSuffix: true })}
         </div>
       </div>
+      {onEnrol && (
+        <UserPlus className="w-4 h-4 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity flex-shrink-0" strokeWidth={1.5} aria-hidden />
+      )}
       {face.matched ? (
         <UserCheck className="w-4 h-4 text-success flex-shrink-0" strokeWidth={1.5} aria-label="Recognised" />
       ) : (
         <UserX className="w-4 h-4 text-warning flex-shrink-0" strokeWidth={1.5} aria-label="Not recognised" />
       )}
+    </>
+  );
+  const row = "flex items-center gap-2 rounded border border-border/30 bg-background/40 p-1.5";
+  if (!onEnrol) return <li className={row}>{body}</li>;
+  return (
+    <li>
+      <button type="button" onClick={onEnrol}
+        aria-label={`Enroll ${face.matched ? face.name || "this recognised person" : "this unknown face"}`}
+        title="Enroll: add this face to someone enrolled, or enrol a new person"
+        className={`group w-full text-left ${row} hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50 transition-colors`}>
+        {body}
+      </button>
     </li>
   );
 }

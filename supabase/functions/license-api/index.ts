@@ -10,9 +10,18 @@
  * The key is stored with what it says (cameras, expiry), which the database
  * enforces when cameras are added; the functions check the key itself before
  * detecting or recognising faces (_shared/license.ts).
+ *
+ * A version 2 key is bound to this machine: the engine reads which machine
+ * this is (its machine code, shown on the License page for the vendor) and
+ * checks the key here, against the licence's clock, which setting the date
+ * back does not move. The same box takes a clock reset from the vendor, for a
+ * clock that was once set far ahead by mistake.
  */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
-import { checkLicenseKey, companyLicence, forgetLicence, serverIdFrom, type LicensePayload } from "../_shared/license.ts";
+import {
+  STRICT_LICENCE, checkLicenseKey, clockMark, companyLicence, engineLicence, forgetLicence, machineBound, observeClock,
+  serverIdFrom, type CompanyLicence, type LicensePayload,
+} from "../_shared/license.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -23,9 +32,11 @@ const corsHeaders = {
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const publicKey = Deno.env.get("AYONIX_LICENSE_PUBLIC_KEY") || undefined;
+const publicKey = STRICT_LICENCE ? undefined : Deno.env.get("AYONIX_LICENSE_PUBLIC_KEY") || undefined;
 // This server, for licences bound to one: the License page shows it.
 const SERVER_ID = await serverIdFrom(serviceKey ?? "");
+// The engine: which machine this is, and the licence's clock.
+const engine = engineLicence(Deno.env.get("INFERENCE_SERVER_URL"), Deno.env.get("INFERENCE_SERVER_TOKEN"));
 
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
@@ -46,7 +57,26 @@ function shown(p: LicensePayload | undefined | null) {
     expiryUtc: p.expiryUtc,
     maxCameras: p.features?.maxCameras ?? null,
     features: p.features ?? null,
-    serverId: p.machineBinding?.enabled ? p.machineBinding.machineId ?? null : null,
+    serverId: !machineBound(p) && p.machineBinding?.enabled ? p.machineBinding.machineId ?? null : null,
+    // What it is bound to: this machine (version 2), one installation (version 1), or nothing.
+    binding: machineBound(p) ? "machine" : p.machineBinding?.enabled ? "server" : null,
+  };
+}
+
+/** What the License page shows of the licence's binding and clock. */
+async function machineFacts(lic: CompanyLicence) {
+  const machine = await engine.machine();
+  const clock = !lic.ok && lic.problem === "clock" ? await engine.clock() : null;
+  return {
+    machine: machine
+      ? { code: machine.code, platform: machine.platform, enough: machine.enough, note: machine.note ?? null }
+      : null,
+    match: lic.machine ?? null,
+    checked: lic.ok ? lic.checked : !!lic.machine || !!lic.clock,
+    clock: clock
+      ? { trusted: clock.trusted, behind: clock.behind, problem: clock.problem, code: clock.code ?? null }
+      : lic.clock ?? null,
+    strict: STRICT_LICENCE,
   };
 }
 
@@ -78,21 +108,27 @@ Deno.serve(async (req) => {
   }
 
   async function status(tenantId: string) {
-    const lic = await companyLicence(sb, tenantId, { publicKey, serverId: SERVER_ID, fresh: true });
+    const lic = await companyLicence(sb, tenantId, { publicKey, serverId: SERVER_ID, fresh: true, engine });
     const { data: used } = await sb.rpc("licence_cameras_used", { p_tenant: tenantId });
     const cameras = { used: typeof used === "number" ? used : 0, max: lic.ok ? lic.maxCameras : null };
-    if (lic.ok && lic.trial) return { status: "trial", license: null, days_remaining: null, cameras, server_id: SERVER_ID };
+    const facts = await machineFacts(lic);
+    if (lic.ok && lic.trial) return { status: "trial", license: null, days_remaining: null, cameras, server_id: SERVER_ID, ...facts };
     if (lic.ok) {
-      const left = Math.max(0, Math.ceil((Date.parse(lic.expiresAt!) - Date.now()) / 86_400_000));
-      return { status: "active", license: shown(lic.payload), days_remaining: left, cameras, server_id: SERVER_ID };
+      // Days left by the licence's clock: setting the date back does not add any.
+      const trusted = Date.parse(lic.clock?.trusted ?? "");
+      const now = Math.max(Date.now(), Number.isFinite(trusted) ? trusted : 0);
+      const left = Math.max(0, Math.ceil((Date.parse(lic.expiresAt!) - now) / 86_400_000));
+      return { status: "active", license: shown(lic.payload), days_remaining: left, cameras, server_id: SERVER_ID, ...facts };
     }
     return {
       status: lic.problem === "none" ? "not_activated" : lic.problem === "expired" ? "expired" : "invalid",
+      problem: lic.problem,
       error: lic.error,
       license: shown(lic.payload),
       days_remaining: 0,
       cameras,
       server_id: SERVER_ID,
+      ...facts,
     };
   }
 
@@ -126,9 +162,30 @@ Deno.serve(async (req) => {
       if (!admin) return err("Only an administrator can activate a licence", 403);
       const key = typeof body?.license_key === "string" ? body.license_key.replace(/\s+/g, "") : "";
       if (!key) return err("Paste the licence key.");
-      const verdict = await checkLicenseKey(key, { publicKey, serverId: SERVER_ID });
+      const mark = await clockMark(sb);
+      const verdict = await checkLicenseKey(key, { publicKey, serverId: SERVER_ID, trustedNow: mark, allowReset: true });
       if (!verdict.ok) return json({ error: verdict.error, licence: verdict.problem }, 422);
       const p = verdict.payload;
+      // A clock reset: the engine takes it (this machine, its clock as it is
+      // now, once), and the database's copy of the clock follows.
+      if (p.type === "clock-reset") {
+        const done = await engine.reset(key);
+        if (!done) return err("The engine did not answer: a clock reset needs it running. Try again in a minute.", 503);
+        if (!done.ok) return json({ error: done.message, licence: "clock" }, 422);
+        const { error: resetErr } = await sb.rpc("licence_clock_reset", { p_to: done.trusted ?? p.resetTo });
+        if (resetErr) return err(resetErr.message, 500);
+        forgetLicence();
+        return json({ ...(await status(tenantId)), message: done.message });
+      }
+      // Bound to a machine: only the engine can say it is this one.
+      if (machineBound(p) || STRICT_LICENCE) {
+        const said = await engine.check(key, mark?.toISOString() ?? null);
+        if (!said) {
+          return err("This licence is for one machine, and the engine that checks the machine did not answer. Try again in a minute: after a restart it takes about two.", 503);
+        }
+        await observeClock(sb, said.clock?.trusted);
+        if (!said.ok) return json({ error: said.error, licence: said.problem, match: said.machine }, 422);
+      }
       const { error } = await sb.from("tenant_licenses").upsert({
         tenant_id: tenantId,
         license_key: key,

@@ -13,3 +13,5 @@ redis==5.0.8
 netifaces==0.11.0
 pydantic==2.9.1
 pydantic-settings==2.5.2
+# Licence keys (app/licence.py): Ed25519 signatures.
+cryptography>=42.0

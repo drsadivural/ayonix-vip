@@ -426,10 +426,21 @@ services:
       FACE_ENGINE: ${FACE_ENGINE:-auto}
       AYONIX_PROFILE: ${AYONIX_PROFILE:-general}
       AYONIX_DEVICE: ${AYONIX_DEVICE:-auto}
+      # The licence (inference-server/app/licence.py): which machine this is,
+      # from the host's hardware (read-only; only hashes leave the engine),
+      # and its clock, kept with the engine's data.
+      AYONIX_HOST_ROOT: /host
+      AYONIX_LICENCE_STATE: /data
+      # The same public key as the functions' (ignored by a customer build).
+      AYONIX_LICENSE_PUBLIC_KEY: ${AYONIX_LICENSE_PUBLIC_KEY:-}
     volumes:
       - ./models/arcface:/models/arcface:ro
       - ./models/ayonix_frs_1n:/opt/ayonix_frs_1n:ro
       - ayonix-data:/data
+      - /sys:/host/sys:ro
+      # The OS installation's ID (server.sh), and on Windows which PC this is
+      # (deploy/windows/machine-id.ps1, run at boot).
+      - /var/lib/ayonix/host:/host/ayonix:ro
     healthcheck:
       # Ayonix boots in the background and /health says when it is "ready".
       # ArcFace has nothing to boot, so its /health is "ok" from the first
@@ -464,8 +475,17 @@ services:
       GPU_ENABLED: "false"
       # Two cores at most: the engine and the database come first.
       OMP_NUM_THREADS: "2"
+      # A customer's own server makes templates only for a company whose
+      # licence is for this machine: as the engine, it reads which machine
+      # this is and shares the licence's clock with it.
+      AYONIX_HOST_ROOT: /host
+      AYONIX_LICENCE_STATE: /data
+      AYONIX_LICENSE_PUBLIC_KEY: ${AYONIX_LICENSE_PUBLIC_KEY:-}
     volumes:
       - ./models/arcface:/models/arcface:ro
+      - ayonix-data:/data
+      - /sys:/host/sys:ro
+      - /var/lib/ayonix/host:/host/ayonix:ro
     depends_on:
       - web
     logging: *logging

@@ -189,7 +189,7 @@ describe("the generator on the vendor's computer", () => {
     expect(readFileSync(keys, "utf8")).toBe(before);
   });
 
-  it("asks for company, server, cameras and days, again until each is right", async () => {
+  it("asks for company, machine (or an earlier server ID), cameras and days, again until each is right", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ayx-lic-"));
     const keys = join(dir, "keys.json");
     execFileSync(process.execPath, [script, "--keys", keys, "--keygen"], { stdio: "ignore" });
@@ -200,7 +200,7 @@ describe("the generator on the vendor's computer", () => {
     });
     expect(out.status).toBe(0);
     expect(out.stderr).toContain("Company name: ");
-    expect(out.stderr).toContain("Server ID (from the License page; Enter for any server): ");
+    expect(out.stderr).toContain("Machine code (from the License page; Enter for any server): ");
     expect(out.stderr).toMatch(/Server ID looks like XXXXX-XXXXX-XXXXX-XXXXX.*try again/);
     expect(out.stderr).toMatch(/number of cameras is a whole number.*try again/);
     expect(out.stderr).toMatch(/Licence ID \(for your records; it is not the key\)/);

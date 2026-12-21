@@ -58,3 +58,11 @@ gateway/build/
 
 # MediaPipe's engine, copied from node_modules by scripts/vendor-mediapipe.mjs
 public/mediapipe/wasm/
+
+# The licence signing key lives on the vendor's Mac only (docs/LICENSE-GENERATOR.md)
+*.ayonix-license-keys*.json
+.ayonix-license-keys.json
+ayonix-license-keys*.json
+
+# Customer packages (packaging/build-package.sh)
+dist-package/

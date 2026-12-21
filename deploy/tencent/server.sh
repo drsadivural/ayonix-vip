@@ -165,6 +165,20 @@ ensure_secrets() {
   fi
 }
 
+# ── which machine this is, for the licence ──────────────────
+# The engine reads the host's hardware from /sys (compose.yml); this adds the
+# OS installation's ID. On Windows, deploy/windows/machine-id.ps1 writes which
+# PC this is into the same folder at boot (the distro itself sees only the
+# virtual machine WSL makes).
+HOST_INFO=/var/lib/ayonix/host
+host_identity() {
+  mkdir -p "$HOST_INFO"
+  chmod 755 "$HOST_INFO"
+  if [ -s /etc/machine-id ]; then
+    install -m 644 /etc/machine-id "$HOST_INFO/machine-id.new" && mv "$HOST_INFO/machine-id.new" "$HOST_INFO/machine-id"
+  fi
+}
+
 # ── prepare ───────────────────────────────────────────────────
 install_packages() {
   local missing=()
@@ -218,6 +232,7 @@ cmd_prepare() {
   install_packages
   mkdir -p "$ROOT"/{bin,models/arcface,images,incoming,backups,functions,migrations,relay,installer}
   chmod 700 "$ROOT/incoming" "$ROOT/backups"
+  host_identity
   ln -sf "$ROOT/bin/server.sh" /usr/local/bin/ayonix-frs
 
   if [ ! -f "$ROOT/.env" ]; then
@@ -989,6 +1004,7 @@ cmd_activate() {
   fi
   [ -n "$skip_jwt" ] && set_env FUNCTIONS_SKIP_JWT "$skip_jwt"
   device_engine_setup
+  host_identity
   local -a up=(up -d --remove-orphans)
   [ -n "$recreate" ] && up+=(--force-recreate)
 

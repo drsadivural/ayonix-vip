@@ -55,6 +55,57 @@ beforeEach(() => {
   Object.assign(h, { license: none, isLicensed: false, activateResult: null, activated: [], role: "admin", platformAdmin: false, trial: false });
 });
 
+describe("the License page, for a licence bound to this machine", () => {
+  const machine = { code: "FRS2-AgEDAQEjRWeJq83vBf7cuph2VDIQCAARIjNEVWZ3_wAAAAA", platform: "linux", enough: true, note: null };
+
+  it("shows this machine's code to send to Ayonix, not the earlier server ID", () => {
+    h.license = { ...none, machine, strict: true };
+    page();
+    expect(screen.getByTestId("machine-code")).toHaveTextContent(machine.code);
+    expect(screen.getByRole("button", { name: "Copy this machine's code" })).toBeInTheDocument();
+    expect(screen.queryByTestId("server-id")).toBeNull();
+  });
+
+  it("says when too little of the machine can be read to license it", () => {
+    h.license = { ...none, machine: { ...machine, enough: false, note: "Windows has not said which PC this is." } };
+    page();
+    expect(screen.getByRole("status")).toHaveTextContent("Too little of this machine's hardware can be read");
+    expect(screen.getByRole("status")).toHaveTextContent("Windows has not said which PC this is.");
+  });
+
+  it("shows what the licence is bound to and how much of the machine matches", () => {
+    h.license = active({
+      machine,
+      payload: { ...active().payload!, binding: "machine" },
+      match: { ok: true, score: 11, total: 13, need: 8, matched: ["uuid"], missing: ["nic"] },
+    });
+    h.isLicensed = true;
+    page();
+    expect(screen.getByText("This machine (11 of 13 points match)")).toBeInTheDocument();
+  });
+
+  it("with the clock set back: says to put it right, and offers a clock code for a reset", () => {
+    h.license = {
+      ...none, status: "invalid", problem: "clock", machine,
+      errorMessage: "The clock is set to 2025-01-01 00:00 UTC, earlier than this server has already run (2026-12-21 09:00 UTC). Set the correct date and time: the licence works again as soon as it is.",
+      clock: { trusted: "2026-12-21T09:00:00Z", behind: 60_000_000, problem: "clock", code: "FRSC-eyJtIjoiRlJTMi0uLi4iLCJoIjoxfQ" },
+    };
+    page();
+    expect(screen.getByText(/Set the correct date and time/)).toBeInTheDocument();
+    expect(screen.getByText(/Face detection and recognition wait until then/)).toBeInTheDocument();
+    expect(screen.getByTestId("clock-code")).toHaveTextContent("FRSC-eyJtIjoiRlJTMi0uLi4iLCJoIjoxfQ");
+  });
+
+  it("takes a clock reset in the same box and says what it did", async () => {
+    const { toast } = await import("@/components/ui/sonner");
+    h.activateResult = { ...active(), message: "The clock's mark is back at 2026-12-21T09:00:00Z." };
+    page();
+    fireEvent.change(screen.getByLabelText("License key"), { target: { value: "reset.key" } });
+    fireEvent.click(screen.getByRole("button", { name: "Activate" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("The clock's mark is back at 2026-12-21T09:00:00Z."));
+  });
+});
+
 describe("the License page", () => {
   it("takes a key from an administrator, and says why the server refused it", async () => {
     h.activateResult = { ...none, status: "invalid", errorMessage: "This licence key was not issued by Ayonix: its signature does not check." };

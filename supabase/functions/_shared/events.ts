@@ -87,6 +87,75 @@ export function parseRescanRequest(body: unknown): RescanRequest | { error: stri
   return { tenantId, scope, ...p, after, limit, countOnly: b.count_only === true };
 }
 
+/** A person's category, as the database's person_tag. */
+export const PERSON_TAGS = ["Employee", "VIP", "Visitor", "Blacklist"] as const;
+export type PersonTag = (typeof PERSON_TAGS)[number];
+
+/** A new person enrolled from a face: who they are. */
+export interface NewPerson {
+  display_name: string;
+  surname: string;
+  tags: PersonTag[];
+}
+
+/** Enrol the face of one event (the Cameras page): into a person enrolled already, or a new one. */
+export interface EnrolRequest {
+  tenantId: string;
+  eventId: string;
+  personId: string | null;
+  person: NewPerson | null;
+}
+
+const NAME_MAX = 200;
+const oneLine = (x: unknown) => (typeof x === "string" ? x.trim().replace(/\s+/g, " ") : "");
+
+export function parseEnrolRequest(body: unknown): EnrolRequest | { error: string } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "JSON body required" };
+  const b = body as Record<string, unknown>;
+  const tenantId = typeof b.tenant_id === "string" ? b.tenant_id : "";
+  if (!tenantId) return { error: "tenant_id required" };
+  if (typeof b.event_id !== "string" || !UUID_RE.test(b.event_id)) return { error: "event_id must be an event's id" };
+  const existing = b.person_id !== undefined && b.person_id !== null;
+  const fresh = b.person !== undefined && b.person !== null;
+  if (existing === fresh) return { error: "Give either person_id (someone enrolled) or person (a new person), not both" };
+  if (existing) {
+    if (typeof b.person_id !== "string" || !UUID_RE.test(b.person_id)) return { error: "person_id must be a person's id" };
+    return { tenantId, eventId: b.event_id, personId: b.person_id, person: null };
+  }
+  const p = b.person as Record<string, unknown>;
+  if (typeof p !== "object" || Array.isArray(p)) return { error: "person must say who the new person is" };
+  const name = oneLine(p.display_name);
+  if (!name) return { error: "The new person needs a name" };
+  const surname = oneLine(p.surname);
+  if (name.length > NAME_MAX || surname.length > NAME_MAX) return { error: `A name is at most ${NAME_MAX} characters` };
+  const category = p.category === undefined || p.category === null ? "Employee" : p.category;
+  if (!PERSON_TAGS.includes(category as PersonTag)) return { error: `category must be one of ${PERSON_TAGS.join(", ")}` };
+  return { tenantId, eventId: b.event_id, personId: null, person: { display_name: name, surname, tags: [category as PersonTag] } };
+}
+
+/** Where a face enrolled from an event is kept: with the person's other enrolment photos. */
+export function enrolledPhotoPath(tenantId: string, personId: string, id: string): string {
+  return `${tenantId}/${personId}/${id}.jpg`;
+}
+
+/** Base64 (an event's photo) as bytes, to store. */
+export function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/**
+ * The quality an enrolment photo is listed with: the face's own (0..1) where
+ * the device measured it, else from the photo's size, as an upload's is.
+ */
+export function enrolledQuality(metadata: unknown, bytes: number): number {
+  const q = (metadata as { quality?: unknown } | null)?.quality;
+  if (typeof q === "number" && Number.isFinite(q) && q >= 0 && q <= 1) return Math.round(q * 100);
+  return Math.min(100, Math.round((bytes / 500_000) * 80 + 20));
+}
+
 /** "close": as sure as a live match. "broad": more of the events that may be the same person. */
 export type Closeness = "close" | "broad";
 

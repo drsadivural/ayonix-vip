@@ -8,7 +8,7 @@ import { useNavigate } from "react-router-dom";
 import { useLicense } from "@/contexts/LicenseContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { BrandLogo } from "@/components/BrandLogo";
-import { ShieldCheck, ShieldAlert, ShieldX, Key, AlertTriangle, Loader2, Camera, WifiOff, Server, Copy, Check } from "lucide-react";
+import { ShieldCheck, ShieldAlert, ShieldX, Key, AlertTriangle, Loader2, Camera, WifiOff, Server, Copy, Check, Cpu, Clock } from "lucide-react";
 import { toast } from "@/components/ui/sonner";
 import type { LicenseStatus } from "@/lib/license";
 
@@ -31,7 +31,6 @@ export default function LicensePage() {
   const [replacing, setReplacing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [justActivated, setJustActivated] = useState(false);
-  const [copied, setCopied] = useState(false);
 
   // Into the console once a key is taken.
   useEffect(() => {
@@ -53,7 +52,13 @@ export default function LicensePage() {
     setError(null);
     try {
       const result = await activate(keyInput.trim());
-      if (result.status === "active") {
+      if (result.message) {
+        // A clock reset: what it did; the licence is shown as it now stands.
+        toast.success(result.message);
+        setKeyInput("");
+        setReplacing(false);
+        if (result.status === "active") setJustActivated(true);
+      } else if (result.status === "active") {
         toast.success("Licence activated");
         if (result.warning) toast.warning(result.warning, { duration: 15_000 });
         setKeyInput("");
@@ -112,6 +117,14 @@ export default function LicensePage() {
                   value={new Date(p.expiryUtc).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })}
                 />
                 {license.status === "active" && <Row label="Days remaining" value={String(license.daysRemaining)} highlight />}
+                {p.binding === "machine" && (
+                  <Row
+                    label="Bound to"
+                    value={license.match
+                      ? `This machine (${license.match.score} of ${license.match.total} points match)`
+                      : license.problem === "machine" ? "Another machine" : "This machine"}
+                  />
+                )}
                 {p.serverId && <Row label="For server" value={p.serverId} mono />}
               </div>
             )}
@@ -153,8 +166,21 @@ export default function LicensePage() {
                 <AlertTriangle className="w-4 h-4 text-destructive mt-0.5 flex-shrink-0" strokeWidth={1.5} />
                 <p className="text-xs text-destructive">
                   {license.errorMessage}
-                  {license.status !== "unreachable" && " Face detection and recognition are stopped until a valid licence is activated."}
+                  {license.status !== "unreachable" && license.problem !== "clock" &&
+                    " Face detection and recognition are stopped until a valid licence is activated."}
+                  {license.problem === "clock" && " Face detection and recognition wait until then."}
                 </p>
+              </div>
+            )}
+
+            {license.problem === "clock" && license.clock?.code && (
+              <div className="space-y-2 pt-2 border-t border-border/20" data-testid="clock-code">
+                <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Clock className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  The clock is right, and was set ahead once by mistake? Send Ayonix this clock code for a clock reset,
+                  then paste the reset below as you would a licence.
+                </p>
+                <CopyCode code={license.clock.code} label="Copy the clock code" />
               </div>
             )}
           </div>
@@ -170,7 +196,7 @@ export default function LicensePage() {
               <textarea
                 value={keyInput}
                 onChange={(e) => { setKeyInput(e.target.value); setError(null); }}
-                placeholder="Paste license key here..."
+                placeholder="Paste the licence key (or a clock reset) here..."
                 rows={4}
                 aria-label="License key"
                 className="w-full bg-background border border-border rounded px-4 py-3 text-sm text-foreground font-mono focus:border-primary/50 focus:outline-none transition-colors resize-none"
@@ -200,34 +226,39 @@ export default function LicensePage() {
           </div>
         )}
 
-        {license.serverId && (
-          <div className="glass-card rounded overflow-hidden">
-            <div className="px-6 py-4 flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3 min-w-0">
-                <Server className="w-4 h-4 text-muted-foreground flex-shrink-0" strokeWidth={1.5} />
-                <div className="min-w-0">
-                  <p className="text-xs text-muted-foreground">Server ID: a licence for this server names it</p>
-                  <p className="text-sm text-foreground font-mono" data-testid="server-id">{license.serverId}</p>
+        {license.machine ? (
+          <div className="glass-card rounded overflow-hidden" data-testid="machine-code">
+            <div className="px-6 py-4 space-y-3">
+              <div className="flex items-start gap-3">
+                <Cpu className="w-4 h-4 text-muted-foreground flex-shrink-0 mt-0.5" strokeWidth={1.5} />
+                <div className="min-w-0 space-y-1">
+                  <p className="text-sm text-foreground">This machine's code</p>
+                  <p className="text-xs text-muted-foreground">
+                    A licence is made for one machine: send this code to Ayonix with your order. It holds only hashes of
+                    the machine's hardware identifiers, nothing that names them.
+                  </p>
                 </div>
               </div>
-              <button
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(license.serverId ?? "");
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 2000);
-                  } catch {
-                    toast.error("Copy it by hand: the browser did not allow copying.");
-                  }
-                }}
-                className="p-2 rounded hover:bg-accent/40 transition-colors"
-                aria-label="Copy the server ID"
-              >
-                {copied ? <Check className="w-4 h-4 text-primary" /> : <Copy className="w-4 h-4 text-muted-foreground" />}
-              </button>
+              <CopyCode code={license.machine.code} label="Copy this machine's code" />
+              {!license.machine.enough && (
+                <p className="text-xs text-warning" role="status">
+                  Too little of this machine's hardware can be read to bind a licence to it.
+                  {license.machine.note ? ` ${license.machine.note}` : ""}
+                </p>
+              )}
             </div>
           </div>
-        )}
+        ) : license.serverId && !license.strict ? (
+          <div className="glass-card rounded overflow-hidden">
+            <div className="px-6 py-4 space-y-2">
+              <div className="flex items-center gap-3">
+                <Server className="w-4 h-4 text-muted-foreground flex-shrink-0" strokeWidth={1.5} />
+                <p className="text-xs text-muted-foreground">Server ID: a licence for this server names it</p>
+              </div>
+              <CopyCode code={license.serverId} label="Copy the server ID" testId="server-id" />
+            </div>
+          </div>
+        ) : null}
 
         {!isAdmin && !isLicensed && (
           <p className="text-center text-sm text-muted-foreground">
@@ -259,6 +290,33 @@ export default function LicensePage() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** A code to send to Ayonix, with a button that copies it. */
+function CopyCode({ code, label, testId }: { code: string; label: string; testId?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex items-start gap-2">
+      <p className="flex-1 min-w-0 rounded bg-background/60 border border-border/40 px-3 py-2 text-xs text-foreground font-mono break-all select-all" data-testid={testId}>
+        {code}
+      </p>
+      <button
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(code);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+          } catch {
+            toast.error("Copy it by hand: the browser did not allow copying.");
+          }
+        }}
+        className="p-2 rounded hover:bg-accent/40 transition-colors flex-shrink-0"
+        aria-label={label}
+      >
+        {copied ? <Check className="w-4 h-4 text-primary" /> : <Copy className="w-4 h-4 text-muted-foreground" />}
+      </button>
     </div>
   );
 }

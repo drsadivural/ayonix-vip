@@ -13,6 +13,10 @@ linked to the photo (public.add_device_template), so deleting the photo
 deletes it too. A photo with no readable face is noted
 (public.note_device_template_gap) and tried again a day later.
 
+On a customer's own server (app/edition.py, STRICT) only the photos of a
+company whose licence is for this machine get templates (app/licence.py);
+the others are noted, and tried again a day later.
+
 It runs as its own service (deploy/tencent/compose.yml,
 ayonix-device-templates) where the ArcFace model files are installed:
 
@@ -68,6 +72,14 @@ class Api:
             raise RuntimeError(f"{name}: HTTP {resp.status_code} {resp.text[:200]}")
         return resp.json() if resp.content else None
 
+    def licence_key(self, tenant_id: str) -> Optional[str]:
+        resp = self.client.get(f"{self.base}/rest/v1/tenant_licenses",
+                               params={"tenant_id": f"eq.{tenant_id}", "select": "license_key"}, headers=self.headers)
+        if resp.status_code >= 300:
+            raise RuntimeError(f"tenant_licenses: HTTP {resp.status_code}")
+        rows = resp.json() or []
+        return rows[0].get("license_key") if rows else None
+
     def photo(self, path: str) -> Optional[bytes]:
         resp = self.client.get(f"{self.base}/storage/v1/object/{BUCKET}/{quote(path)}", headers=self.headers)
         if resp.status_code == 200:
@@ -86,11 +98,27 @@ class Keeper:
         self.model_version = model_version
         self.made = 0
         self.gaps = 0
+        self._licences: Dict[str, bool] = {}
+
+    def licensed(self, tenant_id: str) -> bool:
+        """A customer build: whether this company's licence is for this machine (asked once a pass)."""
+        from app import edition, licence
+
+        if not edition.STRICT:
+            return True
+        if tenant_id not in self._licences:
+            key = self.api.licence_key(tenant_id)
+            self._licences[tenant_id] = bool(key) and licence.cached_check(key).ok
+        return self._licences[tenant_id]
 
     def run_once(self, batch: int = BATCH) -> int:
         rows = self.api.rpc("device_templates_missing", {"p_model_version": self.model_version, "p_limit": batch}) or []
+        self._licences: Dict[str, bool] = {}
         for row in rows:
             photo_id = row["photo_id"]
+            if not self.licensed(str(row.get("tenant_id") or "")):
+                self._gap(photo_id, "the company has no licence for this machine")
+                continue
             path = storage_path(row.get("image_url") or "")
             data = self.api.photo(path) if path else None
             if data is None:

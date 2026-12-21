@@ -28,6 +28,7 @@ vi.mock("@/integrations/supabase/client", () => ({
   },
 }));
 vi.mock("@/contexts/TenantContext", () => ({ useTenant: () => ({ currentTenant: { id: "t1" } }) }));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ hasPermission: () => true }) }));
 vi.mock("@/hooks/useGateways", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/hooks/useGateways")>();
   return {

@@ -5,10 +5,11 @@ import {
   formatCode, galleryEngines, generateDeviceKey, learnDecision, matchFloor, networkWeights, normalizeCode,
   parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, recognitionAllowed, reportedConfidence, scrubSecrets,
 } from "../_shared/edge.ts";
-import { companyLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
+import { companyLicence, engineLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
 import {
-  EVENT_HISTORY_SELECT, MAX_PHOTO_BYTES, PHOTO_BUCKET, bytesToBase64, eventPhoto, parseRescanRequest, parseSearchRequest,
-  rescanResult, searchFloor, type FoundPerson, type RescanResult,
+  EVENT_HISTORY_SELECT, MAX_PHOTO_BYTES, PHOTO_BUCKET, base64ToBytes, bytesToBase64, enrolledPhotoPath, enrolledQuality,
+  eventPhoto, parseEnrolRequest, parseRescanRequest, parseSearchRequest, rescanResult, searchFloor, type FoundPerson,
+  type RescanResult,
 } from "../_shared/events.ts";
 import { maskLogin, parseNvrRequest, streamHost, streamPort } from "../_shared/nvrs.ts";
 
@@ -32,10 +33,15 @@ const publicUrl = (Deno.env.get("SUPABASE_PUBLIC_URL") || supabaseUrl).replace(/
 // ── Edge devices ─────────────────────────────────────────────
 const INFERENCE_SERVER_URL = Deno.env.get("INFERENCE_SERVER_URL");
 const INFERENCE_SERVER_TOKEN = Deno.env.get("INFERENCE_SERVER_TOKEN");
-const inferenceHeaders = (): Record<string, string> => ({
+// The company's licence key goes with each request for a face: the engine of
+// a customer's own server works only with a licence for its machine.
+const inferenceHeaders = (licenceKey?: string | null): Record<string, string> => ({
   "Content-Type": "application/json",
   ...(INFERENCE_SERVER_TOKEN ? { "X-Ayonix-Token": INFERENCE_SERVER_TOKEN } : {}),
+  ...(licenceKey ? { "X-Ayonix-Licence": licenceKey } : {}),
 });
+// The engine's licence check: this machine, and the licence's clock.
+const LICENCE_ENGINE = engineLicence(INFERENCE_SERVER_URL, INFERENCE_SERVER_TOKEN);
 function envNumber(name: string, fallback: number): number {
   const v = Number(Deno.env.get(name));
   return Number.isFinite(v) && v > 0 ? v : fallback;
@@ -297,6 +303,9 @@ Deno.serve(async (req) => {
   let uiUserTenantId: string | null = null;
   let uiUserIsPlatformAdmin = false;
   let uiUserIsAdmin = false;
+  let uiUserIsOperator = false;
+  // The key of the licence this request runs under, for the engine.
+  let licenceKey: string | null = null;
 
   if (!isGatewayMachineRoute && !isGatewayPairRoute && !isPublicRoute && !isReleasePublish) {
     const authHeader = req.headers.get("authorization");
@@ -321,6 +330,7 @@ Deno.serve(async (req) => {
     uiUserIsPlatformAdmin = profile?.is_platform_admin ?? false;
     const { data: roles } = await sb.from("user_roles").select("role").eq("user_id", user.id);
     uiUserIsAdmin = (roles ?? []).some((r: { role: string }) => r.role === "admin");
+    uiUserIsOperator = (roles ?? []).some((r: { role: string }) => r.role === "operator");
   }
 
   // Adding devices and changing where cameras run is the administrator's
@@ -532,8 +542,11 @@ Deno.serve(async (req) => {
       | { ok: true; allowed: Set<string> | null }
       | { ok: false; refusal: { error: string; licence: string } };
     async function deviceLicence(dev: Device): Promise<DeviceLicence> {
-      const lic = await companyLicence(sb, dev.tenant_id, { publicKey: Deno.env.get("AYONIX_LICENSE_PUBLIC_KEY") || undefined, serverId: SERVER_ID });
+      const lic = await companyLicence(sb, dev.tenant_id, {
+        publicKey: Deno.env.get("AYONIX_LICENSE_PUBLIC_KEY") || undefined, serverId: SERVER_ID, engine: LICENCE_ENGINE,
+      });
       if (!lic.ok) return { ok: false, refusal: licenceRefusal(lic) };
+      licenceKey = lic.key;
       if (lic.maxCameras === null) return { ok: true, allowed: null };
       if (lic.maxCameras <= 0) return { ok: true, allowed: new Set() };
       const { data } = await sb
@@ -1700,7 +1713,7 @@ Deno.serve(async (req) => {
       const many = views.images.length > 1;
       const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
         method: "POST",
-        headers: inferenceHeaders(),
+        headers: inferenceHeaders(licenceKey),
         body: JSON.stringify({
           image: `data:image/jpeg;base64,${photo}`,
           closeup_retry: true,
@@ -1847,7 +1860,10 @@ Deno.serve(async (req) => {
 
     /** A company's licence, for the console's recognition requests. */
     async function companyLicensed(tenantId: string): Promise<Response | null> {
-      const lic = await companyLicence(sb, tenantId, { publicKey: Deno.env.get("AYONIX_LICENSE_PUBLIC_KEY") || undefined, serverId: SERVER_ID });
+      const lic = await companyLicence(sb, tenantId, {
+        publicKey: Deno.env.get("AYONIX_LICENSE_PUBLIC_KEY") || undefined, serverId: SERVER_ID, engine: LICENCE_ENGINE,
+      });
+      if (lic.ok) licenceKey = lic.key;
       return lic.ok ? null : json(licenceRefusal(lic), 402);
     }
 
@@ -1855,7 +1871,7 @@ Deno.serve(async (req) => {
     async function extractFace(b64: string): Promise<{ embedding: number[] | null; calibration: unknown; modelVersion: string | null }> {
       const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
         method: "POST",
-        headers: inferenceHeaders(),
+        headers: inferenceHeaders(licenceKey),
         body: JSON.stringify({ image: `data:image/jpeg;base64,${b64}`, closeup_retry: true }),
         signal: AbortSignal.timeout(60_000),
       });
@@ -2043,6 +2059,124 @@ Deno.serve(async (req) => {
         });
       }
       return json({ face: true, events, indexed: Number(cov?.indexed) || 0, total: Number(cov?.total) || 0, floor });
+    }
+
+    // ========================
+    // CAMERAS: ENROL A FACE (UI, administrators and operators)
+    // ========================
+    // A face a camera saw becomes an enrolment photo: of someone enrolled
+    // already, or of a new person. Its template is the event's own when the
+    // server's engine made it (as kept for rescans), else made now from the
+    // event's photo. The photo is copied in with the person's others and the
+    // template linked to it, so removing that photo removes the template; the
+    // devices' engine gets its template of it as for any enrolment photo.
+    if (path === "/events/enrol" && method === "POST") {
+      const ask = parseEnrolRequest(await req.json().catch(() => null));
+      if ("error" in ask) return err(ask.error);
+      const tErr = enforceUiTenant(ask.tenantId);
+      if (tErr) return tErr;
+      if (!uiUserIsPlatformAdmin && !uiUserIsAdmin && !uiUserIsOperator) {
+        return err("Only an administrator or an operator can enrol people", 403);
+      }
+      const licErr = await companyLicensed(ask.tenantId);
+      if (licErr) return licErr;
+      if (!INFERENCE_SERVER_URL) return err("No recognition engine configured on the server", 503);
+
+      const { data: ev, error: evErr } = await sb.from("verification_logs")
+        .select("id, created_at, person_id, camera_id, thumbnail_url, metadata")
+        .eq("id", ask.eventId).eq("tenant_id", ask.tenantId).maybeSingle();
+      if (evErr) return err(evErr.message, 500);
+      if (!ev) return err("No such event in this company", 404);
+      const event = ev as QueuedEvent & { camera_id: string | null };
+      const photo = await eventPhotoB64(ask.tenantId, event);
+      if (!photo) return err("This face's photo was not kept, so it cannot be enrolled", 422);
+
+      const engine = await serverEngine();
+      if (!engine.model_version) return err("The recognition engine is not answering: try again in a minute", 503);
+      const { data: keptRow } = await sb.from("event_faces")
+        .select("model_version, embedding, calibration").eq("event_id", event.id).maybeSingle();
+      const kept = keptRow as Omit<KeptFace, "event_id"> | null;
+      let embedding = kept?.model_version === engine.model_version ? parseEmbedding(kept?.embedding) : null;
+      let calibration: unknown = kept?.calibration ?? null;
+      const from = embedding ? "event" : "photo";
+      if (!embedding) {
+        try {
+          const face = await extractFace(photo);
+          embedding = face.embedding;
+          calibration = face.calibration;
+        } catch (e) {
+          const status = (e as { status?: number }).status ?? 502;
+          if (status >= 400 && status < 500) return err("This face's photo could not be read", 422);
+          return err(e instanceof Error ? e.message : String(e), 502);
+        }
+        if (!embedding) return err("No face could be found in this photo, so it cannot be enrolled", 422);
+      }
+
+      // Who: someone enrolled, or a new person.
+      let person: { id: string; display_name: string; status: string };
+      const created = !ask.personId;
+      if (ask.personId) {
+        const { data } = await sb.from("persons").select("id, display_name, status")
+          .eq("id", ask.personId).eq("tenant_id", ask.tenantId).maybeSingle();
+        if (!data) return err("No such person in this company", 404);
+        person = data;
+      } else {
+        const { data, error } = await sb.from("persons").insert({
+          tenant_id: ask.tenantId, display_name: ask.person!.display_name, surname: ask.person!.surname,
+          tags: ask.person!.tags, status: "enrolled",
+        }).select("id, display_name, status").single();
+        if (error || !data) return err(`The person could not be added: ${error?.message ?? "no row"}`, 500);
+        person = data;
+      }
+
+      const bytes = base64ToBytes(photo);
+      const photoPath = enrolledPhotoPath(ask.tenantId, person.id, crypto.randomUUID());
+      let photoId: string | null = null;
+      // A step failed: what was added for it goes, so nothing is left half made.
+      const undo = async () => {
+        if (created) await sb.from("persons").delete().eq("id", person.id).eq("tenant_id", ask.tenantId);
+        else if (photoId) await sb.from("enrollment_images").delete().eq("id", photoId);
+        await sb.storage.from(PHOTO_BUCKET).remove([photoPath]);
+      };
+      const stored = await sb.storage.from(PHOTO_BUCKET).upload(photoPath, bytes, { contentType: "image/jpeg" });
+      if (stored.error) {
+        await undo();
+        return err(`The photo could not be stored: ${stored.error.message}`, 500);
+      }
+      const { data: img, error: imgErr } = await sb.from("enrollment_images").insert({
+        tenant_id: ask.tenantId, person_id: person.id, source: "CAMERA_CAPTURE", camera_id: event.camera_id,
+        image_url: photoPath, quality_score: enrolledQuality(event.metadata, bytes.length),
+      }).select("id").single();
+      if (imgErr || !img) {
+        await undo();
+        return err(`The photo could not be recorded: ${imgErr?.message ?? "no row"}`, 500);
+      }
+      photoId = img.id as string;
+      const { error: feErr } = await sb.from("face_embeddings").insert({
+        tenant_id: ask.tenantId, person_id: person.id, embedding, model_version: engine.model_version,
+        enrollment_image_id: photoId,
+      });
+      if (feErr) {
+        await undo();
+        return err(`The face template could not be stored: ${feErr.message}`, 500);
+      }
+      if (person.status !== "enrolled") {
+        await sb.from("persons").update({ status: "enrolled" }).eq("id", person.id).eq("tenant_id", ask.tenantId);
+      }
+      // The event: what a rescan finds now (this face is the person's own),
+      // beside its own result, which stays.
+      const now = new Date().toISOString();
+      const { error: faceErr } = await sb.from("event_faces").upsert({
+        event_id: event.id, tenant_id: ask.tenantId, model_version: engine.model_version, embedding,
+        calibration: calibration && typeof calibration === "object" ? calibration : null, missing: null,
+        rematch_person_id: person.id, rematch_confidence: 1, rematch_cosine: 1, rematched_at: now, updated_at: now,
+      }, { onConflict: "event_id" });
+      if (faceErr) console.warn("[enrol] event face:", faceErr.message);
+      galleryCache.delete(ask.tenantId);
+      return json({
+        ok: true, created, template: from, photo_id: photoId,
+        person: { id: person.id, display_name: person.display_name },
+      });
     }
 
     // ========================
