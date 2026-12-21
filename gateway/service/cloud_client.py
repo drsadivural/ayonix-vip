@@ -172,7 +172,9 @@ class CloudClient:
         try:
             result = await handler(cmd["command_type"], cmd.get("params", {}))
             error_msg = result.pop("error", None) if isinstance(result, dict) else None
-            await self.post_result(cmd["id"], result=result if not error_msg else None, error=error_msg)
+            # What a failed command still found goes with its error (a camera
+            # check's streams: another one can be chosen).
+            await self.post_result(cmd["id"], result=result or None, error=error_msg)
             logger.info(f"Command {cmd['id']} ({cmd['command_type']}): {'ERROR' if error_msg else 'OK'}")
         except Exception as e:
             await self.post_result(cmd["id"], error=str(e))

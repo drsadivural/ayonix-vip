@@ -93,7 +93,7 @@ vi.mock("@/contexts/LicenseContext", () => ({
 
 import GatewaysSettings from "@/pages/GatewaysSettings";
 import { ApiError } from "@/hooks/useGateways";
-import { checkError, describeProbe, installOutcome } from "@/components/edge/helpers";
+import { checkError, describeProbe, describeStream, installOutcome, sameStream, streamLabel } from "@/components/edge/helpers";
 import { jobProgress } from "@/components/edge/jobProgress";
 import { updatedDeviceBack } from "@/lib/deviceJobs";
 import type { InstallJob } from "@/hooks/useGateways";
@@ -545,6 +545,104 @@ describe("a device and its cameras, once added", () => {
     expect(within(dialog).getByRole("alert")).toHaveTextContent("The licence allows 16 cameras and all are in use");
     expect(within(dialog).getByRole("button", { name: /^Add cameras$/ })).toBeDisabled();
   });
+
+  describe("the camera's stream", () => {
+    const MAIN = "rtsp://192.168.1.64:554/Streaming/Channels/101?transportmode=unicast&profile=Profile_1";
+    const SUB = "rtsp://192.168.1.64:554/Streaming/Channels/102?transportmode=unicast&profile=Profile_2";
+    const STREAMS = [
+      { token: "Profile_1", name: "mainStream", codec: "H.264", width: 3840, height: 2160, fps: 25, bitrate_kbps: 8192, stream: MAIN, default: true },
+      { token: "Profile_2", name: "subStream", codec: "H.264", width: 640, height: 360, fps: 15, bitrate_kbps: 512, stream: SUB, default: false },
+    ];
+    const SHOT = { snapshot: "data:image/jpeg;base64,AA==", codec: "H.264" };
+
+    /** The dialog with the camera picked, its login in, and its check asked for. */
+    async function checking(version?: string) {
+      h.commands["scan-1"] = SCAN;
+      h.cameras = [];
+      if (version) h.devices = [{ ...(h.devices[0] as object), version }];
+      renderPage();
+      fireEvent.click(screen.getByRole("button", { name: "Add cameras" }));
+      const dialog = screen.getByTestId("configure-cameras");
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: "Add 192.168.1.64" }));
+      fireEvent.change(within(dialog).getByLabelText("Camera username"), { target: { value: "admin" } });
+      fireEvent.change(within(dialog).getByLabelText("Camera password"), { target: { value: "pw" } });
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole("button", { name: "Check 1 camera" }));
+      });
+      return dialog;
+    }
+    /** A poll: the device's answers so far are read again. */
+    let polls = 0;
+    const poll = (dialog: HTMLElement) =>
+      fireEvent.change(within(dialog).getByLabelText("Name for 192.168.1.64"), { target: { value: `Gate camera ${++polls}` } });
+
+    it("is chosen from the streams the check lists, checked again, and kept when the camera is added", async () => {
+      const dialog = await checking();
+      h.commands["check-1"] = { status: "DONE", result: { ...SHOT, width: 3840, height: 2160, stream: MAIN, streams: STREAMS } };
+      poll(dialog);
+      const picker = await within(dialog).findByRole("group", { name: "Stream for 192.168.1.64" });
+      expect(within(picker).getByRole("radio", { name: /Main stream/ })).toBeChecked();
+      expect(picker).toHaveTextContent("Main stream3840 × 2160 · H.264 · 25 fps · 8.2 Mbit/s");
+      expect(picker).toHaveTextContent("Sub stream640 × 360 · H.264 · 15 fps · 512 kbit/s");
+
+      await act(async () => {
+        fireEvent.click(within(picker).getByRole("radio", { name: /Sub stream/ }));
+      });
+      // The chosen stream is checked by its address, with the login.
+      expect(h.checks[1]).toEqual({ gw: BOX, params: expect.objectContaining({ rtsp_url: SUB, username: "admin", password: "pw" }) });
+      h.commands["check-2"] = { status: "DONE", result: { ...SHOT, width: 640, height: 360, stream: SUB } };
+      poll(dialog);
+      expect(await within(dialog).findByTestId("camera-check")).toHaveTextContent("640 × 360");
+      expect(within(dialog).getByRole("radio", { name: /Sub stream/ })).toBeChecked();
+
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole("button", { name: /^Add cameras$/ }));
+      });
+      expect(h.added).toEqual([expect.objectContaining({ ip: "192.168.1.64", rtsp_url: SUB, username: "admin", password: "pw" })]);
+    });
+
+    it("is the device's default unless another is chosen", async () => {
+      const dialog = await checking();
+      h.commands["check-1"] = { status: "DONE", result: { ...SHOT, width: 3840, height: 2160, stream: MAIN, streams: STREAMS } };
+      poll(dialog);
+      const picker = await within(dialog).findByRole("group", { name: "Stream for 192.168.1.64" });
+      await act(async () => {
+        fireEvent.click(within(picker).getByRole("radio", { name: /Sub stream/ }));
+      });
+      await act(async () => {
+        fireEvent.click(within(picker).getByRole("radio", { name: /Main stream/ }));
+      });
+      // Back on the default: checked as the device would run it, with its streams listed again.
+      expect(h.checks[2].params).not.toHaveProperty("rtsp_url");
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole("button", { name: /^Add cameras$/ }));
+      });
+      expect(h.added).toHaveLength(1);
+      expect(h.added[0]).not.toHaveProperty("rtsp_url");
+    });
+
+    it("can still be chosen when the default stream gives no picture", async () => {
+      const dialog = await checking();
+      h.commands["check-1"] = {
+        status: "ERROR", error: "The camera's stream opened but sent no picture", result: { stream: MAIN, streams: STREAMS },
+      };
+      poll(dialog);
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("sent no picture");
+      const picker = within(dialog).getByRole("group", { name: "Stream for 192.168.1.64" });
+      await act(async () => {
+        fireEvent.click(within(picker).getByRole("radio", { name: /Sub stream/ }));
+      });
+      expect(h.checks[1].params).toEqual(expect.objectContaining({ rtsp_url: SUB }));
+    });
+
+    it("needs an agent that lists streams: an older one says to update it", async () => {
+      const dialog = await checking("1.0.99");
+      h.commands["check-1"] = { status: "DONE", result: { ...SHOT, width: 3840, height: 2160, stream: MAIN } };
+      poll(dialog);
+      expect(await within(dialog).findByText(/update Gate box's agent: Modify → Update the agent/)).toBeInTheDocument();
+      expect(within(dialog).queryByRole("group", { name: /Stream for/ })).toBeNull();
+    });
+  });
 });
 
 describe("the update icon of a connected device", () => {
@@ -688,5 +786,27 @@ describe("words for jobs and checks", () => {
 
   it("tells an old agent to update", () => {
     expect(checkError({ status: "ERROR", error: "Unknown command type: CAMERA_PROBE" } as never)).toMatch(/too old.*Update the agent/);
+  });
+});
+
+describe("a camera's streams in words", () => {
+  it("are named as the camera names them, made plain where it says which they are", () => {
+    expect(streamLabel({ name: "mainStream" })).toBe("Main stream");
+    expect(streamLabel({ name: "subStream" })).toBe("Sub stream");
+    expect(streamLabel({ name: "thirdStream" })).toBe("Third stream");
+    expect(streamLabel({ name: "MediaProfile00001" })).toBe("MediaProfile00001");
+  });
+
+  it("say what they give, as far as the camera said", () => {
+    expect(describeStream({ name: "x", stream: "rtsp://a/1", width: 3840, height: 2160, codec: "H.265", fps: 25, bitrate_kbps: 6144 }))
+      .toBe("3840 × 2160 · H.265 · 25 fps · 6.1 Mbit/s");
+    expect(describeStream({ name: "Sub stream", stream: "rtsp://a/2" })).toBe("");
+  });
+
+  it("are known by their address, as the device knows them", () => {
+    expect(sameStream("rtsp://192.168.1.64:554/Streaming/Channels/101", "rtsp://192.168.1.64/Streaming/Channels/101?transportmode=unicast")).toBe(true);
+    expect(sameStream("rtsp://10.0.0.5/cam/realmonitor?channel=1&subtype=0", "rtsp://10.0.0.5/cam/realmonitor?channel=1&subtype=1")).toBe(false);
+    expect(sameStream("rtsp://10.0.0.5:8554/live", "rtsp://10.0.0.5/live")).toBe(false);
+    expect(sameStream(null, "rtsp://10.0.0.5/live")).toBe(false);
   });
 });

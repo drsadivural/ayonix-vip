@@ -374,6 +374,25 @@ export interface CameraProbe {
   stream?: string;
   /** Taken from the camera's running worker. */
   live?: boolean;
+  /** A new camera's streams to choose from (agents from 1.0.100): its ONVIF profiles, or its maker's main and sub streams. */
+  streams?: CameraStream[];
+}
+
+/** One stream a camera offers, as the device lists it before the camera is added. */
+export interface CameraStream {
+  /** The ONVIF profile's token; none for a maker's usual stream. */
+  token?: string | null;
+  /** The camera's name for it ("mainStream", "Profile_2") or "Main stream", "Sub stream". */
+  name: string;
+  codec?: string | null;
+  width?: number;
+  height?: number;
+  fps?: number | null;
+  bitrate_kbps?: number | null;
+  /** Its address, without the login. */
+  stream: string;
+  /** The one the device checked (and runs, unless another is chosen). */
+  default?: boolean;
 }
 
 export interface CameraProbeParams {

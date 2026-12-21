@@ -16,11 +16,13 @@ interface ResultProps {
   /** The device is offline: the check waits for it. */
   offline?: boolean;
   onStatus?: (s: CheckStatus) => void;
+  /** The device's answer, once it is in (a new camera's streams come with it). */
+  onProbe?: (p: CameraProbe) => void;
   compact?: boolean;
 }
 
 /** One check's outcome, polled until the device answers. */
-export function CameraCheckResult({ commandId, offline, onStatus, compact }: ResultProps) {
+export function CameraCheckResult({ commandId, offline, onStatus, onProbe, compact }: ResultProps) {
   const { data: cmd } = usePollCommand(commandId);
   const started = useRef(Date.now());
   const [slow, setSlow] = useState(false);
@@ -40,6 +42,13 @@ export function CameraCheckResult({ commandId, offline, onStatus, compact }: Res
   useEffect(() => {
     if (commandId) report.current?.(status);
   }, [status, commandId]);
+  // A failed check still says which streams the camera offers (agents from 1.0.100).
+  const answer = probe ?? (cmd?.status === "ERROR" ? (cmd.result as CameraProbe | null) : null);
+  const reportProbe = useRef(onProbe);
+  reportProbe.current = onProbe;
+  useEffect(() => {
+    if (answer) reportProbe.current?.(answer);
+  }, [answer]);
 
   if (!commandId) return null;
   if (!done) {
