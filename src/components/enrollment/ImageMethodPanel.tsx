@@ -3,7 +3,7 @@
  * Handles EXIF orientation, adaptive thresholds, debug overlay, and self-test.
  */
 import { useState, useRef, useCallback, useEffect } from "react";
-import { Upload, Loader2, AlertCircle, Bug, FlaskConical, ChevronDown, ChevronUp, CheckCircle, XCircle } from "lucide-react";
+import { Upload, Loader2, AlertCircle, Bug, FlaskConical, ChevronDown, ChevronUp, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getOrCreateImageDetector, getImageDetectorState, getOrCreateImageLandmarker } from "@/lib/preloader";
 import { detectFacesTiled, landmarksBox, type FaceBox } from "@/lib/tiledFaceDetection";
@@ -432,30 +432,9 @@ export default function ImageMethodPanel({ onAddFaces, initialFiles }: Props) {
 
   return (
     <div className="space-y-4 border border-border rounded p-4 mt-2">
-      {/* Detection Engine Info */}
-      <div className="flex items-center justify-between flex-wrap gap-2 text-xs text-muted-foreground bg-muted/30 rounded px-3 py-2">
-        <div className="flex items-center gap-2">
-          <span className="font-semibold text-foreground/80">Detection Engine:</span>
-          <span>MP Face Detector</span>
-          <span className="text-muted-foreground/60">|</span>
-          <span>bl_face_short_range (float16)</span>
-          <span className="text-muted-foreground/60">|</span>
-          {engineState.status === "loaded" ? (
-            <span className="flex items-center gap-1 text-emerald-500"><CheckCircle className="w-3 h-3" /> Loaded</span>
-          ) : engineState.status === "loading" ? (
-            <span className="flex items-center gap-1 text-amber-500"><Loader2 className="w-3 h-3 animate-spin" /> Loading…</span>
-          ) : engineState.status === "error" ? (
-            <span className="flex items-center gap-1 text-destructive"><XCircle className="w-3 h-3" /> Failed</span>
-          ) : (
-            <span className="text-muted-foreground">Idle</span>
-          )}
-          {engineState.backend && (
-            <>
-              <span className="text-muted-foreground/60">|</span>
-              <span>{engineState.backend}</span>
-            </>
-          )}
-        </div>
+      {/* The detector's self-test. Which detector it is, its model and where it
+          runs are not shown; a detector that did not load says so below. */}
+      <div className="flex justify-end">
         <Button variant="ghost" size="sm" className="h-6 text-xs gap-1 px-2" onClick={runSelfTest} disabled={selfTestResult === "running"}>
           <FlaskConical className="w-3 h-3" />
           {selfTestResult === "running" ? "Testing…" : selfTestResult === "pass" ? "Self-Test ✅" : selfTestResult === "fail" ? "Self-Test ❌" : "Self-Test"}
