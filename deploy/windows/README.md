@@ -105,6 +105,29 @@ Running `open-port.ps1` again is safe, and immediately restores a forward that
 stopped listening. `deploy\windows\test-port-forward.ps1` tests both scripts
 against stand-ins for the Windows commands they use, without changing the PC.
 
+### A LAN address and a Tailscale address
+
+AI boxes and NVRs download their agent from the server's address
+(`TENCENT_HOST`) and report to it, so it must be an address they can reach.
+For a PC that devices reach on its LAN while you reach it over Tailscale,
+deploy with the LAN address and give the Tailscale one with `--also`. Then
+open a forward for each:
+
+```bash
+TENCENT_HOST=192.168.1.18 deploy/tencent/deploy.sh --local --also 100.112.54.44
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\windows\open-port.ps1 -Address 192.168.1.18 -Port 9443
+powershell -ExecutionPolicy Bypass -File deploy\windows\open-port.ps1 -Address 100.112.54.44 -Port 9443
+```
+
+The console answers on both addresses. Its certificate is for the LAN
+address, so over Tailscale the browser also warns that the name differs.
+Give the PC a fixed LAN address (a DHCP reservation on the router), because
+its devices keep that address. Adding a device checks, from the device, that
+it can reach the server before installing anything.
+
 ## Running it
 
 Every command runs inside the distro:

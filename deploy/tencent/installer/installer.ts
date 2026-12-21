@@ -53,7 +53,7 @@ export const DEVICE_KEY_RE = /^ayx_[A-Za-z0-9_-]{32,64}$/;
 const HOSTNAME_RE = /^(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 const IPV4_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 const IPV6_RE = /^[0-9A-Fa-f:]{2,39}$/;
-const SERVER_URL_RE = /^https:\/\/[A-Za-z0-9.:[\]-]+(\/[A-Za-z0-9._~/-]*)?$/;
+export const SERVER_URL_RE = /^https:\/\/[A-Za-z0-9.:[\]-]+(\/[A-Za-z0-9._~/-]*)?$/;
 
 /** The device's address as typed: an IPv4 or IPv6 address, or a host name. */
 export function checkHost(host: unknown): string | null {
@@ -154,6 +154,71 @@ export function sudoRefusal(stderr: string, user: string): string {
   return `sudo refused: ${stderr.trim().split(/\r?\n/).pop() || "no reason given"}`;
 }
 
+/** How long the device may take to answer the reach check (curl's --connect-timeout), in seconds. */
+export const REACH_TIMEOUT_S = 10;
+
+/** The server's address as a device uses it, without a trailing slash; refused if it is not a plain https address. */
+function deviceUrl(server: ServerInfo): string {
+  const url = server.url.replace(/\/+$/, "");
+  if (!SERVER_URL_RE.test(url)) throw new Error("unexpected server address");
+  return url;
+}
+
+/**
+ * Whether the device reaches this server at the address it installs from and
+ * reports to: curl's exit code and the HTTP status of /edge/version.json, on
+ * one line ("reach=0 200"). Only the path is checked here; the install checks
+ * the certificate.
+ */
+export function reachScript(server: ServerInfo): string {
+  const probe = shellQuote(`${deviceUrl(server)}/edge/version.json`);
+  return `code=$(curl -sk -o /dev/null --connect-timeout ${REACH_TIMEOUT_S} --max-time 20 -w '%{http_code}' ${probe}); printf 'reach=%s %s\\n' "$?" "$code"`;
+}
+
+/** Whether an IPv4 address is in Tailscale's range (100.64.0.0/10). */
+function tailscaleAddress(host: string): boolean {
+  const m = host.match(/^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  return !!m && Number(m[1]) >= 64 && Number(m[1]) <= 127;
+}
+
+/** What to do when the device has no way to the server's address. */
+function noRouteAdvice(url: string): string {
+  let host = "";
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    // the address was checked before; no advice on its kind then
+  }
+  if (tailscaleAddress(host)) {
+    return " That is a Tailscale address, which only devices on Tailscale can reach. Deploy the server with --site set to its address on the device's network (--also keeps this one for the console), or install Tailscale on the device.";
+  }
+  return " The device downloads the agent from that address and reports to it, so it needs a route there: deploy the server with --site set to an address on the device's network, or connect the device to the server's network.";
+}
+
+/**
+ * What the reach check found, in words: null when the device reaches this
+ * server (or the check gave nothing to read, so the install reports itself).
+ */
+export function readReach(output: string, host: string, url: string): string | null {
+  const m = output.match(/reach=(\d+) (\d{3})/);
+  if (!m) return null;
+  const exit = Number(m[1]);
+  const status = Number(m[2]);
+  if (exit === 0) {
+    return status === 200 ? null : `${url} answered the device at ${host} with HTTP ${status}, not as this server does: is that address this server?`;
+  }
+  if (exit === 6) return `The device at ${host} cannot look up the name in ${url}.` + noRouteAdvice(url);
+  if (exit === 7) return `The device at ${host} cannot connect to this server at ${url}: the connection was refused, or there is no route to it.` + noRouteAdvice(url);
+  if (exit === 28) return `The device at ${host} cannot reach this server at ${url}: nothing answered within ${REACH_TIMEOUT_S} seconds.` + noRouteAdvice(url);
+  if (exit === 35) return `The device at ${host} reached ${url} but could not open a secure connection there (curl error 35).`;
+  return `The device at ${host} cannot reach this server at ${url} (curl error ${exit}).` + noRouteAdvice(url);
+}
+
+/** A failed download in the install, said on a "✗" line (the job's error) with curl's own code, then the script ends. */
+function failed(what: string, url: string, code: number): string {
+  return `{ echo "✗ The device could not download ${what} from ${url} (curl error $?)." >&2; exit ${code}; }`;
+}
+
 /**
  * The install, as the console's command runs it (src/lib/edgeInstall.ts,
  * unixCommand): download the server's certificate authority and check its
@@ -162,8 +227,7 @@ export function sudoRefusal(stderr: string, user: string): string {
  * agent updates the agent and keeps its pairing.
  */
 export function installScript(o: { server: ServerInfo; key: string; facts: DeviceFacts }): string {
-  const url = o.server.url.replace(/\/+$/, "");
-  if (!SERVER_URL_RE.test(url)) throw new Error("unexpected server address");
+  const url = deviceUrl(o.server);
   if (!DEVICE_KEY_RE.test(o.key)) throw new Error("unexpected connection key");
   const root = asRoot(o.facts);
   const lines = ["set -e", 'AYX_DIR="$(mktemp -d)"', "trap 'rm -rf \"$AYX_DIR\"' EXIT", 'cd "$AYX_DIR"'];
@@ -176,14 +240,14 @@ export function installScript(o: { server: ServerInfo; key: string; facts: Devic
     const check = o.facts.os === "Darwin" ? "shasum -a 256 -c -" : "sha256sum -c -";
     lines.push(
       "echo '→ Downloading the server certificate'",
-      `curl -fsSLk --connect-timeout 15 ${shellQuote(`${url}/edge/ca.crt`)} -o ayx-ca.crt`,
+      `curl -fsSLk --connect-timeout 15 ${shellQuote(`${url}/edge/ca.crt`)} -o ayx-ca.crt || ${failed("the server's certificate", url, 4)}`,
       `echo ${shellQuote(`${sha}  ayx-ca.crt`)} | ${check} >/dev/null || { echo '✗ The server certificate does not match its fingerprint' >&2; exit 3; }`,
-      `curl -fsSL --connect-timeout 15 --cacert ayx-ca.crt ${shellQuote(`${url}/edge/install.sh`)} -o ayonix-edge.sh`,
+      `curl -fsSL --connect-timeout 15 --cacert ayx-ca.crt ${shellQuote(`${url}/edge/install.sh`)} -o ayonix-edge.sh || ${failed("the install script", url, 4)}`,
       `${root}env ${key} AYX_CA="$AYX_DIR/ayx-ca.crt" bash ayonix-edge.sh`,
     );
   } else {
     lines.push(
-      `curl -fsSL --connect-timeout 15 ${shellQuote(`${url}/edge/install.sh`)} -o ayonix-edge.sh`,
+      `curl -fsSL --connect-timeout 15 ${shellQuote(`${url}/edge/install.sh`)} -o ayonix-edge.sh || ${failed("the install script", url, 4)}`,
       `${root}env ${key} bash ayonix-edge.sh`,
     );
   }
