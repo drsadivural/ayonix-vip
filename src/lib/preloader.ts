@@ -199,6 +199,32 @@ export function getOrCreateImageDetector(minConfidence = 0.2): Promise<FaceDetec
   return _imageDetectorPromise;
 }
 
+// IMAGE mode face mesh, to confirm a face found only up close in a photo
+// (lib/tiledFaceDetection): the backs of heads and patterns the detector
+// takes for faces have no face for it to fit.
+let _imageLandmarkerPromise: Promise<FaceLandmarker> | null = null;
+
+export function getOrCreateImageLandmarker(): Promise<FaceLandmarker> {
+  if (_imageLandmarkerPromise) return _imageLandmarkerPromise;
+  const create = async (delegate?: "GPU") => {
+    const vision = await FilesetResolver.forVisionTasks(MP_WASM_URL);
+    return FaceLandmarker.createFromOptions(vision, {
+      baseOptions: { modelAssetPath: MP_FACE_LANDMARKER_URL, ...(delegate ? { delegate } : {}) },
+      runningMode: "IMAGE",
+      numFaces: 1,
+      minFaceDetectionConfidence: 0.3,
+      minFacePresenceConfidence: 0.5,
+    });
+  };
+  _imageLandmarkerPromise = create("GPU")
+    .catch(() => create())
+    .catch((e) => {
+      _imageLandmarkerPromise = null; // allow retry
+      throw e;
+    });
+  return _imageLandmarkerPromise;
+}
+
 // ─── Provider Status Cache ───
 
 export type InferenceProvider = "huggingface" | "fastapi" | "disabled" | "checking";

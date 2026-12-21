@@ -1,14 +1,16 @@
 /**
  * Video enrolment: play a video file from this computer and pick the person's
  * faces from it. Faces are detected in the browser while the video plays
- * (about one frame a second) or on the frame shown; the same face seen again
- * is counted rather than listed twice. Nothing leaves the browser until the
- * chosen faces are enrolled.
+ * (about one frame a second) or on the frame shown (Capture Frame, which also
+ * looks closer, in tiles, for faces far from the camera); the same face seen
+ * again is counted rather than listed twice. Nothing leaves the browser until
+ * the chosen faces are enrolled.
  */
 import { useState, useRef, useCallback, useEffect, type DragEvent } from "react";
 import { AlertCircle, Loader2, Camera, Play, Pause, SkipForward, SkipBack, Upload, Video, Zap, ZapOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { getOrCreateImageDetector } from "@/lib/preloader";
+import { getOrCreateImageDetector, getOrCreateImageLandmarker } from "@/lib/preloader";
+import { detectFacesTiled, landmarksBox } from "@/lib/tiledFaceDetection";
 import type { EnrollmentFace } from "./CreatePersonDialog";
 import FaceTileGrid, { type FaceTileItem } from "./FaceTileGrid";
 
@@ -172,8 +174,8 @@ export default function VideoMethodPanel({ onAddFaces }: Props) {
     return face;
   }, []);
 
-  // ─── The frame shown ───
-  const captureFrame = useCallback(async () => {
+  // ─── The frame shown: at a glance while playing, or closely when asked ───
+  const captureFrame = useCallback(async (thorough = false) => {
     const el = videoRef.current;
     if (!el || el.readyState < 2) {
       setError("The video is not ready yet: wait for it to load.");
@@ -188,14 +190,25 @@ export default function VideoMethodPanel({ onAddFaces }: Props) {
     setError(null);
     try {
       const detector = await getDetector();
-      const result = detector.detect(canvas);
-      setStats((s) => ({ framesProcessed: s.framesProcessed + 1, facesDetected: s.facesDetected + result.detections.length }));
-      if (result.detections.length === 0) {
-        if (!autoCaptureRef.current) setError("No face in this frame. Try another moment of the video.");
+      let detections: { boundingBox?: { originX: number; originY: number; width: number; height: number }; categories?: { score: number }[] }[];
+      if (thorough) {
+        // The whole frame and tiles of it, as for a photo: faces far from the camera too.
+        const landmarker = await getOrCreateImageLandmarker().catch(() => null);
+        const findFace = landmarker ? (crop: HTMLCanvasElement) => landmarksBox(landmarker.detect(crop).faceLandmarks[0]) : undefined;
+        detections = detectFacesTiled(canvas, detector, { findFace }).faces.map((f) => ({
+          boundingBox: { originX: f.x, originY: f.y, width: f.width, height: f.height },
+          categories: [{ score: f.score }],
+        }));
+      } else {
+        detections = detector.detect(canvas).detections;
+      }
+      setStats((s) => ({ framesProcessed: s.framesProcessed + 1, facesDetected: s.facesDetected + detections.length }));
+      if (detections.length === 0) {
+        if (thorough) setError("No face in this frame. Try another moment of the video.");
         return;
       }
       const found: DetectedFace[] = [];
-      for (const det of result.detections) {
+      for (const det of detections) {
         const face = cropDetection(canvas, det, el.currentTime);
         if (face) found.push(face);
       }
@@ -349,7 +362,7 @@ export default function VideoMethodPanel({ onAddFaces }: Props) {
               {autoCapture ? <Zap className="w-3 h-3" /> : <ZapOff className="w-3 h-3" />}
               Auto-Detect {autoCapture ? "ON" : "OFF"}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => void captureFrame()} disabled={detecting} className="gap-1.5 text-10 h-8 flex-1">
+            <Button variant="outline" size="sm" onClick={() => void captureFrame(true)} disabled={detecting} className="gap-1.5 text-10 h-8 flex-1">
               {detecting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
               Capture Frame
             </Button>

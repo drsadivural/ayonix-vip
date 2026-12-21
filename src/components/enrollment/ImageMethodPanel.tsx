@@ -5,7 +5,8 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { Upload, Loader2, AlertCircle, Bug, FlaskConical, ChevronDown, ChevronUp, CheckCircle, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { getOrCreateImageDetector, getImageDetectorState } from "@/lib/preloader";
+import { getOrCreateImageDetector, getImageDetectorState, getOrCreateImageLandmarker } from "@/lib/preloader";
+import { detectFacesTiled, landmarksBox, type FaceBox } from "@/lib/tiledFaceDetection";
 import type { EnrollmentFace } from "./CreatePersonDialog";
 import FaceTileGrid, { type FaceTileItem } from "./FaceTileGrid";
 import { canvasFont } from "@/lib/typography";
@@ -79,11 +80,13 @@ function drawWithOrientation(img: HTMLImageElement, orientation: number): HTMLCa
   return canvas;
 }
 
-// ─── Preprocess: ensure min 640px long-side, max 1280px ───
+// ─── Preprocess: the copy detection looks at, 640 to 2048 px on its long side ───
+// (up to 2048: in a group photo the faces are small, and are looked for in
+// tiles of it; the faces are then cut from the photo itself).
 
 function preprocessCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
   const MIN_SIDE = 640;
-  const MAX_SIDE = 1280;
+  const MAX_SIDE = 2048;
   let w = source.width;
   let h = source.height;
   const longSide = Math.max(w, h);
@@ -104,6 +107,34 @@ function preprocessCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
   out.width = w;
   out.height = h;
   out.getContext("2d")!.drawImage(source, 0, 0, w, h);
+  return out;
+}
+
+/** The most pixels a face's picture is kept at, on its long side. */
+const MAX_CROP_SIDE = 1024;
+
+/**
+ * A face's picture with a generous margin (half its size each side) so the
+ * engine's own detector finds it again, cut from the photo itself rather
+ * than the copy detection looked at: a small face keeps all its pixels.
+ */
+function cropFace(photo: HTMLCanvasElement, looked: HTMLCanvasElement, face: FaceBox): HTMLCanvasElement {
+  const sx = photo.width / looked.width;
+  const sy = photo.height / looked.height;
+  const bx = face.x * sx;
+  const by = face.y * sy;
+  const bw = face.width * sx;
+  const bh = face.height * sy;
+  const pad = Math.max(bw, bh) * 0.5;
+  const x = Math.max(0, bx - pad);
+  const y = Math.max(0, by - pad);
+  const w = Math.min(photo.width - x, bw + pad * 2);
+  const h = Math.min(photo.height - y, bh + pad * 2);
+  const scale = Math.min(1, MAX_CROP_SIDE / Math.max(w, h));
+  const out = document.createElement("canvas");
+  out.width = Math.max(1, Math.round(w * scale));
+  out.height = Math.max(1, Math.round(h * scale));
+  out.getContext("2d")!.drawImage(photo, x, y, w, h, 0, 0, out.width, out.height);
   return out;
 }
 
@@ -151,8 +182,9 @@ interface DiagnosticInfo {
   thresholdUsed: number;
   inferenceTimeMs: number;
   rawFaceCount: number;
-  filteredFaceCount: number;
   rawScores: number[];
+  /** Views of the photo the detector looked at: the whole photo, then its tiles. */
+  views: number;
   error: string | null;
 }
 
@@ -213,44 +245,23 @@ export default function ImageMethodPanel({ onAddFaces, initialFiles }: Props) {
   const lastRawDetectionsRef = useRef<any[]>([]);
   const lastCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Pre-load detector on mount
+  // Pre-load detector on mount, and the face check for faces found up close.
   useEffect(() => {
     getDetector()
       .then(() => setEngineState({ ..._detectorState() }))
       .catch(() => setEngineState({ ..._detectorState() }));
+    getOrCreateImageLandmarker().catch(() => {});
   }, []);
 
-  // Detect faces with adaptive thresholds
-  const runDetection = useCallback(async (canvas: HTMLCanvasElement, thresholds: number[]): Promise<{
-    detections: any[];
-    thresholdUsed: number;
-    inferenceTimeMs: number;
-  }> => {
+  // Faces in the whole photo and, for small ones, in tiles of it (lib/tiledFaceDetection).
+  const runDetection = useCallback(async (canvas: HTMLCanvasElement, thresholds: number[]) => {
     const detector = await getDetector();
-
-    for (const threshold of thresholds) {
-      const t0 = performance.now();
-      const result = detector.detect(canvas);
-      const elapsed = performance.now() - t0;
-
-      const filtered = (result.detections || []).filter(
-        (d: any) => (d.categories?.[0]?.score ?? 0) >= threshold
-      );
-
-      if (filtered.length > 0) {
-        return { detections: filtered, thresholdUsed: threshold, inferenceTimeMs: elapsed };
-      }
-
-      // If raw detections exist but below threshold, keep for diagnostics
-      if (result.detections.length > 0 && threshold === thresholds[thresholds.length - 1]) {
-        return {
-          detections: result.detections, // return raw even if low confidence
-          thresholdUsed: threshold,
-          inferenceTimeMs: elapsed,
-        };
-      }
-    }
-    return { detections: [], thresholdUsed: thresholds[thresholds.length - 1], inferenceTimeMs: 0 };
+    // The face check is optional: without it, every face the detector is sure of is shown.
+    const landmarker = await getOrCreateImageLandmarker().catch(() => null);
+    const findFace = landmarker
+      ? (crop: HTMLCanvasElement) => landmarksBox(landmarker.detect(crop).faceLandmarks[0])
+      : undefined;
+    return detectFacesTiled(canvas, detector, { thresholds, findFace });
   }, []);
 
   const handleFiles = useCallback(async (files: FileList | File[] | null) => {
@@ -279,12 +290,12 @@ export default function ImageMethodPanel({ onAddFaces, initialFiles }: Props) {
         const processedCanvas = preprocessCanvas(correctedCanvas);
         lastCanvasRef.current = processedCanvas;
 
-        // Show preview
-        // Run detection with adaptive thresholds
-        const { detections, thresholdUsed, inferenceTimeMs } = await runDetection(processedCanvas, THRESHOLDS);
-
-        const rawScores = detections.map((d: any) => d.categories?.[0]?.score ?? 0);
-        lastRawDetectionsRef.current = detections;
+        // The whole photo, then tiles of it for small faces.
+        const { faces, views, threshold: thresholdUsed, ms: inferenceTimeMs } = await runDetection(processedCanvas, THRESHOLDS);
+        lastRawDetectionsRef.current = faces.map((f) => ({
+          boundingBox: { originX: f.x, originY: f.y, width: f.width, height: f.height },
+          categories: [{ score: f.score }],
+        }));
 
         const diag: DiagnosticInfo = {
           imageNaturalSize: `${naturalW} × ${naturalH}`,
@@ -293,34 +304,20 @@ export default function ImageMethodPanel({ onAddFaces, initialFiles }: Props) {
           preprocessSize: `${processedCanvas.width} × ${processedCanvas.height}`,
           thresholdUsed,
           inferenceTimeMs: Math.round(inferenceTimeMs),
-          rawFaceCount: detections.length,
-          filteredFaceCount: detections.filter((d: any) => (d.categories?.[0]?.score ?? 0) >= 0.2).length,
-          rawScores: rawScores.map((s: number) => Math.round(s * 1000) / 1000),
+          rawFaceCount: faces.length,
+          rawScores: faces.map((f) => Math.round(f.score * 1000) / 1000),
+          views,
           error: null,
         };
         setDiagnostics(diag);
 
-        if (detections.length === 0) {
+        if (faces.length === 0) {
           setError(`No faces detected in ${file.name}. Check diagnostics for details.`);
           continue;
         }
 
-        // Only accept faces above 0.2
-        const validDetections = detections.filter((d: any) => (d.categories?.[0]?.score ?? 0) >= 0.2);
-
-        for (const det of validDetections) {
-          const bb = det.boundingBox!;
-          // Use generous padding (50%) so ArcFace's internal detector can find the face
-          const pad = Math.max(bb.width, bb.height) * 0.5;
-          const x = Math.max(0, bb.originX - pad);
-          const y = Math.max(0, bb.originY - pad);
-          const w = Math.min(processedCanvas.width - x, bb.width + pad * 2);
-          const h = Math.min(processedCanvas.height - y, bb.height + pad * 2);
-
-          const faceCanvas = document.createElement("canvas");
-          faceCanvas.width = Math.max(1, Math.round(w));
-          faceCanvas.height = Math.max(1, Math.round(h));
-          faceCanvas.getContext("2d")!.drawImage(processedCanvas, x, y, w, h, 0, 0, faceCanvas.width, faceCanvas.height);
+        for (const face of faces) {
+          const faceCanvas = cropFace(correctedCanvas, processedCanvas, face);
 
           const blob = await new Promise<Blob>((resolve) => {
             faceCanvas.toBlob(b => resolve(b!), "image/jpeg", 0.92);
@@ -330,7 +327,7 @@ export default function ImageMethodPanel({ onAddFaces, initialFiles }: Props) {
             id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             thumbnail: URL.createObjectURL(blob),
             blob,
-            confidence: det.categories?.[0]?.score ?? 0,
+            confidence: face.score,
             selected: false,
           });
         }
@@ -524,15 +521,15 @@ export default function ImageMethodPanel({ onAddFaces, initialFiles }: Props) {
                 <span>{diagnostics.exifOrientation} {diagnostics.exifHandled ? "(corrected ✅)" : "(no correction needed)"}</span>
                 <span className="text-muted-foreground">Preprocessed size:</span>
                 <span>{diagnostics.preprocessSize}</span>
+                <span className="text-muted-foreground">Views looked at:</span>
+                <span>{diagnostics.views} (whole photo + tiles for small faces)</span>
                 <span className="text-muted-foreground">Threshold used:</span>
                 <span>{diagnostics.thresholdUsed} (adaptive: 0.5→0.3→0.2)</span>
                 <span className="text-muted-foreground">Inference time:</span>
                 <span>{diagnostics.inferenceTimeMs} ms</span>
-                <span className="text-muted-foreground">Raw faces from model:</span>
+                <span className="text-muted-foreground">Faces found:</span>
                 <span className={diagnostics.rawFaceCount === 0 ? "text-destructive font-bold" : ""}>{diagnostics.rawFaceCount}</span>
-                <span className="text-muted-foreground">Filtered faces (≥0.2):</span>
-                <span>{diagnostics.filteredFaceCount}</span>
-                <span className="text-muted-foreground">Raw scores:</span>
+                <span className="text-muted-foreground">Scores:</span>
                 <span>{diagnostics.rawScores.length > 0 ? diagnostics.rawScores.join(", ") : "none"}</span>
                 {diagnostics.error && (
                   <>
