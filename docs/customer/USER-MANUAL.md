@@ -141,9 +141,10 @@ License page says so: put the date and time right, and it carries on by
 itself. Setting the clock back never extends a licence.
 
 If the clock was once set far **ahead** by mistake and is right again now, the
-License page shows a **clock code** (it starts with `FRSC-`). Send it to
-Ayonix: you receive a clock reset, which you paste in the licence box like a
-key. It can be used once, on this PC, within a week.
+License page shows a **clock code** (it starts with `FRSC-`), also when the
+licence reads as expired only because of that later date. Send it to Ayonix:
+you receive a clock reset, which you paste in the licence box like a key. It
+can be used once, on this PC, within a week.
 
 ### 4.4 Renewing
 
@@ -157,7 +158,11 @@ the License page and in Settings.
 
 What is happening now: the cameras online, recognitions today, the latest
 faces (tick **Matched only** to see only recognised people), and the health of
-the AI boxes.
+the AI boxes. The numbers follow new events as they come in.
+
+**Matches Today** shows the matches of the last 24 hours, hour by hour (the
+current hour last). Point at an hour to see how many there were and the latest
+of them, with their faces, names and times.
 
 ### 5.2 Cameras
 
@@ -262,6 +267,7 @@ same version.
 | The console does not open | Check the address and port. On the PC itself, `ayonix-frs status`. On Windows, the scheduled task "Ayonix FRS (WSL)" must be running (Task Scheduler). |
 | "This licence is for another machine" | The key was made for another PC's code, or most of this PC's hardware changed: send this PC's machine code to Ayonix. |
 | "The clock is set to …, earlier than this server has already run" | Set the correct date and time. If the clock is right, send the clock code to Ayonix (section 4.3). |
+| "This licence expired on …" with a clock code below it | The server saw a later date than its clock shows now. If the clock was set ahead by mistake, send the clock code to Ayonix (section 4.3); otherwise renew the licence. |
 | "Windows has not said which PC this is" (on the License page) | Restart the PC, or run INSTALL-WINDOWS.cmd again: the startup task tells the server which PC it runs on. |
 | No faces are recognised | The License page must say Active. In Event History, check that the camera's faces arrive. Enrol more photos of the person. |
 | A camera is offline | Check its address, login and stream in Cameras; that the PC (or the AI box) reaches it on the network. |
