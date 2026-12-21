@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
-import { companyLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
+import { companyLicence, engineLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
 
 // This server, for licences bound to one (see _shared/license.ts).
 const SERVER_ID = await serverIdFrom(Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
@@ -22,10 +22,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // The inference server authenticates every route (see inference-server/app/auth.py).
 // Set this to the same value as its AYONIX_API_KEY.
 const INFERENCE_SERVER_TOKEN = Deno.env.get("INFERENCE_SERVER_TOKEN");
-const inferenceHeaders = (): Record<string, string> => ({
+// The company's licence key goes with each request: the engine of a
+// customer's own server works only with a licence for its machine.
+const inferenceHeaders = (licenceKey?: string | null): Record<string, string> => ({
   "Content-Type": "application/json",
   ...(INFERENCE_SERVER_TOKEN ? { "X-Ayonix-Token": INFERENCE_SERVER_TOKEN } : {}),
+  ...(licenceKey ? { "X-Ayonix-Licence": licenceKey } : {}),
 });
+// The engine's licence check: this machine, and the licence's clock.
+const LICENCE_ENGINE = engineLicence(INFERENCE_SERVER_URL, INFERENCE_SERVER_TOKEN);
 
 // Cloudflare-hosted inference (Workers / Workers AI / R2-fronted endpoint)
 const CF_FACE_DETECT_URL = Deno.env.get("CF_FACE_DETECT_URL");
@@ -280,9 +285,14 @@ Deno.serve(async (req) => {
   // No face is detected or recognised for a company without a valid licence.
   // Without a company in the request, the caller's own is meant; a platform
   // administrator with none of their own is the vendor.
+  // The key of the licence this request runs under, for the engine.
+  let licenceKey: string | null = null;
   async function licenceGate(tenantId: string | null): Promise<Response | null> {
     if (!tenantId) return userIsPlatformAdmin ? null : err("Your account has no company: sign in again", 403);
-    const lic = await companyLicence(sb, tenantId, { publicKey: Deno.env.get("AYONIX_LICENSE_PUBLIC_KEY") || undefined, serverId: SERVER_ID });
+    const lic = await companyLicence(sb, tenantId, {
+      publicKey: Deno.env.get("AYONIX_LICENSE_PUBLIC_KEY") || undefined, serverId: SERVER_ID, engine: LICENCE_ENGINE,
+    });
+    if (lic.ok) licenceKey = lic.key;
     return lic.ok ? null : json(licenceRefusal(lic), 402);
   }
 
@@ -316,6 +326,9 @@ Deno.serve(async (req) => {
         return json({ warmed: false, provider, reason: "no backend configured" });
       }
       const t0 = Date.now();
+      // The licence's key, which the engine of a customer's server asks for
+      // (an unlicensed company's warm-up just does not warm anything).
+      if (userTenantId) await licenceGate(userTenantId).catch(() => null);
       try {
         // 8x8 white JPEG (no face) — just enough to wake the model.
         // Model will respond with "no face detected" but the worker is now hot.
@@ -350,7 +363,7 @@ Deno.serve(async (req) => {
         } else if (provider === "fastapi" && INFERENCE_SERVER_URL) {
           await fetch(`${INFERENCE_SERVER_URL}/extract`, {
             method: "POST",
-            headers: inferenceHeaders(),
+            headers: inferenceHeaders(licenceKey),
             body: JSON.stringify({ image: dummyImage }),
           }).catch(() => {});
         }
@@ -438,7 +451,7 @@ Deno.serve(async (req) => {
       if (provider === "fastapi") {
         const res = await fetch(`${INFERENCE_SERVER_URL}/detect`, {
           method: "POST",
-          headers: inferenceHeaders(),
+          headers: inferenceHeaders(licenceKey),
           body: JSON.stringify({ image }),
         });
         if (!res.ok) {
@@ -620,7 +633,7 @@ Deno.serve(async (req) => {
         const t0 = performance.now();
         const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
           method: "POST",
-          headers: inferenceHeaders(),
+          headers: inferenceHeaders(licenceKey),
           body: JSON.stringify({ image, closeup_retry: closeup_retry === true }),
         });
         if (!res.ok) {

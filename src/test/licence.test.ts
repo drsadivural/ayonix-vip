@@ -4,7 +4,7 @@
  * signing key file as the earlier generator made it.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import nacl from "tweetnacl";
@@ -189,7 +189,19 @@ describe("the generator on the vendor's computer", () => {
     expect(readFileSync(keys, "utf8")).toBe(before);
   });
 
-  it("asks for company, server, cameras and days, again until each is right", async () => {
+  it("warns when other users of the computer can read the signing key", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ayx-lic-"));
+    const keys = join(dir, "keys.json");
+    execFileSync(process.execPath, [script, "--keys", keys, "--keygen"], { stdio: "ignore" });
+    expect(run(["--keys", keys, "--public-key"]).stderr).not.toMatch(/Warning/);
+    chmodSync(keys, 0o644);
+    const loose = run(["--keys", keys, "--public-key"]);
+    expect(loose.status).toBe(0);
+    expect(loose.stderr).toMatch(/other users of this computer can read .*\(mode 644\).*chmod 600/);
+    expect(loose.stderr).not.toContain(JSON.parse(readFileSync(keys, "utf8")).secretKey.slice(0, 12));
+  });
+
+  it("asks for company, machine (or an earlier server ID), cameras and days, again until each is right", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ayx-lic-"));
     const keys = join(dir, "keys.json");
     execFileSync(process.execPath, [script, "--keys", keys, "--keygen"], { stdio: "ignore" });
@@ -200,7 +212,7 @@ describe("the generator on the vendor's computer", () => {
     });
     expect(out.status).toBe(0);
     expect(out.stderr).toContain("Company name: ");
-    expect(out.stderr).toContain("Server ID (from the License page; Enter for any server): ");
+    expect(out.stderr).toContain("Machine code (from the License page; Enter for any server): ");
     expect(out.stderr).toMatch(/Server ID looks like XXXXX-XXXXX-XXXXX-XXXXX.*try again/);
     expect(out.stderr).toMatch(/number of cameras is a whole number.*try again/);
     expect(out.stderr).toMatch(/Licence ID \(for your records; it is not the key\)/);

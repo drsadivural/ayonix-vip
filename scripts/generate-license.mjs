@@ -3,20 +3,40 @@
  * Ayonix FRS licence generator. Runs on the vendor's own computer with plain
  * Node.js (18 or later), nothing to install: copy this one file anywhere.
  *
- *   node generate-license.mjs                     (asks: company, server ID,
- *                                                  cameras, days)
- *   node generate-license.mjs --customer "Microtech BD" --cameras 16 --days 365
- *   node generate-license.mjs --customer "Acme" --cameras 4 --expires 2027-12-31
+ *   node generate-license.mjs                     (asks: company, machine
+ *                                                  code, cameras, days)
+ *   node generate-license.mjs --customer "Microtech BD" --machine FRS2-... --cameras 16 --days 365
+ *   node generate-license.mjs --customer "Acme" --machine FRS2-... --cameras 4 --expires 2027-12-31
+ *   node generate-license.mjs --clock-reset FRSC-...
  *   node generate-license.mjs --verify <licence key>
  *   node generate-license.mjs --public-key
  *   node generate-license.mjs --keygen            (first time only)
  *
  * Options:
+ *   --machine CODE     bind it to one machine: the code its License page
+ *                      shows (FRS2-...). The licence holds while most of that
+ *                      machine's hardware is still there (a new disk or network
+ *                      card is fine), and on no other machine, copy or virtual
+ *                      machine. A customer's own server (the install package)
+ *                      takes only such a licence.
+ *   --need SHARE       how much of the machine must match, 0.3 to 1 (default 0.6)
+ *   --force            bind to a machine that shows too little of its hardware
+ *                      (a virtual machine without serial numbers): such a
+ *                      licence is easier to move to another machine
  *   --cameras N        how many cameras the company may have (required)
  *   --days N           valid for N days from now, or
  *   --expires DATE     valid until the end of that day (UTC), YYYY-MM-DD
- *   --server ID        bind it to one server: the Server ID its License page
- *                      shows (without it, the licence works on any server)
+ *   --server ID        an earlier way of binding: to one installation, by the
+ *                      Server ID its License page showed before machine codes
+ *                      (without --machine or --server, it works on any server
+ *                      that takes it)
+ *   --clock-reset CODE a clock reset, for a server whose clock was set far
+ *                      ahead once by mistake and now refuses its licence after
+ *                      the clock was put right: the clock code its License page
+ *                      shows (FRSC-...). Once, on that machine, within a week of
+ *                      the code being taken (as that server's own clock counts),
+ *                      and not after another reset; it can only bring the mark
+ *                      back to now.
  *   --customer NAME    shown on the console's License page
  *   --edition NAME     Enterprise (default), Local or Trial
  *   --keys FILE        the signing key (default ~/.ayonix-license-keys.json)
@@ -36,9 +56,9 @@
  * A licence key is base64url(payload JSON) "." base64url(Ed25519 signature).
  */
 
-import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, chmodSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -69,6 +89,13 @@ const keysFile = resolve(arg("keys") || resolve(homedir(), ".ayonix-license-keys
 /** The signing key, from the file the earlier generator made (tweetnacl's layout: seed + public key). */
 function loadKeys() {
   if (!existsSync(keysFile)) fail(`No signing key at ${keysFile}. Run with --keygen once, or give --keys.`);
+  // As ssh does with a private key: whoever else can read the file can issue licences.
+  if (process.platform !== "win32") {
+    const mode = statSync(keysFile).mode & 0o777;
+    if (mode & 0o077) {
+      say(`Warning: other users of this computer can read ${keysFile} (mode ${mode.toString(8)}), and whoever reads it can issue licences. Make it yours only: chmod 600 ${keysFile}`);
+    }
+  }
   let data;
   try {
     data = JSON.parse(readFileSync(keysFile, "utf8"));
@@ -91,6 +118,90 @@ function loadKeys() {
 
 function publicKeyObject(x) {
   return createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" });
+}
+
+// ── machine codes (inference-server/app/licence.py makes them) ──────────────
+const KIND_OF_CODE = { 1: "uuid", 2: "board", 3: "serial", 4: "tpm", 5: "disk", 6: "nic", 7: "os", 8: "cpu" };
+const WEIGHT = { uuid: 3, board: 2, serial: 2, tpm: 3, disk: 2, nic: 2, os: 1, cpu: 1 };
+const KIND_NAME = {
+  uuid: "system UUID", board: "board serial", serial: "system serial", tpm: "TPM", disk: "disk serial",
+  nic: "network card", os: "OS installation", cpu: "CPU model",
+};
+const PLATFORM_OF_CODE = { 0: "unknown", 1: "linux", 2: "windows", 3: "wsl" };
+const PLATFORM_NAME = { linux: "Linux", windows: "Windows", wsl: "Windows (WSL)", unknown: "unknown" };
+// The least a machine must show (by weight) to be licensed: inference-server/app/licence.py MIN_WEIGHT.
+const MIN_WEIGHT = 4;
+
+/** A machine code's platform and parts ([kind, hash]); throws with why it is not one. */
+function parseMachineCode(code) {
+  const text = String(code ?? "").replace(/\s+/g, "");
+  if (!/^FRS2-/i.test(text)) throw new Error("a machine code starts with FRS2-, as the License page shows it");
+  if (!/^[A-Za-z0-9_-]+$/.test(text.slice(5))) throw new Error("the machine code has characters a code cannot have: copy it again");
+  const raw = Buffer.from(text.slice(5), "base64url");
+  if (raw.length < 7) throw new Error("the machine code is incomplete: copy all of it");
+  const body = raw.subarray(0, raw.length - 4);
+  const check = createHash("sha256").update(body).digest().subarray(0, 4);
+  if (!check.equals(raw.subarray(raw.length - 4))) throw new Error("the machine code is incomplete or mistyped: copy all of it");
+  if (body[0] !== 2) throw new Error("this machine code is for another version of the generator");
+  const count = body[2];
+  if (body.length !== 3 + 9 * count) throw new Error("the machine code is incomplete or mistyped: copy all of it");
+  const parts = [];
+  for (let i = 0; i < count; i++) {
+    const kind = KIND_OF_CODE[body[3 + 9 * i]];
+    if (!kind) throw new Error("the machine code names an identifier this generator does not know: update it");
+    parts.push([kind, body.subarray(4 + 9 * i, 12 + 9 * i).toString("hex")]);
+  }
+  return { platform: PLATFORM_OF_CODE[body[1]] ?? "unknown", parts };
+}
+
+function machineWeight(parts) {
+  return [...new Set(parts.map(([k]) => k))].reduce((sum, k) => sum + (WEIGHT[k] ?? 0), 0);
+}
+
+function describeMachine(m) {
+  const kinds = [...new Set(m.parts.map(([k]) => k))].map((k) => KIND_NAME[k] ?? k);
+  return `${PLATFORM_NAME[m.platform] ?? m.platform}, ${kinds.length} identifiers (${kinds.join(", ")}), weight ${machineWeight(m.parts)}`;
+}
+
+/** A clock code (FRSC-...): the machine's code and its clock's mark (seconds since 1970). */
+function parseClockCode(code) {
+  const text = String(code ?? "").replace(/\s+/g, "");
+  if (!/^FRSC-/i.test(text)) throw new Error("a clock code starts with FRSC-, as the License page shows it");
+  let data;
+  try {
+    data = JSON.parse(Buffer.from(text.slice(5), "base64url").toString("utf8"));
+  } catch {
+    throw new Error("the clock code is incomplete or mistyped: copy all of it");
+  }
+  if (!data || typeof data.m !== "string" || typeof data.h !== "number" || !Number.isFinite(data.h)) {
+    throw new Error("the clock code is incomplete or mistyped: copy all of it");
+  }
+  return { machine: parseMachineCode(data.m), mark: data.h };
+}
+
+function signKey(payload, privateKey) {
+  const payloadBytes = Buffer.from(JSON.stringify(payload), "utf8");
+  return `${b64url(payloadBytes)}.${b64url(sign(null, payloadBytes, privateKey))}`;
+}
+
+/** The key on stdout (alone, for pipes), and on a Mac's clipboard in a terminal. */
+function hand(key, what, where) {
+  const out = arg("out");
+  if (out) {
+    writeFileSync(resolve(out), `${key}\n`, { mode: 0o600 });
+    say(`  The key is also in ${resolve(out)}`);
+  }
+  say();
+  if (process.stdout.isTTY) {
+    say(`The ${what} (the whole line below, from eyJ to the end):`);
+    process.stdout.write(`\n${key}\n\n`);
+    const copied = platform() === "darwin" && spawnSync("pbcopy", { input: key }).status === 0;
+    say(copied ? "It is on the clipboard too." : "Copy it, all of it.");
+    say(where);
+  } else {
+    process.stdout.write(`${key}\n`);
+    say(`The ${what} went to the pipe or file. ${where}`);
+  }
 }
 
 // ── --keygen: a new signing key, once ──────────────────────────────────────
@@ -127,11 +238,52 @@ if (has("verify")) {
   const p = JSON.parse(payloadBytes.toString("utf8"));
   const days = Math.ceil((Date.parse(p.expiryUtc) - Date.now()) / 86_400_000);
   say(`✓ Signature checks.`);
+  if (p.type === "clock-reset") {
+    say(`  Clock reset ${p.licenseId}: the mark from ${p.resetFrom} back to ${p.resetTo}`);
+    say(`  For:     ${p.machine?.parts ? describeMachine({ platform: p.machine.platform ?? "unknown", parts: p.machine.parts }) : "(no machine)"}`);
+    say(`  Use by:  ${p.expiryUtc} (${days > 0 ? `${days} days left` : "EXPIRED"})`);
+    process.exit(p.product === PRODUCT && days > 0 ? 0 : 2);
+  }
   say(`  Licence ${p.licenseId} · ${p.customerName ?? "(no customer)"} · ${p.edition ?? ""}`);
   say(`  Cameras: ${p.features?.maxCameras ?? 0}`);
-  say(`  Server:  ${p.machineBinding?.enabled ? p.machineBinding.machineId : "any (not bound)"}`);
+  if (p.v === 2 && p.machine?.parts?.length) {
+    say(`  Machine: ${describeMachine({ platform: p.machine.platform ?? "unknown", parts: p.machine.parts })}`);
+  } else {
+    say(`  Server:  ${p.machineBinding?.enabled ? p.machineBinding.machineId : "any (not bound)"}`);
+  }
   say(`  Expires: ${p.expiryUtc} (${days > 0 ? `${days} days left` : "EXPIRED"})`);
   process.exit(p.product === PRODUCT && days > 0 ? 0 : 2);
+}
+
+// ── --clock-reset CODE ─────────────────────────────────────────────────────
+if (has("clock-reset")) {
+  let clock;
+  try {
+    clock = parseClockCode(arg("clock-reset"));
+  } catch (e) {
+    fail(`--clock-reset: ${e.message}`);
+  }
+  const { privateKey } = loadKeys();
+  const now = new Date();
+  const from = new Date(clock.mark * 1000);
+  if (from <= now) fail(`--clock-reset: that server's clock mark (${from.toISOString()}) is not ahead of now: it needs no reset. Its clock is behind: set it right.`);
+  const payload = {
+    type: "clock-reset",
+    licenseId: randomUUID(),
+    product: PRODUCT,
+    issuedUtc: now.toISOString(),
+    expiryUtc: new Date(now.getTime() + 7 * 86_400_000).toISOString(),
+    machine: { v: 2, platform: clock.machine.platform, parts: clock.machine.parts },
+    resetFrom: from.toISOString(),
+    resetTo: now.toISOString(),
+  };
+  say();
+  say("✓ Clock reset made");
+  say(`  For:     ${describeMachine(clock.machine)}`);
+  say(`  Mark:    ${payload.resetFrom} back to ${payload.resetTo}`);
+  say(`  Use by:  ${payload.expiryUtc.slice(0, 10)}, once`);
+  hand(signKey(payload, privateKey), "clock reset", "On the server's License page: paste it in the licence box, Activate.");
+  process.exit(0);
 }
 
 // ── a licence ──────────────────────────────────────────────────────────────
@@ -148,8 +300,38 @@ const checks = {
   server(v) {
     const t = String(v ?? "").trim();
     if (!t) return { value: null };
-    if (!SERVER_ID.test(t)) return { error: "a Server ID looks like XXXXX-XXXXX-XXXXX-XXXXX, as the License page shows it" };
+    if (!SERVER_ID.test(t)) return { error: "a Server ID looks like XXXXX-XXXXX-XXXXX-XXXXX, as the License page showed it" };
     return { value: t.toUpperCase() };
+  },
+  machine(v) {
+    const t = String(v ?? "").replace(/\s+/g, "");
+    if (!t) return { value: null };
+    let m;
+    try {
+      m = parseMachineCode(t);
+    } catch (e) {
+      return { error: e.message };
+    }
+    if (machineWeight(m.parts) < MIN_WEIGHT && !has("force")) {
+      return { error: `this machine shows too little of its hardware to bind a licence to (${describeMachine(m)}); see the note on its License page, or --force` };
+    }
+    return { value: m };
+  },
+  /** What the "machine" question takes: a machine code, or (earlier servers) a Server ID. */
+  binding(v) {
+    const t = String(v ?? "").trim();
+    if (!t) return { value: null };
+    if (/^FRS2-/i.test(t.replace(/\s+/g, ""))) {
+      const r = checks.machine(t);
+      return r.error ? r : { value: { machine: r.value } };
+    }
+    const r = checks.server(t);
+    return r.error ? { error: `${r.error}, or a machine code (FRS2-...)` } : { value: { server: r.value } };
+  },
+  need(v) {
+    const n = Number(String(v ?? "").trim());
+    if (!Number.isFinite(n) || n < 0.3 || n > 1) return { error: "the share of the machine that must match is from 0.3 to 1" };
+    return { value: n };
   },
   cameras(v) {
     const n = Number(String(v ?? "").trim());
@@ -179,6 +361,9 @@ async function main() {
 
   let customer = fromOption("customer", checks.customer);
   let server = fromOption("server", checks.server);
+  let machine = fromOption("machine", checks.machine);
+  const need = fromOption("need", checks.need);
+  if (server && machine) fail("Give --machine or --server, not both");
   let cameras = fromOption("cameras", checks.cameras) ?? fromOption("max-cameras", checks.cameras, "max-cameras");
   let days = fromOption("days", checks.days);
 
@@ -193,7 +378,7 @@ async function main() {
   // What the options leave out: asked, one question at a time, again until it is right.
   const missing = [
     customer === undefined && ["customer", "Company name: "],
-    server === undefined && ["server", "Server ID (from the License page; Enter for any server): "],
+    server === undefined && machine === undefined && ["binding", "Machine code (from the License page; Enter for any server): "],
     cameras === undefined && ["cameras", "Number of cameras: "],
     days === undefined && expiry === null && ["days", "Number of days: "],
   ].filter(Boolean);
@@ -217,7 +402,10 @@ async function main() {
           const r = checks[key](await ask(question));
           if (!r.error) {
             if (key === "customer") customer = r.value;
-            if (key === "server") server = r.value;
+            if (key === "binding") {
+              server = r.value?.server ?? null;
+              machine = r.value?.machine ?? null;
+            }
             if (key === "cameras") cameras = r.value;
             if (key === "days") days = r.value;
             break;
@@ -235,45 +423,41 @@ async function main() {
   if (!EDITIONS.includes(edition)) fail(`--edition must be one of ${EDITIONS.join(", ")}`);
 
   const { privateKey } = loadKeys();
-  const payload = {
-    licenseId: randomUUID(),
-    customerName: customer || undefined,
-    product: PRODUCT,
-    edition,
-    seats: 1,
-    expiryUtc: expiry.toISOString(),
-    issuedUtc: now.toISOString(),
-    machineBinding: server ? { enabled: true, machineId: server } : { enabled: false },
-    features: { maxCameras: cameras, onvif: true, rtsp: true, faceRecognition: true },
-  };
-  const payloadBytes = Buffer.from(JSON.stringify(payload), "utf8");
-  const licenceKey = `${b64url(payloadBytes)}.${b64url(sign(null, payloadBytes, privateKey))}`;
+  const payload = machine
+    ? {
+      v: 2,
+      licenseId: randomUUID(),
+      customerName: customer || undefined,
+      product: PRODUCT,
+      edition,
+      seats: 1,
+      expiryUtc: expiry.toISOString(),
+      issuedUtc: now.toISOString(),
+      machine: { v: 2, platform: machine.platform, parts: machine.parts, ...(need !== undefined ? { need } : {}) },
+      features: { maxCameras: cameras, onvif: true, rtsp: true, faceRecognition: true },
+    }
+    : {
+      licenseId: randomUUID(),
+      customerName: customer || undefined,
+      product: PRODUCT,
+      edition,
+      seats: 1,
+      expiryUtc: expiry.toISOString(),
+      issuedUtc: now.toISOString(),
+      machineBinding: server ? { enabled: true, machineId: server } : { enabled: false },
+      features: { maxCameras: cameras, onvif: true, rtsp: true, faceRecognition: true },
+    };
+  const licenceKey = signKey(payload, privateKey);
 
   say();
   say(`✓ Licence made`);
   say(`  Company:  ${customer || "(none)"} · Edition: ${edition}`);
   say(`  Cameras:  ${cameras}`);
-  say(`  Server:   ${server ?? "any (not bound)"}`);
+  if (machine) say(`  Machine:  ${describeMachine(machine)}`);
+  else say(`  Server:   ${server ?? "any (not bound): a customer's own server (the install package) will not take it"}`);
   say(`  Expires:  ${payload.expiryUtc.slice(0, 10)}`);
   say(`  Licence ID (for your records; it is not the key): ${payload.licenseId}`);
-  const out = arg("out");
-  if (out) {
-    writeFileSync(resolve(out), `${licenceKey}\n`, { mode: 0o600 });
-    say(`  The key is also in ${resolve(out)}`);
-  }
-  say();
-  if (process.stdout.isTTY) {
-    // In a terminal: the key on its own, and on a Mac on the clipboard too.
-    say("The licence key (the whole line below, from eyJ to the end):");
-    process.stdout.write(`\n${licenceKey}\n\n`);
-    const copied = platform() === "darwin" && spawnSync("pbcopy", { input: licenceKey }).status === 0;
-    say(copied ? "It is on the clipboard too." : "Copy it, all of it.");
-    say("On the server's License page: Activate License (or Replace with another key), click in the box, paste, Activate.");
-  } else {
-    // To a pipe or a file: just the key.
-    process.stdout.write(`${licenceKey}\n`);
-    say("The key went to the pipe or file. On the server's License page: Activate License (or Replace with another key), paste, Activate.");
-  }
+  hand(licenceKey, "licence key", "On the server's License page: Activate License (or Replace with another key), click in the box, paste, Activate.");
 }
 
 main().catch((e) => fail(e?.message ?? String(e)));

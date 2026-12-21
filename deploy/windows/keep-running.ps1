@@ -11,6 +11,10 @@ the account's password does not break it.
 It also restricts the distro's folder (where its disk image is) to SYSTEM,
 Administrators and the distro's owner: see the comment at that step.
 
+Each time it starts the distro, the task first tells the server which PC
+this is, for its licence (machine-id.ps1, copied to -Root, which only
+SYSTEM and Administrators can change, since the task runs it).
+
 Run in PowerShell as an administrator, as the account that installed the
 distro (WSL distros belong to one Windows account). Safe to run again.
 
@@ -19,6 +23,7 @@ distro (WSL distros belong to one Windows account). Safe to run again.
 #>
 param(
   [string]$Distro = 'AyonixFRS',
+  [string]$Root = 'C:\AyonixFRS\bin',
   [switch]$Remove
 )
 $ErrorActionPreference = 'Stop'
@@ -125,8 +130,19 @@ try {
   Write-Warning "could not restrict the folder of '$Distro': $_"
 }
 
+# -- Which PC this is, for the licence: machine-id.ps1, run by the task -----
+# Only SYSTEM and Administrators can change what the task runs; it reads.
+$machineId = Join-Path $Root 'machine-id.ps1'
+New-Item -ItemType Directory -Force -Path $Root | Out-Null
+Copy-Item -Force (Join-Path $PSScriptRoot 'machine-id.ps1') $machineId
+Invoke-Native "restricting $Root" 'icacls.exe' @($Root, '/inheritance:r', '/grant:r',
+  '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', "*$($me.Identity.User.Value):(OI)(CI)RX")
+try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $machineId -Distro $Distro } catch { Write-Warning "machine-id.ps1: $_" }
+
 $existing = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
 if ($existing) { "the task '$name' exists (state $($existing.State)): updating it" }
+$identify = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
+  -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$machineId`" -Distro $Distro"
 $action = New-ScheduledTaskAction -Execute $wsl -Argument "-d $Distro -u root --exec /bin/sleep infinity"
 $atBoot = New-ScheduledTaskTrigger -AtStartup
 # Every minute, for good; while the distro runs, the task is already running
@@ -135,7 +151,7 @@ $everyMinute = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -Repe
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
   -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 $principal = New-ScheduledTaskPrincipal -UserId $me.Identity.Name -LogonType S4U -RunLevel Highest
-Register-ScheduledTask -TaskName $name -Action $action -Trigger @($atBoot, $everyMinute) -Settings $settings `
+Register-ScheduledTask -TaskName $name -Action @($identify, $action) -Trigger @($atBoot, $everyMinute) -Settings $settings `
   -Principal $principal -Force `
   -Description "Keeps the $Distro WSL distro (the Ayonix FRS server) running: at startup, and again within a minute whenever it stops." | Out-Null
 

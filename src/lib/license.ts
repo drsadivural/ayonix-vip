@@ -20,8 +20,10 @@ export interface LicensePayload {
   issuedUtc?: string | null;
   expiryUtc: string;
   maxCameras?: number | null;
-  /** The server this licence is bound to, if it is. */
+  /** The server this licence is bound to, if it is (an earlier key). */
   serverId?: string | null;
+  /** machine: this machine (version 2); server: one installation; none: any server. */
+  binding?: "machine" | "server" | null;
   features?: {
     maxCameras?: number;
     onvif?: boolean;
@@ -32,6 +34,34 @@ export interface LicensePayload {
 
 export type LicenseStatus = "active" | "trial" | "expired" | "invalid" | "not_activated" | "unreachable";
 
+/** Which machine this server is, as its engine reads it: the code a licence for it is made from. */
+export interface MachineInfo {
+  code: string;
+  platform: string;
+  /** Enough of its hardware can be read to bind a licence to it. */
+  enough: boolean;
+  note: string | null;
+}
+
+/** How much of the licensed machine this one is. */
+export interface MachineMatch {
+  ok: boolean;
+  score: number;
+  total: number;
+  need: number;
+  matched: string[];
+  missing: string[];
+}
+
+/** The licence's clock: the latest time this server has been seen at. */
+export interface LicenceClock {
+  trusted: string | null;
+  behind: number;
+  problem: string | null;
+  /** For a clock reset from Ayonix, when the clock was set far ahead once. */
+  code?: string | null;
+}
+
 export interface LicenseState {
   status: LicenseStatus;
   payload: LicensePayload | null;
@@ -41,9 +71,19 @@ export interface LicenseState {
   cameras: { used: number; max: number | null };
   /** This server's ID: a licence bound to it names it (generate-license.mjs --server). */
   serverId: string | null;
+  /** This machine, for a licence bound to it (generate-license.mjs --machine). */
+  machine?: MachineInfo | null;
+  match?: MachineMatch | null;
+  clock?: LicenceClock | null;
+  /** Why the licence does not hold: expired, machine, clock... */
+  problem?: string | null;
+  /** A customer's own server: only a licence for this machine. */
+  strict?: boolean;
   errorMessage?: string;
   /** After an activation: something to know, such as more cameras than the licence allows. */
   warning?: string;
+  /** After a clock reset: what it did. */
+  message?: string;
 }
 
 export const NO_LICENSE: LicenseState = {
@@ -67,6 +107,12 @@ interface StatusReply {
   days_remaining: number | null;
   cameras: { used: number; max: number | null };
   server_id?: string;
+  machine?: MachineInfo | null;
+  match?: MachineMatch | null;
+  clock?: LicenceClock | null;
+  problem?: string | null;
+  strict?: boolean;
+  message?: string;
 }
 
 /** How long a call to the licence service may take before it counts as not answered. */
@@ -112,8 +158,14 @@ function stateOf(reply: StatusReply): LicenseState {
     expiryDate: reply.license?.expiryUtc ?? null,
     cameras: reply.cameras ?? { used: 0, max: 0 },
     serverId: reply.server_id ?? null,
+    machine: reply.machine ?? null,
+    match: reply.match ?? null,
+    clock: reply.clock ?? null,
+    problem: reply.problem ?? null,
+    strict: reply.strict === true,
     errorMessage: reply.error,
     warning: reply.warning,
+    message: reply.message,
   };
 }
 

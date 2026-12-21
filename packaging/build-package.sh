@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# ──────────────────────────────────────────────────────────────
+# Ayonix FRS: the install package for a customer's own server, for Ubuntu
+# and for Windows (WSL), without the source code.
+#
+# Run it on an x86-64 Linux machine with Docker (the AyonixFRS WSL distro of
+# a build PC will do), from a clean checkout of this repository:
+#
+#   sudo packaging/build-package.sh --version 1.2.0 \
+#       --engine /opt/ayonix-frs/models/ayonix_frs_1n [--out /root/packages]
+#
+# What a customer gets, and how it is made:
+#   console     the web app, built and minified (deploy/tencent/web.Dockerfile)
+#   functions   each edge function bundled into one minified JavaScript file
+#               with everything it imports (deno bundle); no TypeScript
+#   relay, installer
+#               the same, one file each
+#   engine      the server image (docker/Dockerfile.offline) with its Python
+#               compiled: the licence check to machine code (Cython), the rest
+#               to bytecode only; no .py files
+#   strict      this build takes only a licence made for the customer's
+#               machine, gives no free test, and its licence key cannot be
+#               replaced (supabase/functions/_shared/edition.ts,
+#               inference-server/app/edition.py, written here)
+#   images      ours and the Supabase services', saved, so the install needs
+#               no registry (docker save)
+#   the Ayonix FRS engine package (--engine), the installers for Ubuntu and
+#   Windows (packaging/linux, packaging/windows, deploy/windows) and the
+#   user manual (docs/customer)
+#
+# Options:
+#   --version V     the package's version (default: the date, YYYY.MM.DD)
+#   --engine PATH   the Ayonix FRS 1:N engine for Linux x86-64: its folder
+#                   (as installed, with SHA256SUMS) or its .tar.gz. Without it
+#                   the package has no engine and the customer installs one.
+#   --arcface DIR   also ship the ArcFace models (det_10g.onnx, w600k_r50.onnx).
+#                   InsightFace licenses them for non-commercial research only:
+#                   left out unless given.
+#   --manual-pdf F  the user manual as a PDF, to ship beside its HTML (default:
+#                   printed here from the HTML by Chromium, in a container)
+#   --out DIR       where the package goes (default: ./dist-package)
+#   --keep          keep the work folder
+#
+# The package is a folder, ayonix-frs-<version>/, and two archives of it:
+# .tar.gz for Linux, .zip for Windows (when zip is installed).
+# ──────────────────────────────────────────────────────────────
+set -euo pipefail
+
+say() { printf '%s\n' "$*"; }
+step() { printf '\n── %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/.." && pwd)"
+VERSION="$(date -u +%Y.%m.%d)"
+ENGINE_FROM=""
+ARCFACE_FROM=""
+MANUAL_PDF=""
+OUT="$PWD/dist-package"
+KEEP=""
+DENO_IMAGE="denoland/deno:alpine-2.5.6"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version) VERSION="$2"; shift 2;;
+    --engine) ENGINE_FROM="$2"; shift 2;;
+    --arcface) ARCFACE_FROM="$2"; shift 2;;
+    --manual-pdf) MANUAL_PDF="$2"; shift 2;;
+    --out) OUT="$2"; shift 2;;
+    --keep) KEEP=1; shift;;
+    -h|--help) sed -n '2,45p' "$0"; exit 0;;
+    *) die "unknown option $1 (--help)";;
+  esac
+done
+[[ "$VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z.-]*$ ]] || die "--version: letters, digits, dots and dashes only"
+for tool in docker tar gzip sha256sum python3; do command -v "$tool" >/dev/null || die "$tool is needed"; done
+docker info >/dev/null 2>&1 || die "Docker is not running (or this user may not use it: sudo)"
+[ "$(uname -m)" = x86_64 ] || die "build on an x86-64 machine: the engine and the customers' servers are x86-64"
+
+SHA="$(git -C "$REPO" rev-parse --short=12 HEAD 2>/dev/null || cat "$REPO/.package-commit" 2>/dev/null || echo unknown)"
+TAG="pkg-${VERSION}"
+NAME="ayonix-frs-${VERSION}"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/ayonix-pkg.XXXXXX")"
+trap '[ -n "$KEEP" ] && say "work folder kept: $WORK" || rm -rf "$WORK"' EXIT
+PKG="$OUT/$NAME"
+[ ! -e "$PKG" ] || die "$PKG exists already: remove it, or give another --version"
+say "Ayonix FRS $VERSION (commit $SHA), images tagged $TAG"
+
+# ── 1. The source, as a customer build ─────────────────────
+step "Staging the source (strict licence)"
+SRC="$WORK/src"
+mkdir -p "$SRC"
+if git -C "$REPO" rev-parse HEAD >/dev/null 2>&1; then
+  [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] || say "warning: the checkout has uncommitted changes; they are packaged too"
+  # Everything tracked, as it is in the working tree.
+  (cd "$REPO" && git ls-files -z | tar --null -T - -cf -) | tar -xf - -C "$SRC"
+else
+  (cd "$REPO" && tar --exclude=./node_modules --exclude=./dist --exclude=./dist-package -cf - .) | tar -xf - -C "$SRC"
+fi
+BUILT_AT="$(date -u +%s)"
+cat > "$SRC/supabase/functions/_shared/edition.ts" <<EOF
+/** A customer build (packaging/build-package.sh, $VERSION): see the repository's copy. */
+export const STRICT_LICENCE = true;
+EOF
+cat > "$SRC/inference-server/app/edition.py" <<EOF
+"""A customer build (packaging/build-package.sh, $VERSION): see the repository's copy."""
+STRICT = True
+BUILD_TIME = ${BUILT_AT}.0
+EOF
+
+# ── 2. The images ──────────────────────────────────────────
+step "Building ayonix-frs/server:$TAG (engine, compiled) and ayonix-frs/web:$TAG (console)"
+# Quiet, but a failed build shows its end.
+build_image() {
+  local log="$WORK/build-$1.log"
+  shift
+  docker build --progress=plain "$@" > "$log" 2>&1 && return 0
+  tail -n 40 "$log" >&2
+  die "the image build failed (its last lines are above)"
+}
+build_image server-src -f "$SRC/docker/Dockerfile.offline" -t "ayonix-frs/server-src:$TAG" "$SRC"
+build_image server -f "$HERE/server.Dockerfile" --build-arg "BASE=ayonix-frs/server-src:$TAG" -t "ayonix-frs/server:$TAG" "$HERE"
+build_image web -f "$SRC/deploy/tencent/web.Dockerfile" -t "ayonix-frs/web:$TAG" "$SRC"
+docker image rm "ayonix-frs/server-src:$TAG" >/dev/null 2>&1 || true
+# No source in the engine: not one .py file of ours.
+left="$(docker run --rm --entrypoint sh "ayonix-frs/server:$TAG" -c 'find /app -name "*.py" | head -5')"
+[ -z "$left" ] || die "the engine image still has Python source: $left"
+docker run --rm --entrypoint python3 "ayonix-frs/server:$TAG" -c \
+  "import app.main, app.licence, app.edition as e; assert e.STRICT; assert app.licence.__file__.endswith('.so'), app.licence.__file__" \
+  || die "the compiled engine does not start"
+say "engine: compiled, strict licence"
+
+# ── 3. The functions, the relay and the installer: one file each ──
+step "Bundling the functions, the relay and the installer"
+STAGE="$WORK/server"
+mkdir -p "$STAGE"/{bin,functions,migrations,relay,installer,supabase}
+FN_SRC="$WORK/fnsrc"
+mkdir -p "$FN_SRC"
+# The runtime's router (main) and the repository's functions, as deploy.sh lays them out.
+cp -R "$SRC/deploy/tencent/supabase/functions/." "$FN_SRC/"
+cp -R "$SRC/supabase/functions/." "$FN_SRC/"
+mkdir -p "$WORK/relay-src" "$WORK/installer-src"
+cp "$SRC/deploy/tencent/relay/main.ts" "$SRC/deploy/tencent/relay/relay.ts" "$WORK/relay-src/"
+cp "$SRC/deploy/tencent/installer/main.ts" "$SRC/deploy/tencent/installer/installer.ts" "$WORK/installer-src/"
+deno_bundle() {
+  # deno_bundle <input under $WORK> <output under $WORK> [extra flags]
+  local input="$1" output="$2"
+  shift 2
+  docker run --rm --user "$(id -u):$(id -g)" -v "$WORK:/w" -w /w -e DENO_DIR=/w/.deno "$DENO_IMAGE" \
+    deno bundle --quiet --no-lock --no-config --minify --platform deno "$@" "/w/$input" -o "/w/$output"
+}
+# A bundle of npm code (CommonJS) finds what it requires this way.
+NODE_SHIM='import { createRequire as __ayxRequire } from "node:module";
+globalThis.require ??= __ayxRequire(import.meta.url);
+globalThis.__filename ??= new URL(import.meta.url).pathname;
+globalThis.__dirname ??= new URL(".", import.meta.url).pathname;'
+banner() { printf '// Ayonix FRS %s (%s). Built for one customer server; see the licence terms.\n' "$VERSION" "$SHA"; }
+count=0
+for dir in "$FN_SRC"/*/; do
+  name="$(basename "$dir")"
+  [ "$name" = _shared ] && continue
+  [ -f "$dir/index.ts" ] || continue
+  mkdir -p "$STAGE/functions/$name"
+  deno_bundle "fnsrc/$name/index.ts" "out/functions/$name.js"
+  { banner; cat "$WORK/out/functions/$name.js"; } > "$STAGE/functions/$name/index.js"
+  # The runtime starts a function from its index.ts: one line, the bundle.
+  printf 'import "./index.js";\n' > "$STAGE/functions/$name/index.ts"
+  count=$((count + 1))
+done
+# The router's event worker.
+if [ -f "$FN_SRC/main/events/index.ts" ]; then
+  mkdir -p "$STAGE/functions/main/events"
+  deno_bundle "fnsrc/main/events/index.ts" "out/functions/main-events.js"
+  { banner; cat "$WORK/out/functions/main-events.js"; } > "$STAGE/functions/main/events/index.js"
+  printf 'import "./index.js";\n' > "$STAGE/functions/main/events/index.ts"
+fi
+[ -f "$FN_SRC/deno.jsonc" ] && cp "$FN_SRC/deno.jsonc" "$STAGE/functions/"
+deno_bundle "relay-src/main.ts" "out/relay.js"
+{ banner; cat "$WORK/out/relay.js"; } > "$STAGE/relay/main.js"
+printf 'import "./main.js";\n' > "$STAGE/relay/main.ts"
+deno_bundle "installer-src/main.ts" "out/installer.js" --external '*.node'
+{ banner; printf '%s\n' "$NODE_SHIM"; cat "$WORK/out/installer.js"; } > "$STAGE/installer/main.js"
+printf 'import "./main.js";\n' > "$STAGE/installer/main.ts"
+# Nothing of ours in TypeScript is left: the index.ts files are one import each.
+if grep -rlE '^(export |interface |type )' --include='*.ts' "$STAGE" >/dev/null; then
+  die "TypeScript source left in the package: $(grep -rlE '^(export |interface |type )' --include='*.ts' "$STAGE" | head -3)"
+fi
+say "$count functions, the router, the relay and the installer: one minified file each"
+
+# ── 4. The server's own files ──────────────────────────────
+step "Staging the server's files"
+cp "$SRC/deploy/tencent/compose.yml" "$STAGE/compose.yml"
+cp "$SRC/deploy/tencent/server.sh" "$STAGE/bin/server.sh"
+chmod 755 "$STAGE/bin/server.sh"
+cp -R "$SRC/deploy/tencent/supabase/." "$STAGE/supabase/"
+rm -rf "$STAGE/supabase/functions"
+cp "$SRC"/supabase/migrations/*.sql "$STAGE/migrations/"
+# The functions that check their callers themselves (verify_jwt = false), as deploy.sh reads them.
+awk '/^\[functions\./{n=$0; sub(/^\[functions\./,"",n); sub(/\].*/,"",n); next} /^\[/{n=""} n!="" && /^[[:space:]]*verify_jwt[[:space:]]*=[[:space:]]*false/{print n}' \
+  "$SRC/supabase/config.toml" | sort | paste -sd, - > "$STAGE/skip-jwt"
+printf '%s\n' "$TAG" > "$STAGE/TAG"
+
+# ── 5. The images, saved ───────────────────────────────────
+step "Saving the images"
+IMAGES=("ayonix-frs/server:$TAG" "ayonix-frs/web:$TAG")
+while read -r image; do
+  docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image" >/dev/null
+  IMAGES+=("$image")
+done < <(sed -n 's/^ *image: *\([^ ]*\).*/\1/p' "$STAGE/compose.yml" | grep -v '^ayonix-frs/' | sort -u)
+mkdir -p "$PKG"
+docker save "${IMAGES[@]}" | { if command -v pigz >/dev/null; then pigz -6; else gzip -6; fi; } > "$PKG/images.tar.gz"
+say "${#IMAGES[@]} images, $(du -h "$PKG/images.tar.gz" | cut -f1)"
+
+# ── 6. The engine package ──────────────────────────────────
+if [ -n "$ENGINE_FROM" ]; then
+  step "The Ayonix FRS engine"
+  mkdir -p "$PKG/engine"
+  if [ -d "$ENGINE_FROM" ]; then
+    [ -f "$ENGINE_FROM/SHA256SUMS" ] || die "--engine: $ENGINE_FROM has no SHA256SUMS (not the installed package)"
+    (cd "$ENGINE_FROM" && sha256sum -c --quiet SHA256SUMS) || die "--engine: $ENGINE_FROM does not match its SHA256SUMS"
+    tar -C "$(dirname "$ENGINE_FROM")" -czf "$PKG/engine/ayonix_frs_1n.tar.gz" \
+      --transform "s,^$(basename "$ENGINE_FROM"),ayonix_frs_1n," "$(basename "$ENGINE_FROM")"
+  else
+    gzip -t "$ENGINE_FROM" || die "--engine: $ENGINE_FROM is not a .tar.gz"
+    cp "$ENGINE_FROM" "$PKG/engine/ayonix_frs_1n.tar.gz"
+  fi
+  say "$(du -h "$PKG/engine/ayonix_frs_1n.tar.gz" | cut -f1)"
+else
+  say "no --engine: the customer installs the Ayonix FRS engine package themselves (see the manual)"
+fi
+if [ -n "$ARCFACE_FROM" ]; then
+  for f in det_10g.onnx w600k_r50.onnx; do [ -f "$ARCFACE_FROM/$f" ] || die "--arcface: no $f in $ARCFACE_FROM"; done
+  mkdir -p "$PKG/arcface"
+  cp "$ARCFACE_FROM/det_10g.onnx" "$ARCFACE_FROM/w600k_r50.onnx" "$PKG/arcface/"
+  say "ArcFace models included (InsightFace: non-commercial research use only)"
+fi
+
+# ── 7. Installers and the manual ───────────────────────────
+step "Installers and the user manual"
+tar -C "$WORK" -czf "$PKG/server.tar.gz" server
+cp "$HERE/linux/install.sh" "$PKG/install.sh"
+chmod 755 "$PKG/install.sh"
+mkdir -p "$PKG/windows" "$PKG/docs"
+cp "$HERE/windows/Install-AyonixFRS.ps1" "$PKG/windows/"
+cp "$HERE/windows/INSTALL-WINDOWS.cmd" "$PKG/INSTALL-WINDOWS.cmd"
+for f in keep-running.ps1 machine-id.ps1 open-port.ps1 watch-port.ps1; do
+  cp "$SRC/deploy/windows/$f" "$PKG/windows/"
+done
+python3 "$HERE/manual.py" "$SRC/docs/customer/USER-MANUAL.md" "$PKG/docs/User-Manual.html" --version "$VERSION"
+cp "$SRC/docs/customer/USER-MANUAL.md" "$PKG/docs/User-Manual.md"
+if [ -n "$MANUAL_PDF" ]; then
+  cp "$MANUAL_PDF" "$PKG/docs/User-Manual.pdf"
+elif docker run --rm -v "$PKG/docs:/d" debian:bookworm-slim sh -c \
+    'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends chromium >/dev/null 2>&1 &&
+     chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-pdf-header-footer --print-to-pdf-no-header \
+       --print-to-pdf=/d/User-Manual.pdf file:///d/User-Manual.html >/dev/null 2>&1 && test -s /d/User-Manual.pdf'; then
+  say "manual: printed to PDF"
+else
+  rm -f "$PKG/docs/User-Manual.pdf"
+  say "warning: the manual could not be printed to PDF here: the package has its HTML and Markdown (--manual-pdf adds one)"
+fi
+cat > "$PKG/README.txt" <<EOF
+Ayonix FRS $VERSION: face recognition server, for your own PC.
+
+  Ubuntu 22.04 or 24.04:   sudo ./install.sh
+  Windows 10 or 11:        right-click INSTALL-WINDOWS.cmd, Run as administrator
+
+The user manual: docs/User-Manual.html (or .pdf). It covers installing,
+signing in, the licence (send this machine's code to Ayonix), cameras, AI boxes,
+backups and updates.
+EOF
+printf '%s\n' "$VERSION" > "$PKG/VERSION"
+(cd "$PKG" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+
+# ── 8. The archives ────────────────────────────────────────
+step "Archives"
+tar -C "$OUT" -cf - "$NAME" | { if command -v pigz >/dev/null; then pigz -1; else gzip -1; fi; } > "$OUT/$NAME-x64.tar.gz"
+say "$OUT/$NAME-x64.tar.gz  $(du -h "$OUT/$NAME-x64.tar.gz" | cut -f1)"
+if command -v zip >/dev/null; then
+  (cd "$OUT" && zip -q -0 -r "$NAME-x64.zip" "$NAME")
+  say "$OUT/$NAME-x64.zip  $(du -h "$OUT/$NAME-x64.zip" | cut -f1)"
+fi
+docker image rm "ayonix-frs/server:$TAG" "ayonix-frs/web:$TAG" >/dev/null 2>&1 || true
+say ""
+say "Package: $PKG"

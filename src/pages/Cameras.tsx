@@ -5,6 +5,8 @@ import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2
 import { LiveGrid } from "@/components/cameras/LiveGrid";
 import { AddNvrDialog } from "@/components/edge/AddNvrDialog";
 import { useI18n } from "@/contexts/I18nContext";
+import { useAuth } from "@/contexts/AuthContext";
+import { useTenant } from "@/contexts/TenantContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
 import { useCameraThumbnails, type CameraThumb } from "@/hooks/useCameraThumbnails";
 import { useGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
@@ -73,7 +75,14 @@ const detectOnvifIssue = (
   return null;
 };
 
-const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose: () => void; onDelete: () => void; t: (k: string) => string }) => {
+const CameraPreview = ({ cam, onClose, onDelete, t, enrolFor }: {
+  cam: CameraRow;
+  onClose: () => void;
+  onDelete: () => void;
+  t: (k: string) => string;
+  /** The company its faces can be enrolled into; null: not by this user. */
+  enrolFor: string | null;
+}) => {
   const [showEdit, setShowEdit] = useState(false);
   const [streamAttempt, setStreamAttempt] = useState(0);
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -151,7 +160,7 @@ const CameraPreview = ({ cam, onClose, onDelete, t }: { cam: CameraRow; onClose:
           </div>
         )}
       </div>
-      {showFaces && <CameraFaces cameraId={cam.id} />}
+      {showFaces && <CameraFaces cameraId={cam.id} enrolFor={enrolFor} />}
       </div>
       <IpChangeBanner camera={cam} />
       {showEdit && <EditCameraDialog camera={cam} onClose={() => setShowEdit(false)} />}
@@ -432,6 +441,10 @@ function cameraCount(n: number, t: (k: string) => string): string {
 
 const Cameras = () => {
   const { t } = useI18n();
+  const { hasPermission } = useAuth();
+  const { currentTenant } = useTenant();
+  // Faces a camera saw can be enrolled by whoever manages enrolment.
+  const enrolFor = hasPermission("manage_enrollment") && currentTenant?.id ? currentTenant.id : null;
   const queryClient = useQueryClient();
   const [importingNx, setImportingNx] = useState(false);
   const { data: cameras = [], isLoading } = useCameras();
@@ -1771,6 +1784,7 @@ const Cameras = () => {
             onClose={() => setSelectedCamera(null)}
             onDelete={() => { if (confirm("Delete this camera?")) deleteCamera.mutate(cam.id); setSelectedCamera(null); }}
             t={t}
+            enrolFor={enrolFor}
           />
         );
       })()}

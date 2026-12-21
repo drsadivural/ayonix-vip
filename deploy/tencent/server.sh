@@ -121,7 +121,9 @@ set_env() {
   mv "$tmp" "$file"
 }
 
-get_env() { sed -n "s/^$1=//p" "$ROOT/.env" 2>/dev/null | tail -n1; }
+# These read files a fresh install does not have yet: nothing, then (set -e
+# would stop the script at a failed read).
+get_env() { { sed -n "s/^$1=//p" "$ROOT/.env" 2>/dev/null || true; } | tail -n1; }
 
 # ── secrets ──────────────────────────────────────────────────
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
@@ -165,6 +167,20 @@ ensure_secrets() {
   fi
 }
 
+# ── which machine this is, for the licence ──────────────────
+# The engine reads the host's hardware from /sys (compose.yml); this adds the
+# OS installation's ID. On Windows, deploy/windows/machine-id.ps1 writes which
+# PC this is into the same folder at boot (the distro itself sees only the
+# virtual machine WSL makes).
+HOST_INFO=/var/lib/ayonix/host
+host_identity() {
+  mkdir -p "$HOST_INFO"
+  chmod 755 "$HOST_INFO"
+  if [ -s /etc/machine-id ]; then
+    install -m 644 /etc/machine-id "$HOST_INFO/machine-id.new" && mv "$HOST_INFO/machine-id.new" "$HOST_INFO/machine-id"
+  fi
+}
+
 # ── prepare ───────────────────────────────────────────────────
 install_packages() {
   local missing=()
@@ -192,8 +208,8 @@ install_packages() {
   docker info >/dev/null 2>&1 || die "Docker is installed but not running: systemctl status docker"
 }
 
-admin_email() { sed -n 1p "$ROOT/admin-login" 2>/dev/null; }
-admin_password() { sed -n 2p "$ROOT/admin-login" 2>/dev/null; }
+admin_email() { sed -n 1p "$ROOT/admin-login" 2>/dev/null || true; }
+admin_password() { sed -n 2p "$ROOT/admin-login" 2>/dev/null || true; }
 
 write_admin_login() {
   ( umask 077; printf '%s\n%s\n' "$1" "$2" > "$ROOT/admin-login.new" )
@@ -218,6 +234,7 @@ cmd_prepare() {
   install_packages
   mkdir -p "$ROOT"/{bin,models/arcface,images,incoming,backups,functions,migrations,relay,installer}
   chmod 700 "$ROOT/incoming" "$ROOT/backups"
+  host_identity
   ln -sf "$ROOT/bin/server.sh" /usr/local/bin/ayonix-frs
 
   if [ ! -f "$ROOT/.env" ]; then
@@ -598,7 +615,11 @@ psql_db() { docker exec -i ayonix-db psql -X -q -v ON_ERROR_STOP=1 -U postgres -
 # leaves the database as the last good migration left it. The record table is
 # the one the Supabase CLI keeps, so `supabase migration list` reads it too.
 cmd_migrate() {
-  local file name version applied=0
+  local file name version applied=0 shared
+  # Migrations are recorded by version: a second file with a version already
+  # run would never run.
+  shared="$(find "$ROOT/migrations" -maxdepth 1 -name '*.sql' -printf '%f\n' 2>/dev/null | sed 's/_.*//' | sort | uniq -d | head -n1)"
+  [ -z "$shared" ] || die "two migrations share the version $shared: each needs its own timestamp"
   psql_db -c "set client_min_messages = warning; create schema if not exists supabase_migrations;
     create table if not exists supabase_migrations.schema_migrations (version text primary key, statements text[], name text);" >/dev/null
   for file in "$ROOT"/migrations/*.sql; do
@@ -989,6 +1010,7 @@ cmd_activate() {
   fi
   [ -n "$skip_jwt" ] && set_env FUNCTIONS_SKIP_JWT "$skip_jwt"
   device_engine_setup
+  host_identity
   local -a up=(up -d --remove-orphans)
   [ -n "$recreate" ] && up+=(--force-recreate)
 

@@ -17,7 +17,7 @@ from typing import Optional, Any
 
 import httpx
 import numpy as np
-from fastapi import FastAPI, File, Form, UploadFile, HTTPException, WebSocket, WebSocketDisconnect, Request
+from fastapi import Body, FastAPI, File, Form, UploadFile, HTTPException, WebSocket, WebSocketDisconnect, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from pydantic import BaseModel
@@ -26,6 +26,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from . import ayonix_engine, enrollment_files, fusion, reembed
 from .ayonix_engine import EngineUnavailable
 from .auth import ApiKeyMiddleware
+from . import licence
 from .config import settings
 from .face_engine import (
     detect_faces,
@@ -334,6 +335,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# A customer build (app/edition.py) works only with a licence for this machine
+# (app/licence.py): inside the API key's check, so an unauthenticated caller
+# learns nothing of the licence.
+app.add_middleware(licence.LicenceMiddleware)
+
 # Added last so it wraps CORS: an unauthenticated caller is refused before any
 # handler runs. Covers WebSockets as well as HTTP — see app/auth.py.
 app.add_middleware(ApiKeyMiddleware)
@@ -426,6 +432,44 @@ async def health():
             info["status"] = "error"
             info["detail"] = str(e)
     return info
+
+
+# ── Licence (app/licence.py) ─────────────────────────────
+# The functions ask here which machine this is, what time it is, and whether
+# a company's licence key works on this machine; never the identifiers
+# themselves, only their hashes.
+@app.get("/licence/machine")
+async def licence_machine():
+    summary = await asyncio.to_thread(licence.machine_summary)
+    return {**summary, "strict": licence.edition.STRICT}
+
+
+@app.get("/licence/clock")
+async def licence_clock():
+    tick = licence.clock().tick()
+    return {
+        "trusted": licence._iso(tick["trusted"]), "behind": round(tick["behind"]), "ahead": tick["ahead"],
+        "problem": tick["problem"], "code": await asyncio.to_thread(licence.clock_code),
+    }
+
+
+@app.post("/licence/check")
+async def licence_check(body: dict = Body(...)):
+    key = body.get("key")
+    if not isinstance(key, str) or not key.strip():
+        raise HTTPException(400, "key (a licence key) required")
+    witness = licence.parse_time(body.get("witness"))
+    verdict = await asyncio.to_thread(licence.check_key, key, witness=witness)
+    return verdict.as_dict()
+
+
+@app.post("/licence/clock-reset")
+async def licence_clock_reset(body: dict = Body(...)):
+    key = body.get("key")
+    if not isinstance(key, str) or not key.strip():
+        raise HTTPException(400, "key (a clock reset) required")
+    ok, said = await asyncio.to_thread(licence.apply_clock_reset, key)
+    return {"ok": ok, "message": said, "trusted": licence._iso(licence.clock().mark())}
 
 
 @app.get("/api/health")

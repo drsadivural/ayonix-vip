@@ -17,3 +17,5 @@ python-multipart==0.0.9
 pydantic==2.9.1
 pydantic-settings==2.5.2
 pytest==8.3.4
+# Licence keys are checked with it (app/licence.py), as in the server image.
+cryptography==44.0.0

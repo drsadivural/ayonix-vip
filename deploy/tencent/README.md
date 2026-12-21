@@ -512,18 +512,27 @@ the server's `.env`). To issue one, with Node.js 18 or later and nothing else:
 # Once, if there is no ~/.ayonix-license-keys.json yet (never replaces one):
 node scripts/generate-license.mjs --keygen
 
-# A licence: run it, and it asks for the company name, the Server ID, the
+# A licence: run it, and it asks for the company name, the machine code, the
 # number of cameras and the number of days; on a Mac the key also goes to the
 # clipboard.
 node scripts/generate-license.mjs
 
 # Or all on one line (for a script):
 node scripts/generate-license.mjs --customer "Acme" --cameras 16 --days 365 \
-  --server XXXXX-XXXXX-XXXXX-XXXXX | pbcopy
+  --machine FRS2-... | pbcopy
 ```
 
-- `--server` binds the licence to one server: copy the **Server ID** from that
-  server's License page. Without it, the licence works on any server.
+- `--machine` binds the licence to one machine: copy **This machine's code**
+  (`FRS2-…`) from that server's License page. The engine reads the machine's
+  hardware (hashes only) and checks the licence there, against a clock that
+  setting the date back does not move (`inference-server/app/licence.py`).
+  A server from the customer install package (`packaging/`) takes only such a
+  licence. On Windows the PC's identity comes from Windows itself, at startup
+  (`deploy/windows/machine-id.ps1`, run by keep-running.ps1's task).
+- `--server` is the earlier binding, to one installation's **Server ID**;
+  without either, the licence works on any server that is not a customer
+  package. `--clock-reset FRSC-…` makes a clock reset. The full run manual is
+  `docs/LICENSE-GENERATOR.md`.
 - `--expires 2027-12-31` instead of `--days`; `--edition Local|Trial`;
   `--out key.txt`; `--verify <key>` shows what a key says.
 - The key is printed on its own line (so `| pbcopy` copies just the key). An

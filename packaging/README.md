@@ -1,0 +1,69 @@
+# The customer install package
+
+What a customer installs on their own PC, Ubuntu or Windows: the whole server
+in prebuilt images, without the source code, and a licence check bound to
+that PC. Built here; nothing in it is built on the customer's PC.
+
+| In the package | |
+|---|---|
+| `install.sh` | The installer for Ubuntu 22.04 / 24.04 (x86-64). |
+| `INSTALL-WINDOWS.cmd`, `windows/` | The installer for Windows 10 22H2 / 11: WSL 2 with an Ubuntu distro of its own, then `install.sh` inside it; the startup task, the PC's identity for the licence, and the console's port (`deploy/windows`). |
+| `server.tar.gz` | What goes to `/opt/ayonix-frs`: `compose.yml`, `bin/server.sh` (the `ayonix-frs` command), the database migrations, and the functions, relay and installer as **one minified JavaScript file each** (no TypeScript). |
+| `images.tar.gz` | Every image the server runs, saved: ours (`ayonix-frs/web`, the console, minified; `ayonix-frs/server`, the engine with its Python **compiled**: the licence check to machine code, the rest to bytecode, no `.py`) and the Supabase services'. No registry is needed to install. |
+| `engine/ayonix_frs_1n.tar.gz` | The Ayonix FRS 1:N engine for Linux x86-64 (with `--engine`). |
+| `docs/` | The user manual: HTML, Markdown and PDF (`docs/customer/USER-MANUAL.md`). |
+| `SHA256SUMS`, `VERSION` | The installer checks the files against SHA256SUMS before it changes anything. |
+
+A package is a **strict** build: the server takes only a licence made for its
+machine (a version 2 key, `--machine`), gives no free test, and its licence
+key cannot be replaced (`_shared/edition.ts` and `app/edition.py` are
+written by the build). See `docs/LICENSE-GENERATOR.md`.
+
+## Building one
+
+On an x86-64 Linux machine with Docker and internet access (the AyonixFRS WSL
+distro of a build PC will do), from a clean checkout of this repository, as
+root:
+
+```
+packaging/build-package.sh --version 1.2.0 \
+    --engine /opt/ayonix-frs/models/ayonix_frs_1n \
+    --manual-pdf /path/to/User-Manual.pdf \
+    --out /root/packages
+```
+
+It builds the images, bundles the functions with `deno bundle` (in Docker),
+saves the images, and writes `ayonix-frs-1.2.0/`, `ayonix-frs-1.2.0-x64.tar.gz`
+and (with `zip` installed) `ayonix-frs-1.2.0-x64.zip`. About 20 minutes and
+5 GB of disk the first time.
+
+It stops if the engine image still has a `.py` file of ours, if the compiled
+engine does not start, or if TypeScript source is left among the functions.
+
+The PDF manual is rendered from `docs/User-Manual.html` (`packaging/manual.py`
+writes it) with any browser's Print to PDF, or headless Chromium.
+
+`--arcface DIR` adds InsightFace's ArcFace models. **They are licensed for
+non-commercial research use only**: ship them only where that holds.
+
+## What protects it
+
+| Threat | Answer |
+|---|---|
+| Copying the package to more PCs | The licence is bound to the PC's hardware (UUID, board and system serials, TPM, disks, network cards, OS installation, CPU), weighted, 60% must match. Another PC, a copied disk or a cloned VM elsewhere is refused. |
+| Setting the date back (in Windows, Linux or the BIOS) | The engine keeps the latest time the server has run at, following real time while the PC runs (the kernel's clock since boot, which setting the date does not move). Expiry is judged against it; a clock more than 36 h behind pauses recognition until it is right. The database keeps a copy, the licence's issue date and the build date are floors, and the latest records in the database restore it if both copies are removed. |
+| A clock set ahead by mistake | Does not move the mark while the PC runs; after a boot the clock is trusted only after ten minutes (time to synchronise). If it still happens: a one-time, machine-bound clock reset from the vendor. |
+| Forging or editing a key | Ed25519 signatures; the private key never leaves the vendor's Mac. |
+| Replacing the public key, or the free test | Ignored in a strict build. |
+| Editing the database (licence rows, trial flag, the camera trigger) | The functions check the key itself, not columns; the engine refuses to work without a licence for its machine, whatever the database says. |
+| Patching the functions | They are bundled and minified, and the engine checks the licence again by itself: patching both is needed. |
+| Patching the engine | The licence check is compiled machine code (Cython), the rest bytecode; no source. |
+
+No offline scheme stops someone with full control of the PC, a debugger and
+the time to reverse-engineer compiled code, or a hypervisor that imitates
+another PC's hardware exactly. Online activation (counting activations on a
+vendor server) would close the last of these; the package is built to run
+without the internet.
+
+The AI boxes' agent is installed on the boxes from the server
+(`deploy/edge`); it is Python there, as a box's own Python needs.
