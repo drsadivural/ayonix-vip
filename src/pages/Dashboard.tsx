@@ -22,6 +22,8 @@ import { GatewayHealth } from "@/components/dashboard/GatewayHealth";
 import { EventFaceDialog } from "@/components/events/EventFaceDialog";
 import { EventThumb } from "@/components/events/EventThumb";
 import { useLiveActivity } from "@/hooks/useLiveActivity";
+import { useMatchHours, useRefreshSignal } from "@/hooks/useMatchHours";
+import { MatchHourTooltip } from "@/components/dashboard/MatchHourTooltip";
 import type { RealEvent } from "@/hooks/useEventHistory";
 
 /** Face, time, who, camera, confidence, type. */
@@ -95,7 +97,9 @@ const Dashboard = () => {
   const activity = useLiveActivity(undefined, { matchedOnly });
   const [viewingId, setViewingId] = useState<string | null>(null);
   const viewingIndex = viewingId ? activity.events.findIndex((e) => e.id === viewingId) : -1;
-  const [chartData, setChartData] = useState<{ time: string; matches: number }[]>([]);
+  // The numbers below are read again every minute, and as new events come in.
+  const refresh = useRefreshSignal(activity.events[0]?.id);
+  const hours = useMatchHours(tenantId, refresh);
 
   useEffect(() => {
     if (!tenantId) return;
@@ -134,35 +138,9 @@ const Dashboard = () => {
         .eq("matched", false)
         .gte("created_at", todayStart.toISOString());
       setUnknownToday(uCount ?? 0);
-
-      // Chart: last 24h grouped by hour
-      const past24 = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      const { data: chartEvents } = await supabase
-        .from("verification_logs")
-        .select("created_at, matched")
-        .eq("tenant_id", tenantId)
-        .gte("created_at", past24);
-      if (chartEvents) {
-        const buckets: Record<string, number> = {};
-        for (let i = 23; i >= 0; i--) {
-          const h = new Date(Date.now() - i * 60 * 60 * 1000);
-          const key = h.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-          buckets[key] = 0;
-        }
-        chartEvents.forEach((e) => {
-          if (e.matched) {
-            const h = new Date(e.created_at);
-            const key = h.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-            const keys = Object.keys(buckets);
-            const nearest = keys.reduce((prev, curr) => Math.abs(keys.indexOf(curr) - keys.indexOf(key)) < Math.abs(keys.indexOf(prev) - keys.indexOf(key)) ? curr : prev);
-            buckets[nearest] = (buckets[nearest] || 0) + 1;
-          }
-        });
-        setChartData(Object.entries(buckets).map(([time, matches]) => ({ time, matches })));
-      }
     };
     fetchData();
-  }, [tenantId]);
+  }, [tenantId, refresh]);
 
   const recognitionState = !settings.recognitionEnabled
     ? t("common.disabled")
@@ -252,9 +230,9 @@ const Dashboard = () => {
         {/* Chart */}
         <div className="lg:col-span-2 glass-card rounded p-6">
           <h2 className="text-lg font-display text-foreground mb-4">{t("dashboard.matchesToday")}</h2>
-          {chartData.length > 0 ? (
+          {hours ? (
             <ResponsiveContainer width="100%" height={200}>
-              <AreaChart data={chartData}>
+              <AreaChart data={hours}>
                 <defs>
                   <linearGradient id="matchGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.3} />
@@ -263,7 +241,13 @@ const Dashboard = () => {
                 </defs>
                 <XAxis dataKey="time" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: scaledPx(10) }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
                 <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: scaledPx(10) }} axisLine={false} tickLine={false} allowDecimals={false} />
-                <Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 4, fontSize: scaledPx(12) }} />
+                <Tooltip
+                  content={<MatchHourTooltip tenantId={tenantId} />}
+                  isAnimationActive={false}
+                  allowEscapeViewBox={{ x: false, y: true }}
+                  wrapperStyle={{ zIndex: 30, outline: "none" }}
+                  cursor={{ stroke: "hsl(var(--border))" }}
+                />
                 <Area type="monotone" dataKey="matches" stroke="hsl(var(--primary))" fill="url(#matchGrad)" strokeWidth={2} />
               </AreaChart>
             </ResponsiveContainer>

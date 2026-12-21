@@ -77,6 +77,7 @@ const es: Record<string, string> = {
   "dashboard.confidence": "Confianza", "dashboard.type": "Tipo", "dashboard.alert": "Alerta",
   "dashboard.match": "Coincidencia", "dashboard.detect": "Detección", "dashboard.unknown": "Desconocido",
   "dashboard.face": "Rostro", "dashboard.viewAll": "Ver todo", "dashboard.liveNow": "En vivo", "dashboard.matchedOnly": "Solo coincidencias", "dashboard.noMatchesYet": "Aún no hay coincidencias",
+  "dashboard.matchesInHour": "Coincidencias: {n}", "dashboard.moreMatches": "+{n} más", "dashboard.removedPerson": "Persona eliminada",
 
   "cameras.title": "Cámaras", "cameras.ofOnline": "de", "cameras.camerasOnline": "cámaras en línea",
   "cameras.autoScan": "Escaneo automático", "cameras.addCamera": "Agregar cámara", "cameras.close": "Cerrar",

@@ -78,6 +78,7 @@ const ru: Record<string, string> = {
   "dashboard.confidence": "Уверенность", "dashboard.type": "Тип", "dashboard.alert": "Оповещение",
   "dashboard.match": "Совпадение", "dashboard.detect": "Обнаружение", "dashboard.unknown": "Неизвестно",
   "dashboard.face": "Лицо", "dashboard.viewAll": "Показать все", "dashboard.liveNow": "В эфире", "dashboard.matchedOnly": "Только совпадения", "dashboard.noMatchesYet": "Совпадений пока нет",
+  "dashboard.matchesInHour": "Совпадений: {n}", "dashboard.moreMatches": "ещё {n}", "dashboard.removedPerson": "Удалённый человек",
 
   "cameras.title": "Камеры", "cameras.ofOnline": "из", "cameras.camerasOnline": "камер онлайн",
   "cameras.autoScan": "Автосканирование", "cameras.addCamera": "Добавить камеру", "cameras.close": "Закрыть",

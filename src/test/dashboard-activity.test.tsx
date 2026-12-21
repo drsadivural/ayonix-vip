@@ -38,9 +38,16 @@ vi.mock("@/integrations/supabase/client", () => {
     limit: () => chain,
     then: (res: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null, count: 0 }).then(res),
   });
-  return { supabase: { from: () => chain } };
+  return { supabase: { from: () => chain, rpc: () => Promise.resolve({ data: [], error: null }) } };
 });
 vi.mock("sonner", () => ({ toast: { warning: vi.fn() } }));
+
+// The chart measures its box (ResizeObserver), which jsdom does not have.
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver;
 
 import Dashboard from "@/pages/Dashboard";
 

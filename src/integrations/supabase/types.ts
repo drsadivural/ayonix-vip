@@ -2291,6 +2291,10 @@ export type Database = {
         }[]
       }
       is_platform_admin: { Args: { _user_id: string }; Returns: boolean }
+      match_hours: {
+        Args: { p_hours?: number; p_since: string; p_tenant_id: string }
+        Returns: { bucket: number; matches: number }[]
+      }
       verify_face: {
         Args: {
           p_embedding: number[]

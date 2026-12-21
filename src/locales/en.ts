@@ -189,6 +189,7 @@ const en: Record<string, string> = {
   "dashboard.face": "Face",
   "dashboard.viewAll": "View all",
   "dashboard.liveNow": "Live", "dashboard.matchedOnly": "Matched only", "dashboard.noMatchesYet": "No matches yet",
+  "dashboard.matchesInHour": "Matches: {n}", "dashboard.moreMatches": "+{n} more", "dashboard.removedPerson": "Removed person",
 
   // Cameras
   "cameras.title": "Cameras",

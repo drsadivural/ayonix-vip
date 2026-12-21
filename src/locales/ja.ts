@@ -188,6 +188,7 @@ const ja: Record<string, string> = {
   "dashboard.face": "顔",
   "dashboard.viewAll": "すべて表示",
   "dashboard.liveNow": "ライブ", "dashboard.matchedOnly": "一致のみ", "dashboard.noMatchesYet": "まだ一致はありません",
+  "dashboard.matchesInHour": "一致: {n}", "dashboard.moreMatches": "他 {n} 件", "dashboard.removedPerson": "削除された人物",
 
   // Cameras
   "cameras.title": "カメラ",
