@@ -1861,7 +1861,8 @@ Deno.serve(async (req) => {
       });
       if (!res.ok) {
         const text = await res.text();
-        throw new Error(`The engine could not read the face (HTTP ${res.status}): ${text.slice(0, 200)}`);
+        // 4xx: the photo itself (not an image, too large); 5xx: the engine.
+        throw Object.assign(new Error(`The engine could not read the face (HTTP ${res.status}): ${text.slice(0, 200)}`), { status: res.status });
       }
       const out = await res.json();
       return {
@@ -2013,6 +2014,8 @@ Deno.serve(async (req) => {
       try {
         face = await extractFace(photo);
       } catch (e) {
+        const status = (e as { status?: number }).status ?? 502;
+        if (status >= 400 && status < 500) return err("The photo could not be read as an image: choose a JPEG or PNG photo", 400);
         return err(e instanceof Error ? e.message : String(e), 502);
       }
       if (!face.embedding) return json({ face: false, events: [], indexed: 0, total: 0 });
