@@ -185,6 +185,9 @@ const ja: Record<string, string> = {
   "dashboard.match": "一致",
   "dashboard.detect": "検出",
   "dashboard.unknown": "不明",
+  "dashboard.face": "顔",
+  "dashboard.viewAll": "すべて表示",
+  "dashboard.liveNow": "ライブ",
 
   // Cameras
   "cameras.title": "カメラ",

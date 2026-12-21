@@ -77,6 +77,7 @@ const ru: Record<string, string> = {
   "dashboard.time": "Время", "dashboard.camera": "Камера", "dashboard.identity": "Личность",
   "dashboard.confidence": "Уверенность", "dashboard.type": "Тип", "dashboard.alert": "Оповещение",
   "dashboard.match": "Совпадение", "dashboard.detect": "Обнаружение", "dashboard.unknown": "Неизвестно",
+  "dashboard.face": "Лицо", "dashboard.viewAll": "Показать все", "dashboard.liveNow": "В эфире",
 
   "cameras.title": "Камеры", "cameras.ofOnline": "из", "cameras.camerasOnline": "камер онлайн",
   "cameras.autoScan": "Автосканирование", "cameras.addCamera": "Добавить камеру", "cameras.close": "Закрыть",

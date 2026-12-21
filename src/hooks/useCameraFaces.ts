@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { isOfflineMode } from "@/lib/offlineMode";
-import { SUPABASE_URL } from "@/lib/backend";
+import { photoUrl } from "@/lib/eventPhotoStore";
 
 /** A face a camera saw, and who it was (one of its events in verification_logs). */
 export interface CameraFace {
@@ -28,10 +28,7 @@ interface Row {
 }
 
 /** The photo's address: the functions store it relative to the API's. */
-export function photoUrl(url: string | null | undefined, base = SUPABASE_URL): string | null {
-  if (!url) return null;
-  return url.startsWith("/") ? `${base.replace(/\/+$/, "")}${url}` : url;
-}
+export { photoUrl };
 
 export function mapFace(row: Row): CameraFace {
   const matched = !!row.matched && !!row.person_id;

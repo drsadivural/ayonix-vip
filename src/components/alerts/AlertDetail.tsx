@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "@/components/ui/sonner";
 import { useAuth } from "@/contexts/AuthContext";
 import { usePersonThumbnail } from "@/hooks/usePersonThumbnail";
+import { storagePathOf, useStoredPhoto } from "@/lib/eventPhotos";
 import { cn } from "@/lib/utils";
 import { useAlertAction, useAlertActivity, useAlertAssignees, type AlertActivity, type AlertAction, type AlertRow } from "./data";
 import { alertPlace, alertTitle, isMatch } from "./present";
@@ -47,13 +48,19 @@ function Fact({ icon: Icon, label, children }: { icon: typeof MapPin; label: str
   );
 }
 
-function FaceTile({ url, caption, fallback }: { url: string | null | undefined; caption: string; fallback: string }) {
-  const [failed, setFailed] = useState(false);
+function FaceTile({ url, path, caption, fallback }: {
+  url: string | null | undefined;
+  /** The photo's storage path, when it is an event's: a new link is signed from it. */
+  path?: string | null;
+  caption: string;
+  fallback: string;
+}) {
+  const photo = useStoredPhoto(url, path);
   return (
     <figure className="flex flex-col items-center">
       <div className="h-24 w-24 overflow-hidden rounded-xl bg-muted">
-        {url && !failed ? (
-          <img src={url} alt={caption} onError={() => setFailed(true)} className="h-full w-full object-cover" />
+        {photo.src ? (
+          <img src={photo.src} alt={caption} onError={photo.onError} className="h-full w-full object-cover" />
         ) : (
           <div className="grid h-full w-full place-items-center text-muted-foreground" title={fallback}>
             <ScanFace className="h-9 w-9" strokeWidth={1.5} aria-hidden />
@@ -207,7 +214,12 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
 
         {match && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-4">
-            <FaceTile url={d.thumbnail_url} caption={text("detected")} fallback={text("noPhoto")} />
+            <FaceTile
+              url={d.thumbnail_url}
+              path={storagePathOf(d.thumbnail_url, { thumbnail_path: d.thumbnail_path })}
+              caption={text("detected")}
+              fallback={text("noPhoto")}
+            />
             <FaceTile url={reference.data} caption={text("reference")} fallback={text("noPhoto")} />
             <div aria-hidden className="mx-1 hidden h-24 w-px bg-border sm:block" />
             <div>

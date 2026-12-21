@@ -6,7 +6,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
-import { resolveEnrollmentImageUrls } from "@/lib/enrollmentImages";
+import { usePersonThumbnails, type PersonPhoto } from "@/hooks/usePersonThumbnails";
+import { useStoredPhoto } from "@/lib/eventPhotos";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -33,6 +34,16 @@ const tagIcons: Record<string, React.ElementType> = {
 
 const FUNC_URL = functionUrl("verification-api");
 const ANON_KEY = SUPABASE_ANON_KEY;
+
+/** A person's picture: their first enrolment photo, with a link signed now; an outline when there is none. */
+function PersonThumb({ photo, name, iconClass }: { photo: PersonPhoto | undefined; name: string; iconClass: string }) {
+  const shown = useStoredPhoto(photo?.link, photo?.path);
+  return shown.src ? (
+    <img src={shown.src} alt={name} loading="lazy" onError={shown.onError} className="w-full h-full object-cover" data-testid="person-thumb" />
+  ) : (
+    <User className={`${iconClass} text-muted-foreground/30`} strokeWidth={1} />
+  );
+}
 
 const Enrollment = () => {
   const { t } = useI18n();
@@ -64,50 +75,8 @@ const Enrollment = () => {
     if (!open) setEditPerson(null);
   }, []);
 
-  // Thumbnails — generate signed URLs for private bucket
-  const [personThumbnails, setPersonThumbnails] = useState<Record<string, string>>({});
-  useEffect(() => {
-    if (persons.length === 0) return;
-    let cancelled = false;
-    const fetchThumbnails = async () => {
-      const ids = persons.map(p => p.id);
-      if (isOfflineMode) {
-        const res = await fetch(`${API_BASE}/api/enrollment-images?tenant_id=default`);
-        const data = await res.json().catch(() => []);
-        if (!Array.isArray(data) || cancelled) return;
-        const map: Record<string, string> = {};
-        for (const row of data) {
-          if (ids.includes(row.person_id) && !map[row.person_id]) {
-            map[row.person_id] = row.image_url || `${API_BASE}/api/enrollment-images/${row.id}/file`;
-          }
-        }
-        if (!cancelled) setPersonThumbnails(map);
-        return;
-      }
-      const { data } = await supabase
-        .from("enrollment_images")
-        .select("person_id, image_url")
-        .in("person_id", ids)
-        .order("created_at", { ascending: true });
-      if (!data || cancelled) return;
-
-      // Dedupe: keep first image per person (oldest)
-      const pathMap: Record<string, string> = {};
-      for (const row of data) {
-        if (!pathMap[row.person_id]) pathMap[row.person_id] = row.image_url;
-      }
-
-      const entries = Object.entries(pathMap).map(([personId, rawUrl]) => ({
-        key: personId,
-        rawUrl,
-      }));
-      const map = await resolveEnrollmentImageUrls(entries);
-
-      if (!cancelled) setPersonThumbnails(map);
-    };
-    fetchThumbnails();
-    return () => { cancelled = true; };
-  }, [persons]);
+  // Each person's picture: looked up a few people at a time, shown as it comes.
+  const thumbs = usePersonThumbnails(persons, currentTenant?.id ?? "");
 
   // Search
   const filteredPersons = useMemo(() => {
@@ -323,13 +292,13 @@ const Enrollment = () => {
           {filteredPersons.map((person, i) => {
             const mainTag = person.tags?.[0] || "Employee";
             const TagIcon = tagIcons[mainTag] || User;
-            const thumb = personThumbnails[person.id];
+            const thumb = thumbs.photos[person.id];
             const isSelected = selectedIds.has(person.id);
             return (
               <div key={person.id}
                 onDoubleClick={() => handleDoubleClick(person)}
                 className={`glass-card rounded p-5 flex gap-4 hover:border-primary/20 transition-all duration-500 cursor-pointer opacity-0 animate-fade-in group ${isSelected ? "border-primary/40 bg-primary/5" : ""}`}
-                style={{ animationDelay: `${i * 80}ms` }}>
+                style={{ animationDelay: `${Math.min(i, 12) * 60}ms` }}>
                 <div className="flex flex-col items-center gap-2 flex-shrink-0">
                   <Checkbox
                     checked={isSelected}
@@ -340,11 +309,7 @@ const Enrollment = () => {
                     className="mt-0.5"
                   />
                   <div className="w-14 h-14 rounded bg-background border border-border flex items-center justify-center overflow-hidden">
-                    {thumb ? (
-                      <img src={thumb} alt={person.display_name} className="w-full h-full object-cover" />
-                    ) : (
-                      <User className="w-6 h-6 text-muted-foreground/30" strokeWidth={1} />
-                    )}
+                    <PersonThumb photo={thumb} name={person.display_name} iconClass="w-6 h-6" />
                   </div>
                 </div>
                 <div className="flex-1 min-w-0 space-y-1.5">
@@ -401,7 +366,7 @@ const Enrollment = () => {
           {filteredPersons.map((person) => {
             const mainTag = person.tags?.[0] || "Employee";
             const TagIcon = tagIcons[mainTag] || User;
-            const thumb = personThumbnails[person.id];
+            const thumb = thumbs.photos[person.id];
             const isSelected = selectedIds.has(person.id);
             return (
               <div key={person.id}
@@ -415,11 +380,7 @@ const Enrollment = () => {
                   onClick={(e) => { e.stopPropagation(); e.preventDefault(); toggleOne(person.id, (e as any).shiftKey); }}
                 />
                 <div className="w-10 h-10 rounded bg-background border border-border flex items-center justify-center flex-shrink-0 overflow-hidden">
-                  {thumb ? (
-                    <img src={thumb} alt={person.display_name} className="w-full h-full object-cover" />
-                  ) : (
-                    <User className="w-5 h-5 text-muted-foreground/30" strokeWidth={1} />
-                  )}
+                  <PersonThumb photo={thumb} name={person.display_name} iconClass="w-5 h-5" />
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-sm text-foreground truncate">{person.display_name}</p>
@@ -455,7 +416,12 @@ const Enrollment = () => {
       <BatchEnrollDialog open={batchOpen} onOpenChange={setBatchOpen} />
       <CreatePersonDialog 
         open={createOpen} 
-        onOpenChange={handleDialogClose} 
+        onOpenChange={(open) => {
+          // Photos may have been added or removed: the picture is looked up again.
+          if (!open && editPerson) thumbs.refresh(editPerson.id);
+          handleDialogClose(open);
+        }}
+        onEnrolled={({ id }) => thumbs.refresh(id)}
         editPerson={editPerson ? {
           id: editPerson.id,
           display_name: editPerson.display_name,

@@ -184,6 +184,9 @@ const ar: Record<string, string> = {
   "dashboard.match": "تطابق",
   "dashboard.detect": "كشف",
   "dashboard.unknown": "غير معروف",
+  "dashboard.face": "الوجه",
+  "dashboard.viewAll": "عرض الكل",
+  "dashboard.liveNow": "مباشر",
 
   // Cameras
   "cameras.title": "الكاميرات",

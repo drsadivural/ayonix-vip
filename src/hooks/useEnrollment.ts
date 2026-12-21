@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { readAllRows, type RowsPage } from "@/lib/readAllRows";
 import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { toast } from "sonner";
@@ -63,13 +64,19 @@ export function usePersons() {
           status: p.status === "active" ? "enrolled" : (p.status || "enrolled"),
         })) as PersonRow[];
       }
-      const { data, error } = await supabase
-        .from("persons")
-        .select("*")
-        .eq("tenant_id", tenantId)
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      return (data ?? []) as PersonRow[];
+      // All of them: the server returns at most 1000 rows a request.
+      const rows = await readAllRows<PersonRow>((from, to) =>
+        supabase
+          .from("persons")
+          .select("*", { count: "exact" })
+          .eq("tenant_id", tenantId)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: true })
+          .range(from, to) as unknown as PromiseLike<RowsPage<PersonRow>>,
+      );
+      // A person added while the pages were read can appear twice.
+      const seen = new Set<string>();
+      return rows.filter((p) => (seen.has(p.id) ? false : (seen.add(p.id), true)));
     },
     enabled: isOfflineMode || !!tenantId,
   });

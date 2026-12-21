@@ -3,6 +3,7 @@ import { Search, Radio, Loader2, Maximize2 } from "lucide-react";
 import { EventFaceDialog } from "@/components/events/EventFaceDialog";
 import { useI18n } from "@/contexts/I18nContext";
 import { useEventHistory, type RealEvent } from "@/hooks/useEventHistory";
+import { EventThumb } from "@/components/events/EventThumb";
 import { CATEGORY_STYLE, bestConfidence, camerasOf, categoryOf, groupByPerson, type EventRow, type PersonRow } from "@/lib/eventGroups";
 
 type FilterType = "all" | "RECOGNIZED" | "UNKNOWN" | "DETECTED";
@@ -130,11 +131,7 @@ const EventHistory = () => {
         data-testid="event-row"
       >
         <span className="flex items-center justify-center">
-          {latest.thumbnailUrl ? (
-            <img src={latest.thumbnailUrl} alt="" className="w-10 h-10 rounded object-cover border border-border/50" />
-          ) : (
-            <div className="w-10 h-10 rounded bg-muted/50 border border-border/30" />
-          )}
+          <EventThumb event={latest} />
         </span>
         <span className="self-center min-w-0">
           <span className="block text-sm text-muted-foreground font-mono">{formatTime(latest.timestamp)}</span>

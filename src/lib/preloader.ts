@@ -146,7 +146,7 @@ export function getOrCreateFaceLandmarker(minConfidence = 0.45): Promise<FaceLan
   return landmarkerPromise;
 }
 
-// IMAGE mode detector (for enrollment: upload, webcam capture, camera capture, youtube)
+// IMAGE mode detector (for enrollment: upload, webcam capture, camera capture, video)
 export interface ImageDetectorState {
   detector: FaceDetector | null;
   status: "idle" | "loading" | "loaded" | "error";

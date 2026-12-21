@@ -28,8 +28,17 @@ const RECHECK_INTERVAL_MS = 5 * 60 * 1000;
 const RETRY_MS = [2_000, 5_000, 10_000, 20_000, 30_000];
 /** How long the last answer stands while the server cannot be asked. */
 export const UNREACHABLE_GRACE_MS = 90_000;
+/**
+ * The most one gap between two failed checks counts towards that: a longer
+ * gap is the computer asleep or the page's timers slowed in the background,
+ * not the server failing all that time.
+ */
+export const MAX_FAILING_STEP_MS = 35_000;
 /** First checks that may fail (the server starting) before the console says it could not check. */
 const FIRST_TRIES = 3;
+
+const pageHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+const browserOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
 
 /** The current company's licence, as the server checks it (license-api). */
 export function LicenseProvider({ children }: { children: ReactNode }) {
@@ -65,14 +74,18 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
       return;
     }
     // The server answers for the licence; it is asked every few minutes, and
-    // again when the page comes back into view. A check that cannot reach it
-    // (the server restarting, a blip) keeps the last answer and asks again
-    // within seconds; only a failure that lasts is shown.
+    // again when the page comes back into view or the network comes back. A
+    // check that cannot reach it (the server restarting, a blip) keeps the
+    // last answer and asks again within seconds; only a failure that lasts
+    // while the page is in view and the computer online is shown. The time a
+    // computer sleeps, or a page waits in the background with its timers
+    // slowed, does not count as the server failing.
     let live = true;
     let busy = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
-    let failingSince: number | null = null;
+    let failingFor = 0;
+    let lastFailure: number | null = null;
     let answered = false;
     setLoading(true);
     asked.current = tenantId;
@@ -81,24 +94,43 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
       clearTimeout(timer);
       timer = setTimeout(check, ms);
     };
+    const startOver = () => {
+      failures = 0;
+      failingFor = 0;
+      lastFailure = null;
+    };
     async function check() {
       if (busy || !tenantId) return;
+      if (browserOffline()) {
+        // No network here: nothing to ask. Asked again as soon as it is back.
+        startOver();
+        schedule(RETRY_MS[RETRY_MS.length - 1]);
+        return;
+      }
       busy = true;
       const state = await fetchLicense(tenantId);
       busy = false;
       if (!live || asked.current !== tenantId) return;
       if (state.status !== "unreachable") {
-        failures = 0;
-        failingSince = null;
+        startOver();
         answered = true;
         setLicense(state);
         setLoading(false);
         schedule(RECHECK_INTERVAL_MS);
         return;
       }
+      if (pageHidden() || browserOffline()) {
+        // Out of sight, or the network went while asking: not counted. The
+        // page asks again as soon as it is in view or online.
+        startOver();
+        schedule(RETRY_MS[RETRY_MS.length - 1]);
+        return;
+      }
       failures += 1;
-      failingSince ??= Date.now();
-      const lasting = Date.now() - failingSince >= UNREACHABLE_GRACE_MS;
+      const at = Date.now();
+      if (lastFailure !== null) failingFor += Math.min(Math.max(at - lastFailure, 0), MAX_FAILING_STEP_MS);
+      lastFailure = at;
+      const lasting = failingFor >= UNREACHABLE_GRACE_MS;
       const keepWaiting = answered ? !lasting : failures < FIRST_TRIES;
       if (!keepWaiting) {
         setLicense(state);
@@ -106,18 +138,22 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
       }
       schedule(RETRY_MS[Math.min(failures - 1, RETRY_MS.length - 1)]);
     }
+    const askNow = () => {
+      startOver();
+      clearTimeout(timer);
+      void check();
+    };
     const onVisible = () => {
-      if (document.visibilityState === "visible") {
-        clearTimeout(timer);
-        void check();
-      }
+      if (document.visibilityState === "visible") askNow();
     };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", askNow);
     void check();
     return () => {
       live = false;
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", askNow);
     };
   }, [authLoading, tenantLoading, userId, tenantId]);
 
