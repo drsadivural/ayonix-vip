@@ -145,6 +145,15 @@ function New-NetFirewallRule {
   Note "New-NetFirewallRule $DisplayName"
   $FakePC.Firewall[$DisplayName] = [pscustomobject]@{ DisplayName = $DisplayName; LocalAddress = $LocalAddress; LocalPort = $LocalPort; Direction = $Direction; Action = $Action }
 }
+function Get-NetFirewallAddressFilter {
+  [CmdletBinding()] param([Parameter(ValueFromPipeline = $true)]$AssociatedNetFirewallRule)
+  process { Note 'Get-NetFirewallAddressFilter'; [pscustomobject]@{ LocalAddress = $AssociatedNetFirewallRule.LocalAddress } }
+}
+function Set-NetFirewallRule {
+  [CmdletBinding()] param([string]$DisplayName, $LocalAddress)
+  Note "Set-NetFirewallRule $DisplayName $(@($LocalAddress) -join ',')"
+  $FakePC.Firewall[$DisplayName].LocalAddress = $LocalAddress
+}
 function Remove-NetFirewallRule {
   [CmdletBinding()] param([string]$DisplayName)
   Note "Remove-NetFirewallRule $DisplayName"; $FakePC.Firewall.Remove($DisplayName)
@@ -365,6 +374,25 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     $o = Invoke-Open @{ Address = '100.112.54.44'; Remove = $true }
     Check (Test-Path -LiteralPath (Join-Path $root 'watch-port.ps1')) '-Remove keeps the watcher while another forward uses it'
     Remove-Item -LiteralPath $root -Recurse -Force
+
+    # Two addresses on one port (a LAN and a Tailscale address): a forward and
+    # a task each, and the port's one firewall rule allowing both.
+    Reset-PC; $FakePC.Addresses['192.168.1.18'] = 'Preferred'
+    $lan = 'Ayonix FRS console forward (192.168.1.18, TCP 9443)'
+    $o = Invoke-Open @{ Address = '100.112.54.44' }
+    $o = Invoke-Open @{ Address = '192.168.1.18' }
+    $allowed = @($FakePC.Firewall[$firewall].LocalAddress)
+    Check (-not $threw -and $FakePC.Rules['192.168.1.18/9443'] -eq '127.0.0.1/9443' -and $FakePC.Rules[$rule] -eq '127.0.0.1/9443') 'a second address: both are forwarded'
+    Check ($allowed.Count -eq 2 -and $allowed -contains '100.112.54.44' -and $allowed -contains '192.168.1.18' -and $o -like '*added 192.168.1.18 to the firewall rule*') 'and the port''s firewall rule allows both'
+    Check ((Called 'New-NetFirewallRule*') -eq 0 -and $FakePC.Tasks.Contains($task) -and $FakePC.Tasks.Contains($lan)) 'with no second rule, and a task for each'
+    $o = Invoke-Open @{ Address = '192.168.1.18' }
+    Check ($o -like '*allows 192.168.1.18 already*' -and (Called 'Set-NetFirewallRule*') -eq 0) 'run again: the rule is left as it is'
+    $o = Invoke-Open @{ Address = '192.168.1.18'; Remove = $true }
+    Check (-not $FakePC.Rules.Contains('192.168.1.18/9443') -and -not $FakePC.Tasks.Contains($lan)) '-Remove for one of them: its forward and task go'
+    Check (((@($FakePC.Firewall[$firewall].LocalAddress)) -join ',') -eq '100.112.54.44' -and $FakePC.Rules.Contains($rule) -and $FakePC.Tasks.Contains($task)) 'the other keeps its forward, its task, and the rule, for it alone'
+    $o = Invoke-Open @{ Address = '100.112.54.44'; Remove = $true }
+    Check (-not $FakePC.Firewall.Contains($firewall) -and $FakePC.Tasks.Count -eq 0 -and $FakePC.Rules.Count -eq 0) 'and -Remove for the last one removes the rule too'
+    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 
     Reset-PC; $FakePC.Rules[$rule] = '127.0.0.1/9443'; $FakePC.Addresses.Remove('100.112.54.44')
     $o = Invoke-Open @{ Address = '100.112.54.44'; Remove = $true }

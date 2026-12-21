@@ -24,6 +24,9 @@ forward that has stopped listening.
 
 Forward from the address itself, not 0.0.0.0: a listener on every address
 would also take localhost:PORT, where WSL's own forwarding has to listen.
+Run it once per address for a console on two (a LAN and a Tailscale address,
+deploy.sh --also): each gets its forward and task, and the port's one
+firewall rule allows each address; -Remove takes out only its own.
 If the address comes from DHCP, give the machine a reservation: the console's
 certificate and links name this address.
 #>
@@ -44,6 +47,17 @@ $SYSTEM = '*S-1-5-18'; $ADMINS = '*S-1-5-32-544'
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   throw 'run this in PowerShell as an administrator'
+}
+
+# The local addresses the port's firewall rule allows ("Any" if it is not limited).
+function Get-RuleAddresses([string]$Name) {
+  $all = @()
+  foreach ($r in @(Get-NetFirewallRule -DisplayName $Name -ErrorAction SilentlyContinue)) {
+    foreach ($a in @(($r | Get-NetFirewallAddressFilter).LocalAddress)) {
+      if ($a -and $all -notcontains $a) { $all += "$a" }
+    }
+  }
+  $all
 }
 
 # A program judged by its exit code.
@@ -68,9 +82,16 @@ if ($Remove) {
     netsh interface portproxy delete v4tov4 listenaddress=$Address listenport=$Port | Out-Null
     "stopped forwarding $Address`:$Port"
   }
+  # The port's rule may allow other addresses forwarded on it: only this one goes.
   if (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue) {
-    Remove-NetFirewallRule -DisplayName $rule
-    "removed the firewall rule '$rule'"
+    $others = @(Get-RuleAddresses $rule | Where-Object { $_ -ne $Address -and $_ -ne 'Any' })
+    if ($others.Count -gt 0) {
+      Set-NetFirewallRule -DisplayName $rule -LocalAddress $others
+      "took $Address out of the firewall rule '$rule'; it still allows $($others -join ', ')"
+    } else {
+      Remove-NetFirewallRule -DisplayName $rule
+      "removed the firewall rule '$rule'"
+    }
   }
   # The watcher goes with the last forward that uses it.
   if (-not (Get-ScheduledTask -TaskName 'Ayonix FRS console forward (*' -ErrorAction SilentlyContinue)) {
@@ -100,7 +121,15 @@ $helper = Get-Service iphlpsvc
 if ($helper.StartType -ne 'Automatic') { Set-Service iphlpsvc -StartupType Automatic }
 if ($helper.Status -ne 'Running') { Start-Service iphlpsvc }
 
-if (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue) { "the firewall rule '$rule' exists already" }
+# One rule for the port, allowing each address forwarded on it.
+if (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue) {
+  $allowed = @(Get-RuleAddresses $rule)
+  if ($allowed -contains $Address -or $allowed -contains 'Any') { "the firewall rule '$rule' allows $Address already" }
+  else {
+    Set-NetFirewallRule -DisplayName $rule -LocalAddress (@($allowed) + $Address)
+    "added $Address to the firewall rule '$rule' (TCP $Port on $((@($allowed) + $Address) -join ', '))"
+  }
+}
 else {
   New-NetFirewallRule -DisplayName $rule -Description 'The Ayonix FRS console, served from its WSL distro.' `
     -Direction Inbound -Protocol TCP -LocalAddress $Address -LocalPort $Port -Action Allow -Profile Any | Out-Null
