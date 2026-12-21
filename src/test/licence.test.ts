@@ -4,7 +4,7 @@
  * signing key file as the earlier generator made it.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import nacl from "tweetnacl";
@@ -187,6 +187,18 @@ describe("the generator on the vendor's computer", () => {
     expect(again.status).toBe(1);
     expect(again.stderr).toMatch(/already exists/);
     expect(readFileSync(keys, "utf8")).toBe(before);
+  });
+
+  it("warns when other users of the computer can read the signing key", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ayx-lic-"));
+    const keys = join(dir, "keys.json");
+    execFileSync(process.execPath, [script, "--keys", keys, "--keygen"], { stdio: "ignore" });
+    expect(run(["--keys", keys, "--public-key"]).stderr).not.toMatch(/Warning/);
+    chmodSync(keys, 0o644);
+    const loose = run(["--keys", keys, "--public-key"]);
+    expect(loose.status).toBe(0);
+    expect(loose.stderr).toMatch(/other users of this computer can read .*\(mode 644\).*chmod 600/);
+    expect(loose.stderr).not.toContain(JSON.parse(readFileSync(keys, "utf8")).secretKey.slice(0, 12));
   });
 
   it("asks for company, machine (or an earlier server ID), cameras and days, again until each is right", async () => {

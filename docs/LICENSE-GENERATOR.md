@@ -120,6 +120,9 @@ enough (the generator says so).
   already issued keep working.
 - **Never commit it, email it or copy it to a server.** Whoever has it can
   issue licences. `.gitignore` covers `*.ayonix-license-keys*.json`.
+- **Readable by you only**: `--keygen` makes it so. If the generator warns
+  that other users of the computer can read it (a copy restored from a backup
+  can lose that), run `chmod 600 ~/.ayonix-license-keys.json`.
 - If it may have leaked: make a new one (`--keygen --keys <new file>`), put its
   public half in `LICENSE_PUBLIC_KEY` in both files above, build new packages,
   update the servers, and issue every customer a new key. Keys signed with the

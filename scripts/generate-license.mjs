@@ -58,7 +58,7 @@
 
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, chmodSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -89,6 +89,13 @@ const keysFile = resolve(arg("keys") || resolve(homedir(), ".ayonix-license-keys
 /** The signing key, from the file the earlier generator made (tweetnacl's layout: seed + public key). */
 function loadKeys() {
   if (!existsSync(keysFile)) fail(`No signing key at ${keysFile}. Run with --keygen once, or give --keys.`);
+  // As ssh does with a private key: whoever else can read the file can issue licences.
+  if (process.platform !== "win32") {
+    const mode = statSync(keysFile).mode & 0o777;
+    if (mode & 0o077) {
+      say(`Warning: other users of this computer can read ${keysFile} (mode ${mode.toString(8)}), and whoever reads it can issue licences. Make it yours only: chmod 600 ${keysFile}`);
+    }
+  }
   let data;
   try {
     data = JSON.parse(readFileSync(keysFile, "utf8"));
