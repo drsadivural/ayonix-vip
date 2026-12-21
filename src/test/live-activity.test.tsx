@@ -18,15 +18,21 @@ vi.mock("@/integrations/supabase/client", () => {
   function query() {
     let id: string | null = null;
     let single = false;
+    // What the list was asked for, as the database would filter it.
+    const where: [string, unknown][] = [];
+    const notNull: string[] = [];
     const chain: Record<string, unknown> = {
       select: () => chain,
-      eq: (c: string, v: string) => ((c === "id" ? (id = v) : null), chain),
+      eq: (c: string, v: string) => (c === "id" ? (id = v) : c !== "tenant_id" ? where.push([c, v]) : null, chain),
+      not: (c: string, op: string, v: unknown) => (op === "is" && v === null ? notNull.push(c) : null, chain),
       gte: () => chain,
       order: () => chain,
       limit: () => chain,
       maybeSingle: () => ((single = true), chain),
       then: (res: (v: unknown) => unknown) => {
-        const rows = id ? h.rows.filter((r) => r.id === id) : h.rows;
+        const rows = (id ? h.rows.filter((r) => r.id === id) : h.rows).filter(
+          (r) => where.every(([c, v]) => r[c] === v) && notNull.every((c) => r[c] != null),
+        );
         return Promise.resolve(single ? { data: rows[0] ?? null, error: null } : { data: rows, error: null, count: rows.length }).then(res);
       },
     };
@@ -100,6 +106,23 @@ describe("the latest events", () => {
     expect(result.current.events.map((e) => [e.id, e.personName])).toEqual([["e3", "Ben Okafor"], ["e2", "Ada Lane"], ["e1", null]]);
     unmount();
     expect(h.removed).toBe(1);
+  });
+
+  it("are only matches when asked: the latest matches, and new ones as they come", async () => {
+    h.rows = [row("e3", 3, { matched: false, person_id: null, persons: null }), ...h.rows];
+    const { result } = renderHook(() => useLiveActivity(20, { matchedOnly: true }));
+    await waitFor(() => expect(result.current.events.map((e) => e.id)).toEqual(["e2"]));
+    // An unknown face arriving is left out; a match is shown.
+    h.rows.unshift(row("e4", 4, { matched: false, person_id: null, persons: null }));
+    await act(async () => {
+      await h.insert!({ new: { id: "e4" } });
+    });
+    expect(result.current.events.map((e) => e.id)).toEqual(["e2"]);
+    h.rows.unshift(row("e5", 5, { persons: { display_name: "Ben Okafor", tags: [] }, person_id: "p-ben" }));
+    await act(async () => {
+      await h.insert!({ new: { id: "e5" } });
+    });
+    expect(result.current.events.map((e) => e.id)).toEqual(["e5", "e2"]);
   });
 
   it("are merged by id and time, at most as many as asked", () => {

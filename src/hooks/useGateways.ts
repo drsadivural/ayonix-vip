@@ -408,6 +408,79 @@ export interface CameraProbeParams {
   password?: string | null;
 }
 
+// ── NVRs: the device checks one over ONVIF, then its channels are added ──
+
+/** One stream of an NVR's channel, as its ONVIF profile says (gateway/service/nvr/probe.py). */
+export interface NvrStream {
+  token: string | null;
+  name: string;
+  codec?: string;
+  width?: number;
+  height?: number;
+  fps?: number;
+  bitrate_kbps?: number;
+  /** Its address, without the login. */
+  stream: string;
+}
+
+export interface NvrChannel {
+  channel_number: number;
+  name: string;
+  main: NvrStream;
+  sub: NvrStream | null;
+}
+
+/** What NVR_PROBE answers: who the NVR is, and its channels. */
+export interface NvrProbe {
+  device?: { manufacturer?: string; model?: string; firmware?: string; serial?: string };
+  channels: NvrChannel[];
+  count: number;
+  xaddr?: string;
+  warning?: string;
+}
+
+/** The device the NVR is on signs in to it over ONVIF and lists its channels (nothing is added). */
+export function useStartNvrProbe() {
+  const create = useCreateCommand();
+  return (gatewayId: string, params: { vendor: string; ip: string; port: number; username: string; password: string }): Promise<string> =>
+    create.mutateAsync({ gateway_id: gatewayId, command_type: "NVR_PROBE", params }).then((c) => c.id);
+}
+
+export interface AddNvrInput {
+  gateway_id: string;
+  name: string;
+  vendor: string;
+  model?: string | null;
+  serial?: string | null;
+  firmware?: string | null;
+  ip: string;
+  port: number;
+  username: string;
+  password: string;
+  channels: { channel_number: number; name?: string; rtsp_url: string; substream_url?: string | null; edge_role: EdgeRole }[];
+}
+
+export interface AddNvrResult {
+  nvr: { id: string; name: string };
+  channels: { id: string; name: string; channel_number: number }[];
+  refused: { channel_number: number; error: string; licence?: boolean }[];
+}
+
+/** The NVR and the channels chosen (gateway-api POST /nvrs). */
+export function useAddNvr() {
+  const qc = useQueryClient();
+  const { currentTenant } = useTenant();
+  const tenantId = currentTenant?.id ?? "";
+  return useMutation({
+    mutationFn: (input: AddNvrInput) =>
+      api("/nvrs", { method: "POST", body: JSON.stringify({ tenant_id: tenantId, ...input }) }) as Promise<AddNvrResult>,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["cameras"] });
+      qc.invalidateQueries({ queryKey: ["gateways"] });
+    },
+  });
+}
+
 /** Starts checks on a device: one command per camera; returns its id to follow.
  * (mutateAsync: several checks start at once, and each needs its own answer.) */
 export function useStartCheck() {

@@ -1,10 +1,39 @@
 import { useState, useRef, useCallback, useMemo, type KeyboardEvent } from "react";
-import { Search, Radio, Loader2, Maximize2 } from "lucide-react";
+import { Search, Radio, Loader2, Maximize2, RefreshCw, ScanSearch, X } from "lucide-react";
 import { EventFaceDialog } from "@/components/events/EventFaceDialog";
+import { RescanDialog } from "@/components/events/RescanDialog";
+import { PhotoSearchDialog, type PhotoSearchResult } from "@/components/events/PhotoSearchDialog";
 import { useI18n } from "@/contexts/I18nContext";
-import { useEventHistory, type RealEvent } from "@/hooks/useEventHistory";
+import { useAuth } from "@/contexts/AuthContext";
+import { isOfflineMode } from "@/lib/offlineMode";
+import { applyRescanTo, mapRow, useEventHistory, withFreshPhotos, type RealEvent, type RescanFound } from "@/hooks/useEventHistory";
 import { EventThumb } from "@/components/events/EventThumb";
 import { CATEGORY_STYLE, bestConfidence, camerasOf, categoryOf, groupByPerson, type EventRow, type PersonRow } from "@/lib/eventGroups";
+
+/** A photo search's results: its events mapped as the list's, most alike first. */
+type FoundByPhoto = Omit<PhotoSearchResult, "events"> & { events: RealEvent[] };
+
+/** What a rescan said of a row's event, under its identity. */
+function RescanNote({ events }: { events: RealEvent[] }) {
+  const byRescan = events.filter((e) => e.original).length;
+  if (events.length > 1) {
+    return byRescan > 0 ? (
+      <span className="flex items-center gap-1 text-xs text-brand"><RefreshCw className="h-3 w-3" strokeWidth={1.5} />{byRescan} found by rescan</span>
+    ) : null;
+  }
+  const e = events[0];
+  if (e.original) {
+    return (
+      <span className="flex items-center gap-1 text-xs text-brand" title={`Matched on a rescan, ${new Date(e.rescan!.at).toLocaleString()}`}>
+        <RefreshCw className="h-3 w-3" strokeWidth={1.5} />Rescan · was {e.original.eventType === "UNKNOWN" ? "Unknown" : "unmatched"}
+      </span>
+    );
+  }
+  if (e.rescan?.personId && e.personId && e.rescan.personId !== e.personId) {
+    return <span className="block truncate text-xs text-warning">Rescan: {e.rescan.personName || "someone else"}</span>;
+  }
+  return null;
+}
 
 type FilterType = "all" | "RECOGNIZED" | "UNKNOWN" | "DETECTED";
 
@@ -19,7 +48,23 @@ const EventHistory = () => {
   // person's matches; otherwise through all the events listed.
   const [viewing, setViewing] = useState<{ id: string; personId: string | null } | null>(null);
   const { t } = useI18n();
-  const { events, loading, hasMore, loadMore, isLive } = useEventHistory();
+  const { hasPermission } = useAuth();
+  const { events, loading, hasMore, loadMore, isLive, applyRescan, tenantId } = useEventHistory();
+  const [rescanOpen, setRescanOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  // The events a searched face appears in; null: all events.
+  const [found, setFound] = useState<FoundByPhoto | null>(null);
+  const canRescan = !isOfflineMode && hasPermission("manage_settings");
+
+  const onRescanPage = useCallback((page: RescanFound[]) => {
+    applyRescan(page);
+    setFound((f) => (f ? { ...f, events: applyRescanTo(f.events, page) } : f));
+  }, [applyRescan]);
+  const onPhotoResult = useCallback(async (result: PhotoSearchResult) => {
+    const mapped = await withFreshPhotos(result.events.map(mapRow));
+    setFound({ ...result, events: mapped });
+    setViewing(null);
+  }, []);
 
   // Sentinel ref for infinite scroll
   const observer = useRef<IntersectionObserver | null>(null);
@@ -28,16 +73,17 @@ const EventHistory = () => {
       if (loading) return;
       if (observer.current) observer.current.disconnect();
       observer.current = new IntersectionObserver((entries) => {
-        if (entries[0].isIntersecting && hasMore) loadMore();
+        if (entries[0].isIntersecting && hasMore && !found) loadMore();
       });
       if (node) observer.current.observe(node);
     },
-    [loading, hasMore, loadMore]
+    [loading, hasMore, loadMore, found]
   );
 
+  const listed = found ? found.events : events;
   const filtered = useMemo(
     () =>
-      events.filter((e) => {
+      listed.filter((e) => {
         if (filter !== "all" && e.eventType !== filter) return false;
         if (search) {
           const q = search.toLowerCase();
@@ -50,10 +96,14 @@ const EventHistory = () => {
         }
         return true;
       }),
-    [events, filter, search],
+    [listed, filter, search],
   );
-  // Each person's matches in one row, where their newest match is.
-  const rows = useMemo(() => groupByPerson(filtered), [filtered]);
+  // Each person's matches in one row, where their newest match is; a photo
+  // search's events each in its own, most alike first.
+  const rows = useMemo<EventRow[]>(
+    () => (found ? filtered.map((e) => ({ kind: "event", key: `event:${e.id}`, event: e })) : groupByPerson(filtered)),
+    [filtered, found],
+  );
 
   const personEvents = viewing?.personId
     ? rows.find((r): r is PersonRow => r.kind === "person" && r.personId === viewing.personId)?.events ?? []
@@ -150,11 +200,18 @@ const EventHistory = () => {
         <span className="self-center min-w-0">
           <span className={`block truncate text-sm ${!latest.personName ? "text-muted-foreground italic" : "text-foreground"}`}>{name}</span>
           {count > 1 && <span className="block text-xs text-muted-foreground">{count} matches</span>}
+          <RescanNote events={list} />
         </span>
         <span className="self-center">{categoryBadge(categoryOf(latest))}</span>
-        <span className="text-sm text-muted-foreground self-center" title={count > 1 ? `The best of ${count} matches` : undefined}>
-          {best > 0 ? `${(best * 100).toFixed(1)}%` : "—"}
-        </span>
+        {found ? (
+          <span className="text-sm text-foreground self-center" title="How alike its face is to the searched one">
+            {latest.similarity != null ? `${(latest.similarity * 100).toFixed(1)}%` : "—"}
+          </span>
+        ) : (
+          <span className="text-sm text-muted-foreground self-center" title={count > 1 ? `The best of ${count} matches` : undefined}>
+            {best > 0 ? `${(best * 100).toFixed(1)}%` : "—"}
+          </span>
+        )}
         <span className="self-center">{eventTypeBadge(latest)}</span>
         <Maximize2 className="w-4 h-4 text-muted-foreground self-center" strokeWidth={1.5} aria-hidden />
       </div>
@@ -170,13 +227,54 @@ const EventHistory = () => {
             {events.length} {t("events.eventsRecorded")}
           </p>
         </div>
-        {isLive && (
-          <div className="flex items-center gap-2 text-success text-xs font-medium">
-            <Radio className="w-3.5 h-3.5 animate-pulse" />
-            Live
-          </div>
-        )}
+        <div className="flex items-center gap-3">
+          {isLive && (
+            <div className="flex items-center gap-2 text-success text-xs font-medium">
+              <Radio className="w-3.5 h-3.5 animate-pulse" />
+              Live
+            </div>
+          )}
+          {!isOfflineMode && (
+            <button type="button" onClick={() => setSearchOpen(true)}
+              className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors">
+              <ScanSearch className="w-4 h-4" strokeWidth={1.5} />{t("events.searchByPhoto")}
+            </button>
+          )}
+          {canRescan && (
+            <button type="button" onClick={() => setRescanOpen(true)}
+              className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors">
+              <RefreshCw className="w-4 h-4" strokeWidth={1.5} />{t("events.rescan")}
+            </button>
+          )}
+        </div>
       </div>
+
+      {found && (
+        <div className="glass-card rounded p-4 flex items-center gap-4 opacity-0 animate-fade-in" data-testid="photo-search-banner">
+          <img src={found.photo} alt="The searched face" className="h-14 w-14 shrink-0 rounded object-cover border border-border/50" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm text-foreground">
+              {found.events.length === 0
+                ? "No events with this face"
+                : `${found.events.length.toLocaleString()} event${found.events.length === 1 ? "" : "s"} with this face`}
+              <span className="text-muted-foreground">
+                {" "}· {{ "24h": t("events.period24h"), "7d": t("events.period7d"), "30d": t("events.period30d"), all: t("events.periodAll") }[found.period]}
+                {" "}· {found.closeness === "close" ? t("events.closeMatches") : t("events.moreResults")}
+              </span>
+            </p>
+            {found.indexed < found.total && (
+              <p className="text-xs text-muted-foreground mt-1">
+                {found.indexed.toLocaleString()} of {found.total.toLocaleString()} events in this period could be searched.
+                {canRescan ? " Rescan all events of the period to search the others too." : " An administrator's rescan of all events makes the others searchable."}
+              </p>
+            )}
+          </div>
+          <button type="button" onClick={() => { setFound(null); setViewing(null); }}
+            className="flex shrink-0 items-center gap-1.5 rounded border border-border px-3 py-1.5 text-xs text-foreground hover:bg-accent">
+            <X className="h-3.5 w-3.5" strokeWidth={1.5} />{t("events.clearSearch")}
+          </button>
+        </div>
+      )}
 
       <div className="flex items-center gap-4 opacity-0 animate-fade-in">
         <div className="relative flex-1 max-w-sm">
@@ -212,14 +310,14 @@ const EventHistory = () => {
           <span>{t("events.camera")}</span>
           <span>{t("events.identity")}</span>
           <span>{t("events.category")}</span>
-          <span>{t("events.confidence")}</span>
+          <span>{found ? t("events.similarity") : t("events.confidence")}</span>
           <span>{t("events.type")}</span>
           <span />
         </div>
 
         {!loading && rows.length === 0 && (
           <div className="px-6 py-16 text-center text-muted-foreground text-sm">
-            No events yet
+            {found ? "No events with this face in this period" : "No events yet"}
           </div>
         )}
 
@@ -229,12 +327,20 @@ const EventHistory = () => {
           </div>
         ))}
 
-        {loading && (
+        {loading && !found && (
           <div className="flex items-center justify-center py-8">
             <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
           </div>
         )}
       </div>
+
+      {canRescan && (
+        <RescanDialog open={rescanOpen} onOpenChange={setRescanOpen} tenantId={tenantId} onPage={onRescanPage} />
+      )}
+      {!isOfflineMode && (
+        <PhotoSearchDialog open={searchOpen} onOpenChange={setSearchOpen} tenantId={tenantId}
+          onResult={(r) => { void onPhotoResult(r); }} />
+      )}
 
       <EventFaceDialog
         events={shown}

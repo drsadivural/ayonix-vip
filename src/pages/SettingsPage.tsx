@@ -1,17 +1,16 @@
 /**
  * Settings, as the design draws it: the title with a search and the light and
- * dark switch, the licence at a glance, and four cards of rows — System &
- * preferences, Devices & cameras, Recognition & privacy, Access & security.
- * Each row opens its own page (/settings/<section>), or the console page that
- * holds it (Camera Gateways, the licence).
+ * dark switch, and four cards of rows — System & preferences (the licence at
+ * a glance first: its state and the days it has left), Devices & cameras,
+ * Recognition & privacy, Access & security. Each row opens its own page
+ * (/settings/<section>), or the console page that holds it (Camera Gateways,
+ * the licence).
  */
 import "@fontsource/inter/700.css";
 import { useEffect, useMemo } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
-import { useLicense } from "@/contexts/LicenseContext";
-import { LicenseCard } from "@/components/settings/LicenseCard";
 import { ThemeSwitch } from "@/components/settings/ThemeSwitch";
 import { SectionBody } from "@/components/settings/sections";
 import {
@@ -45,7 +44,6 @@ const SettingsPage = () => {
 function Overview({ base }: { base: string }) {
   const { t } = useI18n();
   const text = useSettingsText();
-  const { license } = useLicense();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const query = params.get("q") ?? "";
@@ -73,8 +71,6 @@ function Overview({ base }: { base: string }) {
           <ThemeSwitch />
         </div>
       </header>
-
-      <LicenseCard license={license} />
 
       {found.length > 0 ? (
         <div className="grid items-start gap-7 lg:grid-cols-2">
@@ -167,9 +163,9 @@ function RowLink({ row }: { row: SettingsRow }) {
         <span className="block text-lg font-semibold leading-snug text-foreground">{row.title}</span>
         <span className="mt-0.5 block text-base text-muted-foreground">{row.subtitle}</span>
         {/* On a narrow screen the badge goes under the text, where it has room. */}
-        {row.badge && <Badge className="mt-2 inline-block sm:hidden">{row.badge}</Badge>}
+        {row.badge && <Badge className={cn("mt-2 inline-block sm:hidden", row.badgeTone)}>{row.badge}</Badge>}
       </span>
-      {row.badge && <Badge className="hidden shrink-0 sm:inline-block">{row.badge}</Badge>}
+      {row.badge && <Badge className={cn("hidden shrink-0 sm:inline-block", row.badgeTone)}>{row.badge}</Badge>}
       <ChevronRight
         className="h-5 w-5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 rtl:rotate-180 rtl:group-hover:-translate-x-0.5"
         strokeWidth={1.75}

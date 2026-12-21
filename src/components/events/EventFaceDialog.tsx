@@ -167,6 +167,10 @@ export function EventFaceDialog({ events, index, onIndexChange, scope }: Props) 
           ) : event.metadata?.template_learned ? (
             <Fact label="Learning" value={`Matched by what ${who}'s template learned from cameras`} />
           ) : null}
+          {rescanFact(event)}
+          {event.similarity != null && (
+            <Fact label="Similarity" value={`${(event.similarity * 100).toFixed(1)}% like the searched face`} />
+          )}
           {event.isStatic && <Fact label="Warning" value="Static face: perhaps a poster or a photo" warn />}
         </dl>
 
@@ -214,6 +218,24 @@ function sharpness(meta: Record<string, unknown> | null | undefined): string | n
   if (Number.isFinite(clipped) && clipped >= 0.25) words.push("washed out");
   else if (Number.isFinite(dark) && dark >= 0.25) words.push("in shadow");
   return words.length ? words.join(", ") : null;
+}
+
+/** What the event's last rescan found, beside its own result. */
+function rescanFact(event: RealEvent) {
+  const r = event.rescan;
+  if (!r) return null;
+  const when = new Date(r.at).toLocaleString();
+  const pct = r.confidence != null ? ` (${(r.confidence * 100).toFixed(1)}%)` : "";
+  if (event.original) {
+    const was = event.original.eventType === "UNKNOWN" ? "Unknown" : "unmatched";
+    return <Fact label="Rescan" value={`Found ${r.personName || "a person"}${pct} on ${when}; the event itself was ${was}`} />;
+  }
+  if (r.missing) {
+    return <Fact label="Rescan" value={r.missing === "no_photo" ? `The event kept no photo to rescan (${when})` : `No face found in the photo (${when})`} />;
+  }
+  if (!r.personId) return <Fact label="Rescan" value={`No enrolled person matched (${when})`} />;
+  if (r.personId === event.personId) return <Fact label="Rescan" value={`Matched the same person again${pct}, ${when}`} />;
+  return <Fact label="Rescan" value={`Found ${r.personName || "someone else"}${pct} on ${when}`} warn />;
 }
 
 function TypeBadge({ type }: { type: RealEvent["eventType"] }) {

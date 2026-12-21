@@ -1,11 +1,19 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight, Grid3x3, Pencil, AlertTriangle } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight, Grid3x3, Pencil, AlertTriangle, HardDrive, Router, LayoutGrid, Network } from "lucide-react";
 import { LiveGrid } from "@/components/cameras/LiveGrid";
+import { AddNvrDialog } from "@/components/edge/AddNvrDialog";
 import { useI18n } from "@/contexts/I18nContext";
 import { useCameras, useAddCamera, useDeleteCamera, type CameraRow } from "@/hooks/useCameras";
 import { useCameraThumbnails, type CameraThumb } from "@/hooks/useCameraThumbnails";
-import { useOnlineGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
+import { useGateways, useCreateCommand, usePollCommand, type GatewayCommand } from "@/hooks/useGateways";
+import { KIND_ICON } from "@/components/edge/helpers";
+import { KIND_LABEL } from "@/lib/edgeInstall";
+import {
+  SERVER_SECTION, flatCameras, groupByDevice, managers, readGrouping, saveGrouping,
+  type CameraGrouping, type DeviceSection, type Manager, type NvrGroup,
+} from "@/lib/cameraGroups";
 import { toast } from "sonner";
 import StableInputField from "@/components/StableInputField";
 import { isOfflineMode, API_BASE, getStreamMjpegUrl, assertSecureMediaUrl, getCameraThumbnailUrl } from "@/lib/offlineMode";
@@ -258,13 +266,38 @@ export function frameTime(at: string, now = new Date()): string | null {
 
 const EDGE_ROLE_LABEL: Record<string, string> = { detection: "Detection", extraction: "Extraction", recognition: "Recognition" };
 
-const CameraTile = ({ cam, thumb, t, onClick, delayMs = 0 }: { cam: CameraRow; thumb?: CameraThumb | null; t: (k: string) => string; onClick: () => void; delayMs?: number }) => {
+/** Which device reads the camera, on its tile when the list is by camera. */
+const ManagedBy = ({ manager, t }: { manager: Manager; t: (k: string) => string }) => {
+  const Icon = manager.device ? KIND_ICON[manager.device.kind ?? "gateway"] ?? Router : Server;
+  const name = manager.device?.name ?? t("cameras.server");
+  return (
+    <div className="space-y-0.5 text-xs text-muted-foreground">
+      <p className="flex min-w-0 items-center gap-1.5" title={`${t("cameras.managedBy")} ${name}`}>
+        <Icon className="h-3.5 w-3.5 shrink-0 text-brand" strokeWidth={1.5} />
+        <span className="shrink-0">{t("cameras.managedBy")}</span>
+        <span className="min-w-0 truncate text-foreground">{name}</span>
+      </p>
+      {manager.nvr && (
+        <p className="flex min-w-0 items-center gap-1.5 pl-5" title={manager.nvr.name}>
+          <span className="shrink-0">NVR</span>
+          <span className="min-w-0 truncate text-foreground">{manager.nvr.name}</span>
+        </p>
+      )}
+    </div>
+  );
+};
+
+const CameraTile = ({ cam, thumb, t, onClick, delayMs = 0, manager }: { cam: CameraRow; thumb?: CameraThumb | null; t: (k: string) => string; onClick: () => void; delayMs?: number; manager?: Manager }) => {
   const status = liveStatus(cam);
   return (
   <div
-    className={`glass-card rounded overflow-hidden group cursor-pointer transition-all duration-500 hover:border-primary/20 opacity-0 animate-fade-in ${status !== "ONLINE" ? "opacity-60" : ""}`}
+    role="button"
+    tabIndex={0}
+    aria-label={cam.name}
+    className={`glass-card rounded overflow-hidden group cursor-pointer transition-all duration-500 hover:border-primary/20 opacity-0 animate-fade-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${status !== "ONLINE" ? "opacity-60" : ""}`}
     style={{ animationDelay: `${delayMs}ms` }}
-    onClick={onClick}>
+    onClick={onClick}
+    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }}>
     <div className="aspect-video bg-background relative flex items-center justify-center">
       <CameraThumbnail cam={cam} thumb={thumb} />
       {status !== "ONLINE" && thumb && !isOfflineMode && frameTime(thumb.at) && (
@@ -286,9 +319,8 @@ const CameraTile = ({ cam, thumb, t, onClick, delayMs = 0 }: { cam: CameraRow; t
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="min-w-0 truncate text-sm text-foreground">{cam.name}</span>
-          {cam.gateway_id && <span className="text-9 px-1.5 py-0.5 rounded bg-primary/10 text-brand border border-primary/20 uppercase tracking-wider">Gateway</span>}
           {cam.edge_role && <span title="What the device that reads it does with its faces" className="text-9 px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">{EDGE_ROLE_LABEL[cam.edge_role] ?? cam.edge_role}</span>}
-          {(cam as any).channel_number != null && <span className="text-9 px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">CH {(cam as any).channel_number}</span>}
+          {cam.channel_number != null && <span className="text-9 px-1.5 py-0.5 rounded bg-primary/5 text-muted-foreground border border-border/30 uppercase tracking-wider">CH {cam.channel_number}</span>}
           {cam.discovered_ip && cam.discovered_ip !== cam.ip && (
             <span
               title={`Discovered on ${cam.discovered_ip} — needs review`}
@@ -300,10 +332,103 @@ const CameraTile = ({ cam, thumb, t, onClick, delayMs = 0 }: { cam: CameraRow; t
         <div className="shrink-0 pt-0.5"><StatusIndicator status={status} t={t} /></div>
       </div>
       <div className="flex items-center justify-between"><span className="text-xs text-muted-foreground font-mono">{cam.ip || "—"}</span><span className="text-xs text-muted-foreground uppercase">{cam.type}</span></div>
+      {manager && <ManagedBy manager={manager} t={t} />}
     </div>
   </div>
   );
 };
+
+/** An NVR and its channels, which open and close together. */
+const NvrGroupCard = ({ group, thumbs, t, collapsed, onToggle, onSelect }: {
+  group: NvrGroup; thumbs: Record<string, CameraThumb>; t: (k: string) => string;
+  collapsed: boolean; onToggle: () => void; onSelect: (id: string) => void;
+}) => {
+  const { nvr, channels } = group;
+  return (
+    <div className="glass-card rounded overflow-hidden">
+      <button type="button" onClick={onToggle} aria-expanded={!collapsed}
+        className="w-full flex items-center justify-between p-4 hover:bg-accent/20 transition-colors">
+        <div className="flex items-center gap-3">
+          <ChevronRight className={`w-4 h-4 text-muted-foreground transition-transform ${collapsed ? "" : "rotate-90"}`} strokeWidth={1.5} />
+          <HardDrive className="w-5 h-5 text-brand" strokeWidth={1.5} />
+          <div className="text-left">
+            <p className="text-sm text-foreground">{nvr.name}</p>
+            <p className="text-xs text-muted-foreground font-mono">
+              {nvr.vendor || "NVR"} · {nvr.ip || "—"} · {channels.length} channel{channels.length === 1 ? "" : "s"}
+            </p>
+          </div>
+        </div>
+        <StatusIndicator status={nvr.status} t={t} />
+      </button>
+      {!collapsed && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 p-4 pt-0 border-t border-border/30">
+          {channels.map((cam) => (
+            <CameraTile key={cam.id} cam={cam} thumb={thumbs[cam.id]} t={t} onClick={() => onSelect(cam.id)} />
+          ))}
+          {channels.length === 0 && (
+            <p className="text-xs text-muted-foreground col-span-full py-4 text-center">No channels enumerated.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** One device's cameras, its NVRs' channels nested; the server's own as well. */
+const DeviceSectionCard = ({ section, thumbs, t, collapsed, onToggle, isCollapsed, onToggleNvr, onSelect }: {
+  section: DeviceSection; thumbs: Record<string, CameraThumb>; t: (k: string) => string;
+  collapsed: boolean; onToggle: () => void;
+  isCollapsed: (id: string) => boolean; onToggleNvr: (id: string) => void; onSelect: (id: string) => void;
+}) => {
+  const { device, set, count } = section;
+  const Icon = device ? KIND_ICON[device.kind ?? "gateway"] ?? Router : Server;
+  const what = device ? KIND_LABEL[device.kind ?? "gateway"] ?? "Gateway" : t("cameras.serverCameras");
+  const address = device?.address || device?.hostname;
+  return (
+    <section className="glass-card rounded overflow-hidden opacity-0 animate-fade-in" aria-label={section.id === SERVER_SECTION ? t("cameras.server") : section.name}>
+      <button type="button" onClick={onToggle} aria-expanded={!collapsed}
+        className="w-full flex items-center justify-between gap-3 p-4 hover:bg-accent/20 transition-colors">
+        <div className="flex min-w-0 items-center gap-3">
+          <ChevronRight className={`w-4 h-4 shrink-0 text-muted-foreground transition-transform ${collapsed ? "" : "rotate-90"}`} strokeWidth={1.5} />
+          <Icon className="w-5 h-5 shrink-0 text-brand" strokeWidth={1.5} />
+          <div className="min-w-0 text-left">
+            <p className="truncate text-sm text-foreground">{section.id === SERVER_SECTION ? t("cameras.server") : section.name}</p>
+            <p className="truncate text-xs text-muted-foreground">
+              {what}{address ? <span className="font-mono"> · {address}</span> : null}
+            </p>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-4">
+          <span className="text-xs text-muted-foreground">{cameraCount(count, t)}</span>
+          {device && <StatusIndicator status={device.status === "ONLINE" ? "ONLINE" : "OFFLINE"} t={t} />}
+        </div>
+      </button>
+      {!collapsed && (
+        <div className="space-y-4 border-t border-border/30 p-4">
+          {set.nvrs.map((g) => (
+            <NvrGroupCard key={g.nvr.id} group={g} thumbs={thumbs} t={t}
+              collapsed={isCollapsed(g.nvr.id)} onToggle={() => onToggleNvr(g.nvr.id)} onSelect={onSelect} />
+          ))}
+          {set.cameras.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              {set.cameras.map((cam) => (
+                <CameraTile key={cam.id} cam={cam} thumb={thumbs[cam.id]} t={t} onClick={() => onSelect(cam.id)} />
+              ))}
+            </div>
+          )}
+          {set.nvrs.length === 0 && set.cameras.length === 0 && (
+            <p className="py-2 text-center text-xs text-muted-foreground">{t("cameras.noCamerasOnDevice")}</p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+};
+
+/** "1 camera", "4 cameras", in the console's language. */
+function cameraCount(n: number, t: (k: string) => string): string {
+  return n === 1 ? t("cameras.countOne") : t("cameras.countMany").replace("{n}", String(n));
+}
 
 const Cameras = () => {
   const { t } = useI18n();
@@ -314,7 +439,8 @@ const Cameras = () => {
   const thumbs = useCameraThumbnails();
   const addCamera = useAddCamera();
   const deleteCamera = useDeleteCamera();
-  const onlineGateways = useOnlineGateways();
+  const { data: devices = [] } = useGateways();
+  const onlineGateways = useMemo(() => devices.filter((g) => g.status === "ONLINE"), [devices]);
 
   // Import cameras from an Nx Witness server. Credentials are stored on the backend after the
   // first import, so subsequent syncs need no re-entry.
@@ -356,7 +482,37 @@ const Cameras = () => {
   const [showAddModal, setShowAddModal] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
   const [showNvrModal, setShowNvrModal] = useState(false);
-  const [showLiveGrid, setShowLiveGrid] = useState(false);
+  // Online: the device chosen above checks the NVR over ONVIF (as on the Gateways page).
+  const [nvrDevice, setNvrDevice] = useState<(typeof devices)[number] | null>(null);
+  // Live view is part of the address (?view=live), so that the browser's
+  // Back button returns to the cameras as the page's own Back button does.
+  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const showLiveGrid = params.get("view") === "live";
+  const openedLiveHere = useRef(false);
+  useEffect(() => {
+    if (!showLiveGrid) openedLiveHere.current = false;
+  }, [showLiveGrid]);
+  const openLiveGrid = () => {
+    openedLiveHere.current = true;
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.set("view", "live");
+      return next;
+    });
+  };
+  const closeLiveGrid = () => {
+    if (openedLiveHere.current) {
+      openedLiveHere.current = false;
+      navigate(-1);
+      return;
+    }
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete("view");
+      return next;
+    }, { replace: true });
+  };
   const [nvrForm, setNvrForm] = useState({ vendor: "hikvision", name: "", ip: "", port: 80, username: "admin", password: "" });
   const [nvrCommandId, setNvrCommandId] = useState<string | null>(null);
   const { data: nvrCmd } = usePollCommand(nvrCommandId);
@@ -415,27 +571,19 @@ const Cameras = () => {
     }
   };
 
-  // Group cameras: NVRs at top with their channels nested under them
-  const { nvrs, standaloneCameras, childrenByParent } = (() => {
-    const nvrList: CameraRow[] = [];
-    const standalone: CameraRow[] = [];
-    const byParent = new Map<string, CameraRow[]>();
-    for (const c of cameras) {
-      const kind = (c as any).kind as string | undefined;
-      const parent = (c as any).parent_camera_id as string | undefined;
-      if (kind === "NVR") nvrList.push(c);
-      else if (parent) {
-        const arr = byParent.get(parent) || [];
-        arr.push(c);
-        byParent.set(parent, arr);
-      } else {
-        standalone.push(c);
-      }
-    }
-    return { nvrs: nvrList, standaloneCameras: standalone, childrenByParent: byParent };
-  })();
-  const [collapsedNvrs, setCollapsedNvrs] = useState<Set<string>>(new Set());
-  const toggleNvr = (id: string) => setCollapsedNvrs(prev => {
+  // The list: under the device that reads each camera, or one list of
+  // cameras that says which device manages each (the choice is remembered).
+  const [grouping, setGroupingState] = useState<CameraGrouping>(readGrouping);
+  const setGrouping = (g: CameraGrouping) => {
+    setGroupingState(g);
+    saveGrouping(g);
+  };
+  const sections = useMemo(() => groupByDevice(devices, cameras), [devices, cameras]);
+  const managerOf = useMemo(() => managers(devices, cameras), [devices, cameras]);
+  const flatList = useMemo(() => flatCameras(cameras), [cameras]);
+  // Closed devices and NVRs, by id (all open at first).
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const toggleCollapsed = (id: string) => setCollapsed(prev => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
@@ -523,7 +671,8 @@ const Cameras = () => {
     setOnvifCreds(prev => ({ ...prev, [field]: value }));
   }, []);
 
-  const onlineCount = cameras.filter(c => liveStatus(c) === "ONLINE").length;
+  // An NVR is not a camera: its channels are.
+  const onlineCount = flatList.filter(c => liveStatus(c) === "ONLINE").length;
 
   // Helper: check if a discovered device is already saved
   const isCameraAlreadyAdded = useCallback((dev: DiscoveredDevice) => {
@@ -1063,7 +1212,7 @@ const Cameras = () => {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-4xl font-display tracking-wide text-foreground">{t("cameras.title")}</h1>
-          <p className="text-muted-foreground text-sm mt-2 tracking-wide">{onlineCount} {t("cameras.ofOnline")} {cameras.length} {t("cameras.camerasOnline")}</p>
+          <p className="text-muted-foreground text-sm mt-2 tracking-wide">{onlineCount} {t("cameras.ofOnline")} {flatList.length} {t("cameras.camerasOnline")}</p>
         </div>
         <div className="flex gap-3 items-center">
           {/* Gateway selector — only show in online mode */}
@@ -1083,7 +1232,8 @@ const Cameras = () => {
             className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
             <Search className="w-4 h-4" strokeWidth={1.5} />{t("cameras.autoScan")}
           </button>
-          <button onClick={() => setShowNvrModal(true)} disabled={!isOfflineMode && !selectedGatewayId}
+          <button onClick={() => (isOfflineMode ? setShowNvrModal(true) : setNvrDevice(devices.find((d) => d.id === selectedGatewayId) ?? null))}
+            disabled={!isOfflineMode && !selectedGatewayId}
             className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
             <Server className="w-4 h-4" strokeWidth={1.5} />Add NVR
           </button>
@@ -1093,7 +1243,7 @@ const Cameras = () => {
             {importingNx ? <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} /> : <Link className="w-4 h-4" strokeWidth={1.5} />}
             Import from Nx
           </button>
-          <button onClick={() => setShowLiveGrid(true)}
+          <button onClick={openLiveGrid}
             className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors">
             <Grid3x3 className="w-4 h-4" strokeWidth={1.5} />Live View
           </button>
@@ -1639,57 +1789,46 @@ const Cameras = () => {
         </div>
       )}
 
-      {/* NVR groups */}
-      {nvrs.length > 0 && (
+      {!isLoading && cameras.length > 0 && (
         <div className="space-y-4">
-          {nvrs.map((nvr) => {
-            const children = childrenByParent.get(nvr.id) || [];
-            const collapsed = collapsedNvrs.has(nvr.id);
-            return (
-              <div key={nvr.id} className="glass-card rounded overflow-hidden">
-                <button type="button" onClick={() => toggleNvr(nvr.id)}
-                  className="w-full flex items-center justify-between p-4 hover:bg-accent/20 transition-colors">
-                  <div className="flex items-center gap-3">
-                    <ChevronRight className={`w-4 h-4 text-muted-foreground transition-transform ${collapsed ? "" : "rotate-90"}`} strokeWidth={1.5} />
-                    <Server className="w-5 h-5 text-brand" strokeWidth={1.5} />
-                    <div className="text-left">
-                      <p className="text-sm text-foreground">{nvr.name}</p>
-                      <p className="text-xs text-muted-foreground font-mono">
-                        {(nvr as any).vendor || "NVR"} · {nvr.ip || "—"} · {children.length} channel{children.length === 1 ? "" : "s"}
-                      </p>
-                    </div>
-                  </div>
-                  <StatusIndicator status={nvr.status} t={t} />
+          <div className="flex flex-wrap items-center gap-3">
+            <span id="camera-grouping-label" className="text-xs uppercase tracking-wider text-muted-foreground">{t("cameras.groupBy")}</span>
+            <div role="group" aria-labelledby="camera-grouping-label" className="inline-flex rounded border border-border p-0.5">
+              {([
+                ["gateways", Network, t("cameras.byGateway")],
+                ["cameras", LayoutGrid, t("cameras.byCamera")],
+              ] as const).map(([value, Icon, label]) => (
+                <button key={value} type="button" aria-pressed={grouping === value} onClick={() => setGrouping(value)}
+                  className={`flex items-center gap-1.5 rounded px-3 py-1.5 text-xs transition-colors ${
+                    grouping === value ? "bg-primary/10 text-brand" : "text-muted-foreground hover:text-foreground"}`}>
+                  <Icon className="h-3.5 w-3.5" strokeWidth={1.5} />{label}
                 </button>
-                {!collapsed && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 p-4 pt-0 border-t border-border/30">
-                    {children.map((cam) => (
-                      <CameraTile key={cam.id} cam={cam} thumb={thumbs[cam.id]} t={t} onClick={() => setSelectedCamera(cam.id)} />
-                    ))}
-                    {children.length === 0 && (
-                      <p className="text-xs text-muted-foreground col-span-full py-4 text-center">No channels enumerated.</p>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+              ))}
+            </div>
+          </div>
+
+          {grouping === "gateways" ? (
+            sections.map((section) => (
+              <DeviceSectionCard key={section.id} section={section} thumbs={thumbs} t={t}
+                collapsed={collapsed.has(section.id)} onToggle={() => toggleCollapsed(section.id)}
+                isCollapsed={(id) => collapsed.has(id)} onToggleNvr={toggleCollapsed}
+                onSelect={setSelectedCamera} />
+            ))
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              {flatList.map((cam, i) => (
+                <CameraTile key={cam.id} cam={cam} thumb={thumbs[cam.id]} t={t} delayMs={Math.min(i, 12) * 60}
+                  manager={managerOf.get(cam.id)} onClick={() => setSelectedCamera(cam.id)} />
+              ))}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Standalone cameras */}
-      {standaloneCameras.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {standaloneCameras.map((cam, i) => (
-            <CameraTile key={cam.id} cam={cam} thumb={thumbs[cam.id]} t={t} delayMs={i * 80} onClick={() => setSelectedCamera(cam.id)} />
-          ))}
-        </div>
-      )}
-
-      {/* Add NVR Modal */}
       {showLiveGrid && (
-        <LiveGrid cameras={cameras} onClose={() => setShowLiveGrid(false)} />
+        <LiveGrid cameras={cameras} onClose={closeLiveGrid} />
       )}
+      {!isOfflineMode && nvrDevice && <AddNvrDialog device={nvrDevice} onClose={() => setNvrDevice(null)} />}
       {showNvrModal && (
         <div className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 flex items-center justify-center" onClick={() => setShowNvrModal(false)}>
           <div className="glass-card rounded p-8 w-full max-w-lg animate-fade-in space-y-5" onClick={e => e.stopPropagation()}>

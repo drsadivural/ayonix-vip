@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { Maximize2, Minimize2, X, Loader2, WifiOff, Camera as CameraIcon, Cloud } from "lucide-react";
+import { Maximize2, Minimize2, Loader2, WifiOff, Camera as CameraIcon, Cloud, ChevronLeft } from "lucide-react";
+import { useI18n } from "@/contexts/I18nContext";
 import type { CameraRow } from "@/hooks/useCameras";
 import { getStreamMjpegUrl, isOfflineMode } from "@/lib/offlineMode";
 import { RelayPlayer } from "./RelayPlayer";
@@ -107,8 +108,8 @@ const StreamCell = ({
           {status === "connecting" && <Loader2 className="w-3 h-3 text-primary animate-spin flex-shrink-0" />}
           {status === "error" && <WifiOff className="w-3 h-3 text-destructive flex-shrink-0" />}
           <span className="text-10 text-foreground truncate">{cam.name}</span>
-          {(cam as any).channel_number != null && (
-            <span className="text-9 text-muted-foreground flex-shrink-0">CH{(cam as any).channel_number}</span>
+          {cam.channel_number != null && (
+            <span className="text-9 text-muted-foreground flex-shrink-0">CH{cam.channel_number}</span>
           )}
         </div>
         <button
@@ -131,9 +132,23 @@ const StreamCell = ({
 };
 
 export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
+  const { t } = useI18n();
   const [layout, setLayout] = useState<Layout>(4);
   const [page, setPage] = useState(0);
   const [maximizedId, setMaximizedId] = useState<string | null>(null);
+
+  // Escape: a maximised camera back to the grid, then the grid back to the cameras.
+  const maximizedRef = useRef(maximizedId);
+  maximizedRef.current = maximizedId;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (maximizedRef.current) setMaximizedId(null);
+      else onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
   // Cloud (HTTPS) mode is ALWAYS relay — the browser must never load LAN
   // HTTP MJPEG URLs (Mixed Content) and must never see LAN IPs. Offline /
   // on-prem mode stays on the local LAN MJPEG endpoint.
@@ -141,7 +156,7 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
 
   // Streamable cameras only: an RTSP address, or a device that reads it (an AI box's).
   const streamable = useMemo(
-    () => cameras.filter(c => (c.rtsp_url || (c as any).substream_url || isEdgeCamera(c)) && (c as any).kind !== "NVR"),
+    () => cameras.filter(c => (c.rtsp_url || c.substream_url || isEdgeCamera(c)) && c.kind !== "NVR"),
     [cameras],
   );
 
@@ -174,10 +189,14 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-background/95 backdrop-blur-md flex flex-col">
+    <div className="fixed inset-0 z-50 bg-background/95 backdrop-blur-md flex flex-col" role="dialog" aria-modal="true" aria-label="Live View">
       {/* Toolbar */}
       <div className="flex items-center justify-between px-6 py-3 border-b border-border/30">
         <div className="flex items-center gap-3">
+          <button type="button" onClick={onClose}
+            className="flex items-center gap-1.5 rounded border border-border px-3 py-1.5 text-xs text-foreground transition-colors hover:bg-accent">
+            <ChevronLeft className="h-4 w-4" strokeWidth={1.5} />{t("cameras.backToCameras")}
+          </button>
           <h3 className="font-display text-lg text-foreground">Live View</h3>
           <span className="text-xs text-muted-foreground">
             {streamable.length} stream{streamable.length === 1 ? "" : "s"}
@@ -211,9 +230,6 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
                 className="px-2 py-1 text-xs border border-border rounded disabled:opacity-30">›</button>
             </div>
           )}
-          <button onClick={onClose} className="ml-3 text-muted-foreground hover:text-foreground">
-            <X className="w-5 h-5" strokeWidth={1.5} />
-          </button>
         </div>
       </div>
 

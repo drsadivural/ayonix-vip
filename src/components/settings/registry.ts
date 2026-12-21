@@ -8,13 +8,15 @@
  */
 import { useMemo } from "react";
 import {
-  Camera, Cctv, Eye, Globe, Lock, ScanFace, Server, Settings as Gear, Shield, ShieldCheck,
+  Camera, Cctv, Eye, Globe, KeyRound, Lock, ScanFace, Server, Settings as Gear, Shield, ShieldCheck,
   SlidersHorizontal, Users, Wrench, type LucideIcon,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useI18n, type Locale } from "@/contexts/I18nContext";
+import { useLicense } from "@/contexts/LicenseContext";
 import { useTenant } from "@/contexts/TenantContext";
 import type { Control } from "./controls";
+import { useLicenseSummary } from "./licenseSummary";
 import { useSettingsText } from "./strings";
 
 export const SECTION_IDS = ["system", "language", "camera-defaults", "face-recognition", "privacy", "security", "roles"] as const;
@@ -131,6 +133,8 @@ export interface SettingsRow {
   title: string;
   subtitle: string;
   badge?: string;
+  /** The badge's colours, when not the usual (the licence's state). */
+  badgeTone?: string;
   /** Where the row goes: one of these sections, or a page of its own. */
   to: string;
   /** What else it holds, for the search. */
@@ -156,6 +160,8 @@ export function useSettingsGroups(base: string): SettingsGroup[] {
   const text = useSettingsText();
   const { isTrial } = useAuth();
   const enterprise = useEnterprise();
+  const { license } = useLicense();
+  const licence = useLicenseSummary(license);
 
   return useMemo(() => {
     const labels = (...lists: Control[][]) => lists.flat().map((c) => t(c.label));
@@ -168,6 +174,17 @@ export function useSettingsGroups(base: string): SettingsGroup[] {
       to: `${base}/${id}`,
       keywords,
     });
+    // The licence: its state and the days it has left, at a glance; its own page has the rest.
+    const licenceRow: SettingsRow = {
+      id: "license",
+      icon: KeyRound,
+      title: t("settings.license"),
+      subtitle: licence.standing,
+      badge: licence.status,
+      badgeTone: licence.tone,
+      to: "/license",
+      keywords: [t("settings.license"), "licence", "license", "key", text("activateLicense"), text("viewLicense")],
+    };
     const gateways: SettingsRow = {
       id: "gateways",
       icon: Server,
@@ -182,6 +199,7 @@ export function useSettingsGroups(base: string): SettingsGroup[] {
         icon: SlidersHorizontal,
         title: text("groupSystem"),
         rows: [
+          licenceRow,
           row("system", labels(SYSTEM)),
           row("language", LANGUAGES.flatMap((code) => Object.values(languageNames(code, locale)))),
         ],
@@ -215,7 +233,7 @@ export function useSettingsGroups(base: string): SettingsGroup[] {
         ],
       },
     ];
-  }, [t, locale, text, isTrial, enterprise, base]);
+  }, [t, locale, text, isTrial, enterprise, base, licence]);
 }
 
 /** The row's title, subtitle and icon, as its own page shows them. */

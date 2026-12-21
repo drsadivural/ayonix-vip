@@ -9,9 +9,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import en from "@/locales/en";
 import type { RealEvent } from "@/hooks/useEventHistory";
 
-const h = vi.hoisted(() => ({ activity: { events: [] as unknown[], loading: false, live: true } }));
+const h = vi.hoisted(() => ({
+  activity: { events: [] as unknown[], loading: false, live: true },
+  asked: [] as unknown[],
+}));
 
-vi.mock("@/hooks/useLiveActivity", () => ({ useLiveActivity: () => h.activity }));
+vi.mock("@/hooks/useLiveActivity", () => ({
+  useLiveActivity: (_limit?: number, opts?: unknown) => (h.asked.push(opts), h.activity),
+}));
 vi.mock("@/contexts/I18nContext", () => ({ useI18n: () => ({ t: (k: string) => en[k] ?? k }) }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1" }, isTrial: false }) }));
 vi.mock("@/contexts/TenantContext", () => ({ useTenant: () => ({ currentTenant: { id: "t1", company_name: "Acme" } }) }));
@@ -58,6 +63,8 @@ function ev(id: string, minute: number, over: Partial<RealEvent>): RealEvent {
 }
 
 beforeEach(() => {
+  h.asked = [];
+  localStorage.removeItem("ayonix:dashboard:matched-only");
   h.activity = {
     loading: false,
     live: true,
@@ -95,6 +102,22 @@ describe("Live Activity on the dashboard", () => {
     fireEvent.click(screen.getAllByTestId("activity-row")[0]);
     const dialog = screen.getByTestId("event-face-dialog");
     expect(within(dialog).getByRole("img", { name: "The face the camera caught: Ada Lane" })).toHaveAttribute("src", "https://frs.test/e3.jpg");
+  });
+
+  it("shows matches only when asked, and remembers it", () => {
+    renderDashboard();
+    expect(h.asked.at(-1)).toEqual({ matchedOnly: false });
+    const toggle = screen.getByRole("switch", { name: "Matched only" });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    expect(h.asked.at(-1)).toEqual({ matchedOnly: true });
+    expect(localStorage.getItem("ayonix:dashboard:matched-only")).toBe("1");
+
+    // Shown again: still on.
+    h.activity = { loading: false, live: true, events: [] };
+    renderDashboard();
+    expect(h.asked.at(-1)).toEqual({ matchedOnly: true });
+    expect(screen.getAllByText("No matches yet").length).toBeGreaterThan(0);
   });
 
   it("says there is nothing yet", () => {

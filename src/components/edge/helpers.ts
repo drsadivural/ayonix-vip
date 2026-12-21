@@ -54,6 +54,23 @@ export function buildTree(devices: Gateway[], cameras: CameraRow[], query: strin
     .map((n) => ({ ...n, cameras: [...n.cameras].sort((a, b) => a.name.localeCompare(b.name)) }));
 }
 
+/** A device's cameras in order: each NVR followed by its channels, then the others. */
+export function deviceCameraRows(mine: CameraRow[]): { cam: CameraRow; depth: 0 | 1 }[] {
+  const nvrs = mine.filter((c) => c.kind === "NVR");
+  const ids = new Set(nvrs.map((n) => n.id));
+  const out: { cam: CameraRow; depth: 0 | 1 }[] = [];
+  for (const n of nvrs) {
+    out.push({ cam: n, depth: 0 });
+    for (const ch of mine
+      .filter((c) => c.parent_camera_id === n.id && c.kind !== "NVR")
+      .sort((a, b) => (a.channel_number ?? 0) - (b.channel_number ?? 0))) {
+      out.push({ cam: ch, depth: 1 });
+    }
+  }
+  for (const c of mine) if (c.kind !== "NVR" && !(c.parent_camera_id && ids.has(c.parent_camera_id))) out.push({ cam: c, depth: 0 });
+  return out;
+}
+
 /** One device the gateway's HYBRID_SCAN found (gateway/service/discovery). */
 export interface FoundDevice {
   id?: string;
