@@ -15,7 +15,7 @@
  * (inference-server/app/licence.py, /licence/*). The engine also keeps the
  * licence's clock: the latest time this server has been seen at, so setting
  * the date back gains nothing; the database keeps a copy as a witness
- * (migration 20261222100000_licence_clock.sql). A customer build
+ * (migration 20261225100000_licence_clock.sql). A customer build
  * (_shared/edition.ts) takes only version 2 keys, gives no free test, and its
  * public key cannot be replaced.
  *

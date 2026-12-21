@@ -613,7 +613,11 @@ psql_db() { docker exec -i ayonix-db psql -X -q -v ON_ERROR_STOP=1 -U postgres -
 # leaves the database as the last good migration left it. The record table is
 # the one the Supabase CLI keeps, so `supabase migration list` reads it too.
 cmd_migrate() {
-  local file name version applied=0
+  local file name version applied=0 shared
+  # Migrations are recorded by version: a second file with a version already
+  # run would never run.
+  shared="$(find "$ROOT/migrations" -maxdepth 1 -name '*.sql' -printf '%f\n' 2>/dev/null | sed 's/_.*//' | sort | uniq -d | head -n1)"
+  [ -z "$shared" ] || die "two migrations share the version $shared: each needs its own timestamp"
   psql_db -c "set client_min_messages = warning; create schema if not exists supabase_migrations;
     create table if not exists supabase_migrations.schema_migrations (version text primary key, statements text[], name text);" >/dev/null
   for file in "$ROOT"/migrations/*.sql; do

@@ -36,7 +36,8 @@
 #   --arcface DIR   also ship the ArcFace models (det_10g.onnx, w600k_r50.onnx).
 #                   InsightFace licenses them for non-commercial research only:
 #                   left out unless given.
-#   --manual-pdf F  the user manual as a PDF, to ship beside its HTML
+#   --manual-pdf F  the user manual as a PDF, to ship beside its HTML (default:
+#                   printed here from the HTML by Chromium, in a container)
 #   --out DIR       where the package goes (default: ./dist-package)
 #   --keep          keep the work folder
 #
@@ -239,7 +240,17 @@ for f in keep-running.ps1 machine-id.ps1 open-port.ps1 watch-port.ps1; do
 done
 python3 "$HERE/manual.py" "$SRC/docs/customer/USER-MANUAL.md" "$PKG/docs/User-Manual.html" --version "$VERSION"
 cp "$SRC/docs/customer/USER-MANUAL.md" "$PKG/docs/User-Manual.md"
-[ -n "$MANUAL_PDF" ] && cp "$MANUAL_PDF" "$PKG/docs/User-Manual.pdf"
+if [ -n "$MANUAL_PDF" ]; then
+  cp "$MANUAL_PDF" "$PKG/docs/User-Manual.pdf"
+elif docker run --rm -v "$PKG/docs:/d" debian:bookworm-slim sh -c \
+    'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends chromium >/dev/null 2>&1 &&
+     chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-pdf-header-footer --print-to-pdf-no-header \
+       --print-to-pdf=/d/User-Manual.pdf file:///d/User-Manual.html >/dev/null 2>&1 && test -s /d/User-Manual.pdf'; then
+  say "manual: printed to PDF"
+else
+  rm -f "$PKG/docs/User-Manual.pdf"
+  say "warning: the manual could not be printed to PDF here: the package has its HTML and Markdown (--manual-pdf adds one)"
+fi
 cat > "$PKG/README.txt" <<EOF
 Ayonix FRS $VERSION: face recognition server, for your own PC.
 

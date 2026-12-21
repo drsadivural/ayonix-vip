@@ -33,7 +33,8 @@ th { background: #f6f8fb; }
 nav.toc { background: #f6f8fb; border: 1px solid var(--rule); border-radius: 8px; padding: 14px 20px; margin: 0 0 24px; }
 nav.toc ul { margin: 6px 0 0; padding-left: 0; list-style: none; }
 nav.toc li { margin: 2px 0; }
-@media print { main { padding: 0; } nav.toc { break-after: page; } h2 { break-after: avoid; } pre, table { break-inside: avoid; } }
+@page { size: A4; margin: 18mm 16mm; }
+@media print { * { -webkit-print-color-adjust: exact; print-color-adjust: exact; } main { padding: 0; } nav.toc { break-after: page; } h2 { break-after: avoid; } pre, table { break-inside: avoid; } }
 """
 
 
