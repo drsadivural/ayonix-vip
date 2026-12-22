@@ -55,26 +55,61 @@ If the firewall (ufw) is on, allow the console's port:
 
 ### 2.2 On Windows
 
+**The setup program** (the simplest way):
+
+1. Run **AyonixFRS-Setup-<version>.exe** on the PC and allow it to make
+   changes (it needs an administrator).
+2. Choose the folder (`C:\AyonixFRS` is the default) and check the server's
+   settings: this PC's address on the network (filled in for you), the
+   console's port (empty: 443, or 9443 if 443 is in use), the administrator's
+   email and the company's name.
+3. If Windows has no WSL yet, setup adds it and asks you to **restart
+   Windows**. After the restart, run the setup program again: it carries on.
+4. A window shows the installation's progress (10 to 20 minutes). Setup makes
+   an Ubuntu system of its own for the server (WSL, in `C:\AyonixFRS\distro`),
+   installs the server in it, sets it to start with Windows (whether anyone
+   signs in or not), and opens the console's port to your network in Windows
+   Firewall. Nothing else of the server is opened.
+5. At the end it shows the console's address. The Start menu has
+   **Ayonix FRS**: the console, **Administrator sign-in** (the email and the
+   password to sign in with the first time), the user manual and the
+   uninstaller. The desktop has a link to the console.
+
+If something goes wrong, setup says what, and keeps the details in
+`C:\AyonixFRS\install.log`. Run it again once the cause is fixed: it carries
+on, and keeps whatever the server has already.
+
+For an unattended install (a script or a deployment tool), in a command
+prompt as an administrator:
+
+```
+AyonixFRS-Setup-<version>.exe /S /ADDRESS=192.168.1.20 /HTTPSPORT=443 /EMAIL=admin@example.com /D=C:\AyonixFRS
+```
+
+Each option can be left out (`/D` comes last). The exit code is 0 when it is
+installed, 3010 when Windows must restart first (then run it again), and 1 or
+2 when it failed (see `install.log`).
+
+**Without the setup program**, from the package folder:
+
 1. Copy the package folder to the PC, for example to `C:\AyonixFRS-Setup`.
 2. Right-click **INSTALL-WINDOWS.cmd** and choose **Run as administrator**.
 3. If Windows has no WSL yet, the installer adds it and asks you to **restart
    Windows**. After the restart, run INSTALL-WINDOWS.cmd again.
-4. It makes an Ubuntu system of its own for the server (WSL, in
-   `C:\AyonixFRS`), installs the server in it, sets it to start with Windows
-   (whether anyone signs in or not), and opens the console's port to your
-   network in Windows Firewall. Nothing else of the server is opened.
+4. It installs the server as the setup program does, with the distro in
+   `C:\AyonixFRS`.
 
 The console uses port 443 when it is free, otherwise 9443 (Windows often has
-IIS on 443). The installer prints the address.
+IIS on 443). The installer shows the address.
 
 Keep `C:\AyonixFRS` where it is: it holds the server's disk. Only
 administrators can open it.
 
 ### 2.3 Updating
 
-Run the installer of the new version the same way. It keeps your data, your
-settings, the administrator's password and the licence. Take a backup first
-(section 7).
+Run the installer of the new version the same way (on Windows, the new
+version's setup program). It keeps your data, your settings, the
+administrator's password and the licence. Take a backup first (section 7).
 
 ## 3. Signing in
 
@@ -277,11 +312,16 @@ same version.
 
 - Ubuntu: `cd /opt/ayonix-frs && sudo docker compose -p ayonix-frs down -v`
   removes the server **and all its data**; then `sudo rm -rf /opt/ayonix-frs`.
-- Windows: in PowerShell as an administrator, in the package's `windows`
-  folder: `.\open-port.ps1 -Address <address> -Port <port> -Remove` closes the
-  console's port, `.\keep-running.ps1 -Remove` removes the startup task, and
-  `wsl --unregister AyonixFRS` removes the server **and all its data**. Then
-  delete the folder `C:\AyonixFRS`.
+- Windows, installed with the setup program: **Settings > Apps > Installed
+  apps > Ayonix FRS > Uninstall** (or the Start menu's **Uninstall Ayonix
+  FRS**). It offers to save a backup of the data first, in
+  `C:\AyonixFRS-backups` (only administrators can open it), then removes the
+  server **and all its data**, its startup task, the console's port and
+  firewall rule, and the folder `C:\AyonixFRS`.
+- Windows, installed with INSTALL-WINDOWS.cmd: in PowerShell as an
+  administrator, in the package's `windows` folder:
+  `.\Uninstall-AyonixFRS.ps1 -Backup C:\AyonixFRS-backups` does the same.
+  Then delete the folder `C:\AyonixFRS`.
 
 Take a backup or an export first if you may need the data again.
 

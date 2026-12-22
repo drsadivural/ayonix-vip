@@ -47,9 +47,15 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" -eq 0 ] || die "run it as root: sudo $0 $*"
-for f in server.tar.gz images.tar.gz VERSION; do
+for f in server.tar.gz VERSION; do
   [ -f "$HERE/$f" ] || die "$f is not next to install.sh: run it from the package's folder, as it came"
 done
+# The saved images: zstd layers in a plain tar (older packages: a .tar.gz).
+IMAGES=""
+for f in images.tar images.tar.gz; do
+  if [ -f "$HERE/$f" ]; then IMAGES="$HERE/$f"; break; fi
+done
+[ -n "$IMAGES" ] || die "images.tar is not next to install.sh: run it from the package's folder, as it came"
 VERSION="$(cat "$HERE/VERSION")"
 say "Ayonix FRS $VERSION"
 
@@ -124,7 +130,10 @@ prepare=(prepare)
 step "Loading the images (a few minutes)"
 rm -rf "$ROOT/images"
 mkdir -p "$ROOT/images"
-tar -xzf "$HERE/images.tar.gz" -C "$ROOT/images"
+case "$IMAGES" in
+  *.gz) tar -xzf "$IMAGES" -C "$ROOT/images";;
+  *) tar -xf "$IMAGES" -C "$ROOT/images";;
+esac
 say "$(du -sh "$ROOT/images" | cut -f1) of images"
 
 # ── 5. The engine ──────────────────────────────────────────

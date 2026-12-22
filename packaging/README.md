@@ -7,9 +7,9 @@ that PC. Built here; nothing in it is built on the customer's PC.
 | In the package | |
 |---|---|
 | `install.sh` | The installer for Ubuntu 22.04 / 24.04 (x86-64). |
-| `INSTALL-WINDOWS.cmd`, `windows/` | The installer for Windows 10 22H2 / 11: WSL 2 with an Ubuntu distro of its own, then `install.sh` inside it; the startup task, the PC's identity for the licence, and the console's port (`deploy/windows`). |
+| `INSTALL-WINDOWS.cmd`, `windows/` | The installer for Windows 10 22H2 / 11: WSL 2 with an Ubuntu distro of its own, then `install.sh` inside it; the startup task, the PC's identity for the licence, and the console's port (`deploy/windows`). `Uninstall-AyonixFRS.ps1` removes it (with a backup first, if asked). |
 | `server.tar.gz` | What goes to `/opt/ayonix-frs`: `compose.yml`, `bin/server.sh` (the `ayonix-frs` command), the database migrations, and the functions, relay and installer as **one minified JavaScript file each** (no TypeScript). |
-| `images.tar.gz` | Every image the server runs, saved: ours (`ayonix-frs/web`, the console, minified; `ayonix-frs/server`, the engine with its Python **compiled**: the licence check to machine code, the rest to bytecode, no `.py`) and the Supabase services'. No registry is needed to install. |
+| `images.tar` | Every image the server runs, saved: ours (`ayonix-frs/web`, the console, minified; `ayonix-frs/server`, the engine with its Python **compiled**: the licence check to machine code, the rest to bytecode, no `.py`) and the Supabase services'. Their layers are zstd-compressed (`repack-images.py`), so the tar itself is not: about 1.7 GB, against 2.3 GB as Docker saves them. No registry is needed to install. (Older packages had `images.tar.gz`; the installers take both.) |
 | `engine/ayonix_frs_1n.tar.gz` | The Ayonix FRS 1:N engine for Linux x86-64 (with `--engine`). |
 | `docs/` | The user manual: HTML, Markdown and PDF (`docs/customer/USER-MANUAL.md`). |
 | `SHA256SUMS`, `VERSION` | The installer checks the files against SHA256SUMS before it changes anything. |
@@ -33,9 +33,35 @@ packaging/build-package.sh --version 1.2.0 \
 ```
 
 It builds the images, bundles the functions with `deno bundle` (in Docker),
-saves the images, and writes `ayonix-frs-1.2.0/`, `ayonix-frs-1.2.0-x64.tar.gz`
-and (with `zip` installed) `ayonix-frs-1.2.0-x64.zip`. About 20 minutes and
-5 GB of disk the first time.
+saves the images, recompresses their layers, and writes `ayonix-frs-1.2.0/`,
+`ayonix-frs-1.2.0-x64.tar.gz`, (with `zip` installed) `ayonix-frs-1.2.0-x64.zip`,
+and the Windows setup program `AyonixFRS-Setup-1.2.0.exe`. About 45 minutes
+and 10 GB of disk the first time; most of it is zstd (`--zstd-level 9` is
+quicker, the package a little larger).
+
+## The Windows setup program
+
+`AyonixFRS-Setup-<version>.exe` (`packaging/windows/setup.nsi`, built with
+NSIS in an Ubuntu container) holds the whole package. As an administrator it
+makes its folder (`C:\AyonixFRS`) open to SYSTEM, Administrators and the
+installing account only, before it puts anything there; copies the package
+in; runs `windows\Install-AyonixFRS.ps1` from it, with the settings from its
+page (the PC's address, the console's port, the administrator's email, the
+company); and adds Ayonix FRS to Windows' installed apps with an uninstaller
+(`Uninstall-AyonixFRS.ps1`, which offers a backup first), and to the Start
+menu: the console, the administrator's sign-in (`Show-SignIn.ps1`) and the
+manual. Run again, or a newer version's, it updates the server and keeps its
+data. `/S` installs unattended (the user manual, 2.2, has the options).
+
+NSIS holds at most 2 GiB: that is why the images' layers are recompressed. A
+package bigger than that (an engine package of several hundred MB with it,
+say) gets no setup program, and the build says so; the `.zip` with
+`INSTALL-WINDOWS.cmd` installs the same.
+
+**It is not code-signed**: Windows SmartScreen warns before it runs
+("Windows protected your PC": More info, Run anyway). Signing it needs a
+code-signing certificate (since 2023 on a hardware token or a cloud signing
+service), applied to the built `.exe` with `signtool` or `osslsigncode`.
 
 It stops if the engine image still has a `.py` file of ours, if the compiled
 engine does not start, or if TypeScript source is left among the functions.
