@@ -828,17 +828,19 @@ class EdgeManager:
         return open_source
 
     def _default_worker(self, camera_id: str, url: str, fps: float, label: str):  # pragma: no cover - device
-        from .vision import YuNet, crop_face, detect_side, encode_preview, face_metrics, find_model
+        from .vision import YuNet, crop_face, detect_side, detector_source, encode_preview, face_metrics
         from .worker import CameraWorker
 
         device = self.device
         side = detect_side(device.small)
 
         def detector():
-            model = find_model()
-            if not model:
-                raise RuntimeError("face detector model not found (yunet.onnx)")
-            return YuNet(model, max_side=side)
+            # The container's bytes (decrypted in memory) when present, else a
+            # plaintext model path.
+            source = detector_source()
+            if source is None:
+                raise RuntimeError("face detector model not found (yunet.onnx or models.AyonixMLW)")
+            return YuNet(source, max_side=side)
 
         source = self.source_for(camera_id, url)
         # A small board's live view: 15 frames a second (each is converted and

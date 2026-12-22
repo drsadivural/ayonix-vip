@@ -36,7 +36,14 @@
 #                   the package has no engine and the customer installs one.
 #   --arcface DIR   also ship the ArcFace models (det_10g.onnx, w600k_r50.onnx).
 #                   InsightFace licenses them for non-commercial research only:
-#                   left out unless given.
+#                   left out unless given. Encrypted into one models.AyonixMLW
+#                   when a model root is set (see --keys / --model-root), else
+#                   shipped in the clear.
+#   --keys FILE     the signing key file (default ~/.ayonix-license-keys.json or
+#                   AYONIX_LICENSE_KEYS); its modelRoot encrypts the models and
+#                   signs the container. Make one once: pack-models.py --keygen-root
+#   --model-root H  the 32-byte model root as hex, instead of the keys file's
+#   --plain-models  ship the models in the clear even when a root is set
 #   --manual-pdf F  the user manual as a PDF, to ship beside its HTML (default:
 #                   printed here from the HTML by Chromium, in a container)
 #   --out DIR       where the package goes (default: ./dist-package)
@@ -65,6 +72,9 @@ OUT="$PWD/dist-package"
 KEEP=""
 ZSTD_LEVEL=19
 EXE=1
+KEYS="${AYONIX_LICENSE_KEYS:-$HOME/.ayonix-license-keys.json}"
+MODEL_ROOT=""
+PLAIN_MODELS=""
 DENO_IMAGE="denoland/deno:alpine-2.5.6"
 
 while [ $# -gt 0 ]; do
@@ -75,6 +85,9 @@ while [ $# -gt 0 ]; do
     --manual-pdf) MANUAL_PDF="$2"; shift 2;;
     --out) OUT="$2"; shift 2;;
     --zstd-level) ZSTD_LEVEL="$2"; shift 2;;
+    --keys) KEYS="$2"; shift 2;;
+    --model-root) MODEL_ROOT="$2"; shift 2;;
+    --plain-models) PLAIN_MODELS=1; shift;;
     --no-exe) EXE=""; shift;;
     --keep) KEEP=1; shift;;
     -h|--help) sed -n '2,52p' "$0"; exit 0;;
@@ -117,6 +130,39 @@ cat > "$SRC/inference-server/app/edition.py" <<EOF
 STRICT = True
 BUILD_TIME = ${BUILT_AT}.0
 EOF
+
+# The model root for the encrypted container (models.AyonixMLW). Resolved from
+# --model-root, else AYONIX_MODEL_ROOT, else the keys file's modelRoot. When it
+# and a signing key are both present (and --plain-models is not given), the
+# engine's model files are packed and the root is injected into the engine
+# image (compiled to machine code with the licence, so it is not readable).
+ENCRYPT_MODELS=""
+if [ -z "$PLAIN_MODELS" ]; then
+  MODEL_ROOT_HEX="$(AYONIX_MODEL_ROOT="$MODEL_ROOT" python3 - "$KEYS" <<'PY' 2>/dev/null || true
+import json, os, sys
+root = os.environ.get("AYONIX_MODEL_ROOT", "").strip()
+if not root:
+    try:
+        root = (json.load(open(sys.argv[1])).get("modelRoot") or "").strip()
+    except Exception:
+        root = ""
+raw = None
+try:
+    raw = bytes.fromhex(root) if root else None
+except Exception:
+    raw = None
+print(raw.hex() if raw and len(raw) == 32 else "")
+PY
+)"
+  if [ -n "$MODEL_ROOT_HEX" ] && [ -f "$KEYS" ]; then
+    ENCRYPT_MODELS=1
+    printf '"""Build-injected vendor model root (packaging/build-package.sh, %s)."""\nROOT_HEX = "%s"\n' "$VERSION" "$MODEL_ROOT_HEX" \
+      > "$SRC/inference-server/app/modelbox_root.py"
+    say "model container: on (the engine image embeds the vendor root, compiled)"
+  else
+    say "model container: off (no model root in $KEYS or --model-root; shipping models in the clear). Run: python3 packaging/pack-models.py --keygen-root"
+  fi
+fi
 
 # ── 2. The images ──────────────────────────────────────────
 step "Building ayonix-frs/server:$TAG (engine, compiled) and ayonix-frs/web:$TAG (console)"
@@ -252,8 +298,20 @@ fi
 if [ -n "$ARCFACE_FROM" ]; then
   for f in det_10g.onnx w600k_r50.onnx; do [ -f "$ARCFACE_FROM/$f" ] || die "--arcface: no $f in $ARCFACE_FROM"; done
   mkdir -p "$PKG/arcface"
-  cp "$ARCFACE_FROM/det_10g.onnx" "$ARCFACE_FROM/w600k_r50.onnx" "$PKG/arcface/"
-  say "ArcFace models included (InsightFace: non-commercial research use only)"
+  if [ -n "$ENCRYPT_MODELS" ]; then
+    # One encrypted, signed container; no .onnx shipped. The compiled engine
+    # opens it with the embedded root (the box's YuNet detector is separate).
+    members=(--member "detector=$ARCFACE_FROM/det_10g.onnx" --member "recogniser=$ARCFACE_FROM/w600k_r50.onnx")
+    [ -f "$ARCFACE_FROM/2d106det.onnx" ] && members+=(--member "landmark=$ARCFACE_FROM/2d106det.onnx")
+    python3 "$HERE/pack-models.py" "${members[@]}" --keys "$KEYS" --model-root "$MODEL_ROOT_HEX" \
+      --model-version arcface-v1.0 --out "$PKG/arcface/models.AyonixMLW" \
+      || die "packing the ArcFace models failed"
+    say "ArcFace models encrypted into models.AyonixMLW (InsightFace: non-commercial research use only)"
+  else
+    cp "$ARCFACE_FROM/det_10g.onnx" "$ARCFACE_FROM/w600k_r50.onnx" "$PKG/arcface/"
+    [ -f "$ARCFACE_FROM/2d106det.onnx" ] && cp "$ARCFACE_FROM/2d106det.onnx" "$PKG/arcface/"
+    say "ArcFace models included in the clear (InsightFace: non-commercial research use only)"
+  fi
 fi
 
 # ── 7. Installers and the manual ───────────────────────────

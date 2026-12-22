@@ -57,6 +57,50 @@ def find_model() -> Optional[str]:
     return None
 
 
+def container_candidates() -> List[Path]:
+    """Where an encrypted container (models.AyonixMLW) with the detector may be."""
+    from . import modelbox
+
+    env = os.environ.get("AYONIX_EDGE_MODELBOX", "").strip()
+    here = Path(__file__).resolve()
+    out = [Path(env)] if env else []
+    out += [here.parents[2] / "models" / modelbox.DEFAULT_NAME,
+            here.parents[3] / "models" / modelbox.DEFAULT_NAME]
+    home = os.environ.get("AYONIX_GATEWAY_HOME", "").strip()
+    if home:
+        out += [Path(home) / "models" / modelbox.DEFAULT_NAME,
+                Path(home) / "models" / "arcface" / modelbox.DEFAULT_NAME]
+    return out
+
+
+def find_container() -> Optional[str]:
+    for p in container_candidates():
+        if p.is_file() and p.stat().st_size > 0:
+            return str(p)
+    return None
+
+
+def yunet_bytes() -> Optional[bytes]:
+    """The detector's weights from the encrypted container, decrypted in
+    memory, or None when there is no container with a detector in it."""
+    path = find_container()
+    if not path:
+        return None
+    from . import modelbox
+
+    members = modelbox.load(path, machine=modelbox.machine_from_licence())
+    return members.get("yunet") or members.get("detector_yunet")
+
+
+def detector_source():
+    """What to build the detector from: the container's bytes when present
+    (preferred, in memory), else a plaintext model path, else None."""
+    data = yunet_bytes()
+    if data is not None:
+        return data
+    return find_model()
+
+
 def detector_status() -> Dict[str, Any]:
     """Whether faces can be found here: OpenCV importable and the model present."""
     try:
@@ -66,10 +110,17 @@ def detector_status() -> Dict[str, Any]:
         return {"ok": False, "detail": f"OpenCV not installed ({exc.__class__.__name__})"}
     if not has_cv2:  # pragma: no cover
         return {"ok": False, "detail": "this OpenCV has no FaceDetectorYN (4.5.4 or later needed)"}
+    container = find_container()
+    if container:
+        try:
+            if yunet_bytes() is not None:
+                return {"ok": True, "detector": "yunet", "model": container, "secured": True}
+        except Exception as exc:  # noqa: BLE001 - say why the container will not open
+            return {"ok": False, "detail": f"the model file will not open ({exc})"}
     model = find_model()
     if not model:
-        return {"ok": False, "detail": "face detector model not found (yunet.onnx)"}
-    return {"ok": True, "detector": "yunet", "model": model}
+        return {"ok": False, "detail": "face detector model not found (yunet.onnx or models.AyonixMLW)"}
+    return {"ok": True, "detector": "yunet", "model": model, "secured": False}
 
 
 def detect_side(small: bool) -> int:
@@ -84,14 +135,34 @@ def detect_side(small: bool) -> int:
 
 
 class YuNet:
-    def __init__(self, model_path: str, score_threshold: float = DETECT_LOW_SCORE, nms_threshold: float = 0.3, top_k: int = 100,
+    def __init__(self, model, score_threshold: float = DETECT_LOW_SCORE, nms_threshold: float = 0.3, top_k: int = 100,
                  max_side: int = DETECT_MAX_SIDE):
+        # `model` is a file path (str/Path) or the detector's bytes (from the
+        # encrypted container). FaceDetectorYN.create takes only a path, so
+        # bytes are held in an in-memory file for the detector's lifetime; the
+        # plaintext never reaches the disk.
         import cv2
 
         self._cv2 = cv2
         self._size = (320, 320)
         self.max_side = int(max_side)
-        self._det = cv2.FaceDetectorYN.create(model_path, "", self._size, score_threshold, nms_threshold, top_k)
+        self._mem = None
+        if isinstance(model, (bytes, bytearray)):
+            from . import modelbox
+
+            self._mem = modelbox.MemFile(bytes(model))
+            path = self._mem.path
+        else:
+            path = str(model)
+        self._det = cv2.FaceDetectorYN.create(path, "", self._size, score_threshold, nms_threshold, top_k)
+
+    def close(self) -> None:
+        if self._mem is not None:
+            self._mem.close()
+            self._mem = None
+
+    def __del__(self):  # pragma: no cover - best effort
+        self.close()
 
     def detect(self, frame) -> List[FaceDet]:
         cv2 = self._cv2

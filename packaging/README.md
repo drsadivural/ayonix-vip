@@ -84,12 +84,59 @@ non-commercial research use only**: ship them only where that holds.
 | Editing the database (licence rows, trial flag, the camera trigger) | The functions check the key itself, not columns; the engine refuses to work without a licence for its machine, whatever the database says. |
 | Patching the functions | They are bundled and minified, and the engine checks the licence again by itself: patching both is needed. |
 | Patching the engine | The licence check is compiled machine code (Cython), the rest bytecode; no source. |
+| Copying or reading the model weights | The engine's model files are packed into one encrypted, signed container (`models.AyonixMLW`); the plain `.onnx` files are not shipped, and the weights are decrypted only in memory. See below. |
 
 No offline scheme stops someone with full control of the PC, a debugger and
 the time to reverse-engineer compiled code, or a hypervisor that imitates
 another PC's hardware exactly. Online activation (counting activations on a
 vendor server) would close the last of these; the package is built to run
 without the internet.
+
+### Encrypted model files (`models.AyonixMLW`)
+
+The engine's model weights (the ArcFace detector and recogniser; the box's
+YuNet detector is separate and public) are packed into one authenticated,
+encrypted container instead of being shipped as plain `.onnx`:
+
+- Each model is encrypted (AES-256-GCM on x86, ChaCha20-Poly1305 on ARM
+  boxes) with one random content key; the file carries no ONNX bytes.
+- The manifest is signed with the vendor's Ed25519 licence key and checked
+  with the public key already embedded for licences: the file cannot be
+  tampered with, and no one can pack their own models under the name.
+- The content key is wrapped by a key from the vendor **model root** —
+  shared (one file opens on every licensed install) or, with
+  `--machine <code>`, bound to one machine's licence fingerprint so a copied
+  file will not open elsewhere.
+- The engine (`face_engine.py`, and the box's `arcface.py` / `vision.py`)
+  loads the networks from the container straight into memory; the plaintext
+  never touches the disk (`service/edge/modelbox.py`).
+
+Set up once, then build as usual:
+
+```
+# make the 32-byte model root (stored beside the signing key, backed up with it):
+python3 packaging/pack-models.py --keygen-root
+
+# build-package.sh then encrypts the --arcface models automatically and injects
+# the root into the engine image, compiled to machine code with the licence:
+packaging/build-package.sh --engine … --arcface /path/to/buffalo_l
+```
+
+To pack a container by hand (for example to lock one to a machine):
+
+```
+python3 packaging/pack-models.py --in /path/to/models --machine FRM-LINUX-… \
+  --model-version arcface-v1.0 --out models.AyonixMLW
+```
+
+What this does **not** do: make the weights impossible to recover on a PC
+someone fully controls. To run, the network is decrypted into memory, and
+memory can be dumped. The container stops the weights being read off disk,
+copied to another machine (machine mode), tampered with, or loaded as-is by
+another program; it raises the bar a long way; it is not a mathematical
+guarantee, and no on-device scheme is. The vendor root and the signing key
+never ship: the root is injected into the compiled engine at build time, and
+the signing key stays on the vendor's Mac.
 
 The AI boxes' agent is installed on the boxes from the server
 (`deploy/edge`); it is Python there, as a box's own Python needs.

@@ -310,14 +310,16 @@ def _scrfd_order(outputs: Sequence[np.ndarray]) -> List[np.ndarray]:
 
 
 class _OrtNet:
-    def __init__(self, path: str):
+    def __init__(self, source):
+        # `source` is a file path (str) or the model's bytes (from an encrypted
+        # container); onnxruntime takes either.
         import onnxruntime as ort
 
         opts = ort.SessionOptions()
         threads = os.environ.get("AYONIX_EDGE_ENGINE_THREADS")
         if threads and threads.isdigit():
             opts.intra_op_num_threads = int(threads)
-        self.session = ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
+        self.session = ort.InferenceSession(source, sess_options=opts, providers=["CPUExecutionProvider"])
         self.input = self.session.get_inputs()[0].name
 
     def run(self, tensor: np.ndarray) -> List[np.ndarray]:
@@ -325,10 +327,15 @@ class _OrtNet:
 
 
 class _CvNet:
-    def __init__(self, path: str):
+    def __init__(self, source):
         import cv2
 
-        self.net = cv2.dnn.readNetFromONNX(path)
+        if isinstance(source, (bytes, bytearray)):
+            from . import modelbox
+
+            self.net = modelbox.cv_net(bytes(source))
+        else:
+            self.net = cv2.dnn.readNetFromONNX(source)
         self.names = list(self.net.getUnconnectedOutLayersNames())
 
     def run(self, tensor: np.ndarray) -> List[np.ndarray]:
@@ -361,12 +368,28 @@ class ArcFace:
     dim = DIM
 
     def __init__(self, models_dir: str, backend: str = "auto"):
-        det = os.path.join(models_dir, DETECTOR)
-        rec = os.path.join(models_dir, RECOGNISER)
-        for p in (det, rec):
-            if not os.path.isfile(p):
-                raise FileNotFoundError(f"model file not found: {p}")
+        from . import modelbox
+
         self.backend = available_backend(backend)
+        # Prefer the encrypted container (models.AyonixMLW): the networks are
+        # verified and decrypted in memory, never read from disk in the clear.
+        # A plain det_10g.onnx / w600k_r50.onnx is still taken when there is no
+        # container, so a box part-way through a rollout keeps working.
+        box_path = os.path.join(models_dir, modelbox.DEFAULT_NAME)
+        self.secured = False
+        if os.path.isfile(box_path):
+            members = modelbox.load(box_path, machine=modelbox.machine_from_licence())
+            for role in ("detector", "recogniser"):
+                if role not in members:
+                    raise FileNotFoundError(f"the model file has no {role}")
+            det, rec = members["detector"], members["recogniser"]
+            self.secured = True
+        else:
+            det = os.path.join(models_dir, DETECTOR)
+            rec = os.path.join(models_dir, RECOGNISER)
+            for p in (det, rec):
+                if not os.path.isfile(p):
+                    raise FileNotFoundError(f"model file not found: {p}")
         t0 = time.monotonic()
         make = _OrtNet if self.backend == "onnxruntime" else _CvNet
         self._det = make(det)

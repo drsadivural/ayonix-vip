@@ -155,7 +155,10 @@ elif [ "$("$ROOT/bin/server.sh" engine-status < /dev/null)" != ok ]; then
 fi
 if [ -d "$HERE/arcface" ]; then
   mkdir -p "$ROOT/models/arcface"
-  cp "$HERE/arcface/"*.onnx "$ROOT/models/arcface/"
+  # The encrypted container (models.AyonixMLW) when the build made one, else
+  # the plain .onnx files; the engine prefers the container.
+  cp "$HERE/arcface/"*.onnx "$ROOT/models/arcface/" 2>/dev/null || true
+  cp "$HERE/arcface/"*.AyonixMLW "$ROOT/models/arcface/" 2>/dev/null || true
 fi
 
 # ── 6. Start it ────────────────────────────────────────────
