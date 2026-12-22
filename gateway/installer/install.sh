@@ -301,6 +301,16 @@ else
 fi
 
 # ── 4. systemd unit ──────────────────────────────────────────
+# The device's hardware video decoders (V4L2: /dev/video*, a Raspberry Pi's)
+# belong to the video group, its GPU (/dev/dri) to render: the service may
+# open them, as only those groups may. (A group the system has not got would
+# stop the unit from starting: only those there are.)
+DEVICE_GROUPS=""
+for g in video render; do
+  if getent group "$g" >/dev/null 2>&1; then DEVICE_GROUPS="${DEVICE_GROUPS:+$DEVICE_GROUPS }$g"; fi
+done
+DEVICE_GROUPS_LINE=""
+[ -n "$DEVICE_GROUPS" ] && DEVICE_GROUPS_LINE="SupplementaryGroups=$DEVICE_GROUPS"
 say "Writing $UNIT_FILE"
 cat > "$UNIT_FILE" <<EOF
 [Unit]
@@ -312,6 +322,7 @@ Wants=network-online.target
 Type=simple
 User=$SERVICE_USER
 Group=$SERVICE_USER
+$DEVICE_GROUPS_LINE
 WorkingDirectory=$STATE_DIR
 ExecStart=$EXEC
 Restart=always

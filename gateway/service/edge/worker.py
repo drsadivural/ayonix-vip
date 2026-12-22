@@ -13,6 +13,12 @@ A recording (a video file, which knows how many frames it has; a camera's
 stream does not) is played in real time instead, as a camera would show it,
 and starts again at its end: for trying a role out on recorded video.
 
+Where the device decodes with FFmpeg (capture.py: its hardware decoders, a
+small board's software), the stream comes as a few frames a second, more
+while somebody watches, and a frame where nothing moved and nobody is being
+followed is not searched (capture.MotionGate), though at least every couple
+of seconds.
+
 While somebody watches the camera (live view, edge/preview.py), the worker
 also keeps its newest frame as JPEG, up to PREVIEW_FPS times a second, with
 the faces it is following and what each was recognised as so far. That is a
@@ -349,9 +355,17 @@ class CameraWorker(threading.Thread):
         encode: Optional[Callable[[Any, int, int], Optional[Tuple[bytes, float, int, int]]]] = None,
         label_for: Optional[Callable[[int], Any]] = None,
         measure: Optional[Callable[[Any, Any], Dict[str, float]]] = None,
+        source: Optional[Callable[[float], Any]] = None,
+        preview_fps: Optional[float] = None,
+        gate: Optional[Any] = None,
     ):
         super().__init__(daemon=True, name=f"edge-camera-{camera_id[:8]}")
         self._measure = measure
+        # `source(rate)` -> a started capture.FfmpegSource for the stream, or
+        # None for OpenCV's own reading; `gate` a capture.MotionGate.
+        self._source_factory = source
+        self._gate = gate
+        self.preview_fps = max(1.0, float(preview_fps or PREVIEW_FPS))
         self.camera_id = camera_id
         self.url = url
         self.fps = max(0.5, min(float(fps), 25.0))
@@ -451,9 +465,12 @@ class CameraWorker(threading.Thread):
                             name=f"edge-search-{self.camera_id[:8]}", identified=identified,
                             measure=self._measure)
         encoder = PreviewEncoder(lambda frame, at: self.publish_preview(frame, search.tracks(), at),
-                                 name=f"edge-preview-{self.camera_id[:8]}")
+                                 max_fps=self.preview_fps, name=f"edge-preview-{self.camera_id[:8]}")
         try:
-            self._read(cv2, search, encoder)
+            if self._source_factory is not None:
+                self._read_source(search, encoder)
+            else:
+                self._read(cv2, search, encoder)
         finally:
             encoder.close()
             search.close()
@@ -532,7 +549,7 @@ class CameraWorker(threading.Thread):
                 if preview_due:
                     # A little under the interval: a frame that comes a hair
                     # early (a 25 fps camera's next one) is not skipped.
-                    next_preview_at = now + 0.8 / PREVIEW_FPS
+                    next_preview_at = now + 0.8 / self.preview_fps
                     encoder.offer(frame, now)
             search.flush(time.monotonic())
             cap.release()
@@ -541,6 +558,91 @@ class CameraWorker(threading.Thread):
                 continue
             if not self._stop_event.is_set() and self._stop_event.wait(backoff):
                 break
+
+    def wanted_rate(self, stream_fps: float = 0.0) -> float:
+        """Frames a second to decode now: the face searches', or live view's
+        while somebody watches; never more than the camera sends."""
+        rate = max(self.fps, self.preview_fps if self.previewing else 0.0)
+        return min(rate, stream_fps) if stream_fps > 0 else rate
+
+    def _read_source(self, search: FaceSearch, encoder: PreviewEncoder) -> None:
+        """The stream through FFmpeg (capture.FfmpegSource): frames come at the
+        rate asked for, the newest first; see the module's docstring."""
+        from .capture import STALL_TIMEOUT
+
+        backoff = 2.0
+        while not self._stop_event.is_set():
+            self._set(state="connecting")
+            try:
+                source = self._source_factory(self.wanted_rate())
+            except Exception as exc:
+                self._set(state="error", last_error=f"decoding: {exc}", reconnects=self.stats["reconnects"] + 1)
+                if self._stop_event.wait(backoff):
+                    break
+                backoff = min(backoff * 2.0, 60.0)
+                continue
+            info = getattr(source, "info", None)
+            stream_fps = float(getattr(info, "fps", 0.0) or 0.0)
+            if info is not None and getattr(info, "codec", ""):
+                self.stats["stream"] = info.as_dict()
+            interval = 1.0 / self.fps
+            next_at = next_preview_at = next_thumb_at = 0.0
+            last = 0
+            running = False
+            stopped: Optional[str] = None
+            window_at, decoded, encoded = time.monotonic(), 0, encoder.encoded
+            try:
+                while not self._stop_event.is_set():
+                    source.want_rate(self.wanted_rate(stream_fps))
+                    frame, why = source.next(last, timeout=STALL_TIMEOUT)
+                    if frame is None:
+                        stopped = why
+                        break
+                    if not running:
+                        running, backoff = True, 2.0
+                        self._set(state="running", last_error=None)
+                    self.stats["decoder"] = source.describe()
+                    decoded += frame.seq - last
+                    last = frame.seq
+                    now = time.monotonic()
+                    if now - window_at >= 2.0:
+                        rate = round(decoded / (now - window_at), 1)
+                        # What the camera sends (as it says), and what is decoded of it for faces and live view.
+                        self.stats["source_fps"] = round(stream_fps, 1) if stream_fps else rate
+                        self.stats["decoded_fps"] = rate
+                        self.stats["preview_fps"] = round((encoder.encoded - encoded) / (now - window_at), 1)
+                        window_at, decoded, encoded = now, 0, encoder.encoded
+                    search_due = now >= next_at and search.idle
+                    if search_due and self._gate is not None:
+                        following = any(now - t.last_seen < 1.5 for t in search.tracks())
+                        if not self._gate.due(frame.gray(), now, following):
+                            # Nothing moved and nobody is followed: look again at the next turn.
+                            search_due = False
+                            next_at = now + interval
+                            self.stats["still_skipped"] = self._gate.skipped
+                    preview_due = now < self._preview_until and now >= next_preview_at and not encoder.waiting
+                    thumb_due = now >= next_thumb_at
+                    if not search_due and not preview_due and not thumb_due:
+                        continue
+                    image = frame.bgr()
+                    if thumb_due:
+                        next_thumb_at = now + THUMBNAIL_INTERVAL
+                        self.take_thumbnail(image)
+                    if search_due and search.offer(image, now):
+                        next_at = now + interval
+                    if preview_due:
+                        next_preview_at = now + 0.8 / self.preview_fps
+                        encoder.offer(image, now)
+            finally:
+                search.flush(time.monotonic())
+                source.close()
+            if self._stop_event.is_set():
+                break
+            self._set(state="error", last_error=f"the stream stopped: {stopped or 'no picture'}",
+                      reconnects=self.stats["reconnects"] + 1)
+            if self._stop_event.wait(backoff):
+                break
+            backoff = min(backoff * 2.0, 60.0)
 
     def _emit(self, report: Report) -> None:
         self.stats["reports"] += 1

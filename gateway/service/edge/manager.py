@@ -23,6 +23,13 @@ The device's face processing, as the server configures it.
     camera's frames as its worker reads them, with the faces it follows and
     who each was recognised as (`label_for`, from the answers above).
 
+How a camera's stream is decoded depends on the device (hardware.py,
+capture.py): a Raspberry Pi's, or any device with hardware video decoders,
+decodes through FFmpeg, in hardware while its decoders have room
+(DecodePlan), a few frames a second; a PC as before, with OpenCV. The
+heartbeat says which (stats.cameras.*.decoder) and what the device has
+(capabilities.hardware).
+
 The device's own engine is an Ayonix FRS engine (inference-server) at
 `config.engine_url` when its administrator set one (on Windows, the one
 deploy/windows/engine.ps1 installs); otherwise the built-in ArcFace engine
@@ -35,13 +42,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
 import platform
 import socket
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import matching
+from . import capture, hardware, matching
 from .streams import resolve_stream_url
 from .sysinfo import SystemMonitor
 from .tracking import FaceDet, Report, face_pose
@@ -123,6 +131,7 @@ class EdgeManager:
         detector_status: Optional[Callable[[], Dict[str, Any]]] = None,
         builtin_engine: Optional[Any] = None,
         system_monitor: Optional[Any] = None,
+        device: Optional[Any] = None,
     ):
         """`request(method, path, json=None, params=None)` -> (status, body)
         reaches the server's gateway-api with this device's token;
@@ -158,6 +167,11 @@ class EdgeManager:
         # When each camera's last thumbnail sent was taken.
         self._thumbs_sent: Dict[str, float] = {}
         self._thumbs_paused_until = 0.0
+        # What the device has (hardware.Device, read once) and its hardware
+        # decoders shared out between the cameras; why a camera has none.
+        self._device = device
+        self.decode_plan: Optional[capture.DecodePlan] = None
+        self.decode_notes: Dict[str, str] = {}
 
     # ── lifecycle ─────────────────────────────────────────────
     def start(self) -> None:
@@ -170,16 +184,41 @@ class EdgeManager:
         self._tasks.append(asyncio.create_task(self._engine_loop(), name="edge-engine"))
         self._tasks.append(asyncio.create_task(self._gallery_loop(), name="edge-gallery"))
         self._tasks.append(asyncio.create_task(self._thumbnail_loop(), name="edge-thumbnails"))
+        if self._device is None:
+            self._tasks.append(asyncio.create_task(self._read_device(), name="edge-device"))
         logger.info("Edge processing started")
+
+    async def _read_device(self) -> None:
+        try:
+            device = await asyncio.to_thread(hardware.Device.read)
+        except Exception as exc:  # never in the way of the cameras
+            logger.warning("Could not read what this device has: %s", exc)
+            return
+        if self._device is None:
+            self._device = device
+            logger.info("Device: %s", device.describe())
+
+    @property
+    def device(self) -> Any:
+        """What this device has (read now if not yet)."""
+        if self._device is None:
+            self._device = hardware.Device.read()
+        return self._device
 
     def stop(self) -> None:
         for t in self._tasks:
             t.cancel()
         self._tasks = []
-        for worker, _sig in list(self.workers.values()):
+        for cid, (worker, _sig) in list(self.workers.items()):
             worker.stop()
+            self._released(cid)
         self.workers = {}
         self.cameras = {}
+
+    def _released(self, camera_id: str) -> None:
+        if self.decode_plan is not None:
+            self.decode_plan.release(camera_id)
+        self.decode_notes.pop(camera_id, None)
 
     # ── what the heartbeat reports ────────────────────────────
     def capabilities(self) -> Dict[str, Any]:
@@ -192,7 +231,7 @@ class EdgeManager:
         roles = ["detection"] if det.get("ok") else []
         if det.get("ok") and engine_ok:
             roles += ["extraction", "recognition"]
-        return {
+        out = {
             "agent": "ayonix-edge",
             "roles": roles,
             "detector": det,
@@ -201,6 +240,15 @@ class EdgeManager:
                        if self.local_engine.get(k) is not None},
             "host": {"hostname": socket.gethostname(), "platform": platform.system(), "machine": platform.machine()},
         }
+        if self._device is not None:
+            try:
+                hw = self._device.describe()
+                if self.decode_plan is not None:
+                    hw["decoding"] = self.decode_plan.usage()
+                out["hardware"] = hw
+            except Exception as exc:  # pragma: no cover - never in the way of the heartbeat
+                out["hardware"] = {"error": str(exc)}
+        return out
 
     def stats(self) -> Dict[str, Any]:
         cams: Dict[str, Any] = {}
@@ -208,6 +256,8 @@ class EdgeManager:
             w = self.workers.get(cid)
             s = dict(w[0].stats) if w else {"state": "waiting"}
             s.update(self.camera_stats.get(cid, {}))
+            if cid in self.decode_notes:
+                s["decode_note"] = self.decode_notes[cid]
             s["role"] = cam.get("role")
             cams[cid] = s
         return {
@@ -260,6 +310,7 @@ class EdgeManager:
         for cid in [c for c in self.workers if c not in wanted]:
             self.workers.pop(cid)[0].stop()
             self.camera_stats.pop(cid, None)
+            self._released(cid)
         self.cameras = wanted
         for cid, cam in wanted.items():
             # Changed stream settings restart the worker; a changed role does
@@ -271,6 +322,7 @@ class EdgeManager:
                 continue
             if current:
                 self.workers.pop(cid)[0].stop()
+                self._released(cid)
             url = await resolve_stream_url(cam)
             if not url:
                 self.camera_stats[cid] = {"state": "error", "last_error": "no stream address: add the camera's RTSP address or its credentials"}
@@ -281,6 +333,20 @@ class EdgeManager:
             worker.start()
         if self.builtin is not None and not self._engine_set() and self._wants_engine():
             self.builtin.ensure()
+        self._share_threads()
+
+    def _share_threads(self) -> None:
+        """On a small board, OpenCV's threads shared out between the cameras:
+        each camera's search runs in its own thread, and several searches each
+        spreading over all the cores only take turns on them."""
+        if self._device is None or not getattr(self._device, "small", False) or not self.workers:
+            return
+        try:
+            import cv2
+
+            cv2.setNumThreads(max(1, int(self._device.cores) // len(self.workers)))
+        except Exception:  # pragma: no cover - no OpenCV
+            pass
 
     # ── the device's own engine ───────────────────────────────
     async def _engine_loop(self) -> None:
@@ -699,16 +765,70 @@ class EdgeManager:
 
         return detector_status()
 
+    def source_for(self, camera_id: str, url: str) -> Optional[Callable[[float], Any]]:
+        """How the camera's stream is decoded: `open(rate)` -> a started
+        capture.FfmpegSource, or None for OpenCV's own reading (a PC with no
+        hardware decoder, no FFmpeg, AYONIX_EDGE_DECODER=opencv)."""
+        mode = os.environ.get("AYONIX_EDGE_DECODER", "auto").strip().lower()
+        if mode == "opencv":
+            return None
+        ffmpeg = capture.ffmpeg_path()
+        if not ffmpeg:
+            return None
+        device = self.device
+        codecs = device.hardware_codecs()
+        if mode != "ffmpeg" and not codecs and not device.small:
+            return None
+        if self.decode_plan is None:
+            self.decode_plan = capture.DecodePlan(codecs)
+        plan = self.decode_plan
+        major = capture.major_version((device.ffmpeg or {}).get("version"))
+        ffprobe = (device.ffmpeg or {}).get("ffprobe")
+        known: Dict[str, Any] = {}
+
+        def open_source(rate: float):
+            # What the stream carries, once: its codec decides the decoder.
+            if "info" not in known:
+                info = capture.probe(url, ffprobe, major=major)
+                if info is None:
+                    # Unknown codec: software, for now; asked again at the next connection.
+                    ways, note = [], None
+                else:
+                    known["info"] = info
+            info = known.get("info")
+            if info is not None:
+                ways, note = plan.claim(camera_id, info)
+            if note:
+                self.decode_notes[camera_id] = note
+            else:
+                self.decode_notes.pop(camera_id, None)
+            # Software decoding: two threads a stream while the cores go round.
+            threads = max(1, min(capture.SOFTWARE_THREADS, int(device.cores) // max(1, len(self.cameras))))
+            src = capture.FfmpegSource(url, ffmpeg, rate, ways, info, threads=threads, major=major)
+            src.start()
+            return src
+
+        return open_source
+
     def _default_worker(self, camera_id: str, url: str, fps: float, label: str):  # pragma: no cover - device
-        from .vision import YuNet, crop_face, encode_preview, face_metrics, find_model
+        from .vision import YuNet, crop_face, detect_side, encode_preview, face_metrics, find_model
         from .worker import CameraWorker
+
+        device = self.device
+        side = detect_side(device.small)
 
         def detector():
             model = find_model()
             if not model:
                 raise RuntimeError("face detector model not found (yunet.onnx)")
-            return YuNet(model)
+            return YuNet(model, max_side=side)
 
+        source = self.source_for(camera_id, url)
+        # A small board's live view: 15 frames a second (each is converted and
+        # encoded on its processor), unless AYONIX_EDGE_PREVIEW_FPS says.
+        preview_fps = 15.0 if device.small and not os.environ.get("AYONIX_EDGE_PREVIEW_FPS") else None
         return CameraWorker(camera_id, url, on_report=self.enqueue, detector_factory=detector,
                             crop=crop_face, fps=fps, label=label,
-                            encode=encode_preview, label_for=self.label_for, measure=face_metrics)
+                            encode=encode_preview, label_for=self.label_for, measure=face_metrics,
+                            source=source, preview_fps=preview_fps,
+                            gate=capture.MotionGate() if source is not None else None)

@@ -160,6 +160,31 @@ export interface DeviceCapabilities {
   };
   /** It updates itself when the console asks (agents from 1.0.97, Linux; gateway/service/self_update.py). */
   self_update?: boolean;
+  /** What it has for video and faces (agents from 1.0.102; gateway/service/edge/hardware.py). */
+  hardware?: DeviceHardware;
+}
+
+/** A device's board, processor, hardware video decoders and AI accelerators, as it reports them. */
+export interface DeviceHardware {
+  /** "Raspberry Pi 4 Model B Rev 1.5", or the PC's. */
+  board?: string | null;
+  /** rpi3, rpi4, rpi5, rpi, jetson or generic. */
+  kind?: string;
+  cores?: number;
+  /** ARM's SIMD instructions, which OpenCV and ONNX Runtime use. */
+  neon?: boolean;
+  memory_mb?: number;
+  /** Its hardware video decoders (V4L2); `used` when the gateway decodes with it. */
+  decoders?: { codec: string; device: string; usable: boolean; used: boolean; budget_mpx?: number }[];
+  /** FFmpeg's version, or null when it has none. */
+  ffmpeg?: string | null;
+  accelerators?: { kind: string; name: string; bus?: string; tops?: number; usb_mbps?: number; device?: string }[];
+  /** A Raspberry Pi's firmware: too hot, or too little power. */
+  throttled?: { value: string; flags: string[] };
+  /** Per codec: megapixels a second its cameras decode in hardware, of what the decoder gets through. */
+  decoding?: Record<string, { used_mpx: number; budget_mpx: number }>;
+  notes?: string[];
+  error?: string;
 }
 
 /** How an update the console asked for is going, as the device reports it (stats.update). */
@@ -202,6 +227,15 @@ export interface CameraRunStats {
   effective_role?: EdgeRole;
   fallback?: string | null;
   last_sent_at?: string;
+  /** How its stream is decoded: "hardware H.265 (drm)", "software H.264" (agents from 1.0.102). */
+  decoder?: string;
+  /** Why it decodes in software though the device has a decoder for its codec (that decoder is full). */
+  decode_note?: string;
+  /** Frames a second decoded of what the camera sends: the searches' rate, or live view's. */
+  decoded_fps?: number;
+  /** Searches left out because nothing moved and nobody was being followed. */
+  still_skipped?: number;
+  stream?: { codec?: string; width?: number; height?: number; fps?: number };
 }
 
 export interface DeviceStats {

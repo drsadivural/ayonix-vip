@@ -311,7 +311,10 @@ FunctionEnd
 Function SettingsPage
   Call Probe
   ${If} $Existing == 1
+  ${AndIf} $Installed != ""
     !insertmacro MUI_HEADER_TEXT "Updating the server" "${PRODUCT} $Installed is on this PC: it becomes ${VERSION}, with its data, settings and licence."
+  ${ElseIf} $Existing == 1
+    !insertmacro MUI_HEADER_TEXT "Updating the server" "The ${PRODUCT} server on this PC becomes ${VERSION}, with its data, settings and licence."
   ${Else}
     !insertmacro MUI_HEADER_TEXT "The server's settings" "Where cameras, AI boxes and browsers reach this PC."
   ${EndIf}

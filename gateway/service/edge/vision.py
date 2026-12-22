@@ -24,6 +24,11 @@ from .tracking import FaceDet, face_pose
 # Frames are searched at most this size (the longer side): enough for faces
 # about 20 px wide in a 1080p frame, and far cheaper than full resolution.
 DETECT_MAX_SIDE = 960
+# On a small board (a Raspberry Pi's) a third of a 1080p frame's side: faces
+# from about 40 px, under half the work. Smaller faces are too small for a
+# sure match anyway; the face is found as it comes nearer. AYONIX_EDGE_DETECT_SIDE
+# sets either.
+DETECT_SMALL_SIDE = 640
 # The detector reports faces down to this score. Those under the tracker's
 # own bar (FaceTracker.high_score, 0.75) only keep an existing track going
 # through blur or partial cover: they start no track and send no view.
@@ -67,18 +72,31 @@ def detector_status() -> Dict[str, Any]:
     return {"ok": True, "detector": "yunet", "model": model}
 
 
+def detect_side(small: bool) -> int:
+    """How large frames are searched: AYONIX_EDGE_DETECT_SIDE, else by the device."""
+    try:
+        value = int(os.environ.get("AYONIX_EDGE_DETECT_SIDE", "0"))
+    except ValueError:
+        value = 0
+    if 160 <= value <= 4096:
+        return value
+    return DETECT_SMALL_SIDE if small else DETECT_MAX_SIDE
+
+
 class YuNet:
-    def __init__(self, model_path: str, score_threshold: float = DETECT_LOW_SCORE, nms_threshold: float = 0.3, top_k: int = 100):
+    def __init__(self, model_path: str, score_threshold: float = DETECT_LOW_SCORE, nms_threshold: float = 0.3, top_k: int = 100,
+                 max_side: int = DETECT_MAX_SIDE):
         import cv2
 
         self._cv2 = cv2
         self._size = (320, 320)
+        self.max_side = int(max_side)
         self._det = cv2.FaceDetectorYN.create(model_path, "", self._size, score_threshold, nms_threshold, top_k)
 
     def detect(self, frame) -> List[FaceDet]:
         cv2 = self._cv2
         h, w = frame.shape[:2]
-        scale = min(1.0, DETECT_MAX_SIDE / float(max(h, w)))
+        scale = min(1.0, self.max_side / float(max(h, w)))
         img = frame if scale >= 1.0 else cv2.resize(frame, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
         ih, iw = img.shape[:2]
         if (iw, ih) != self._size:
