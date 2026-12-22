@@ -8,8 +8,9 @@ installed or changed.
 
 A Raspberry Pi 4 has no NPU and no "TOPS" of its own. What it has besides its
 four Cortex-A72 cores (NEON, which OpenCV and ONNX Runtime use) is in its
-VideoCore VI: an H.264 decoder, about 1080p60 in all (V4L2 M2M, /dev/video10,
-"bcm2835-codec-decode"), and an HEVC decoder good for 4Kp60 ("rpivid",
+VideoCore VI: an H.264 decoder, about 1080p60 in all and no picture bigger
+than 1080p (V4L2 M2M, /dev/video10, "bcm2835-codec-decode": a 4K H.264
+camera decodes in software), and an HEVC decoder good for 4Kp60 ("rpivid",
 /dev/video19). Decoding a camera's 1080p stream in software takes one to
 three of the four cores (H.265 the most): that, not finding faces, is what
 fills a Raspberry Pi. An accelerator is an add-on: a Coral USB Accelerator
@@ -38,6 +39,18 @@ DECODE_BUDGET = {
     "rpi3": {"h264": _P1080 * 30},
     "rpi4": {"h264": _P1080 * 60, "hevc": _P1080 * 4 * 60},
     "rpi5": {"hevc": _P1080 * 4 * 60},
+}
+
+# The biggest picture each decoder takes (its driver's limits). The Raspberry
+# Pi's H.264 decoder is 1080p's (H.264 level 4.2, at most 1920 on a side):
+# however few frames a 4K H.264 camera sends, it does not decode them. The
+# HEVC decoder takes up to 4096 on a side.
+_H264_1080P = {"max_width": 1920, "max_height": 1920, "max_pixels": 1920 * 1088, "max_size": "1920x1080"}
+_HEVC_4K = {"max_width": 4096, "max_height": 4096, "max_pixels": 4096 * 4096, "max_size": "4096x4096"}
+DECODER_LIMITS = {
+    "bcm2835-codec-decode": _H264_1080P,
+    "rpivid": _HEVC_4K,
+    "rpi-hevc-dec": _HEVC_4K,
 }
 
 # The FFmpeg decoders that use them (FFmpeg's own names).
@@ -224,7 +237,8 @@ class Device:
 
     def hardware_codecs(self) -> Dict[str, Dict[str, Any]]:
         """The codecs this device decodes in hardware, and how FFmpeg reaches
-        each: {"h264": {"decoder": "h264_v4l2m2m", ...}, "hevc": {"hwaccel": "drm", ...}}.
+        each: {"h264": {"ways": [{"decoder": "h264_v4l2m2m"}], "budget_mpx": ...,
+        "max_width": ...}, "hevc": {"ways": [{"hwaccel": "drm"}, ...], ...}}.
         Only those whose device this account may open and this FFmpeg can drive."""
         if not self.ffmpeg:
             return {}
@@ -247,7 +261,8 @@ class Device:
                 ways.append({"decoder": FFMPEG_DECODERS[codec]})
             if ways and codec not in out:
                 out[codec] = {"ways": ways, "device": d["device"],
-                              "budget_mpx": round(budget.get(codec, _P1080 * 60), 1)}
+                              "budget_mpx": round(budget.get(codec, _P1080 * 60), 1),
+                              **DECODER_LIMITS.get(d.get("name", ""), {})}
         return out
 
     def describe(self) -> Dict[str, Any]:
@@ -263,7 +278,8 @@ class Device:
             "decoders": [
                 {**{k: d[k] for k in ("codec", "device", "usable")},
                  "used": d["codec"] in hw,
-                 **({"budget_mpx": hw[d["codec"]]["budget_mpx"]} if d["codec"] in hw else {})}
+                 **({"budget_mpx": hw[d["codec"]]["budget_mpx"]} if d["codec"] in hw else {}),
+                 **({"max_size": DECODER_LIMITS[d["name"]]["max_size"]} if d.get("name") in DECODER_LIMITS else {})}
                 for d in self.decoders
             ],
             "ffmpeg": (self.ffmpeg.get("version") or "yes") if self.ffmpeg else None,

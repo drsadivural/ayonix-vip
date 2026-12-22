@@ -78,11 +78,15 @@ def test_a_raspberry_pi_4_is_known_by_its_decoders_accelerator_and_throttling(tm
     assert codecs["hevc"]["ways"][0] == {"hwaccel": "drm"}
     assert codecs["h264"]["budget_mpx"] == pytest.approx(124.4, abs=0.1)     # 1080p60 in all
     assert codecs["hevc"]["budget_mpx"] == pytest.approx(497.7, abs=0.1)     # 4Kp60
+    # No picture bigger than 1080p for H.264; up to 4096 on a side for HEVC.
+    assert (codecs["h264"]["max_width"], codecs["h264"]["max_pixels"], codecs["h264"]["max_size"]) == (1920, 1920 * 1088, "1920x1080")
+    assert (codecs["hevc"]["max_width"], codecs["hevc"]["max_height"]) == (4096, 4096)
     assert d.accelerators == [{"kind": "edgetpu", "name": "Coral USB Accelerator", "bus": "usb", "tops": 4, "usb_mbps": 5000}]
     t = d.throttle
     assert t["value"] == "0x50005" and "under-voltage now" in t["flags"] and "throttled now" in t["flags"]
     desc = d.describe()
     assert desc["kind"] == "rpi4" and desc["neon"] is True and all(x["used"] for x in desc["decoders"])
+    assert [x["max_size"] for x in desc["decoders"]] == ["1920x1080", "4096x4096"]
     assert any("slowing itself down" in n for n in desc["notes"])
 
 
@@ -138,8 +142,37 @@ def test_what_ffmpeg_can_do_is_read_from_its_lists(monkeypatch):
 # ── which cameras get the hardware ───────────────────────────────────────
 
 def pi4_plan():
-    return DecodePlan({"h264": {"ways": [{"decoder": "h264_v4l2m2m"}], "budget_mpx": 124.4},
-                       "hevc": {"ways": [{"hwaccel": "drm"}], "budget_mpx": 497.7}})
+    return DecodePlan({"h264": {"ways": [{"decoder": "h264_v4l2m2m"}], "budget_mpx": 124.4,
+                                **hardware.DECODER_LIMITS["bcm2835-codec-decode"]},
+                       "hevc": {"ways": [{"hwaccel": "drm"}], "budget_mpx": 497.7, **hardware.DECODER_LIMITS["rpivid"]}})
+
+
+def test_a_4k_h264_camera_decodes_in_software_however_few_frames_it_sends():
+    # The test server's cameras: 3840x2160 H.264 at 13 fps is within the H.264
+    # decoder's megapixels a second, but bigger than any picture it takes.
+    plan = pi4_plan()
+    ways, note = plan.claim("a", StreamInfo("h264", 3840, 2160, 13))
+    assert ways == [] and plan.usage()["h264"]["used_mpx"] == 0
+    assert note == ("3840x2160 H.264 is bigger than the hardware H.264 decoder takes (1920x1080 at most): "
+                    "this camera decodes in software; set the camera to 1920x1080 or to H.265 to decode it in hardware")
+    # In H.265 the same camera decodes in hardware; so does a camera turned on its side.
+    assert plan.claim("a", StreamInfo("hevc", 3840, 2160, 23)) == ([{"hwaccel": "drm"}], None)
+    assert plan.claim("b", StreamInfo("h264", 1080, 1920, 25))[0] == [{"decoder": "h264_v4l2m2m"}]
+    assert plan.claim("c", StreamInfo("h264", 2560, 1440, 25))[0] == []
+    # More frames than the decoder gets through, alone.
+    ways, note = plan.claim("d", StreamInfo("h264", 1920, 1080, 70))
+    assert ways == [] and "more than the hardware H.264 decoder gets through (124)" in note
+    assert note.endswith("set the camera to a lower frame rate or to H.265 to decode it in hardware")
+    # A board without an HEVC decoder has nothing better to suggest than the size.
+    only = DecodePlan({"h264": {"ways": [{"decoder": "h264_v4l2m2m"}], "budget_mpx": 55.9,
+                                **hardware.DECODER_LIMITS["bcm2835-codec-decode"]}})
+    assert only.claim("a", StreamInfo("h264", 3840, 2160, 13))[1].endswith("set the camera to 1920x1080 or less to decode it in hardware")
+
+
+def test_a_pi_5_says_its_h264_cameras_would_decode_in_hardware_in_h265():
+    plan = DecodePlan({"hevc": {"ways": [{"hwaccel": "drm"}], "budget_mpx": 497.7, **hardware.DECODER_LIMITS["rpi-hevc-dec"]}})
+    ways, note = plan.claim("a", StreamInfo("h264", 1920, 1080, 30))
+    assert ways == [] and "no hardware H.264 decoder" in note and "H.265" in note
 
 
 def test_the_h264_decoder_takes_two_1080p30_cameras_and_the_third_decodes_in_software():
@@ -148,7 +181,8 @@ def test_the_h264_decoder_takes_two_1080p30_cameras_and_the_third_decodes_in_sof
     assert plan.claim("a", cam) == ([{"decoder": "h264_v4l2m2m"}], None)
     assert plan.claim("b", cam)[0]
     ways, note = plan.claim("c", cam)
-    assert ways == [] and "decoder is full" in note and "H.264" in note
+    assert ways == [] and note == ("the hardware H.264 decoder is full (other cameras take 124 of its 124 megapixels "
+                                   "a second, this one needs 62): this camera decodes in software")
     # At 15 fps four fit; a camera that goes frees its share.
     plan.release("a")
     assert plan.claim("c", cam)[0]
@@ -246,10 +280,13 @@ def test_a_frame_is_converted_to_colour_once_and_its_grey_needs_no_conversion():
 
 class FakeProc:
     """An FFmpeg run: writes `frames` YUV4MPEG frames (one every `every` s), or
-    fails at once with an error."""
+    fails at once with an error; with `hang`, it then writes nothing more and
+    stays until it is killed (no frames at all: not even the header, which
+    FFmpeg writes with the first decoded frame)."""
 
-    def __init__(self, args, frames=0, error=None, every=0.01, w=8, h=4):
+    def __init__(self, args, frames=0, error=None, every=0.01, w=8, h=4, hang=False):
         self.args = args
+        self.hang = hang
         r_out, w_out = os.pipe()
         r_err, w_err = os.pipe()
         self.stdout = os.fdopen(r_out, "rb", buffering=1 << 16)
@@ -265,11 +302,14 @@ class FakeProc:
             if error:
                 self._err.write(error.encode() + b"\n")
                 return
-            self._out.write(f"YUV4MPEG2 W{w} H{h} F5:1 C420jpeg\n".encode())
+            if frames or not self.hang:
+                self._out.write(f"YUV4MPEG2 W{w} H{h} F5:1 C420jpeg\n".encode())
             for i in range(frames):
                 if self._stop.wait(every):
                     return
                 self._out.write(b"FRAME\n" + bytes([i % 256]) * (w * h * 3 // 2))
+            if self.hang:
+                self._stop.wait()
         except (BrokenPipeError, ValueError, OSError):
             pass
         finally:
@@ -324,6 +364,105 @@ def test_ffmpegs_errors_never_carry_the_cameras_login():
         src.close()
     assert capture.masked("open rtsp://u:p@cam/x and http://a:b@h/y") == "open rtsp://***:***@cam/x and http://***:***@h/y"
     assert capture.masked("tcp://10.0.0.9:554 failed") == "tcp://10.0.0.9:554 failed"
+
+
+def test_a_hardware_decoder_that_gives_no_picture_gives_way_to_software_within_the_first_frame_timeout():
+    # 2b4b0bca on the test server: its 4K H.264 camera went to the 1080p H.264
+    # decoder, which took the stream and gave nothing; the worker's 10 s wait
+    # for a frame ran out before the 20 s for a first one, and it connected
+    # again to the same decoder, and again.
+    runs, told = [], []
+
+    def popen(args, **kw):
+        runs.append(args)
+        return FakeProc(args, hang=True) if "-c:v" in args else FakeProc(args, frames=50)
+
+    src = FfmpegSource("rtsp://cam/live", "ffmpeg", 5, ways=[{"decoder": "h264_v4l2m2m"}], info=StreamInfo("h264", 8, 4, 13),
+                       popen=popen, first_frame_timeout=1.5, on_software=told.append)
+    src.start()
+    try:
+        t0 = time.monotonic()
+        frame, why = src.next(0, timeout=0.5)          # the worker's wait, shorter than the first frame's
+        assert why is None and frame is not None, why
+        assert 1.4 <= time.monotonic() - t0 < 6
+        assert len(runs) == 2 and "-skip_loop_filter" in runs[1] and src.describe() == "software H.264"
+        assert told == ["no picture in 1 s"]
+    finally:
+        src.close()
+
+
+def test_a_camera_that_gives_no_picture_or_stops_giving_them_says_so():
+    src = FfmpegSource("rtsp://cam/live", "ffmpeg", 5, popen=lambda args, **kw: FakeProc(args, hang=True), first_frame_timeout=1.0)
+    src.start()
+    try:
+        t0 = time.monotonic()
+        frame, why = src.next(0, timeout=0.3)
+        assert frame is None and why == "no picture in 1 s" and time.monotonic() - t0 >= 0.95
+    finally:
+        src.close()
+    # Frames, then none: after the worker's wait (not the first frame's).
+    src = FfmpegSource("rtsp://cam/live", "ffmpeg", 5, popen=lambda args, **kw: FakeProc(args, frames=3, hang=True),
+                       first_frame_timeout=30)
+    src.start()
+    try:
+        frame, why = src.next(0, timeout=5)
+        assert frame is not None
+        last = frame.seq
+        while True:
+            t0 = time.monotonic()
+            frame, why = src.next(last, timeout=1)
+            if frame is None:
+                break
+            last = frame.seq
+        assert why == "no frame for 1 s" and 0.9 <= time.monotonic() - t0 < 5
+    finally:
+        src.close()
+
+
+def test_the_manager_remembers_a_hardware_decoder_that_gave_a_camera_no_picture(tmp_path, monkeypatch):
+    from gateway.service.edge.manager import EdgeManager
+
+    root = pi4_root(tmp_path, coral=False, throttled=None)
+    device = hardware.Device("Raspberry Pi 4 Model B", "rpi4", 4, True, None, hardware.v4l2_decoders(root), PI_FFMPEG, [], None)
+    m = EdgeManager(SimpleNamespace(gateway_id="gw-1", engine_url=None), request=lambda *a, **k: (200, {}), device=device)
+    m.cameras = {"cam": {}}
+    stream = {"info": StreamInfo("h264", 1920, 1080, 25)}
+    probed = []
+    monkeypatch.setattr(capture, "ffmpeg_path", lambda: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(capture, "probe", lambda url, ffprobe=None, timeout=15.0, major=0: probed.append(url) or stream["info"])
+
+    class Source:
+        def __init__(self, url, ffmpeg, rate, ways, info, threads=2, major=0, on_software=None):
+            self.ways, self.info, self.threads, self.on_software = ways, info, threads, on_software
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(capture, "FfmpegSource", Source)
+    open_source = m.source_for("cam", "rtsp://cam/live")
+    first = open_source(5)
+    assert first.ways == [{"decoder": "h264_v4l2m2m"}] and first.threads == 2
+    assert m.decode_plan.usage()["h264"]["used_mpx"] == pytest.approx(51.8, abs=0.1)
+    # The decoder took the stream and gave nothing: software, and its share is free again.
+    first.on_software("no picture in 20 s")
+    note = m.decode_notes["cam"]
+    assert note == "the hardware H.264 decoder gave this camera no picture (no picture in 20 s): it decodes in software"
+    assert m.decode_plan.usage()["h264"]["used_mpx"] == 0
+    # The next connection: software at once, not the decoder again.
+    again = open_source(5)
+    assert again.ways == [] and again.on_software is None and m.decode_notes["cam"] == note
+    # The camera set to H.265 (it is probed at each connection): the hardware again.
+    stream["info"] = StreamInfo("hevc", 1920, 1080, 25)
+    third = open_source(5)
+    assert third.ways[0] == {"hwaccel": "drm"} and "cam" not in m.decode_notes and len(probed) == 3
+    # A 4K H.264 stream never goes to the H.264 decoder, and the console says why.
+    stream["info"] = StreamInfo("h264", 3840, 2160, 13)
+    fourth = open_source(5)
+    assert fourth.ways == [] and "(1920x1080 at most)" in m.decode_notes["cam"]
+    assert m.decode_plan.usage() == {"h264": {"used_mpx": 0, "budget_mpx": 124.4}, "hevc": {"used_mpx": 0, "budget_mpx": 497.7}}
+    # A probe that fails keeps what the stream carried last.
+    stream["info"] = None
+    assert open_source(5).info.width == 3840
 
 
 def test_a_working_hardware_decoder_is_kept():

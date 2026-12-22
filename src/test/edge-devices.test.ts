@@ -118,15 +118,19 @@ describe("scan results and camera state", () => {
     const hw = hardwareSummary({
       board: "Raspberry Pi 4 Model B Rev 1.5", kind: "rpi4", cores: 4, neon: true,
       decoders: [
-        { codec: "h264", device: "/dev/video10", usable: true, used: true, budget_mpx: 124.4 },
-        { codec: "hevc", device: "/dev/video19", usable: true, used: true, budget_mpx: 497.7 },
+        { codec: "h264", device: "/dev/video10", usable: true, used: true, budget_mpx: 124.4, max_size: "1920x1080" },
+        { codec: "hevc", device: "/dev/video19", usable: true, used: true, budget_mpx: 497.7, max_size: "4096x4096" },
       ],
       decoding: { h264: { used_mpx: 62.2, budget_mpx: 124.4 }, hevc: { used_mpx: 124.4, budget_mpx: 497.7 } },
       accelerators: [],
       notes: ["no AI accelerator: faces are found on the processor (NEON)"],
     });
-    expect(hw?.line).toBe("Raspberry Pi 4 Model B Rev 1.5 · NEON · hardware video decoding: H.264 1 of 2 1080p30 streams, "
-      + "H.265 2 of 8 1080p30 streams · no AI accelerator");
+    // Each decoder's biggest picture: a 4K H.264 camera is beyond a Raspberry Pi's H.264 decoder.
+    expect(hw?.line).toBe("Raspberry Pi 4 Model B Rev 1.5 · NEON · hardware video decoding: "
+      + "H.264 (up to 1920×1080) 1 of 2 1080p30 streams, H.265 (up to 4096×4096) 2 of 8 1080p30 streams · no AI accelerator");
+    // An agent before 1.0.103 says no size.
+    expect(hardwareSummary({ decoders: [{ codec: "h264", device: "/dev/video10", usable: true, used: true }] })?.line)
+      .toContain("hardware video decoding: H.264 · no AI accelerator");
     expect(hw?.notes).toHaveLength(1);
     expect(hardwareSummary({ accelerators: [{ kind: "edgetpu", name: "Coral USB Accelerator", tops: 4 }] })?.line)
       .toBe("AI accelerator: Coral USB Accelerator (4 TOPS)");

@@ -174,8 +174,8 @@ export interface DeviceHardware {
   /** ARM's SIMD instructions, which OpenCV and ONNX Runtime use. */
   neon?: boolean;
   memory_mb?: number;
-  /** Its hardware video decoders (V4L2); `used` when the gateway decodes with it. */
-  decoders?: { codec: string; device: string; usable: boolean; used: boolean; budget_mpx?: number }[];
+  /** Its hardware video decoders (V4L2); `used` when the gateway decodes with it; the biggest picture it takes ("1920x1080"; agents from 1.0.103). */
+  decoders?: { codec: string; device: string; usable: boolean; used: boolean; budget_mpx?: number; max_size?: string }[];
   /** FFmpeg's version, or null when it has none. */
   ffmpeg?: string | null;
   accelerators?: { kind: string; name: string; bus?: string; tops?: number; usb_mbps?: number; device?: string }[];

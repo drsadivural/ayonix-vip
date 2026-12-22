@@ -784,27 +784,44 @@ class EdgeManager:
         plan = self.decode_plan
         major = capture.major_version((device.ffmpeg or {}).get("version"))
         ffprobe = (device.ffmpeg or {}).get("ffprobe")
+        # The stream as last probed, and a hardware decoder that gave it no picture.
         known: Dict[str, Any] = {}
 
         def open_source(rate: float):
-            # What the stream carries, once: its codec decides the decoder.
-            if "info" not in known:
-                info = capture.probe(url, ffprobe, major=major)
-                if info is None:
-                    # Unknown codec: software, for now; asked again at the next connection.
-                    ways, note = [], None
-                else:
-                    known["info"] = info
-            info = known.get("info")
+            # What the stream carries, at each connection (the camera's settings
+            # may have changed): its codec and size decide the decoder.
+            info = capture.probe(url, ffprobe, major=major) or known.get("info")
             if info is not None:
+                known["info"] = info
+            stream = (info.codec, info.width, info.height) if info is not None else None
+            failed = known.get("failed")
+            if info is None:
+                # Unknown codec: software, for now; asked again at the next connection.
+                plan.release(camera_id)
+                ways, note = [], None
+            elif failed and failed[0] == stream:
+                plan.release(camera_id)
+                ways, note = [], failed[1]
+            else:
                 ways, note = plan.claim(camera_id, info)
             if note:
                 self.decode_notes[camera_id] = note
             else:
                 self.decode_notes.pop(camera_id, None)
+
+            def gave_up(why: str) -> None:
+                # The hardware gave this stream no picture: software from now on,
+                # for this stream, and its share of the decoder for other cameras.
+                text = (f"the hardware {capture.codec_name(info.codec)} decoder gave this camera no picture "
+                        f"({why[:120]}): it decodes in software")
+                known["failed"] = (stream, text)
+                plan.release(camera_id)
+                self.decode_notes[camera_id] = text
+
             # Software decoding: two threads a stream while the cores go round.
             threads = max(1, min(capture.SOFTWARE_THREADS, int(device.cores) // max(1, len(self.cameras))))
-            src = capture.FfmpegSource(url, ffmpeg, rate, ways, info, threads=threads, major=major)
+            src = capture.FfmpegSource(url, ffmpeg, rate, ways, info, threads=threads, major=major,
+                                       on_software=gave_up if ways else None)
             src.start()
             return src
 

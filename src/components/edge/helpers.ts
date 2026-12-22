@@ -166,7 +166,7 @@ export function hardwareSummary(hw: DeviceHardware | undefined | null): { line: 
   if (decoders.length) {
     const each = decoders.map((d) => {
       const use = hw.decoding?.[d.codec];
-      const name = CODEC[d.codec] ?? d.codec;
+      const name = `${CODEC[d.codec] ?? d.codec}${d.max_size ? ` (up to ${d.max_size.replace("x", "×")})` : ""}`;
       if (!use || !use.budget_mpx) return name;
       return `${name} ${Math.round((use.used_mpx / P1080_30) * 10) / 10} of ${Math.round(use.budget_mpx / P1080_30)} 1080p30 streams`;
     });

@@ -8,9 +8,10 @@ second. Here the FFmpeg program decodes it instead:
 
   * in hardware where the device has a decoder for the stream's codec (a
     Raspberry Pi 4: H.264 through V4L2 M2M, HEVC through its DRM
-    acceleration), as long as the decoder has room: each board's decoders
-    get through so many pixels a second in all (DecodePlan), and a camera
-    beyond that decodes in software, lightly, rather than slow every camera;
+    acceleration), as long as the decoder takes its picture (the Pi's H.264
+    decoder no bigger than 1080p) and has room: each board's decoders get
+    through so many pixels a second in all (DecodePlan), and a camera beyond
+    that decodes in software, lightly, rather than slow every camera;
   * in software otherwise, without the loop filter (the picture is a little
     blockier, a third quicker to decode; faces are found the same);
   * and only the frames wanted leave FFmpeg (its fps filter): a few a second
@@ -19,8 +20,9 @@ second. Here the FFmpeg program decodes it instead:
     no conversion) tells whether anything moved (MotionGate).
 
 FFmpeg writes YUV4MPEG frames to a pipe; a thread reads them as they come,
-keeping the newest (FfmpegSource). If a hardware way fails (a decoder in
-use, an FFmpeg that cannot drive it), the next one is tried, and software
+keeping the newest (FfmpegSource). If a hardware way fails or gives no
+picture in FIRST_FRAME_TIMEOUT (a decoder in use, an FFmpeg that cannot
+drive it, a stream it does not take), the next one is tried, and software
 last. Without FFmpeg, OpenCV reads the stream as before (worker.py).
 """
 from __future__ import annotations
@@ -34,7 +36,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from .streams import without_login
 
@@ -147,28 +149,62 @@ def probe(url: str, ffprobe: Optional[str] = None, timeout: float = 15.0, major:
     return parse_probe(done.stdout) if done.returncode == 0 else None
 
 
+def too_big(hw: Dict[str, Any], info: StreamInfo) -> bool:
+    """Whether the stream's picture is bigger than the decoder takes."""
+    if not (info.width and info.height):
+        return False
+    w, h, px = hw.get("max_width"), hw.get("max_height"), hw.get("max_pixels")
+    return bool((w and info.width > w) or (h and info.height > h) or (px and info.width * info.height > px))
+
+
 class DecodePlan:
     """The device's hardware decoders, shared out between its cameras: each
-    gets the hardware while what all of them decode stays within what the
-    decoder gets through (megapixels a second, hardware.DECODE_BUDGET)."""
+    gets the hardware when the decoder takes its picture (hardware.DECODER_LIMITS)
+    and what all of them decode stays within what the decoder gets through
+    (megapixels a second, hardware.DECODE_BUDGET)."""
 
     def __init__(self, codecs: Dict[str, Dict[str, Any]]):
         self.codecs = codecs
         self._used: Dict[str, Tuple[str, float]] = {}   # camera -> (codec, Mpx/s)
         self._lock = threading.Lock()
 
+    def _better(self, info: StreamInfo, size: str = "") -> str:
+        """What to set the camera to for it to decode in hardware."""
+        hevc = info.codec == "h264" and "hevc" in self.codecs
+        if size:
+            return f"set the camera to {size}{' or to H.265' if hevc else ' or less'} to decode it in hardware"
+        return f"set the camera to a lower frame rate{' or to H.265' if hevc else ''} to decode it in hardware"
+
     def claim(self, camera_id: str, info: Optional[StreamInfo]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
         """The hardware ways to try for this camera (in order; [] for software),
-        and why it has none when the device has a decoder for its codec."""
+        and why it has none when the device has a hardware decoder for it."""
         with self._lock:
             self._used.pop(camera_id, None)
-            if info is None or info.codec not in self.codecs:
+            if info is None:
+                return [], None
+            name = codec_name(info.codec)
+            if info.codec not in self.codecs:
+                if info.codec == "h264" and "hevc" in self.codecs:
+                    # A Raspberry Pi 5: HEVC in hardware, H.264 only in software.
+                    return [], ("this board has no hardware H.264 decoder: this camera decodes in software; "
+                                "set the camera to H.265 to decode it in hardware")
                 return [], None
             hw = self.codecs[info.codec]
+            budget = hw["budget_mpx"]
+            if too_big(hw, info):
+                size = hw.get("max_size") or f"{hw.get('max_width')}x{hw.get('max_height')}"
+                return [], (f"{info.width}x{info.height} {name} is bigger than the hardware {name} decoder takes "
+                            f"({size} at most): this camera decodes in software; {self._better(info, size)}")
+            if info.mpx > budget * 1.02:
+                rate = f" at {info.fps:g} fps" if info.fps > 0 else ""
+                return [], (f"{info.width}x{info.height} {name}{rate} ({round(info.mpx)} megapixels a second) "
+                            f"is more than the hardware {name} decoder gets through ({round(budget)}): "
+                            f"this camera decodes in software; {self._better(info)}")
             used = sum(m for c, m in self._used.values() if c == info.codec)
-            if used + info.mpx > hw["budget_mpx"] * 1.02:
-                return [], (f"the hardware {codec_name(info.codec)} decoder is full "
-                            f"({round(used)} of {round(hw['budget_mpx'])} megapixels a second): this camera decodes in software")
+            if used + info.mpx > budget * 1.02:
+                return [], (f"the hardware {name} decoder is full (other cameras take {round(used)} of its "
+                            f"{round(budget)} megapixels a second, this one needs {round(info.mpx)}): "
+                            f"this camera decodes in software")
             self._used[camera_id] = (info.codec, info.mpx)
             return list(hw["ways"]), None
 
@@ -322,13 +358,15 @@ class FfmpegSource:
     """A camera's frames from FFmpeg: the newest one, `rate` a second.
 
     `ways` are the hardware ways to decode it, tried in order; software is
-    always the last. The rate can be changed (live view wants more frames):
+    always the last, and `on_software(why)` is told when the hardware ways
+    are used up. The rate can be changed (live view wants more frames):
     FFmpeg is started again for it, at once to go up, after RATE_DOWN_AFTER
     to come down."""
 
     def __init__(self, url: str, ffmpeg: str, rate: float, ways: Optional[List[Dict[str, Any]]] = None,
                  info: Optional[StreamInfo] = None, max_width: int = MAX_WIDTH, threads: int = SOFTWARE_THREADS,
-                 popen: Any = None, first_frame_timeout: float = FIRST_FRAME_TIMEOUT, major: int = 0):
+                 popen: Any = None, first_frame_timeout: float = FIRST_FRAME_TIMEOUT, major: int = 0,
+                 on_software: Optional[Callable[[str], None]] = None):
         self.url = url
         self.ffmpeg = ffmpeg
         self.major = major
@@ -337,6 +375,7 @@ class FfmpegSource:
         self.threads = threads
         self._ways: List[Optional[Dict[str, Any]]] = [dict(w) for w in (ways or [])] + [None]
         self._way_index = 0
+        self._on_software = on_software
         self._popen = popen or subprocess.Popen
         self._first_timeout = first_frame_timeout
         self._rate = float(rate)
@@ -480,14 +519,17 @@ class FfmpegSource:
 
     def next(self, after: int, timeout: float = STALL_TIMEOUT) -> Tuple[Optional[Frame], Optional[str]]:
         """The newest frame after frame number `after`, waiting for one, or
-        (None, why) when the stream stopped. A hardware way that gives no
-        first frame, or fails, is dropped for the next one here."""
+        (None, why) when the stream stopped. Until the running FFmpeg's first
+        frame, the wait is FIRST_FRAME_TIMEOUT's (connecting takes a while),
+        not `timeout`'s; a hardware way that gives no first frame in it, or
+        fails, is dropped for the next one here."""
         deadline = time.monotonic() + timeout
         while True:
             with self._cv:
+                until = deadline if self._got_frame else max(deadline, self.started_at + self._first_timeout)
                 self._cv.wait_for(lambda: self._closed or self._ended is not None or
                                   (self._frame is not None and self._frame.seq > after),
-                                  timeout=max(0.0, min(1.0, deadline - time.monotonic())))
+                                  timeout=max(0.0, min(1.0, until - time.monotonic())))
                 if self._closed:
                     return None, "closed"
                 frame = self._frame
@@ -499,19 +541,26 @@ class FfmpegSource:
                 # FFmpeg has stopped: its last words say why (they come a moment after).
                 self._drainer.join(1.0)
             now = time.monotonic()
-            waited_first = not got and now - self.started_at > self._first_timeout
-            if (ended is not None or waited_first) and not got and self.hardware:
+            no_picture = not got and now - self.started_at >= self._first_timeout
+            if (ended is not None or no_picture) and not got and self.hardware:
                 # This hardware way gives nothing here: the next one.
-                why = self.last_error() or ended or "no picture"
+                why = self.last_error() or ended or "no picture in %d s" % int(self._first_timeout)
                 logger.warning("%s: %s failed (%s); trying the next way", self.url_label(), self.describe(), why)
                 self._way_index += 1
                 self._stop_proc()
+                if not self.hardware and self._on_software is not None:
+                    try:
+                        self._on_software(why)
+                    except Exception:  # pragma: no cover - the manager's bookkeeping
+                        logger.exception("on_software")
                 self._spawn()
                 deadline = time.monotonic() + timeout
                 continue
             if ended is not None:
                 return None, self.last_error() or ended
-            if now >= deadline:
+            if no_picture:
+                return None, "no picture in %d s" % int(self._first_timeout)
+            if got and now >= deadline:
                 return None, "no frame for %d s" % int(timeout)
 
     def url_label(self) -> str:
