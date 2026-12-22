@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useGateways, type Gateway } from "@/hooks/useGateways";
 import { BUILTIN_ENGINE_AGENT, KIND_LABEL, agentAtLeast, type EdgeKind, type SystemState } from "@/lib/edgeInstall";
 import { AgentUpdateButton } from "@/components/edge/AgentUpdateButton";
+import { hardwareSummary } from "@/components/edge/helpers";
 
 /** Older than this, a reading is shown as the last one, not as now. */
 const STALE_MS = 3 * 60_000;
@@ -81,6 +82,20 @@ function Readings({ sys }: { sys: SystemState }) {
   );
 }
 
+/** The board, its video decoders and accelerators (agents from 1.0.102), and what needs doing about them. */
+function Hardware({ device }: { device: Gateway }) {
+  const hw = hardwareSummary(device.capabilities?.hardware);
+  if (!hw) return null;
+  return (
+    <div className="mt-3 space-y-1" data-testid="gateway-hardware">
+      <p className="text-xs text-muted-foreground">{hw.line}</p>
+      {hw.notes.map((n) => (
+        <p key={n} className="text-xs text-warning">{n}</p>
+      ))}
+    </div>
+  );
+}
+
 function GatewayRow({ device }: { device: Gateway }) {
   const sys = device.stats?.system;
   const online = device.status === "ONLINE";
@@ -109,6 +124,7 @@ function GatewayRow({ device }: { device: Gateway }) {
       {sys && !sys.error ? (
         <div className={stale ? "opacity-60" : undefined}>
           <Readings sys={sys} />
+          <Hardware device={device} />
         </div>
       ) : (
         <p className="text-xs text-muted-foreground">

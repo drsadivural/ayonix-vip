@@ -23,7 +23,8 @@
 #               replaced (supabase/functions/_shared/edition.ts,
 #               inference-server/app/edition.py, written here)
 #   images      ours and the Supabase services', saved, so the install needs
-#               no registry (docker save)
+#               no registry (docker save), their layers recompressed with
+#               zstd (repack-images.py): a third smaller, the same images
 #   the Ayonix FRS engine package (--engine), the installers for Ubuntu and
 #   Windows (packaging/linux, packaging/windows, deploy/windows) and the
 #   user manual (docs/customer)
@@ -39,10 +40,14 @@
 #   --manual-pdf F  the user manual as a PDF, to ship beside its HTML (default:
 #                   printed here from the HTML by Chromium, in a container)
 #   --out DIR       where the package goes (default: ./dist-package)
+#   --zstd-level N  how hard the images' layers are compressed, 1-19 (default 19)
+#   --no-exe        no Windows setup program
 #   --keep          keep the work folder
 #
-# The package is a folder, ayonix-frs-<version>/, and two archives of it:
-# .tar.gz for Linux, .zip for Windows (when zip is installed).
+# The package is a folder, ayonix-frs-<version>/, two archives of it (.tar.gz
+# for Linux, .zip for Windows when zip is installed) and the Windows setup
+# program, AyonixFRS-Setup-<version>.exe (packaging/windows/setup.nsi, built
+# with NSIS in a container; it holds the whole package).
 # ──────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -58,6 +63,8 @@ ARCFACE_FROM=""
 MANUAL_PDF=""
 OUT="$PWD/dist-package"
 KEEP=""
+ZSTD_LEVEL=19
+EXE=1
 DENO_IMAGE="denoland/deno:alpine-2.5.6"
 
 while [ $# -gt 0 ]; do
@@ -67,12 +74,15 @@ while [ $# -gt 0 ]; do
     --arcface) ARCFACE_FROM="$2"; shift 2;;
     --manual-pdf) MANUAL_PDF="$2"; shift 2;;
     --out) OUT="$2"; shift 2;;
+    --zstd-level) ZSTD_LEVEL="$2"; shift 2;;
+    --no-exe) EXE=""; shift;;
     --keep) KEEP=1; shift;;
-    -h|--help) sed -n '2,45p' "$0"; exit 0;;
+    -h|--help) sed -n '2,52p' "$0"; exit 0;;
     *) die "unknown option $1 (--help)";;
   esac
 done
 [[ "$VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z.-]*$ ]] || die "--version: letters, digits, dots and dashes only"
+[[ "$ZSTD_LEVEL" =~ ^([1-9]|1[0-9])$ ]] || die "--zstd-level: 1 to 19"
 for tool in docker tar gzip sha256sum python3; do command -v "$tool" >/dev/null || die "$tool is needed"; done
 docker info >/dev/null 2>&1 || die "Docker is not running (or this user may not use it: sudo)"
 [ "$(uname -m)" = x86_64 ] || die "build on an x86-64 machine: the engine and the customers' servers are x86-64"
@@ -207,9 +217,20 @@ while read -r image; do
   docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image" >/dev/null
   IMAGES+=("$image")
 done < <(sed -n 's/^ *image: *\([^ ]*\).*/\1/p' "$STAGE/compose.yml" | grep -v '^ayonix-frs/' | sort -u)
-mkdir -p "$PKG"
-docker save "${IMAGES[@]}" | { if command -v pigz >/dev/null; then pigz -6; else gzip -6; fi; } > "$PKG/images.tar.gz"
-say "${#IMAGES[@]} images, $(du -h "$PKG/images.tar.gz" | cut -f1)"
+mkdir -p "$PKG" "$WORK/images"
+docker save "${IMAGES[@]}" | tar -xf - -C "$WORK/images"
+say "${#IMAGES[@]} images, $(du -sh "$WORK/images" | cut -f1) as Docker saves them"
+step "Recompressing the images' layers (zstd -$ZSTD_LEVEL: 10 to 30 minutes)"
+if command -v zstd >/dev/null; then
+  python3 "$HERE/repack-images.py" "$WORK/images" --level "$ZSTD_LEVEL"
+else
+  docker run --rm -v "$WORK/images:/img" -v "$HERE/repack-images.py:/repack-images.py:ro" ubuntu:24.04 sh -c \
+    "apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends python3 zstd >/dev/null &&
+     python3 /repack-images.py /img --level $ZSTD_LEVEL"
+fi
+tar -C "$WORK/images" -cf "$PKG/images.tar" .
+rm -rf "$WORK/images"
+say "images.tar: $(du -h "$PKG/images.tar" | cut -f1)"
 
 # ── 6. The engine package ──────────────────────────────────
 if [ -n "$ENGINE_FROM" ]; then
@@ -246,6 +267,9 @@ cp "$HERE/windows/INSTALL-WINDOWS.cmd" "$PKG/INSTALL-WINDOWS.cmd"
 for f in keep-running.ps1 machine-id.ps1 open-port.ps1 watch-port.ps1; do
   cp "$SRC/deploy/windows/$f" "$PKG/windows/"
 done
+for f in Uninstall-AyonixFRS.ps1 Show-SignIn.ps1 lock-folder.ps1; do
+  cp "$HERE/windows/$f" "$PKG/windows/"
+done
 python3 "$HERE/manual.py" "$SRC/docs/customer/USER-MANUAL.md" "$PKG/docs/User-Manual.html" --version "$VERSION"
 cp "$SRC/docs/customer/USER-MANUAL.md" "$PKG/docs/User-Manual.md"
 if [ -n "$MANUAL_PDF" ]; then
@@ -263,7 +287,8 @@ cat > "$PKG/README.txt" <<EOF
 Ayonix FRS $VERSION: face recognition server, for your own PC.
 
   Ubuntu 22.04 or 24.04:   sudo ./install.sh
-  Windows 10 or 11:        right-click INSTALL-WINDOWS.cmd, Run as administrator
+  Windows 10 or 11:        AyonixFRS-Setup-$VERSION.exe (the setup program),
+                           or right-click INSTALL-WINDOWS.cmd, Run as administrator
 
 The user manual: docs/User-Manual.html (or .pdf). It covers installing,
 signing in, the licence (send this machine's code to Ayonix), cameras, AI boxes,
@@ -281,5 +306,29 @@ if command -v zip >/dev/null; then
   say "$OUT/$NAME-x64.zip  $(du -h "$OUT/$NAME-x64.zip" | cut -f1)"
 fi
 docker image rm "ayonix-frs/server:$TAG" "ayonix-frs/web:$TAG" >/dev/null 2>&1 || true
+
+# ── 9. The Windows setup program ───────────────────────────
+# NSIS holds at most 2 GiB, the program's own few hundred kB included.
+pkg_bytes="$(du -sb "$PKG" | cut -f1)"
+if [ -n "$EXE" ] && [ "$pkg_bytes" -gt 2100000000 ]; then
+  say "warning: no setup program: the package is $pkg_bytes bytes, more than NSIS holds (2 GiB). Customers use the .zip and INSTALL-WINDOWS.cmd."
+  EXE=""
+fi
+if [ -n "$EXE" ]; then
+  step "The Windows setup program (NSIS)"
+  # Windows wants four numbers for a program's version.
+  vi="$(printf '%s' "$VERSION" | grep -oE '^[0-9]+(\.[0-9]+){0,3}' || true)"
+  while [ -n "$vi" ] && [ "$(printf '%s' "$vi" | tr -cd . | wc -c)" -lt 3 ]; do vi="$vi.0"; done
+  [ -n "$vi" ] || vi=0.0.0.0
+  EXE_NAME="AyonixFRS-Setup-$VERSION.exe"
+  mkdir -p "$WORK/nsis"
+  cp "$HERE/windows/setup.nsi" "$WORK/nsis/"
+  cp "$REPO/public/favicon.ico" "$WORK/nsis/ayonix.ico"
+  docker run --rm -v "$OUT:/out" -v "$WORK/nsis:/nsis:ro" ubuntu:24.04 sh -c \
+    "apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends nsis >/dev/null &&
+     makensis -V2 -DVERSION='$VERSION' -DVIVERSION='$vi' -DPKG='/out/$NAME' -DOUTFILE='/out/$EXE_NAME' -DICON=/nsis/ayonix.ico /nsis/setup.nsi" \
+    || die "the setup program could not be built"
+  say "$OUT/$EXE_NAME  $(du -h "$OUT/$EXE_NAME" | cut -f1) (not signed: Windows SmartScreen asks before it runs)"
+fi
 say ""
 say "Package: $PKG"

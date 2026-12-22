@@ -5,7 +5,7 @@
 import { Cpu, HardDrive, Router } from "lucide-react";
 import type { CameraProbe, Gateway, GatewayCommand, InstallAction, InstallJob } from "@/hooks/useGateways";
 import type { CameraRow } from "@/hooks/useCameras";
-import type { CameraRunStats, EdgeKind } from "@/lib/edgeInstall";
+import type { CameraRunStats, DeviceHardware, EdgeKind } from "@/lib/edgeInstall";
 
 export const KIND_ICON: Record<EdgeKind, React.ElementType> = { aibox: Cpu, nvr: HardDrive, gateway: Router };
 
@@ -18,9 +18,12 @@ export function cameraState(stats: CameraRunStats | undefined, online: boolean):
     // What the camera sends, when the device says (it caps live view), then
     // how often faces are looked for. Older agents report only the latter.
     if (stats.source_fps) {
+      // How it is decoded, where the device says (a Raspberry Pi's hardware decoder, or software).
+      const how = stats.decoder ? ` (${stats.decoder.startsWith("hardware") ? "hardware decoding" : "software decoding"})` : "";
+      const note = stats.decode_note ? ` · ${stats.decode_note}` : "";
       return {
-        label: `running · camera ${stats.source_fps} fps${stats.fps ? ` · ${stats.fps} face searches/s` : ""}`,
-        tone: "ok",
+        label: `running · camera ${stats.source_fps} fps${how}${stats.fps ? ` · ${stats.fps} face searches/s` : ""}${note}`,
+        tone: stats.decode_note ? "warn" : "ok",
       };
     }
     return { label: `running${stats.fps ? ` · ${stats.fps} fps` : ""}`, tone: "ok" };
@@ -147,4 +150,33 @@ export function installProblem(job: InstallJob | null | undefined, startError: s
       "If it is not in your list, sign in to it and run sudo ayonix-gateway unpair, then add it again.";
   }
   return null;
+}
+
+const CODEC: Record<string, string> = { h264: "H.264", hevc: "H.265" };
+/** One 1080p30 camera, in megapixels a second: how decoders' room is told. */
+const P1080_30 = (1920 * 1080 * 30) / 1e6;
+
+/** What a device has for video and faces, in a line, and what it says needs doing. */
+export function hardwareSummary(hw: DeviceHardware | undefined | null): { line: string; notes: string[] } | null {
+  if (!hw || hw.error) return null;
+  const parts: string[] = [];
+  if (hw.board) parts.push(hw.board);
+  if (hw.neon) parts.push("NEON");
+  const decoders = (hw.decoders ?? []).filter((d) => d.used);
+  if (decoders.length) {
+    const each = decoders.map((d) => {
+      const use = hw.decoding?.[d.codec];
+      const name = `${CODEC[d.codec] ?? d.codec}${d.max_size ? ` (up to ${d.max_size.replace("x", "×")})` : ""}`;
+      if (!use || !use.budget_mpx) return name;
+      return `${name} ${Math.round((use.used_mpx / P1080_30) * 10) / 10} of ${Math.round(use.budget_mpx / P1080_30)} 1080p30 streams`;
+    });
+    parts.push(`hardware video decoding: ${each.join(", ")}`);
+  } else if ((hw.decoders ?? []).length) {
+    parts.push("hardware video decoders not in use");
+  }
+  const accel = hw.accelerators ?? [];
+  parts.push(accel.length
+    ? `AI accelerator: ${accel.map((a) => `${a.name}${a.tops ? ` (${a.tops} TOPS)` : ""}`).join(", ")}`
+    : "no AI accelerator");
+  return { line: parts.join(" · "), notes: hw.notes ?? [] };
 }

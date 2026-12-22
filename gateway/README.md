@@ -131,10 +131,54 @@ Configuration is stored in `config.json` in the service's state directory —
 }
 ```
 
+## Cameras on a small board (Raspberry Pi)
+
+What fills a Raspberry Pi is decoding its cameras' video, not finding faces:
+OpenCV decodes every frame of a stream in software, and one 1080p30 H.265
+stream takes two or three of a Raspberry Pi 4's four cores. So on a small
+board, or any device with hardware video decoders, the agent decodes with
+the FFmpeg program instead (`service/edge/capture.py`):
+
+| | |
+|---|---|
+| Hardware decoding | A Raspberry Pi 4 has an H.264 decoder (V4L2 M2M, `/dev/video10`: about **1080p60 in all**, so two 1080p30 cameras, and **no picture bigger than 1920x1080**) and an HEVC one (`/dev/video19`, **4Kp60**: eight 1080p30 cameras, or two 4K ones). Each camera gets the decoder for its codec when the decoder takes its picture and has room; a camera beyond that decodes in software and the console says why and what to set the camera to. A hardware decoder that gives a camera no picture in 20 s is dropped for software. A Raspberry Pi 5 has the HEVC decoder only. |
+| Only the frames wanted | FFmpeg hands on 5 frames a second for faces (more while somebody watches the camera: 15 on a small board), not the camera's 25 or 30; each is turned into colour only if it is used. |
+| Searching only when something moved | A frame where nothing moved and nobody is being followed is not searched for faces, though one is at least every 2 seconds (`MotionGate`). |
+| Smaller searches | On a small board frames are searched at 640 px (faces from about 40 px in a 1080p frame), and OpenCV's threads are shared out between the cameras, one camera's search to a core. |
+| Software decoding, lighter | Without the loop filter (a little blockier, a third quicker), two threads a stream. |
+
+**For four 1080p30 cameras on a Raspberry Pi 4, set them to H.265** (in each
+camera's video settings): all four then decode in hardware. In H.264 only two
+fit its decoder at 30 fps; at 15 fps, four do. **A 4K camera in H.264 always
+decodes in software** on a Raspberry Pi (its H.264 decoder stops at 1080p):
+set it to H.265, or its main stream to 1920x1080. One 4K H.264 stream in
+software takes about a third of a Raspberry Pi 4's processor; it cannot
+take four.
+
+A Raspberry Pi 4 has **no NPU** and no "TOPS" of its own: besides the video
+decoders, what it has for faces is its Cortex-A72 cores' NEON instructions,
+which OpenCV and ONNX Runtime use. An accelerator is an add-on: a Coral USB
+Accelerator (Edge TPU, 4 TOPS) on a USB 3 port; a Raspberry Pi 5 takes a
+Hailo-8L (13 TOPS) on PCIe. The agent reports one when it is attached (the
+console's dashboard, Gateways); with its decoding in hardware, a Raspberry
+Pi 4 finds faces for four cameras on its cores.
+
+The service account needs the `video` and `render` groups for the decoders
+(the installer gives them; run it again on a device installed before). The
+console's dashboard shows what each device has and uses; each camera's line
+(Cameras, Devices) says how its stream is decoded.
+
+| Setting (environment) | |
+|---|---|
+| `AYONIX_EDGE_DECODER` | `auto` (default), `ffmpeg` (also on a PC), `opencv` (as before) |
+| `AYONIX_EDGE_DETECT_SIDE` | how large frames are searched, in pixels (default 640 on a small board, 960 otherwise) |
+| `AYONIX_EDGE_PREVIEW_FPS` | live view's frames a second (default 15 on a small board, 25 otherwise) |
+| `AYONIX_EDGE_FFMPEG` | the FFmpeg program to use |
+
 ## System Requirements
 
-- **OS**: Windows 10+, macOS 12+, Linux x86_64 with systemd (Ubuntu 22.04+, Debian 12)
-- **CPU**: Any x86_64 (no GPU required)
+- **OS**: Windows 10+, macOS 12+, Linux with systemd (Ubuntu 22.04+, Debian 12, Raspberry Pi OS 12)
+- **CPU**: Any x86_64, or 64-bit ARM (Raspberry Pi 4 or 5; no GPU required)
 - **RAM**: 256 MB
 - **Network**: Outbound HTTPS to Ayonix SaaS, LAN access to IP cameras
 - **Dependencies**: FFmpeg (bundled with installer)
