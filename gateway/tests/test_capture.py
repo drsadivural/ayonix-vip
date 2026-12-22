@@ -311,6 +311,21 @@ def test_a_hardware_way_that_fails_gives_way_to_the_next_and_software_last():
         src.close()
 
 
+def test_ffmpegs_errors_never_carry_the_cameras_login():
+    url = "rtsp://admin:s3cret%40pw@10.0.0.9:554/Streaming/Channels/101"
+    src = FfmpegSource(url, "ffmpeg", 5, popen=lambda args, **kw: FakeProc(
+        args, error=f"[tcp @ 0x5588] Connection to tcp://10.0.0.9:554 failed: Connection refused\n{url}: Connection refused"))
+    src.start()
+    try:
+        frame, why = src.next(0, timeout=3)
+        assert frame is None
+        assert "s3cret" not in why and "admin" not in why and "10.0.0.9:554/Streaming" in why
+    finally:
+        src.close()
+    assert capture.masked("open rtsp://u:p@cam/x and http://a:b@h/y") == "open rtsp://***:***@cam/x and http://***:***@h/y"
+    assert capture.masked("tcp://10.0.0.9:554 failed") == "tcp://10.0.0.9:554 failed"
+
+
 def test_a_working_hardware_decoder_is_kept():
     src = FfmpegSource("rtsp://cam/live", "ffmpeg", 5, ways=[{"decoder": "h264_v4l2m2m"}], info=StreamInfo("h264", 8, 4, 30),
                        popen=lambda args, **kw: FakeProc(args, frames=50))

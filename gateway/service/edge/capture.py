@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -35,7 +36,20 @@ import time
 from collections import deque
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
+from .streams import without_login
+
 logger = logging.getLogger("ayonix.edge.capture")
+
+# A login in an address: FFmpeg's messages may quote the camera's.
+_LOGIN = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*://)[^/@\s]*@", re.I)
+
+
+def masked(text: str, url: str = "") -> str:
+    """`text` without any camera login in it: FFmpeg's errors quote the address
+    they could not open, and they go to the server with the camera's state."""
+    if url:
+        text = text.replace(url, without_login(url))
+    return _LOGIN.sub(lambda m: m.group("scheme") + "***:***@", text)
 
 # The widest frame handed on: wider streams (4K) are scaled down to it by
 # FFmpeg. Faces are cropped from it, so not narrower than a 1080p frame.
@@ -336,6 +350,7 @@ class FfmpegSource:
         self._ended: Optional[str] = None
         self._closed = False
         self._errors: Deque[str] = deque(maxlen=5)
+        self._drainer: Optional[threading.Thread] = None
         self.restarts = 0
         self.started_at = 0.0
         self._got_frame = False
@@ -376,13 +391,14 @@ class FfmpegSource:
             self._proc = proc
         self._thread = threading.Thread(target=self._pump, args=(proc,), daemon=True, name="edge-ffmpeg")
         self._thread.start()
-        threading.Thread(target=self._drain, args=(proc,), daemon=True, name="edge-ffmpeg-log").start()
+        self._drainer = threading.Thread(target=self._drain, args=(proc,), daemon=True, name="edge-ffmpeg-log")
+        self._drainer.start()
 
     def _drain(self, proc: Any) -> None:
         """FFmpeg's error messages (the last few are kept, for the stats)."""
         try:
             for raw in iter(proc.stderr.readline, b""):
-                text = raw.decode("utf-8", "replace").strip()
+                text = masked(raw.decode("utf-8", "replace").strip(), self.url)
                 if text:
                     self._errors.append(text[:300])
         except Exception:
@@ -479,6 +495,9 @@ class FfmpegSource:
                     return frame, None
                 ended = self._ended
                 got = self._got_frame
+            if ended is not None and self._drainer is not None:
+                # FFmpeg has stopped: its last words say why (they come a moment after).
+                self._drainer.join(1.0)
             now = time.monotonic()
             waited_first = not got and now - self.started_at > self._first_timeout
             if (ended is not None or waited_first) and not got and self.hardware:
@@ -496,8 +515,6 @@ class FfmpegSource:
                 return None, "no frame for %d s" % int(timeout)
 
     def url_label(self) -> str:
-        from .streams import without_login
-
         return without_login(self.url)
 
 
