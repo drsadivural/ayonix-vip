@@ -43,6 +43,9 @@
 #                   AYONIX_LICENSE_KEYS); its modelRoot encrypts the models and
 #                   signs the container. Make one once: pack-models.py --keygen-root
 #   --model-root H  the 32-byte model root as hex, instead of the keys file's
+#   --arcface-pack F  a models.AyonixMLW already packed and signed on another
+#                   machine (so the signing key stays off this build host);
+#                   needs --model-root to embed in the engine. Overrides --arcface.
 #   --plain-models  ship the models in the clear even when a root is set
 #   --manual-pdf F  the user manual as a PDF, to ship beside its HTML (default:
 #                   printed here from the HTML by Chromium, in a container)
@@ -67,6 +70,7 @@ REPO="$(cd "$HERE/.." && pwd)"
 VERSION="$(date -u +%Y.%m.%d)"
 ENGINE_FROM=""
 ARCFACE_FROM=""
+ARCFACE_PACK=""
 MANUAL_PDF=""
 OUT="$PWD/dist-package"
 KEEP=""
@@ -82,6 +86,7 @@ while [ $# -gt 0 ]; do
     --version) VERSION="$2"; shift 2;;
     --engine) ENGINE_FROM="$2"; shift 2;;
     --arcface) ARCFACE_FROM="$2"; shift 2;;
+    --arcface-pack) ARCFACE_PACK="$2"; shift 2;;
     --manual-pdf) MANUAL_PDF="$2"; shift 2;;
     --out) OUT="$2"; shift 2;;
     --zstd-level) ZSTD_LEVEL="$2"; shift 2;;
@@ -138,7 +143,10 @@ EOF
 # image (compiled to machine code with the licence, so it is not readable).
 ENCRYPT_MODELS=""
 if [ -z "$PLAIN_MODELS" ]; then
-  MODEL_ROOT_HEX="$(AYONIX_MODEL_ROOT="$MODEL_ROOT" python3 - "$KEYS" <<'PY' 2>/dev/null || true
+  # --model-root overrides; otherwise an inherited AYONIX_MODEL_ROOT is used
+  # (so a build host can pass the root by environment, not on the command line).
+  [ -n "$MODEL_ROOT" ] && export AYONIX_MODEL_ROOT="$MODEL_ROOT"
+  MODEL_ROOT_HEX="$(python3 - "$KEYS" <<'PY' 2>/dev/null || true
 import json, os, sys
 root = os.environ.get("AYONIX_MODEL_ROOT", "").strip()
 if not root:
@@ -154,11 +162,16 @@ except Exception:
 print(raw.hex() if raw and len(raw) == 32 else "")
 PY
 )"
-  if [ -n "$MODEL_ROOT_HEX" ] && [ -f "$KEYS" ]; then
+  # A pre-signed container (--arcface-pack) needs only the root to inject into
+  # the engine image; on-host packing also needs the signing key. The signing
+  # key never has to be on this build host when a container is signed elsewhere.
+  if [ -n "$MODEL_ROOT_HEX" ] && { [ -n "$ARCFACE_PACK" ] || [ -f "$KEYS" ]; }; then
     ENCRYPT_MODELS=1
     printf '"""Build-injected vendor model root (packaging/build-package.sh, %s)."""\nROOT_HEX = "%s"\n' "$VERSION" "$MODEL_ROOT_HEX" \
       > "$SRC/inference-server/app/modelbox_root.py"
     say "model container: on (the engine image embeds the vendor root, compiled)"
+  elif [ -n "$ARCFACE_PACK" ]; then
+    die "--arcface-pack needs --model-root <hex> (the root the container was packed with), to embed in the engine"
   else
     say "model container: off (no model root in $KEYS or --model-root; shipping models in the clear). Run: python3 packaging/pack-models.py --keygen-root"
   fi
@@ -295,7 +308,16 @@ if [ -n "$ENGINE_FROM" ]; then
 else
   say "no --engine: the customer installs the Ayonix FRS engine package themselves (see the manual)"
 fi
-if [ -n "$ARCFACE_FROM" ]; then
+if [ -n "$ARCFACE_PACK" ]; then
+  # A container signed on another machine (the vendor's Mac): shipped as-is, so
+  # the signing key never has to be on this build host. The root is injected
+  # above; here we only check this is one of ours and copy it.
+  [ -f "$ARCFACE_PACK" ] || die "--arcface-pack: no such file: $ARCFACE_PACK"
+  head -c 7 "$ARCFACE_PACK" | grep -q "AYMLW1" || die "--arcface-pack: $ARCFACE_PACK is not an Ayonix model container"
+  mkdir -p "$PKG/arcface"
+  cp "$ARCFACE_PACK" "$PKG/arcface/models.AyonixMLW"
+  say "ArcFace models: a pre-signed container ($(du -h "$ARCFACE_PACK" | cut -f1)) shipped as models.AyonixMLW"
+elif [ -n "$ARCFACE_FROM" ]; then
   for f in det_10g.onnx w600k_r50.onnx; do [ -f "$ARCFACE_FROM/$f" ] || die "--arcface: no $f in $ARCFACE_FROM"; done
   mkdir -p "$PKG/arcface"
   if [ -n "$ENCRYPT_MODELS" ]; then
