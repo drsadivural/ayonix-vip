@@ -76,10 +76,22 @@ def _load_keys(path: Path) -> dict:
 
 
 def _seed(keys: dict) -> bytes:
+    # tweetnacl's 64-byte secret (seed + public), stored as a base64url or hex
+    # string, or a list of byte values. The Ed25519 seed is its first 32 bytes.
     secret = keys.get("secretKey") or keys.get("secret_key")
-    if not secret or len(secret) < 32:
+    if not secret:
         sys.exit("the key file has no Ed25519 secret key")
-    return bytes(secret[:32])
+    if isinstance(secret, str):
+        s = secret.strip()
+        try:
+            raw = bytes.fromhex(s) if all(c in "0123456789abcdefABCDEF" for c in s) and len(s) % 2 == 0 else modelbox._unb64(s)
+        except Exception as exc:  # noqa: BLE001
+            sys.exit(f"the key file's secret key is not readable: {exc}")
+    else:
+        raw = bytes(secret)
+    if len(raw) < 32:
+        sys.exit("the key file's secret key is too short")
+    return raw[:32]
 
 
 def _root(args, keys: dict) -> bytes:
