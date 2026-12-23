@@ -174,6 +174,17 @@ console's dashboard shows what each device has and uses; each camera's line
 | `AYONIX_EDGE_DETECT_SIDE` | how large frames are searched, in pixels (default 640 on a small board, 960 otherwise) |
 | `AYONIX_EDGE_PREVIEW_FPS` | live view's frames a second (default 15 on a small board, 25 otherwise) |
 | `AYONIX_EDGE_FFMPEG` | the FFmpeg program to use |
+| `AYONIX_EDGE_MODELBOX` | an encrypted model container (`models.AyonixMLW`) to load the detector from, if not in the usual model folders |
+
+## Model files
+
+The engine loads its networks (the YuNet detector, and the ArcFace detector
+and recogniser when the box does recognition itself) from plain `.onnx` files,
+or, when one is present, from a single encrypted container `models.AyonixMLW`
+(`service/edge/modelbox.py`). The container is decrypted in memory and the
+weights are never written to disk in the clear; a container packed for one
+machine (`pack-models.py --machine`) will not open on another. See
+`packaging/README.md` for how it is made and what it does and does not protect.
 
 ## System Requirements
 

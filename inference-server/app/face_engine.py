@@ -187,41 +187,51 @@ def _load_offline_sessions(models_dir: str, gpu: bool):
 
     import onnxruntime as ort
 
+    from . import modelbox
+
     providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if gpu else ["CPUExecutionProvider"]
+    cpu = ["CPUExecutionProvider"]
 
-    det_path = os.path.join(models_dir, "det_10g.onnx")
-    landmark_path = os.path.join(models_dir, "2d106det.onnx")
-    rec_path = os.path.join(models_dir, "w600k_r50.onnx")
-
+    # Prefer the encrypted container (models.AyonixMLW): the networks are
+    # verified and decrypted in memory, never read from disk in the clear. Plain
+    # .onnx files are still taken when there is no container.
+    #
     # 2d106det is a dense-landmark refiner. ArcFace alignment needs only the
-    # five points SCRFD already returns, so this pipeline does not run it —
-    # it is loaded when present for callers that want it, and its absence is
-    # not a reason to refuse to start.
-    for p in [det_path, rec_path]:
-        if not os.path.isfile(p):
-            raise FileNotFoundError(f"Model file not found: {p}")
-    has_landmark = os.path.isfile(landmark_path)
-    if not has_landmark:
-        logger.info(f"Optional landmark model absent ({landmark_path}); alignment uses SCRFD keypoints")
+    # five points SCRFD already returns, so this pipeline does not run it — it is
+    # loaded when present for callers that want it, and its absence is not a
+    # reason to refuse to start.
+    box_path = os.path.join(models_dir, modelbox.DEFAULT_NAME)
+    sources = {}  # name -> model bytes (container) or file path (plaintext)
+    secured = False
+    if os.path.isfile(box_path):
+        members = modelbox.load(box_path, machine=modelbox.machine_from_licence())
+        for role in ("detector", "recogniser"):
+            if role not in members:
+                raise FileNotFoundError(f"the model file has no {role}")
+        sources = {"det": members["detector"], "rec": members["recogniser"]}
+        if "landmark" in members:
+            sources["landmark"] = members["landmark"]
+        secured = True
+    else:
+        det_path = os.path.join(models_dir, "det_10g.onnx")
+        landmark_path = os.path.join(models_dir, "2d106det.onnx")
+        rec_path = os.path.join(models_dir, "w600k_r50.onnx")
+        for p in [det_path, rec_path]:
+            if not os.path.isfile(p):
+                raise FileNotFoundError(f"Model file not found: {p}")
+        sources = {"det": det_path, "rec": rec_path}
+        if os.path.isfile(landmark_path):
+            sources["landmark"] = landmark_path
+    if "landmark" not in sources:
+        logger.info("Optional landmark model absent; alignment uses SCRFD keypoints")
 
     try:
-        _offline_sessions = {
-            "det": ort.InferenceSession(det_path, providers=providers),
-            "rec": ort.InferenceSession(rec_path, providers=providers),
-        }
-        if has_landmark:
-            _offline_sessions["landmark"] = ort.InferenceSession(landmark_path, providers=providers)
+        _offline_sessions = {name: ort.InferenceSession(src, providers=providers) for name, src in sources.items()}
     except Exception as e:
         logger.warning(f"GPU init failed for offline models ({e}), falling back to CPU")
-        cpu = ["CPUExecutionProvider"]
-        _offline_sessions = {
-            "det": ort.InferenceSession(det_path, providers=cpu),
-            "rec": ort.InferenceSession(rec_path, providers=cpu),
-        }
-        if has_landmark:
-            _offline_sessions["landmark"] = ort.InferenceSession(landmark_path, providers=cpu)
+        _offline_sessions = {name: ort.InferenceSession(src, providers=cpu) for name, src in sources.items()}
 
-    logger.info(f"Offline ONNX models loaded from {models_dir}")
+    logger.info("Offline ONNX models loaded (%s)", "encrypted container" if secured else models_dir)
     return _offline_sessions
 
 
