@@ -27,6 +27,7 @@ vi.mock("@/contexts/TenantContext", () => ({ useTenant: () => ({ currentTenant: 
 vi.mock("@/hooks/useEnrollment", () => ({ usePersons: () => ({ data: h.people, isLoading: false }) }));
 vi.mock("@/hooks/usePersonThumbnails", () => ({ usePersonThumbnails: () => ({ photos: {}, refresh: () => {} }) }));
 vi.mock("@/hooks/useCameraFaces", () => ({ useCameraFaces: () => ({ faces: h.faces, loading: false, live: true }) }));
+vi.mock("@/hooks/usePersonThumbnail", () => ({ usePersonThumbnail: () => ({ data: null }) }));
 vi.mock("@/hooks/useGateways", () => ({
   api: (path: string, opts: { body?: string } = {}) => {
     const call = { path, body: JSON.parse(opts.body ?? "{}") };
@@ -192,19 +193,47 @@ describe("the Enroll dialog", () => {
 });
 
 describe("the camera's faces", () => {
-  it("open the Enroll dialog when clicked, for whoever may enrol", () => {
+  it("open the Enroll dialog from a face's +, for whoever may enrol", () => {
     h.faces = [face({ matched: true, personId: ADA, name: "Ada", confidence: 0.9 }), face({ id: "e2" })];
-    wrap(<CameraFaces cameraId="c1" enrolFor="t1" />);
-    expect(screen.getByText(/Click a face to enroll it/)).toBeTruthy();
+    wrap(<CameraFaces cameraId="c1" cameraName="Front door" enrolFor="t1" />);
+    expect(screen.getByText(/Click a face for its details, or \+ to enroll it/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Enroll this unknown face" }));
     expect(screen.getByTestId("enrol-face-dialog")).toBeTruthy();
     expect(screen.getByRole("radio", { name: "New person" }).getAttribute("aria-checked")).toBe("true");
   });
 
-  it("are only shown to whoever may not", () => {
+  it("open a face's details when clicked: who, how sure, which camera", () => {
+    h.faces = [face({ matched: true, personId: ADA, name: "Ada", confidence: 0.9 }), face({ id: "e2" })];
+    wrap(<CameraFaces cameraId="c1" cameraName="Front door" enrolFor="t1" />);
+    fireEvent.click(screen.getByRole("button", { name: /^Details: Ada/ }));
+    const details = screen.getByTestId("event-face-dialog");
+    expect(details.textContent).toContain("Ada");
+    expect(details.textContent).toContain("90.0% match");
+    // An event that did not record its camera says the camera it came from.
+    expect(details.textContent).toContain("Front door");
+    expect(details.textContent).toContain("1 of 2 seen by Front door");
+    // The next face, the unknown one, is a step away.
+    fireEvent.click(screen.getByRole("button", { name: /Older/ }));
+    expect(screen.getByTestId("event-face-dialog").textContent).toContain("2 of 2");
+  });
+
+  it("enrol a face from its details, which close for the Enroll dialog", () => {
+    h.faces = [face({ id: "e2" })];
+    wrap(<CameraFaces cameraId="c1" cameraName="Front door" enrolFor="t1" />);
+    fireEvent.click(screen.getByRole("button", { name: /^Details: Unknown/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Enroll this face" }));
+    expect(screen.queryByTestId("event-face-dialog")).toBeNull();
+    expect(screen.getByTestId("enrol-face-dialog")).toBeTruthy();
+  });
+
+  it("show their details, and cannot be enrolled, to whoever may not enrol", () => {
     h.faces = [face()];
-    wrap(<CameraFaces cameraId="c1" />);
+    wrap(<CameraFaces cameraId="c1" cameraName="Front door" />);
     expect(screen.queryByRole("button", { name: /Enroll/ })).toBeNull();
-    expect(screen.queryByText(/Click a face/)).toBeNull();
+    expect(screen.getByText(/Click a face for its details\./)).toBeTruthy();
+    expect(screen.queryByText(/to enroll it/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Details: Unknown/ }));
+    expect(screen.getByTestId("event-face-dialog")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Enroll this face" })).toBeNull();
   });
 });

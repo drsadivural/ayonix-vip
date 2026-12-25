@@ -5,7 +5,7 @@
  * the face; step to the previous or next event with the buttons or the arrow
  * keys.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, ImageOff, Sun, ZoomIn, ZoomOut } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { usePersonThumbnail } from "@/hooks/usePersonThumbnail";
@@ -20,9 +20,11 @@ interface Props {
   onIndexChange: (index: number | null) => void;
   /** What `events` are, when not all the events listed (e.g. "matches of Ada"). */
   scope?: string;
+  /** What can be done with the event shown, under its facts (e.g. enrol its face). */
+  actions?: (event: RealEvent) => ReactNode;
 }
 
-export function EventFaceDialog({ events, index, onIndexChange, scope }: Props) {
+export function EventFaceDialog({ events, index, onIndexChange, scope, actions }: Props) {
   const event = index !== null ? events[index] ?? null : null;
   const [zoom, setZoom] = useState(false);
   const { data: enrolled } = usePersonThumbnail(event?.personId ?? null);
@@ -173,6 +175,8 @@ export function EventFaceDialog({ events, index, onIndexChange, scope }: Props) 
           )}
           {event.isStatic && <Fact label="Warning" value="Static face: perhaps a poster or a photo" warn />}
         </dl>
+
+        {actions && <div className="flex flex-wrap justify-end gap-2">{actions(event)}</div>}
 
         <div className="flex items-center justify-between border-t border-border/40 pt-3">
           <button

@@ -59,7 +59,8 @@ import Cameras from "@/pages/Cameras";
 import { LiveGrid } from "@/components/cameras/LiveGrid";
 import { I18nProvider } from "@/contexts/I18nContext";
 import {
-  CAMERA_GROUPING_KEY, SERVER_SECTION, flatCameras, groupByDevice, managers, readGrouping, saveGrouping,
+  CAMERA_GROUPING_KEY, SERVER_SECTION, actionGatewayId, camerasIn, flatCameras, gatewayScopes, groupByDevice, managers,
+  readGrouping, saveGrouping, sectionsIn,
 } from "@/lib/cameraGroups";
 
 const BOX = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -115,6 +116,37 @@ describe("the cameras under their devices", () => {
       camera("c-door", "Front door", { gateway_id: BOX }),
     ]);
     expect(sections.map((s) => [s.name, s.count])).toEqual([["Annex gateway", 0], ["Lobby AI box", 1]]);
+  });
+});
+
+describe("the gateway chosen at the top", () => {
+  it("offers the server's own cameras, then every device, offline ones too", () => {
+    expect(gatewayScopes(groupByDevice(DEVICES, CAMERAS))).toEqual([
+      { id: SERVER_SECTION, name: "Server", online: true },
+      { id: GW, name: "Annex gateway", online: false },
+      { id: BOX, name: "Lobby AI box", online: true },
+    ]);
+  });
+
+  it("shows only its cameras, an NVR's channels with the NVR", () => {
+    const ids = (scope: string) => camerasIn(scope, DEVICES, CAMERAS).map((c) => c.id).sort();
+    expect(ids("")).toHaveLength(CAMERAS.length);
+    expect(ids(BOX)).toEqual(["c-ch10", "c-ch2", "c-door", "c-nvr"]);
+    expect(ids(GW)).toEqual(["c-orphan"]);
+    // A webcam, and a camera whose device was revoked, are the server's.
+    expect(ids(SERVER_SECTION)).toEqual(["c-old", "c-web"]);
+    const sections = groupByDevice(DEVICES, CAMERAS);
+    expect(sectionsIn("", sections)).toHaveLength(3);
+    expect(sectionsIn(GW, sections).map((s) => s.name)).toEqual(["Annex gateway"]);
+  });
+
+  it("runs the scans when it is online, none when offline, the first online otherwise", () => {
+    const online = [{ id: BOX }];
+    expect(actionGatewayId(BOX, online)).toBe(BOX);
+    expect(actionGatewayId(GW, online)).toBe("");
+    expect(actionGatewayId("", online)).toBe(BOX);
+    expect(actionGatewayId(SERVER_SECTION, online)).toBe(BOX);
+    expect(actionGatewayId("", [])).toBe("");
   });
 });
 
@@ -228,6 +260,56 @@ describe("the Cameras page", () => {
     first.unmount();
     renderPage();
     expect(screen.getByRole("button", { name: "Gateways", pressed: true })).toBeInTheDocument();
+  });
+
+  it("lists only the chosen gateway's cameras, and scans with it", () => {
+    renderPage();
+    const choose = (value: string) =>
+      fireEvent.change(screen.getByRole("combobox", { name: "Gateway" }), { target: { value } });
+    const scan = () => screen.getByRole("button", { name: /Auto-Scan/ });
+    // The camera tiles listed, by their names (one look at the page, not a
+    // role query per camera: those compute every button's name each time).
+    const names = ["Front door", "Recorder CH 2", "Recorder CH 10", "Desk webcam", "Loading bay", "Car park"];
+    const listed = () => {
+      const shown = new Set(Array.from(document.querySelectorAll("[aria-label]"), (el) => el.getAttribute("aria-label")));
+      return names.filter((name) => shown.has(name));
+    };
+
+    // Every camera at first; the scans run on the online device.
+    expect((screen.getByRole("combobox", { name: "Gateway" }) as HTMLSelectElement).value).toBe("");
+    expect(listed()).toHaveLength(6);
+    expect(scan().getAttribute("title")).toBe("Runs on Lobby AI box");
+
+    choose(BOX);
+    expect(listed()).toEqual(["Front door", "Recorder CH 2", "Recorder CH 10"]);
+    expect(screen.getByText(/of 3/)).toBeInTheDocument();
+    expect(scan()).not.toBeDisabled();
+    expect(scan().getAttribute("title")).toBe("Runs on Lobby AI box");
+
+    // An offline gateway: its cameras, but nothing can be run on it.
+    choose(GW);
+    expect(listed()).toEqual(["Loading bay"]);
+    expect(scan()).toBeDisabled();
+    expect(scan().getAttribute("title")).toBe("Annex gateway is offline: choose an online gateway");
+
+    choose(SERVER_SECTION);
+    expect(listed()).toEqual(["Desk webcam", "Car park"]);
+
+    choose("");
+    expect(listed()).toHaveLength(6);
+  });
+
+  it("shows only the chosen gateway's section, by gateway, and its cameras in live view", () => {
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Gateways" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Gateway" }), { target: { value: BOX } });
+    expect(screen.getByRole("region", { name: "Lobby AI box" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Annex gateway" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Server" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Live View/ }));
+    const live = screen.getByRole("dialog", { name: "Live View" });
+    expect(within(live).queryByText(/Desk webcam/)).not.toBeInTheDocument();
+    expect(within(live).queryByText(/Loading bay/)).not.toBeInTheDocument();
   });
 
   it("returns from live view with its Back button, to where it was", () => {

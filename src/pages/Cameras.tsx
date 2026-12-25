@@ -13,8 +13,8 @@ import { useGateways, useCreateCommand, usePollCommand, type GatewayCommand } fr
 import { KIND_ICON } from "@/components/edge/helpers";
 import { KIND_LABEL } from "@/lib/edgeInstall";
 import {
-  SERVER_SECTION, flatCameras, groupByDevice, managers, readGrouping, saveGrouping,
-  type CameraGrouping, type DeviceSection, type Manager, type NvrGroup,
+  SERVER_SECTION, actionGatewayId, camerasIn, flatCameras, gatewayScopes, groupByDevice, managers, readGrouping,
+  saveGrouping, sectionsIn, type CameraGrouping, type DeviceSection, type Manager, type NvrGroup,
 } from "@/lib/cameraGroups";
 import { toast } from "sonner";
 import StableInputField from "@/components/StableInputField";
@@ -160,7 +160,7 @@ const CameraPreview = ({ cam, onClose, onDelete, t, enrolFor }: {
           </div>
         )}
       </div>
-      {showFaces && <CameraFaces cameraId={cam.id} enrolFor={enrolFor} />}
+      {showFaces && <CameraFaces cameraId={cam.id} cameraName={cam.name} enrolFor={enrolFor} />}
       </div>
       <IpChangeBanner camera={cam} />
       {showEdit && <EditCameraDialog camera={cam} onClose={() => setShowEdit(false)} />}
@@ -591,9 +591,25 @@ const Cameras = () => {
     setGroupingState(g);
     saveGrouping(g);
   };
-  const sections = useMemo(() => groupByDevice(devices, cameras), [devices, cameras]);
+  const allSections = useMemo(() => groupByDevice(devices, cameras), [devices, cameras]);
   const managerOf = useMemo(() => managers(devices, cameras), [devices, cameras]);
-  const flatList = useMemo(() => flatCameras(cameras), [cameras]);
+  // The gateway chosen at the top: the list shows only its cameras ("": every
+  // camera), and it is the device that runs Auto Scan, Add NVR and stream
+  // checks. A choice whose device has gone falls back to every camera.
+  const [gatewayChoice, setGatewayChoice] = useState<string>("");
+  const scopeChoices = useMemo(() => gatewayScopes(allSections), [allSections]);
+  const gatewayScope = scopeChoices.some((s) => s.id === gatewayChoice) ? gatewayChoice : "";
+  const scopedCameras = useMemo(() => camerasIn(gatewayScope, devices, cameras), [gatewayScope, devices, cameras]);
+  const sections = useMemo(() => sectionsIn(gatewayScope, allSections), [gatewayScope, allSections]);
+  const flatList = useMemo(() => flatCameras(scopedCameras), [scopedCameras]);
+  const selectedGatewayId = actionGatewayId(gatewayScope, onlineGateways);
+  const actionGateway = onlineGateways.find((g) => g.id === selectedGatewayId) ?? null;
+  const scopeDevice = devices.find((d) => d.id === gatewayScope) ?? null;
+  const actionTitle = actionGateway
+    ? `${t("cameras.runsOn")} ${actionGateway.name}`
+    : scopeDevice
+      ? `${scopeDevice.name} ${t("cameras.gatewayIsOffline")}`
+      : t("cameras.noOnlineGateway");
   // Closed devices and NVRs, by id (all open at first).
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const toggleCollapsed = (id: string) => setCollapsed(prev => {
@@ -603,7 +619,6 @@ const Cameras = () => {
   });
 
   // Scan state
-  const [selectedGatewayId, setSelectedGatewayId] = useState<string>("");
   const [scanCommandId, setScanCommandId] = useState<string | null>(null);
   const [discoveredDevices, setDiscoveredDevices] = useState<DiscoveredDevice[]>([]);
   const [scanElapsed, setScanElapsed] = useState(0);
@@ -691,13 +706,6 @@ const Cameras = () => {
   const isCameraAlreadyAdded = useCallback((dev: DiscoveredDevice) => {
     return cameras.some(c => c.ip === dev.ip || (c.xaddr && c.xaddr === dev.xaddr));
   }, [cameras]);
-
-  // Auto-select first online gateway
-  useEffect(() => {
-    if (!selectedGatewayId && onlineGateways.length > 0) {
-      setSelectedGatewayId(onlineGateways[0].id);
-    }
-  }, [onlineGateways, selectedGatewayId]);
 
   // Cleanup timers
   useEffect(() => {
@@ -1228,25 +1236,29 @@ const Cameras = () => {
           <p className="text-muted-foreground text-sm mt-2 tracking-wide">{onlineCount} {t("cameras.ofOnline")} {flatList.length} {t("cameras.camerasOnline")}</p>
         </div>
         <div className="flex gap-3 items-center">
-          {/* Gateway selector — only show in online mode */}
+          {/* The gateway shown: its cameras only, and the device that scans — online mode */}
           {!isOfflineMode && (
             <div className="relative">
-              <select value={selectedGatewayId} onChange={e => setSelectedGatewayId(e.target.value)}
+              <select value={gatewayScope} onChange={e => setGatewayChoice(e.target.value)} aria-label={t("cameras.gateway")}
                 className="appearance-none bg-background border border-border rounded px-3 py-2 pr-8 text-xs text-foreground focus:border-primary/50 focus:outline-none">
-                <option value="">Select Gateway</option>
-                {onlineGateways.map(g => (
-                  <option key={g.id} value={g.id}>{g.name}</option>
+                <option value="">{t("cameras.allGateways")}</option>
+                {scopeChoices.map(s => (
+                  <option key={s.id} value={s.id}>
+                    {s.id === SERVER_SECTION ? t("cameras.serverCameras") : s.online ? s.name : `${s.name} (${t("cameras.offline")})`}
+                  </option>
                 ))}
               </select>
               <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
             </div>
           )}
           <button onClick={() => handleScan("fast")} disabled={!isOfflineMode && !selectedGatewayId}
+            title={isOfflineMode ? undefined : actionTitle}
             className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
             <Search className="w-4 h-4" strokeWidth={1.5} />{t("cameras.autoScan")}
           </button>
           <button onClick={() => (isOfflineMode ? setShowNvrModal(true) : setNvrDevice(devices.find((d) => d.id === selectedGatewayId) ?? null))}
             disabled={!isOfflineMode && !selectedGatewayId}
+            title={isOfflineMode ? undefined : actionTitle}
             className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent transition-colors disabled:opacity-50">
             <Server className="w-4 h-4" strokeWidth={1.5} />Add NVR
           </button>
@@ -1492,7 +1504,9 @@ const Cameras = () => {
                         </button>
                       )}
                       {!isOfflineMode && !selectedGatewayId && (
-                        <p className="text-xs text-warning">Select a gateway first (top bar)</p>
+                        <p className="text-xs text-warning">
+                          {scopeDevice ? `${scopeDevice.name} ${t("cameras.gatewayIsOffline")}` : "Select a gateway first (top bar)"}
+                        </p>
                       )}
                     </div>
 
@@ -1828,6 +1842,8 @@ const Cameras = () => {
                 isCollapsed={(id) => collapsed.has(id)} onToggleNvr={toggleCollapsed}
                 onSelect={setSelectedCamera} />
             ))
+          ) : flatList.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{t("cameras.noCamerasOnDevice")}</p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               {flatList.map((cam, i) => (
@@ -1840,7 +1856,7 @@ const Cameras = () => {
       )}
 
       {showLiveGrid && (
-        <LiveGrid cameras={cameras} onClose={closeLiveGrid} />
+        <LiveGrid cameras={scopedCameras} onClose={closeLiveGrid} />
       )}
       {!isOfflineMode && nvrDevice && <AddNvrDialog device={nvrDevice} onClose={() => setNvrDevice(null)} />}
       {showNvrModal && (
