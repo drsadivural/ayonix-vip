@@ -238,12 +238,14 @@ of the page:
   the left; the faces they see, and who each was, appear on the right. The
   cameras keep running while you use the other pages.
 - **Video file**: drop a video on the page, or click to choose one (mp4, mov or
-  webm), and play it. About once a second the faces in it are found and matched
-  against everyone enrolled; **Capture Frame** looks closer at the frame shown,
-  for small or far-away faces. Each different face is listed once, with who it
-  is and how sure, or **No match**. The video stays on this computer: only the
-  faces are sent to the server, and nothing is added to Event History. It
-  pauses while you are on another page or the live cameras.
+  webm), and play it. Every face in the picture is found, also small faces far
+  from the camera, and matched against everyone enrolled; each face gets a box
+  on the video with who it is and how sure, or **No match**. Pause anywhere (or
+  use **Capture Frame**) to look at that frame more closely. Each person is
+  listed once, with how often they were seen; click a result to see that
+  moment in the video. The video stays on this computer: only the faces are
+  sent to the server, and nothing is added to Event History. It pauses while
+  you are on another page or the live cameras.
 
 ### 5.5 Event History
 

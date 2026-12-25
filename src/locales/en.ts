@@ -292,7 +292,7 @@ const en: Record<string, string> = {
   "verifyVideo.on": "ON",
   "verifyVideo.off": "OFF",
   "verifyVideo.captureFrame": "Capture Frame",
-  "verifyVideo.findingWhilePlaying": "Recognising faces while it plays (about one frame a second)",
+  "verifyVideo.findingWhilePlaying": "Finding and recognising the faces while it plays. Pause anywhere to see every face in that frame.",
   "verifyVideo.frames": "Frames",
   "verifyVideo.facesSeen": "Faces seen",
   "verifyVideo.distinctFaces": "Different faces",
@@ -304,6 +304,9 @@ const en: Record<string, string> = {
   "verifyVideo.noMatch": "No match in the gallery",
   "verifyVideo.noFace": "No face found in this crop",
   "verifyVideo.error": "Recognition failed",
+  "verifyVideo.overlayNoMatch": "No match",
+  "verifyVideo.overlayNoFace": "No face found",
+  "verifyVideo.rowHint": "Click a result to see it in the video.",
 
   // Event History
   "events.title": "Event History",
