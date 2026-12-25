@@ -1,4 +1,4 @@
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { companyLicence, engineLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
 
 // This server, for licences bound to one (see _shared/license.ts).
@@ -78,6 +78,8 @@ async function engineStatus(): Promise<Record<string, unknown> | null> {
       state: typeof rec.state === "string" ? rec.state : null,
       model_version: typeof rec.id === "string" ? rec.id : null,
       dim: typeof rec.dim === "number" ? rec.dim : null,
+      // Whether it makes masked and visor-cut versions of enrolment photos.
+      occlusion: rec.occlusion === true,
     };
   } catch {
     return null;
@@ -220,6 +222,134 @@ function parseEmbeddingResponse(payload: unknown): number[] | null {
     if (Array.isArray(r.data)) return r.data as number[];
   }
   return null;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+const PHOTO_BUCKET = "enrollment-images";
+const PUBLIC_PHOTO_MARKER = `/storage/v1/object/public/${PHOTO_BUCKET}/`;
+
+/** An enrolment photo's bytes, from its storage path (or a legacy public link). null when gone. */
+async function photoBytes(sb: SupabaseClient, imageUrl: string): Promise<Uint8Array | null> {
+  if (!imageUrl) return null;
+  let path = imageUrl;
+  if (imageUrl.includes(PUBLIC_PHOTO_MARKER)) {
+    path = imageUrl.split(PUBLIC_PHOTO_MARKER)[1] ?? "";
+  } else if (/^https?:\/\//.test(imageUrl)) {
+    const res = await fetch(imageUrl, { signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return null;
+    }
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  if (!path) return null;
+  const { data, error } = await sb.storage.from(PHOTO_BUCKET).download(path);
+  if (error || !data) return null;
+  return new Uint8Array(await data.arrayBuffer());
+}
+
+function cosine(a: number[], b: number[]): number {
+  if (a.length !== b.length || a.length === 0) return 0;
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  return na > 0 && nb > 0 ? dot / Math.sqrt(na * nb) : 0;
+}
+
+/**
+ * The versions of a face made from another face are worth nothing: the
+ * engine's crop of the stored photo must be the face the template came from.
+ * Re-encoding the photo moves a template by a few thousandths; a different
+ * face is far below this.
+ */
+const SAME_FACE_COSINE = 0.9;
+
+type VariantOutcome = "made" | "none" | "unsupported" | "failed";
+
+/**
+ * The masked and visor-cut versions of one template's enrolment photo
+ * (inference-server /variants; supabase/migrations/..._masked_faces.sql),
+ * stored with it. "none": the photo is gone, holds no face the engine can
+ * place the eyes on, or is not the template's face (then it is not tried
+ * again); "unsupported": the engine makes no versions (ArcFace, an engine
+ * before this feature; tried again once it does).
+ */
+async function makeVariants(
+  sb: SupabaseClient,
+  tenantId: string,
+  item: { template_id: string; person_id: string; image_url: string | null },
+  licenceKey: string | null,
+): Promise<VariantOutcome> {
+  const tried = async () => {
+    await sb.from("face_embeddings").update({ variants_at: new Date().toISOString() })
+      .eq("id", item.template_id).eq("tenant_id", tenantId);
+  };
+  const { data: tpl, error: tplErr } = await sb
+    .from("face_embeddings")
+    .select("embedding, card_embedding, model_version")
+    .eq("id", item.template_id)
+    .eq("tenant_id", tenantId)
+    .maybeSingle();
+  if (tplErr || !tpl) return "failed";
+  const bytes = item.image_url ? await photoBytes(sb, item.image_url) : null;
+  if (!bytes) {
+    await tried();
+    return "none";
+  }
+  const res = await fetch(`${INFERENCE_SERVER_URL}/variants`, {
+    method: "POST",
+    headers: inferenceHeaders(licenceKey),
+    body: JSON.stringify({ image: bytesToBase64(bytes), closeup_retry: true }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (res.status === 404) {
+    await res.body?.cancel();
+    return "unsupported";
+  }
+  if (!res.ok) {
+    console.warn("[variants] engine:", res.status, (await res.text()).slice(0, 200));
+    return "failed";
+  }
+  const out = await res.json();
+  if (out?.supported !== true) return "unsupported";
+  if (out.model_version !== tpl.model_version) return "unsupported";
+  const enrolled = (tpl.card_embedding ?? tpl.embedding) as number[];
+  const versions = Array.isArray(out.variants) ? out.variants : [];
+  if (out.no_face || versions.length === 0 || !Array.isArray(out.template)
+      || cosine(out.template, enrolled) < SAME_FACE_COSINE) {
+    await tried();
+    return "none";
+  }
+  const rows = versions
+    .filter((v: { kind?: unknown; embedding?: unknown }) =>
+      (v.kind === "mask" || v.kind === "visor") && Array.isArray(v.embedding) && v.embedding.length === enrolled.length)
+    .map((v: { kind: string; embedding: number[] }) => ({
+      tenant_id: tenantId,
+      face_embedding_id: item.template_id,
+      person_id: item.person_id,
+      kind: v.kind,
+      embedding: v.embedding,
+      model_version: tpl.model_version,
+    }));
+  if (rows.length) {
+    const { error } = await sb.from("face_variants").upsert(rows, { onConflict: "face_embedding_id,kind" });
+    if (error) {
+      console.warn("[variants] store:", error.message);
+      return "failed";
+    }
+  }
+  await tried();
+  return rows.length ? "made" : "none";
 }
 
 Deno.serve(async (req) => {
@@ -742,10 +872,16 @@ Deno.serve(async (req) => {
       // `log: false` is for callers that record events themselves, or are not
       // recognitions at all: the console's webcam loop (it logs a match once,
       // with its photo, not every frame) and batch enrolment's duplicate check.
-      const { tenant_id, embedding, threshold, limit, camera_id, thumbnail_url, log } = await req.json();
+      // occluded / threshold_occ / occ_delta: the face looks occluded (the
+      // engine's `occlusion`), so it is also matched against the masked and
+      // visor-cut versions of enrolment photos, at threshold_occ (a cosine,
+      // the occluded-face gate at the same false-match rate as `threshold`).
+      const { tenant_id, embedding, threshold, limit, camera_id, thumbnail_url, log, occluded, threshold_occ, occ_delta } =
+        await req.json();
       if (!tenant_id || !embedding) {
         return err("tenant_id, embedding required");
       }
+      const occludedRule = occluded === true && typeof threshold_occ === "number" && Number.isFinite(threshold_occ);
       const tenantErr = enforceTenant(tenant_id);
       if (tenantErr) return tenantErr;
       const licErr = await licenceGate(tenant_id);
@@ -757,6 +893,13 @@ Deno.serve(async (req) => {
         p_embedding: embedding,
         p_threshold: threshold || 0.6,
         p_limit: limit || 5,
+        ...(occludedRule
+          ? {
+            p_occluded: true,
+            p_threshold_occ: threshold_occ,
+            p_occ_delta: typeof occ_delta === "number" && Number.isFinite(occ_delta) ? occ_delta : 0,
+          }
+          : {}),
       });
       if (error) return err(error.message, 500);
       const searchMs = performance.now() - t0;
@@ -790,6 +933,54 @@ Deno.serve(async (req) => {
       }
 
       return json({ matches, top_match: topMatch }, 200, { "Server-Timing": `search;dur=${searchMs.toFixed(1)}` });
+    }
+
+    // ========================
+    // POST /prepare-variants - masked and visor-cut versions of enrolment photos
+    // ========================
+    // A few templates at a time (three engine passes each), newest first:
+    // the console calls it after enrolling, and again and again from
+    // Settings to prepare a whole gallery. Returns what is left to do.
+    if (path === "/prepare-variants" && method === "POST") {
+      const { tenant_id, limit } = await req.json();
+      const tenantErr = enforceTenant(tenant_id);
+      if (tenantErr) return tenantErr;
+      const licErr = await licenceGate(tenant_id);
+      if (licErr) return licErr;
+      if (provider !== "fastapi") return json({ supported: false, done: 0, remaining: 0 });
+      const status = await engineStatus();
+      const modelVersion = typeof status?.model_version === "string" ? status.model_version : null;
+      if (!modelVersion || status?.name !== "ayonix" || status?.occlusion !== true) {
+        return json({ supported: false, done: 0, remaining: 0 });
+      }
+      // limit 0: how far the gallery is, nothing made.
+      const n = Math.max(0, Math.min(8, Number.isFinite(Number(limit)) && limit !== null ? Number(limit) : 3));
+      const { data, error } = await sb.rpc("templates_without_variants", {
+        p_tenant_id: tenant_id, p_model_version: modelVersion, p_limit: n,
+      });
+      if (error) return err(error.message, 500);
+      const items = (data ?? []) as Array<{
+        template_id: string | null; person_id: string; image_url: string | null;
+        remaining: number; with_variants: number; templates: number;
+      }>;
+      const counts = items[0] ?? { remaining: 0, with_variants: 0, templates: 0 };
+      const outcomes: Record<VariantOutcome, number> = { made: 0, none: 0, unsupported: 0, failed: 0 };
+      for (const item of items) {
+        if (!item.template_id) continue;
+        const outcome = await makeVariants(sb, tenant_id, { ...item, template_id: item.template_id }, licenceKey);
+        outcomes[outcome] += 1;
+        if (outcome === "unsupported") break;
+      }
+      const done = outcomes.made + outcomes.none;
+      return json({
+        supported: outcomes.unsupported === 0,
+        done,
+        made: outcomes.made,
+        failed: outcomes.failed,
+        remaining: Math.max(0, Number(counts.remaining) - done),
+        with_variants: Number(counts.with_variants) + outcomes.made,
+        templates: Number(counts.templates),
+      });
     }
 
     // ========================

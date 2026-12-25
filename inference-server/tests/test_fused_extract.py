@@ -60,6 +60,9 @@ class StubEngine:
     def same_person_cosine(self):
         return 0.2424
 
+    def occlusion(self, emb):
+        return None                                   # a profile without the occluded-face rule
+
 
 def image(colour):
     ok, buf = cv2.imencode(".png", np.full((16, 16, 3), colour, np.uint8))

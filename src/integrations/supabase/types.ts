@@ -2280,14 +2280,21 @@ export type Database = {
         Args: {
           p_embedding: number[]
           p_limit?: number
+          p_occ_delta?: number
+          p_occluded?: boolean
           p_tenant_id: string
           p_threshold?: number
+          p_threshold_occ?: number
         }
         Returns: {
           confidence: number
+          cosine: number
           display_name: string
+          learned: boolean
           person_id: string
+          reference: string
           tags: string[]
+          template_id: string
         }[]
       }
       is_platform_admin: { Args: { _user_id: string }; Returns: boolean }

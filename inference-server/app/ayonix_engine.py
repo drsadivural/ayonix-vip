@@ -26,12 +26,14 @@ rather than as the broken install it is.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sys
+import tempfile
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
@@ -98,15 +100,15 @@ class AyonixEngine:
             return None
         return self.frs.emb.embed_array(np.ascontiguousarray(bgr))
 
-    def embed_face(self, image: np.ndarray, bbox) -> Optional[np.ndarray]:
+    def face_crop(self, image: np.ndarray, bbox) -> Optional[np.ndarray]:
         """
-        Template of the face inside `bbox` (x1, y1, x2, y2 in image pixels).
-
-        The engine detects, selects and aligns on its own, so it receives a
-        square crop with context around the face rather than a tight box: tight
-        crops starve its detector of the forehead and chin it aligns on. In a
-        crowded frame the margin can take in part of a neighbour; the engine's
-        main-face rule (area, centrality, confidence) keeps the centred face.
+        What the engine is given for the face inside `bbox` (x1, y1, x2, y2 in
+        image pixels): a square crop with context around the face rather than a
+        tight box, since the engine detects, selects and aligns on its own and
+        tight crops starve its detector of the forehead and chin it aligns on.
+        In a crowded frame the margin can take in part of a neighbour; the
+        engine's main-face rule (area, centrality, confidence) keeps the
+        centred face. None when the box is too small to embed.
         """
         h, w = image.shape[:2]
         x1, y1, x2, y2 = (float(v) for v in bbox)
@@ -119,7 +121,12 @@ class AyonixEngine:
         r, b = int(min(w, round(cx + half))), int(min(h, round(cy + half)))
         if r - l < 16 or b - t < 16:
             return None
-        return self.embed_image(image[t:b, l:r])
+        return image[t:b, l:r]
+
+    def embed_face(self, image: np.ndarray, bbox) -> Optional[np.ndarray]:
+        """Template of the face inside `bbox` (x1, y1, x2, y2 in image pixels); see face_crop."""
+        crop = self.face_crop(image, bbox)
+        return None if crop is None else self.embed_image(crop)
 
     # ── scoring ───────────────────────────────────────────────
 
@@ -191,7 +198,83 @@ class AyonixEngine:
         upd = self.update_rule()
         if upd:
             out["update"] = upd
+        occ = self.occlusion_rule()
+        if occ:
+            out["occ"] = occ
         return out
+
+    # ── masked and visor-cut faces (the SDK's occlusion variants, 1.6.0) ──
+
+    def occlusion_rule(self) -> Optional[Dict[str, Any]]:
+        """
+        The profile's rule for occluded faces, when it has one (SDK 1.6.0+):
+
+        * `gates`: the 1:1 thresholds (false-match rate -> cosine) for a face
+          scored as the best of an enrolment photo and its masked and
+          visor-cut versions; fitted so occluded faces keep the false-match
+          rate the plain rule gives them;
+        * `tau`: the occlusion index above which a face counts as occluded
+          (only then are the versions used);
+        * `delta`: what a version's score is lowered by.
+
+        None when the profile has none (then nothing about matching changes).
+        """
+        thr = getattr(self.frs, "thr_occ", None) or {}
+        tau = getattr(self.frs, "occ_tau", None)
+        if not thr or tau is None or getattr(self.frs, "_ref", None) is None:
+            return None
+        return {
+            "gates": {k: float(v) for k, v in thr.items()},
+            "tau": float(tau),
+            "delta": float(getattr(self.frs, "occ_delta", 0.0) or 0.0),
+        }
+
+    def occlusion(self, probe_raw) -> Optional[Dict[str, Any]]:
+        """
+        How occluded a face looks, as the SDK measures it (occlusion_index): a
+        masked or visor-cut face resembles masked and visor-cut versions of
+        the 500 reference ID photos shipped with the engine more than the
+        photos themselves, so the mean of that difference rises with the
+        occlusion. `occluded`: past the profile's line (`tau`).
+
+        The SDK's formula, computed here rather than through
+        AyonixFRS.occlusion_index: that one caches the last probe on the
+        shared object, which two requests on worker threads would overwrite
+        for each other.
+        """
+        rule = self.occlusion_rule()
+        if rule is None or probe_raw is None:
+            return None
+        probe = self.to_profile(probe_raw)[0]
+        ref_card, ref_mask, ref_visor = self.frs._ref
+        index = float((np.maximum(ref_mask @ probe, ref_visor @ probe) - ref_card @ probe).mean())
+        return {"index": round(index, 6), "occluded": bool(index > rule["tau"])}
+
+    def variants(self, crop: np.ndarray) -> Tuple[Optional[np.ndarray], Dict[str, np.ndarray]]:
+        """
+        Raw templates of a masked and a visor-cut version of the face in
+        `crop` (what face_crop gives the engine for an enrolment photo's
+        face), made by the SDK's occlusion.py from the eye centres the engine
+        finds: a light surgical mask from the nose bridge to below the chin,
+        and a dark band down to just above the eyes. Returns (the crop's own
+        template from the same engine pass, {"mask": ..., "visor": ...}).
+        ({} when the profile has no occlusion rule or the engine finds no eyes.)
+        """
+        if self.occlusion_rule() is None or crop is None or crop.size == 0:
+            return None, {}
+        import occlusion  # noqa: E402 — the SDK's own, next to ayonix_frs.py
+
+        with _png(crop) as path:
+            base, eyes = self.frs.emb.embed_eyes(path)
+        if base is None or eyes is None:
+            return None, {}
+        out: Dict[str, np.ndarray] = {}
+        for kind, image in occlusion.variants(np.ascontiguousarray(crop), eyes).items():
+            with _png(image) as path:
+                vec = self.frs.emb.embed(path)
+            if vec is not None:
+                out[str(kind)] = np.asarray(vec, dtype=np.float32)
+        return np.asarray(base, dtype=np.float32), out
 
     def update_rule(self) -> Optional[Dict[str, Any]]:
         """The SDK's template-updating rule, when the profile has one: keep the
@@ -235,6 +318,22 @@ class AyonixEngine:
 
     def close(self) -> None:
         self.frs.close()
+
+
+@contextlib.contextmanager
+def _png(image: np.ndarray) -> Iterator[str]:
+    """`image` in a temporary PNG file, for the engine's path-based requests."""
+    import cv2  # noqa: E402
+
+    fd, path = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    try:
+        if not cv2.imwrite(path, image):
+            raise ValueError("could not write the face image for the engine")
+        yield path
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
 
 
 # ── process-wide engine ───────────────────────────────────────
@@ -319,7 +418,9 @@ def status() -> Dict[str, Any]:
         out.update({"id": ENGINE_ID, "dim": DIM, "package": _home})
     if eng is not None:
         out.update({"version": eng.version, "provider": eng.provider, "profile": eng.profile,
-                    "startup_seconds": eng.startup_seconds})
+                    "startup_seconds": eng.startup_seconds,
+                    # Makes masked and visor-cut versions of enrolment photos (/variants).
+                    "occlusion": eng.occlusion_rule() is not None})
     if _error:
         out["error"] = _error
     return out

@@ -29,6 +29,7 @@ from .auth import ApiKeyMiddleware
 from . import licence
 from .config import settings
 from .face_engine import (
+    add_closeup_margin,
     detect_faces,
     detect_faces_offline,
     detect_with_closeup_retry,
@@ -117,6 +118,13 @@ def _engine_meta(embedding: Optional[list] = None) -> dict:
                 # How a template divides between the engine's networks: what
                 # fusing templates (views, learned captures) goes by.
                 meta["segments"] = [[size, weight] for size, weight in segs]
+            occ = eng.occlusion(embedding)
+            if occ is not None:
+                # How occluded the face looks (a mask, a visor or cap cutting
+                # across the eyes): an occluded face is also matched against
+                # masked and visor-cut versions of enrolment photos, at the
+                # stricter `calibration.occ` gates (see /variants).
+                meta["occlusion"] = occ
     return meta
 
 
@@ -2427,6 +2435,44 @@ async def extract(req: EmbeddingRequest):
     return {"embedding": embedding, "no_face": False, "confidence": faces[0].get("confidence", 0),
             "bbox": faces[0].get("bbox"), "closeup_margin": bool(faces[0].get("closeup_margin")),
             **_engine_meta(embedding)}
+
+
+@app.post("/variants")
+async def variants(req: EmbeddingRequest):
+    """
+    Templates of a masked and a visor-cut version of the main face in an
+    enrolment photo (the Ayonix SDK's occlusion variants, README "First
+    visits"), for matching faces that wear a mask or have a visor, cap or
+    window edge cutting across the eyes: such a face is compared with the
+    photo and these versions of it, at the stricter `calibration.occ` gates.
+
+    The face is found as /extract finds it (with the close-up retry when
+    asked), and the versions are made from the very crop its template comes
+    from: `template` is that crop's own template, for the caller to check
+    that the versions belong to the template it stores them with.
+
+    `supported: false` when the engine or its profile has no occlusion rule
+    (ArcFace, or an SDK before 1.6.0): then there is nothing to store, and
+    matching works as it did.
+    """
+    eng = ayonix_engine.active()
+    if eng is None or eng.occlusion_rule() is None:
+        return {"supported": False, "variants": [], **_engine_meta()}
+    img = image_from_base64(req.image)
+    faces = await _detect_async(img, max_faces=1)
+    if not faces and req.closeup_retry:
+        # As detect_with_closeup_retry does, but keeping the padded photo:
+        # the versions must come from the crop the template came from.
+        img, _pad = add_closeup_margin(img)
+        faces = await _detect_async(img, max_faces=1)
+    if not faces:
+        return {"supported": True, "no_face": True, "variants": [], **_engine_meta()}
+    crop = eng.face_crop(img, faces[0]["bbox"])
+    base, versions = await asyncio.to_thread(eng.variants, crop)
+    out = [{"kind": kind, "embedding": [float(v) for v in vec]} for kind, vec in versions.items()]
+    template = None if base is None else [float(v) for v in base]
+    return {"supported": True, "no_face": base is None, "variants": out, "template": template,
+            "bbox": faces[0].get("bbox"), **_engine_meta()}
 
 
 # Several views of one face, fused (/extract with `images`): at most this many;

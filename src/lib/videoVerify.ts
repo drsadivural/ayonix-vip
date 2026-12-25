@@ -20,6 +20,7 @@
  */
 import { callApi, isOfflineMode } from "@/lib/offlineMode";
 import { calibratedConfidence, isCalibration, matchFloor, type Calibration } from "@/lib/calibration";
+import { occludedSearch } from "@/lib/occludedFaces";
 
 /** The default match bar, as a calibrated confidence: the console's own default. */
 export const DEFAULT_MATCH_CONFIDENCE = 0.48;
@@ -51,6 +52,8 @@ interface ExtractResponse {
   embedding?: number[] | null;
   no_face?: boolean;
   calibration?: unknown;
+  /** how occluded the face looks (a mask, a visor), from engines that measure it */
+  occlusion?: unknown;
 }
 
 interface IdentifyMatch {
@@ -148,15 +151,20 @@ export async function identifyCrop(
       online: !isOfflineMode,
       cal: isCalibration(ex.calibration) ? ex.calibration : null,
     };
+    const threshold = matcherThreshold(ctx, confidence);
+    // A masked face is also matched against masked and visor-cut versions of
+    // the enrolment photos (online, with an engine that has the rule).
+    const occluded = ctx.online && ctx.cal ? occludedSearch(ctx.cal, ex.occlusion, threshold) : null;
     const idres = (await callApi("/identify", {
       method: "POST",
       body: JSON.stringify({
         tenant_id: tenantId,
         embedding: ex.embedding,
-        threshold: matcherThreshold(ctx, confidence),
+        threshold,
         limit: 3,
         // A verification run is not a sighting: it must not appear in Event History.
         log: false,
+        ...(occluded ?? {}),
       }),
     })) as IdentifyResponse;
     const outcome = outcomeFromIdentify(ex, idres, ctx);

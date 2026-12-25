@@ -126,6 +126,82 @@ export function reportedConfidence(cal: unknown, cosine: number): number {
   return isCalibration(cal) ? calibratedConfidence(cal, cosine) : cosine;
 }
 
+// ── Occluded faces (a mask, a visor or cap across the eyes) ────
+// The engine reports how occluded each face looks (`occlusion`) and the rule
+// for such faces (`calibration.occ`); identify_face then also compares an
+// occluded face with masked and visor-cut versions of enrolment photos, at
+// the occluded gate for the same false-match rate as the plain floor
+// (supabase/migrations/20261227100000_masked_faces.sql). The console's twin
+// is src/lib/occludedFaces.ts; a test keeps the two in step.
+
+export interface OccludedRule {
+  gates: Record<string, number>;
+  tau: number;
+  delta: number;
+}
+
+function gateCurve(gates: unknown): Array<[number, number]> | null {
+  if (!gates || typeof gates !== "object") return null;
+  const points = Object.entries(gates as Record<string, unknown>)
+    .map(([fmr, cos]) => [Number(cos), Math.log10(Number(fmr))] as [number, number])
+    .filter(([cos, lf]) => Number.isFinite(cos) && Number.isFinite(lf) && cos > 0 && cos < 1)
+    .sort((a, b) => a[0] - b[0]);
+  if (points.length < 2) return null;
+  for (let i = 1; i < points.length; i++) {
+    if (!(points[i][0] > points[i - 1][0] && points[i][1] < points[i - 1][1])) return null;
+  }
+  return points;
+}
+
+function along(points: Array<[number, number]>, x: number): number {
+  const n = points.length;
+  let i = 0;
+  let j = 1;
+  if (x >= points[n - 1][0]) {
+    i = n - 2;
+    j = n - 1;
+  } else if (x > points[0][0]) {
+    j = 1;
+    while (points[j][0] < x) j++;
+    i = j - 1;
+  }
+  const [x0, y0] = points[i];
+  const [x1, y1] = points[j];
+  return y0 + ((x - x0) * (y1 - y0)) / (x1 - x0);
+}
+
+export function occludedRule(cal: unknown): OccludedRule | null {
+  const occ = (cal as { occ?: { gates?: unknown; tau?: unknown; delta?: unknown } } | null)?.occ;
+  if (!occ || !gateCurve(occ.gates)) return null;
+  const tau = Number(occ.tau);
+  const delta = occ.delta == null ? 0 : Number(occ.delta);
+  if (!Number.isFinite(tau) || !Number.isFinite(delta) || delta < 0 || delta > 0.5) return null;
+  const gates: Record<string, number> = {};
+  for (const [fmr, cos] of Object.entries(occ.gates as Record<string, unknown>)) gates[fmr] = Number(cos);
+  return { gates, tau, delta };
+}
+
+/** The occluded-face gate at the same false-match rate as `floor` on the plain gates (never below it). */
+export function occludedFloor(cal: unknown, floor: number): number | null {
+  const rule = occludedRule(cal);
+  const plain = gateCurve((cal as { gates?: unknown } | null)?.gates);
+  const occluded = rule ? gateCurve(rule.gates) : null;
+  if (!plain || !occluded || !Number.isFinite(floor)) return null;
+  const logFmr = along(plain, floor);
+  const byRate = occluded.map(([cos, lf]) => [lf, cos] as [number, number]).sort((a, b) => a[0] - b[0]);
+  return Math.max(floor, along(byRate, logFmr));
+}
+
+/** identify_face's occluded-face arguments for a face the engine found occluded; null otherwise. */
+export function occludedSearch(cal: unknown, occlusion: unknown, floor: number):
+  { p_occluded: true; p_threshold_occ: number; p_occ_delta: number } | null {
+  if ((occlusion as { occluded?: unknown } | null)?.occluded !== true) return null;
+  const rule = occludedRule(cal);
+  const threshold = occludedFloor(cal, floor);
+  if (!rule || threshold === null) return null;
+  return { p_occluded: true, p_threshold_occ: threshold, p_occ_delta: rule.delta };
+}
+
 // ── Several views of one face ─────────────────────────────────
 // A device sends a track's photo (`image`) and its other best views
 // (`more_images`), and how it judged each (`views`, in the same order): the

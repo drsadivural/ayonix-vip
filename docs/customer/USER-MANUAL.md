@@ -229,6 +229,13 @@ the alerts.
 
 Removing a photo removes the face template made from it.
 
+**Masked faces.** For each photo the recognition engine also makes a masked
+and a visor-cut version (a face with a cap, visor or window edge across the
+eyes). A face that looks masked or covered is compared with those versions
+too, at a stricter threshold, so a person in a mask is recognised more often
+without more strangers matching. New photos get them when they are enrolled;
+for photos enrolled before, use **Settings → Face recognition → Masked faces**.
+
 ### 5.4 Verification
 
 Recognition as it happens, and a check of a recorded video. Choose at the top
@@ -236,7 +243,10 @@ of the page:
 
 - **Live cameras**: open cameras (and this computer's webcam) from the list on
   the left; the faces they see, and who each was, appear on the right. The
-  cameras keep running while you use the other pages.
+  cameras keep running while you use the other pages. On the webcam each face
+  is followed as it moves and turns, with the face's 3D landmarks drawn when
+  the face-mesh model finds them, and keeps its name while the person turns
+  away for a moment.
 - **Video file**: drop a video on the page, or click to choose one (mp4, mov or
   webm), and play it. Every face in the picture is found, also small faces far
   from the camera, and matched against everyone enrolled; each face gets a box
@@ -272,7 +282,11 @@ health and its cameras, and offers an update when a newer agent is available.
 ### 5.8 Settings
 
 The company, recognition thresholds, notifications, the appearance (light and
-dark), and the licence under **System preferences**.
+dark), and the licence under **System preferences**. **Face recognition**
+also holds learning from camera matches and **Masked faces**: how many
+enrolment photos have their masked and visor-cut versions, and **Prepare now**
+for the rest (it needs a recognition engine that makes them; the page says so
+when the server's does not).
 
 ## 6. Looking after the server
 

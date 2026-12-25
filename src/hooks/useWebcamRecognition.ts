@@ -10,6 +10,7 @@ import { useTenant } from "@/contexts/TenantContext";
 import { useSettings } from "@/stores/settingsStore";
 import { fetchPersonThumbnailUrl, peekPersonThumbnailUrl } from "@/hooks/usePersonThumbnail";
 import { calibratedConfidence, isCalibration, matchFloor, type Calibration } from "@/lib/calibration";
+import { occludedSearch } from "@/lib/occludedFaces";
 import { generateIdentityThumbnail, identityShot } from "@/lib/identityThumbnail";
 import { supabase } from "@/integrations/supabase/client";
 import { getAuthHeadersOrPublic } from "@/lib/apiAuth";
@@ -676,7 +677,7 @@ export function useWebcamRecognition(
     let embedding: number[] | null = null;
     let usedFallback = false;
 
-    const tryExtractEmbedding = async (imageData: string): Promise<{ embedding: number[] | null; noFace: boolean; calibration?: Calibration; bbox?: number[]; confidence?: number }> => {
+    const tryExtractEmbedding = async (imageData: string): Promise<{ embedding: number[] | null; noFace: boolean; calibration?: Calibration; occlusion?: unknown; bbox?: number[]; confidence?: number }> => {
       const authHeaders = await getAuthHeaders();
       const res = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
@@ -703,6 +704,7 @@ export function useWebcamRecognition(
         embedding: data.embedding,
         noFace: false,
         calibration: isCalibration(data.calibration) ? data.calibration : undefined,
+        occlusion: data.occlusion,
         bbox: Array.isArray(data.bbox) ? data.bbox : undefined,
         confidence: typeof data.confidence === "number" ? data.confidence : undefined,
       };
@@ -711,9 +713,11 @@ export function useWebcamRecognition(
     // Attempt 1: the face crop (best for normal conditions), or the whole frame
     const attempt1 = await tryExtractEmbedding(rawImage);
     let calibration: Calibration | undefined;
+    let occlusion: unknown;
     if (attempt1.embedding) {
       embedding = attempt1.embedding;
       calibration = attempt1.calibration;
+      occlusion = attempt1.occlusion;
     } else if (attempt1.noFace && crop) {
       // Attempt 2: aligned + normalized crop (better for occlusion, angle, expressions)
       console.log(`[Recognition] Raw crop no-face for track ${trackId}, retrying with processed crop`);
@@ -722,6 +726,7 @@ export function useWebcamRecognition(
       if (attempt2.embedding) {
         embedding = attempt2.embedding;
         calibration = attempt2.calibration;
+        occlusion = "occlusion" in attempt2 ? attempt2.occlusion : undefined;
         usedFallback = true;
         console.log(`[Recognition] Fallback processed crop succeeded for track ${trackId}`);
       }
@@ -761,6 +766,9 @@ export function useWebcamRecognition(
     // it — exact per probe, and never below the engine's own 1:1 gate (see
     // matchFloor) — and read the results back as confidence.
     const matcherThreshold = calibration ? matchFloor(calibration, threshold) : threshold;
+    // A face in a mask (or with a visor or cap across the eyes) is also
+    // matched against masked and visor-cut versions of the enrolment photos.
+    const occluded = calibration ? occludedSearch(calibration, occlusion, matcherThreshold) : null;
     const asConfidence = (cosine: number) => (calibration ? calibratedConfidence(calibration, cosine) : cosine);
 
     // Identify against enrolled persons
@@ -771,7 +779,7 @@ export function useWebcamRecognition(
       // log: false — this loop records events itself: a match once per person
       // (cooldown, with a photo), an unknown face once. The function would
       // otherwise write a row for every frame.
-      body: JSON.stringify({ tenant_id: tenantId, embedding, threshold: matcherThreshold, limit: 3, log: false }),
+      body: JSON.stringify({ tenant_id: tenantId, embedding, threshold: matcherThreshold, limit: 3, log: false, ...(occluded ?? {}) }),
     });
 
     if (!identRes.ok) {

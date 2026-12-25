@@ -11,6 +11,7 @@ import { useStoredPhoto } from "@/lib/eventPhotos";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
 import { isCalibration, matchFloor } from "@/lib/calibration";
+import { occludedSearch } from "@/lib/occludedFaces";
 import { getSettings } from "@/stores/settingsStore";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -172,11 +173,17 @@ const Enrollment = () => {
       const threshold = isCalibration(embedData.calibration)
         ? matchFloor(embedData.calibration, getSettings().matchThreshold)
         : 0.3;
+      // A photo of a face in a mask also finds people by the masked and
+      // visor-cut versions of their enrolment photos.
+      const occluded = occludedSearch(embedData.calibration, embedData.occlusion, threshold);
       const { data, error } = await supabase.rpc("identify_face", {
         p_embedding: embedData.embedding,
         p_tenant_id: currentTenant?.id ?? "",
         p_threshold: threshold,
         p_limit: 20,
+        ...(occluded
+          ? { p_occluded: true, p_threshold_occ: occluded.threshold_occ, p_occ_delta: occluded.occ_delta }
+          : {}),
       });
       if (error) throw error;
       const matchedIds = (data ?? []).map((r: any) => r.person_id as string);

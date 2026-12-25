@@ -20,6 +20,7 @@ import { getAuthHeaders } from "@/lib/apiAuth";
 import { safeUUID } from "@/lib/uuid";
 import { functionUrl } from "@/lib/backend";
 import { resolveEnrollmentImageUrl } from "@/lib/enrollmentImages";
+import { prepareMaskedFacesSoon } from "@/hooks/useMaskedFaces";
 
 const FUNC_URL = functionUrl("verification-api");
 
@@ -400,6 +401,9 @@ export async function runBatchWithDedupe(params: {
   progress.phase = "done";
   progress.summary = summarize(results, files.length);
   onProgress({ ...progress, results: [...results] });
+  // The newest photos' masked and visor-cut versions, in the background;
+  // Settings → Masked faces prepares the rest.
+  prepareMaskedFacesSoon(tenantId, 8);
   return { ...progress, results: [...results] };
 }
 

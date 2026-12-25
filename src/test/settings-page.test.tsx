@@ -15,6 +15,8 @@ const h = vi.hoisted(() => ({
   setTheme: vi.fn(),
   learning: true,
   setLearning: vi.fn(),
+  masked: { supported: true, templates: 12, prepared: 3, remaining: 9 },
+  prepare: vi.fn(),
 }));
 vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ ...h.auth, hasPermission: () => h.auth.can }),
@@ -35,6 +37,12 @@ vi.mock("@/hooks/useLearnedFaces", () => ({
       opts?.onSuccess?.(on);
     },
   }),
+}));
+
+// So is preparing enrolment photos for masked faces.
+vi.mock("@/hooks/useMaskedFaces", () => ({
+  useMaskedFacesStatus: () => ({ data: h.masked }),
+  usePrepareMaskedFaces: () => ({ start: h.prepare, cancel: vi.fn(), running: false, progress: null, error: null }),
 }));
 
 import SettingsPage from "@/pages/SettingsPage";
@@ -275,6 +283,33 @@ describe("a section's settings", () => {
     renderAt("/settings/face-recognition");
     expect(screen.getAllByLabelText("Learn faces from sure camera matches").at(-1)).toBeDisabled();
     expect(screen.getByText("Only an administrator can change this.")).toBeInTheDocument();
+  });
+
+  it("shows how many enrolment photos are ready for masked faces, and prepares the rest", () => {
+    h.masked = { supported: true, templates: 12, prepared: 3, remaining: 9 };
+    renderAt("/settings/face-recognition");
+    const panel = screen.getByTestId("masked-faces");
+    expect(within(panel).getByText("3 of 12 enrolment photos prepared")).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole("button", { name: "Prepare now" }));
+    expect(h.prepare).toHaveBeenCalled();
+  });
+
+  it("says when every photo is ready, and when the engine cannot make them", () => {
+    h.masked = { supported: true, templates: 12, prepared: 11, remaining: 0 };
+    renderAt("/settings/face-recognition");
+    expect(screen.getByText("All enrolment photos are prepared.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Prepare now" })).not.toBeInTheDocument();
+    h.masked = { supported: false, templates: 0, prepared: 0, remaining: 0 };
+    renderAt("/settings/face-recognition");
+    expect(screen.getByText(/does not make these versions yet/)).toBeInTheDocument();
+  });
+
+  it("leaves preparing to those who enrol", () => {
+    h.masked = { supported: true, templates: 12, prepared: 3, remaining: 9 };
+    h.auth = { ...h.auth, currentRole: "viewer", can: false };
+    renderAt("/settings/face-recognition");
+    expect(screen.getByText("3 of 12 enrolment photos prepared")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Prepare now" })).not.toBeInTheDocument();
   });
 
   it("finds learning from cameras by searching for it", () => {
