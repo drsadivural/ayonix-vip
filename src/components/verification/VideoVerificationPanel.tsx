@@ -1,6 +1,7 @@
 /**
- * Verify from video: play a video file from this computer and recognise the
- * faces in it against the enrolled gallery.
+ * Verify from a video file: the Verification console's "Video file" view.
+ * Play a video from this computer and recognise the faces in it against the
+ * enrolled gallery.
  *
  * Faces are found in the browser while the video plays (about one frame a
  * second) or on the frame shown (Capture Frame, which also looks closer, in
@@ -8,9 +9,15 @@
  * rather than listed twice. Each distinct face is sent to the server to be
  * matched — the same detect→embed→identify pipeline as a camera, so a non-face
  * is dropped and a stranger reads as "no match" rather than a false high score.
+ * Only the face crops leave the browser; the video itself is never uploaded.
+ *
+ * The console keeps this view mounted while the live cameras (or another page)
+ * show, so the clip and its results are still there on coming back; `active`
+ * is false meanwhile, and the video is paused so nobody's unseen clip keeps
+ * playing or sending faces.
  */
 import { useState, useRef, useCallback, useEffect, useMemo, type DragEvent } from "react";
-import { AlertCircle, Loader2, Camera, Play, Pause, SkipForward, SkipBack, Upload, Video, Zap, ZapOff, UserCheck, UserX, ScanFace, ShieldCheck } from "lucide-react";
+import { AlertCircle, Loader2, Camera, Play, Pause, SkipForward, SkipBack, Upload, Video, Zap, ZapOff, UserCheck, UserX, ScanFace, FileVideo } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/contexts/I18nContext";
 import { useTenant } from "@/contexts/TenantContext";
@@ -88,7 +95,12 @@ function cropFaceCanvas(source: HTMLCanvasElement, bb: DetectionBox): HTMLCanvas
   return fc;
 }
 
-export default function VideoVerification() {
+export interface VideoVerificationPanelProps {
+  /** False while the view is hidden (live cameras, or another page showing). */
+  active?: boolean;
+}
+
+export default function VideoVerificationPanel({ active = true }: VideoVerificationPanelProps) {
   const { t } = useI18n();
   const { currentTenant } = useTenant();
   const tenantId = isOfflineMode ? "default" : (currentTenant?.id ?? "");
@@ -129,6 +141,12 @@ export default function VideoVerification() {
       facesRef.current = [];
     };
   }, []);
+
+  // Hidden (Live cameras chosen, or another page open): pause, so a clip
+  // nobody is watching does not keep playing, or keep sending faces.
+  useEffect(() => {
+    if (!active) videoRef.current?.pause();
+  }, [active]);
 
   const clearFaces = useCallback(() => {
     facesRef.current.forEach((f) => URL.revokeObjectURL(f.thumbnail));
@@ -298,11 +316,11 @@ export default function VideoVerification() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-4xl font-display tracking-wide text-foreground flex items-center gap-3">
-          <ShieldCheck className="w-8 h-8 text-primary" strokeWidth={1.5} />
+        <h2 className="text-lg font-display tracking-wide text-foreground flex items-center gap-2">
+          <FileVideo className="w-5 h-5 text-primary" strokeWidth={1.5} />
           {t("verifyVideo.title")}
-        </h1>
-        <p className="text-muted-foreground text-sm mt-2 tracking-wide">{t("verifyVideo.subtitle")}</p>
+        </h2>
+        <p className="text-muted-foreground text-sm mt-1 tracking-wide">{t("verifyVideo.subtitle")}</p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

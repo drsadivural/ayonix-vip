@@ -229,7 +229,23 @@ the alerts.
 
 Removing a photo removes the face template made from it.
 
-### 5.4 Event History
+### 5.4 Verification
+
+Recognition as it happens, and a check of a recorded video. Choose at the top
+of the page:
+
+- **Live cameras**: open cameras (and this computer's webcam) from the list on
+  the left; the faces they see, and who each was, appear on the right. The
+  cameras keep running while you use the other pages.
+- **Video file**: drop a video on the page, or click to choose one (mp4, mov or
+  webm), and play it. About once a second the faces in it are found and matched
+  against everyone enrolled; **Capture Frame** looks closer at the frame shown,
+  for small or far-away faces. Each different face is listed once, with who it
+  is and how sure, or **No match**. The video stays on this computer: only the
+  faces are sent to the server, and nothing is added to Event History. It
+  pauses while you are on another page or the live cameras.
+
+### 5.5 Event History
 
 Every face the cameras saw, newest first: who it was (or Unknown), how sure,
 which camera, when. Click an event for the large face view.
@@ -239,19 +255,19 @@ which camera, when. Click an event for the large face view.
   you enrol someone, find when they were seen before). Each event keeps its
   own result; what the rescan finds is shown beside it.
 
-### 5.5 Alerts
+### 5.6 Alerts
 
 Recognitions of people in an alerting category, cameras and devices going
 offline, the engine's health. Acknowledge and resolve them; the history stays.
 
-### 5.6 Gateways and AI boxes
+### 5.7 Gateways and AI boxes
 
 **Gateway** lists the devices that run cameras: AI boxes, NVRs with the agent,
 and gateways on other PCs. **Add device** installs the agent on an AI box by
 its address and login, or gives a command to run on it. Each device shows its
 health and its cameras, and offers an update when a newer agent is available.
 
-### 5.7 Settings
+### 5.8 Settings
 
 The company, recognition thresholds, notifications, the appearance (light and
 dark), and the licence under **System preferences**.

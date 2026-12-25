@@ -276,8 +276,11 @@ const en: Record<string, string> = {
   "verification.match": "Match",
 
   // Verify from video
-  "verifyVideo.title": "Verification",
-  "verifyVideo.subtitle": "Recognise the people in an uploaded video against enrolled identities",
+  "verifyVideo.title": "Verify a video file",
+  "verifyVideo.subtitle": "Recognise the people in a video against everyone enrolled. The video stays on this computer: only the faces are sent to the server, and nothing is added to Event History.",
+  "verifyVideo.sourceLabel": "What to verify",
+  "verifyVideo.sourceLive": "Live cameras",
+  "verifyVideo.sourceVideo": "Video file",
   "verifyVideo.dropHere": "Drop a video here, or click to choose one",
   "verifyVideo.replaceHint": "Click or drop another to replace it.",
   "verifyVideo.formatHint": "mp4, mov or webm. Faces are recognised as it plays.",
