@@ -43,6 +43,28 @@ export function computeCoverMapping(
 }
 
 /**
+ * The mapping for object-fit: contain — the whole frame shown, scaled down to
+ * fit and centred, with bars on the sides or top and bottom.
+ */
+export function computeContainMapping(
+  videoWidth: number,
+  videoHeight: number,
+  containerWidth: number,
+  containerHeight: number
+): VideoDisplayMapping {
+  const scale = Math.min(containerWidth / videoWidth, containerHeight / videoHeight);
+  const displayW = videoWidth * scale;
+  const displayH = videoHeight * scale;
+  return {
+    scale,
+    offsetX: (containerWidth - displayW) / 2,
+    offsetY: (containerHeight - displayH) / 2,
+    displayW,
+    displayH,
+  };
+}
+
+/**
  * Map a normalised coordinate (0..1 in video frame space) to
  * a canvas pixel coordinate that accounts for object-fit: cover.
  */

@@ -3,13 +3,16 @@
  * Play a video from this computer and recognise the faces in it against the
  * enrolled gallery.
  *
- * Faces are found in the browser while the video plays (about one frame a
- * second) or on the frame shown (Capture Frame, which also looks closer, in
- * tiles, for faces far from the camera); the same face seen again is counted
- * rather than listed twice. Each distinct face is sent to the server to be
- * matched — the same detect→embed→identify pipeline as a camera, so a non-face
- * is dropped and a stranger reads as "no match" rather than a false high score.
- * Only the face crops leave the browser; the video itself is never uploaded.
+ * While it plays, every face in the frame is looked for twice a second — the
+ * whole frame, then closer views of it (lib/tiledFaceDetection), so faces far
+ * from the camera are found too — and a paused frame, or Capture Frame, is
+ * looked at more closely still. Each face is followed from look to look
+ * (lib/videoFaceTracks) and drawn on the video with what recognition said
+ * about it. A face is sent to the server once — the same detect→embed→
+ * identify pipeline as a camera, so a non-face is dropped and a stranger
+ * reads as "no match" rather than a false high score — and again only when it
+ * comes back bigger after an inconclusive answer. Only the face crops leave
+ * the browser; the video itself is never uploaded.
  *
  * The console keeps this view mounted while the live cameras (or another page)
  * show, so the clip and its results are still there on coming back; `active`
@@ -24,75 +27,93 @@ import { useTenant } from "@/contexts/TenantContext";
 import { isOfflineMode } from "@/lib/offlineMode";
 import { useSettings } from "@/stores/settingsStore";
 import { getOrCreateImageDetector, getOrCreateImageLandmarker, warmupRecognitionPipeline } from "@/lib/preloader";
-import { detectFacesTiled, landmarksBox } from "@/lib/tiledFaceDetection";
+import { affordableLevels, detectFacesTiled, landmarksBox, ZOOM_LEVELS, type FaceBox } from "@/lib/tiledFaceDetection";
 import { identifyCrop, type VerifyOutcome } from "@/lib/videoVerify";
+import { matchFloor, type Calibration } from "@/lib/calibration";
+import { assignFaces, boxAt, cosine, FaceGroups, HOLD_S, lookGap, rowsFrom, shownAt, withSighting, worthRetrying, type Box, type FaceRow, type FaceTrack } from "@/lib/videoFaceTracks";
+import { drawVideoFaces, type OverlayFace } from "@/lib/videoFaceOverlay";
+import { computeContainMapping } from "@/lib/videoCoordMapper";
+import { categoryOf } from "@/lib/matchAlerts";
+import { CATEGORY_COLORS } from "@/types/verification";
 
 const getDetector = () => getOrCreateImageDetector(0.3);
 
-/** How often faces are looked for while the video plays. */
-const AUTO_DETECT_MS = 900;
-/** Faces whose 8×8 hashes differ in fewer bits than this are the same face. */
-const SAME_FACE_BITS = 12;
+/**
+ * How often faces are looked for while the video plays: twice a second, or
+ * less often where a look takes long (no graphics acceleration), so looking
+ * takes at most about a third of the page's time and the player stays smooth.
+ */
+const LOOK_EVERY_MS = 500;
+const MAX_LOOK_GAP_MS = 2000;
+const LOOK_SHARE = 3;
 
-interface DetectionBox {
-  originX: number;
-  originY: number;
-  width: number;
-  height: number;
-}
-
-interface VerifiedFace {
-  id: string;
-  thumbnail: string;
-  confidence: number;
-  frameTimestamp: number;
-  hash: string;
-  seenCount: number;
-  /** Recognition result, or null while it is still running. */
-  outcome: VerifyOutcome | null;
-}
+/** The wait between looks while playing, for looks that take `lookMs`. */
+const lookWait = (lookMs: number) => Math.min(MAX_LOOK_GAP_MS, Math.max(LOOK_EVERY_MS, lookMs * LOOK_SHARE));
+/** Video seconds from one look to the next while playing. */
+const lookEveryS = (lookMs: number, rate: number) => ((lookWait(lookMs) + lookMs) / 1000) * Math.max(1, rate);
+/**
+ * How closely a frame is looked at (the tiles its long side is cut into). A
+ * still frame (paused, sought, Capture Frame) at every level, for the
+ * smallest faces; while it plays, the closest look this computer can make in
+ * PLAYING_LOOK_MS (every level with graphics acceleration, fewer without).
+ */
+const STILL_LEVELS = ZOOM_LEVELS;
+const PLAYING_CHOICES = [ZOOM_LEVELS, [2, 3, 4], [2, 3]];
+const PLAYING_LOOK_MS = 150;
+/** Faces being recognised at once; the rest wait their turn. */
+const MAX_IN_FLIGHT = 3;
 
 function isVideoFile(file: Pick<File, "type" | "name">): boolean {
   if (file.type) return file.type.startsWith("video/");
   return /\.(mp4|m4v|mov|webm|mkv|avi|ogv)$/i.test(file.name);
 }
 
-/** Simple perceptual hash: the face at 8×8, each pixel brighter than the mean or not. */
-function computeFaceHash(canvas: HTMLCanvasElement): string {
-  const small = document.createElement("canvas");
-  small.width = 8;
-  small.height = 8;
-  const ctx = small.getContext("2d")!;
-  ctx.drawImage(canvas, 0, 0, 8, 8);
-  const d = ctx.getImageData(0, 0, 8, 8).data;
-  let avg = 0;
-  for (let i = 0; i < d.length; i += 4) avg += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-  avg /= 64;
-  let hash = "";
-  for (let i = 0; i < d.length; i += 4) {
-    hash += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] >= avg ? "1" : "0";
-  }
-  return hash;
-}
-
-function hammingDistance(a: string, b: string): number {
-  let d = 0;
-  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) d++;
-  return d;
-}
-
-/** Crop a padded square around a detection; returns the face canvas. */
-function cropFaceCanvas(source: HTMLCanvasElement, bb: DetectionBox): HTMLCanvasElement {
+/**
+ * The face with a margin of half its size: as a JPEG data URL for the server
+ * to find and read it, and as an object URL for the results list.
+ */
+function facePicture(frame: HTMLCanvasElement, bb: Box): { dataUrl: string; url: string } {
   const pad = Math.max(bb.width, bb.height) * 0.5;
-  const x = Math.max(0, bb.originX - pad);
-  const y = Math.max(0, bb.originY - pad);
-  const w = Math.min(source.width - x, bb.width + pad * 2);
-  const h = Math.min(source.height - y, bb.height + pad * 2);
+  const x = Math.max(0, bb.x - pad);
+  const y = Math.max(0, bb.y - pad);
+  const w = Math.min(frame.width - x, bb.width + pad * 2);
+  const h = Math.min(frame.height - y, bb.height + pad * 2);
   const fc = document.createElement("canvas");
   fc.width = Math.max(32, Math.round(w));
   fc.height = Math.max(32, Math.round(h));
-  fc.getContext("2d")!.drawImage(source, x, y, w, h, 0, 0, fc.width, fc.height);
-  return fc;
+  fc.getContext("2d")!.drawImage(frame, x, y, w, h, 0, 0, fc.width, fc.height);
+  const dataUrl = fc.toDataURL("image/jpeg", 0.92);
+  const binary = atob(dataUrl.split(",")[1]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return { dataUrl, url: URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })) };
+}
+
+interface OverlayLabels {
+  pending: string;
+  nomatch: string;
+  error: string;
+}
+
+/** How a face is drawn on the video: its box now, and what recognition said. */
+function overlayFace(tr: FaceTrack, now: number, labels: OverlayLabels): OverlayFace {
+  const box = boxAt(tr, now);
+  const o = tr.outcome;
+  if (!o) return { box, tone: "pending", label: labels.pending };
+  if (o.status === "match" && o.match) {
+    const category = categoryOf(o.match.tags);
+    return {
+      box,
+      tone: "match",
+      label: `${o.match.name} ${Math.round(o.match.confidence * 100)}%`,
+      color: category === "Guest" ? undefined : CATEGORY_COLORS[category],
+    };
+  }
+  if (o.status === "nomatch") return { box, tone: "nomatch", label: labels.nomatch };
+  // The server found no face there (the back of a head, a pattern): a faint
+  // box, no label, and not in the list.
+  if (o.status === "noface") return { box, tone: "noface", label: "" };
+  return { box, tone: "error", label: labels.error };
 }
 
 export interface VideoVerificationPanelProps {
@@ -109,8 +130,8 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   const matchThreshold = settings.matchThreshold;
 
   const [video, setVideo] = useState<{ url: string; name: string } | null>(null);
-  const [detecting, setDetecting] = useState(false);
-  const [faces, setFaces] = useState<VerifiedFace[]>([]);
+  const [capturing, setCapturing] = useState(false);
+  const [tracks, setTracks] = useState<FaceTrack[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [autoCapture, setAutoCapture] = useState(true);
@@ -120,13 +141,30 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   const [stats, setStats] = useState({ framesProcessed: 0, facesSeen: 0 });
 
   const videoRef = useRef<HTMLVideoElement>(null);
+  const overlayRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const autoCaptureRef = useRef(autoCapture);
-  const facesRef = useRef<VerifiedFace[]>([]);
+  const activeRef = useRef(active);
+  const tracksRef = useRef<FaceTrack[]>([]);
   const videoUrlRef = useRef<string | null>(null);
+  /** A look is running: looks never overlap. */
+  const busyRef = useRef(false);
+  /** How long a look while playing takes here, and one view of it (ms, smoothed). */
+  const lookMsRef = useRef(0);
+  const msPerViewRef = useRef(0);
+  /** The first look warms the detector up (shaders, compilation): not a measure of it. */
+  const warmedRef = useRef(false);
+  /** Each face's template (unit length) and which faces are one person. */
+  const probesRef = useRef(new Map<string, { vec: Float32Array; cal: Calibration | null }>());
+  const groupsRef = useRef(new FaceGroups());
+  /** Faces waiting to be recognised, and how many are being recognised now. */
+  const queueRef = useRef<Array<{ id: string; tries: number; image: string }>>([]);
+  const inFlightRef = useRef(0);
+  const matcherRef = useRef({ tenantId, matchThreshold });
 
   useEffect(() => { autoCaptureRef.current = autoCapture; }, [autoCapture]);
-  useEffect(() => { facesRef.current = faces; }, [faces]);
+  useEffect(() => { activeRef.current = active; }, [active]);
+  useEffect(() => { matcherRef.current = { tenantId, matchThreshold }; }, [tenantId, matchThreshold]);
 
   // Warm the recognition backend as soon as the page opens, so the first
   // match does not wait out a cold model load.
@@ -137,8 +175,9 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     return () => {
       if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
       videoUrlRef.current = null;
-      facesRef.current.forEach((f) => URL.revokeObjectURL(f.thumbnail));
-      facesRef.current = [];
+      tracksRef.current.forEach((tr) => URL.revokeObjectURL(tr.thumbnail));
+      tracksRef.current = [];
+      queueRef.current = [];
     };
   }, []);
 
@@ -148,12 +187,163 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     if (!active) videoRef.current?.pause();
   }, [active]);
 
-  const clearFaces = useCallback(() => {
-    facesRef.current.forEach((f) => URL.revokeObjectURL(f.thumbnail));
-    facesRef.current = [];
-    setFaces([]);
-    setStats({ framesProcessed: 0, facesSeen: 0 });
+  /** The faces, for the list (state) and for the drawing loop (ref), at once. */
+  const commit = useCallback((next: FaceTrack[]) => {
+    tracksRef.current = next;
+    setTracks(next);
   }, []);
+
+  const clearFaces = useCallback(() => {
+    tracksRef.current.forEach((tr) => URL.revokeObjectURL(tr.thumbnail));
+    queueRef.current = [];
+    probesRef.current.clear();
+    groupsRef.current.clear();
+    commit([]);
+    setStats({ framesProcessed: 0, facesSeen: 0 });
+  }, [commit]);
+
+  /**
+   * Faces followed apart (lost in a crowd, gone and back) that are one
+   * person: this face is the same as any whose template is as close as a
+   * match needs to be (the probe's calibrated bar, never below the engine's
+   * identity gate). Without a calibration there is no safe bar: none join.
+   */
+  const sameAs = useCallback((id: string, probe: NonNullable<VerifyOutcome["probe"]>, confidence: number) => {
+    const n = Math.hypot(...probe.embedding) || 1;
+    const vec = Float32Array.from(probe.embedding, (v) => v / n);
+    const bar = probe.calibration ? matchFloor(probe.calibration, confidence) : null;
+    if (bar !== null) {
+      for (const [other, seen] of probesRef.current) {
+        if (other !== id && cosine(vec, seen.vec) >= bar) groupsRef.current.join(other, id);
+      }
+    }
+    probesRef.current.set(id, { vec, cal: probe.calibration });
+  }, []);
+
+  // ─── Recognition, a few faces at a time ───
+  const pump = useCallback(() => {
+    while (inFlightRef.current < MAX_IN_FLIGHT && queueRef.current.length > 0) {
+      const job = queueRef.current.shift()!;
+      inFlightRef.current += 1;
+      const { tenantId: tid, matchThreshold: threshold } = matcherRef.current;
+      void identifyCrop(job.image, tid, threshold)
+        .then(({ probe, ...outcome }: VerifyOutcome) => {
+          // A reply for a face since cleared, or sent again since, is stale.
+          const current = tracksRef.current;
+          const i = current.findIndex((tr) => tr.id === job.id && tr.tries === job.tries);
+          if (i === -1) return;
+          if (probe) sameAs(job.id, probe, threshold);
+          const next = current.slice();
+          next[i] = { ...current[i], outcome };
+          commit(next);
+        })
+        .finally(() => {
+          inFlightRef.current -= 1;
+          pump();
+        });
+    }
+  }, [commit, sameAs]);
+
+  /**
+   * One look's faces, found at video time `t`: continue the faces being
+   * followed, start the new ones, and send what needs recognising.
+   */
+  const absorb = useCallback((frame: HTMLCanvasElement, found: readonly FaceBox[], t: number) => {
+    const before = tracksRef.current;
+    const boxes: Box[] = found.map((f) => ({ x: f.x, y: f.y, width: f.width, height: f.height }));
+    const assignment = assignFaces(before, boxes, t, lookGap(lookEveryS(lookMsRef.current, videoRef.current?.playbackRate ?? 1)));
+    const next = before.slice();
+    const sends: Array<{ id: string; tries: number; image: string }> = [];
+    const replaced: string[] = [];
+    boxes.forEach((box, i) => {
+      const ti = assignment[i];
+      if (ti >= 0) {
+        const tr = next[ti];
+        let updated: FaceTrack = { ...tr, seenAt: withSighting(tr.seenAt, { t, box }), seen: tr.seen + 1 };
+        if (worthRetrying(tr, box.width)) {
+          const pic = facePicture(frame, box);
+          replaced.push(tr.thumbnail);
+          updated = { ...updated, thumbnail: pic.url, sentWidth: box.width, tries: tr.tries + 1, outcome: null };
+          sends.push({ id: tr.id, tries: updated.tries, image: pic.dataUrl });
+        }
+        next[ti] = updated;
+      } else {
+        const pic = facePicture(frame, box);
+        const id = `vf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+        next.push({ id, seenAt: [{ t, box }], seen: 1, thumbnail: pic.url, sentWidth: box.width, tries: 1, outcome: null });
+        sends.push({ id, tries: 1, image: pic.dataUrl });
+      }
+    });
+    commit(next);
+    replaced.forEach((url) => URL.revokeObjectURL(url));
+    if (sends.length > 0) {
+      queueRef.current.push(...sends);
+      pump();
+    }
+  }, [commit, pump]);
+
+  /**
+   * Look for faces in the frame shown: `still` frames (paused, sought,
+   * Capture Frame) more closely. Resolves to how many were found, or null
+   * when it could not look (another look running, video not ready).
+   */
+  const look = useCallback(async (still: boolean): Promise<number | null> => {
+    const el = videoRef.current;
+    if (busyRef.current || !el || el.readyState < 2 || !el.videoWidth) return null;
+    busyRef.current = true;
+    try {
+      const frame = document.createElement("canvas");
+      frame.width = el.videoWidth;
+      frame.height = el.videoHeight;
+      frame.getContext("2d")!.drawImage(el, 0, 0);
+      const t = el.currentTime;
+      const detector = await getDetector();
+      // The face check (a face mesh) turns down patterns and the backs of
+      // heads that a close look takes for faces.
+      const landmarker = await getOrCreateImageLandmarker().catch(() => null);
+      const findFace = landmarker ? (crop: HTMLCanvasElement) => landmarksBox(landmarker.detect(crop).faceLandmarks[0]) : undefined;
+      const levels = still ? STILL_LEVELS : [...affordableLevels(frame.width, frame.height, msPerViewRef.current, PLAYING_LOOK_MS, PLAYING_CHOICES)];
+      const started = performance.now();
+      const { faces, views } = detectFacesTiled(frame, detector, { findFace, levels });
+      const ms = performance.now() - started;
+      const smooth = (was: number, now: number) => (was ? was * 0.5 + now * 0.5 : now);
+      if (warmedRef.current) {
+        msPerViewRef.current = smooth(msPerViewRef.current, ms / Math.max(1, views));
+        if (!still) lookMsRef.current = smooth(lookMsRef.current, ms);
+      }
+      warmedRef.current = true;
+      setStats((s) => ({ framesProcessed: s.framesProcessed + 1, facesSeen: s.facesSeen + faces.length }));
+      absorb(frame, faces, t);
+      return faces.length;
+    } finally {
+      busyRef.current = false;
+    }
+  }, [absorb]);
+
+  const lookFailed = useCallback((err: unknown) => {
+    console.error("Video verification detection error:", err);
+    setError(t("verifyVideo.detectFailed"));
+  }, [t]);
+
+  const captureFrame = useCallback(async () => {
+    const el = videoRef.current;
+    if (!el || el.readyState < 2) {
+      setError(t("verifyVideo.notReady"));
+      return;
+    }
+    setCapturing(true);
+    setError(null);
+    try {
+      // Let a look already running finish first.
+      for (let waited = 0; busyRef.current && waited < 40; waited++) await new Promise((r) => setTimeout(r, 50));
+      const found = await look(true);
+      if (found === 0) setError(t("verifyVideo.noFaceFrame"));
+    } catch (err) {
+      lookFailed(err);
+    } finally {
+      setCapturing(false);
+    }
+  }, [look, lookFailed, t]);
 
   const openFile = useCallback((files: FileList | null) => {
     const file = files?.[0];
@@ -179,87 +369,6 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     openFile(e.dataTransfer.files);
   }, [openFile]);
 
-  // Recognise one distinct face against the gallery, then store the result.
-  const verifyFace = useCallback(async (id: string, dataUrl: string) => {
-    const outcome = await identifyCrop(dataUrl, tenantId, matchThreshold);
-    setFaces((prev) => prev.map((f) => (f.id === id ? { ...f, outcome } : f)));
-  }, [tenantId, matchThreshold]);
-
-  // Turn a detection into a new distinct face (or count an existing one).
-  const takeDetection = useCallback((source: HTMLCanvasElement, bb: DetectionBox, score: number, timestamp: number): VerifiedFace | null => {
-    const fc = cropFaceCanvas(source, bb);
-    const hash = computeFaceHash(fc);
-    const existing = facesRef.current.find((f) => hammingDistance(f.hash, hash) < SAME_FACE_BITS);
-    if (existing) {
-      setFaces((prev) => prev.map((f) => (f.id === existing.id ? { ...f, seenCount: f.seenCount + 1, frameTimestamp: timestamp } : f)));
-      return null;
-    }
-    const dataUrl = fc.toDataURL("image/jpeg", 0.92);
-    const binary = atob(dataUrl.split(",")[1]);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    const blob = new Blob([bytes], { type: "image/jpeg" });
-    const face: VerifiedFace = {
-      id: `vv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      thumbnail: URL.createObjectURL(blob),
-      confidence: score,
-      frameTimestamp: timestamp,
-      hash,
-      seenCount: 1,
-      outcome: null,
-    };
-    facesRef.current = [...facesRef.current, face];
-    // Fire the recognition off; the data URL carries the pixels, not the object URL.
-    void verifyFace(face.id, dataUrl);
-    return face;
-  }, [verifyFace]);
-
-  const captureFrame = useCallback(async (thorough = false) => {
-    const el = videoRef.current;
-    if (!el || el.readyState < 2) {
-      setError(t("verifyVideo.notReady"));
-      return;
-    }
-    const canvas = document.createElement("canvas");
-    canvas.width = el.videoWidth;
-    canvas.height = el.videoHeight;
-    canvas.getContext("2d")!.drawImage(el, 0, 0);
-
-    setDetecting(true);
-    setError(null);
-    try {
-      const detector = await getDetector();
-      let dets: { boundingBox?: DetectionBox; categories?: { score: number }[] }[];
-      if (thorough) {
-        const landmarker = await getOrCreateImageLandmarker().catch(() => null);
-        const findFace = landmarker ? (crop: HTMLCanvasElement) => landmarksBox(landmarker.detect(crop).faceLandmarks[0]) : undefined;
-        dets = detectFacesTiled(canvas, detector, { findFace }).faces.map((f) => ({
-          boundingBox: { originX: f.x, originY: f.y, width: f.width, height: f.height },
-          categories: [{ score: f.score }],
-        }));
-      } else {
-        dets = detector.detect(canvas).detections;
-      }
-      setStats((s) => ({ framesProcessed: s.framesProcessed + 1, facesSeen: s.facesSeen + dets.length }));
-      if (dets.length === 0) {
-        if (thorough) setError(t("verifyVideo.noFaceFrame"));
-        return;
-      }
-      const found: VerifiedFace[] = [];
-      for (const det of dets) {
-        if (!det.boundingBox) continue;
-        const face = takeDetection(canvas, det.boundingBox, det.categories?.[0]?.score ?? 0.9, el.currentTime);
-        if (face) found.push(face);
-      }
-      if (found.length) setFaces((prev) => [...prev, ...found]);
-    } catch (err) {
-      console.error("Video verification detection error:", err);
-      setError(t("verifyVideo.detectFailed"));
-    } finally {
-      setDetecting(false);
-    }
-  }, [takeDetection, t]);
-
   // ─── Playback wiring ───
   useEffect(() => {
     const el = videoRef.current;
@@ -270,30 +379,116 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       setCurrentTime(el.currentTime);
       setDuration(el.duration || 0);
     };
+    // A still frame (paused, sought) is looked at closely, so pausing
+    // anywhere shows every face in that frame and who each is.
+    let retry = 0;
+    const onStill = () => {
+      window.clearTimeout(retry);
+      if (!el.paused || !autoCaptureRef.current || !activeRef.current) return;
+      if (busyRef.current) {
+        retry = window.setTimeout(onStill, 120);
+        return;
+      }
+      look(true).catch(lookFailed);
+    };
+    // A video just loaded has no picture to copy until it plays or seeks: a
+    // step past the start gives the first frame, whose faces are then shown.
+    const onLoaded = () => {
+      if (el.currentTime === 0) el.currentTime = 0.001;
+      else onStill();
+    };
     el.addEventListener("play", onPlay);
     el.addEventListener("pause", onPause);
     el.addEventListener("ended", onPause);
     el.addEventListener("timeupdate", onTime);
     el.addEventListener("loadedmetadata", onTime);
+    el.addEventListener("loadeddata", onLoaded);
+    el.addEventListener("pause", onStill);
+    el.addEventListener("seeked", onStill);
     return () => {
+      window.clearTimeout(retry);
       el.removeEventListener("play", onPlay);
       el.removeEventListener("pause", onPause);
       el.removeEventListener("ended", onPause);
       el.removeEventListener("timeupdate", onTime);
       el.removeEventListener("loadedmetadata", onTime);
+      el.removeEventListener("loadeddata", onLoaded);
+      el.removeEventListener("pause", onStill);
+      el.removeEventListener("seeked", onStill);
     };
-  }, [video]);
+  }, [video, look, lookFailed]);
 
+  // While it plays: a look twice a second, or as often as this computer
+  // keeps up with (one at a time).
   useEffect(() => {
     if (!isPlaying || !autoCapture) return;
-    const iv = window.setInterval(() => {
-      if (autoCaptureRef.current) void captureFrame();
-    }, AUTO_DETECT_MS);
-    return () => clearInterval(iv);
-  }, [isPlaying, autoCapture, captureFrame]);
+    let timer = 0;
+    let stopped = false;
+    const schedule = () => {
+      const wait = lookWait(lookMsRef.current);
+      timer = window.setTimeout(async () => {
+        if (stopped) return;
+        if (autoCaptureRef.current) await look(false).catch(lookFailed);
+        if (!stopped) schedule();
+      }, wait);
+    };
+    schedule();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [isPlaying, autoCapture, look, lookFailed]);
+
+  // ─── The faces, drawn on the video ───
+  const labels = useMemo<OverlayLabels>(() => ({
+    pending: t("verifyVideo.verifying"),
+    nomatch: t("verifyVideo.overlayNoMatch"),
+    error: t("verifyVideo.error"),
+  }), [t]);
+
+  useEffect(() => {
+    if (!video || !active) return;
+    let raf = 0;
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      const el = videoRef.current;
+      const canvas = overlayRef.current;
+      if (!el || !canvas) return;
+      const cw = canvas.clientWidth;
+      const ch = canvas.clientHeight;
+      if (!cw || !ch) return;
+      const dpr = window.devicePixelRatio || 1;
+      const bw = Math.round(cw * dpr);
+      const bh = Math.round(ch * dpr);
+      if (canvas.width !== bw || canvas.height !== bh) {
+        canvas.width = bw;
+        canvas.height = bh;
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cw, ch);
+      if (!el.videoWidth || !el.videoHeight) return;
+      const now = el.currentTime;
+      // A face stays drawn until the next look could have seen it again.
+      const hold = Math.max(HOLD_S, 1.2 * lookEveryS(lookMsRef.current, el.playbackRate));
+      const faces = tracksRef.current.filter((tr) => shownAt(tr, now, hold)).map((tr) => overlayFace(tr, now, labels));
+      if (faces.length > 0) drawVideoFaces(ctx, faces, computeContainMapping(el.videoWidth, el.videoHeight, cw, ch), cw, ch);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, [video, active, labels]);
 
   const seek = useCallback((delta: number) => {
     if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime + delta);
+  }, []);
+
+  /** Show a result where it first appeared: the video paused at that moment. */
+  const showRow = useCallback((row: FaceRow) => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.pause();
+    el.currentTime = row.firstT;
   }, []);
 
   const togglePlay = useCallback(() => {
@@ -303,15 +498,18 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     else el.pause();
   }, []);
 
+  // Groups change only with a reply, which commits new tracks: one memo key.
+  const rows = useMemo(() => rowsFrom(tracks, (id) => groupsRef.current.root(id)), [tracks]);
+
   const summary = useMemo(() => {
     let matched = 0, none = 0, pending = 0;
-    for (const f of faces) {
-      if (!f.outcome) pending++;
-      else if (f.outcome.status === "match") matched++;
+    for (const r of rows) {
+      if (!r.outcome) pending++;
+      else if (r.outcome.status === "match") matched++;
       else none++;
     }
-    return { matched, none, pending, total: faces.length };
-  }, [faces]);
+    return { matched, none, pending, total: rows.length };
+  }, [rows]);
 
   return (
     <div className="space-y-6">
@@ -365,6 +563,8 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
             <div className="space-y-3">
               <div className="relative aspect-video bg-black rounded overflow-hidden">
                 <video ref={videoRef} src={video.url} className="w-full h-full object-contain" playsInline />
+                {/* The faces found, and who each is, over the picture. */}
+                <canvas ref={overlayRef} className="absolute inset-0 w-full h-full pointer-events-none" data-testid="verify-video-overlay" aria-hidden="true" />
               </div>
 
               <div className="flex items-center justify-between gap-2">
@@ -387,8 +587,8 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
                   {autoCapture ? <Zap className="w-3 h-3" /> : <ZapOff className="w-3 h-3" />}
                   {t("verifyVideo.autoDetect")} {autoCapture ? t("verifyVideo.on") : t("verifyVideo.off")}
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => void captureFrame(true)} disabled={detecting} className="gap-1.5 text-xs h-8 flex-1">
-                  {detecting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
+                <Button variant="outline" size="sm" onClick={() => void captureFrame()} disabled={capturing} className="gap-1.5 text-xs h-8 flex-1">
+                  {capturing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
                   {t("verifyVideo.captureFrame")}
                 </Button>
               </div>
@@ -403,7 +603,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
               <div className="flex items-center gap-4 text-xs text-muted-foreground/70 px-1">
                 <span>{t("verifyVideo.frames")}: {stats.framesProcessed}</span>
                 <span>{t("verifyVideo.facesSeen")}: {stats.facesSeen}</span>
-                <span>{t("verifyVideo.distinctFaces")}: {faces.length}</span>
+                <span>{t("verifyVideo.distinctFaces")}: {rows.length}</span>
               </div>
             </div>
           )}
@@ -422,7 +622,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
               <ScanFace className="w-4 h-4 text-primary" strokeWidth={1.5} />
               {t("verifyVideo.results")}
             </h2>
-            {faces.length > 0 && (
+            {rows.length > 0 && (
               <div className="flex items-center gap-3 text-xs">
                 <span className="text-success flex items-center gap-1"><UserCheck className="w-3.5 h-3.5" /> {summary.matched}</span>
                 <span className="text-muted-foreground flex items-center gap-1"><UserX className="w-3.5 h-3.5" /> {summary.none}</span>
@@ -432,16 +632,19 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
             )}
           </div>
 
-          {faces.length === 0 ? (
+          {rows.length === 0 ? (
             <div className="rounded border border-dashed border-border px-4 py-12 text-center text-sm text-muted-foreground">
               {t("verifyVideo.noResultsYet")}
             </div>
           ) : (
-            <ul className="space-y-2 max-h-[70vh] overflow-y-auto pr-1" data-testid="verify-results">
-              {faces.map((f) => (
-                <ResultRow key={f.id} face={f} t={t} />
-              ))}
-            </ul>
+            <>
+              <p className="text-xs text-muted-foreground/80">{t("verifyVideo.rowHint")}</p>
+              <ul className="space-y-2 max-h-[70vh] overflow-y-auto pr-1" data-testid="verify-results">
+                {rows.map((row) => (
+                  <ResultRow key={row.key} row={row} t={t} onShow={showRow} />
+                ))}
+              </ul>
+            </>
           )}
         </div>
       </div>
@@ -449,15 +652,18 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   );
 }
 
-function ResultRow({ face, t }: { face: VerifiedFace; t: (k: string) => string }) {
-  const o = face.outcome;
+function ResultRow({ row, t, onShow }: { row: FaceRow; t: (k: string) => string; onShow: (row: FaceRow) => void }) {
+  const o = row.outcome;
   const conf = o?.match ? Math.round(o.match.confidence * 100) : 0;
   const confClass = conf >= 70 ? "text-success" : conf >= 50 ? "text-primary" : "text-muted-foreground";
 
   let label: React.ReactNode;
+  let who: string;
   if (!o) {
-    label = <span className="flex items-center gap-1.5 text-xs text-primary"><Loader2 className="w-3.5 h-3.5 animate-spin" /> {t("verifyVideo.verifying")}</span>;
+    who = t("verifyVideo.verifying");
+    label = <span className="flex items-center gap-1.5 text-xs text-primary"><Loader2 className="w-3.5 h-3.5 animate-spin" /> {who}</span>;
   } else if (o.status === "match" && o.match) {
+    who = o.match.name;
     label = (
       <div className="min-w-0">
         <div className="flex items-center gap-1.5 text-sm font-medium text-foreground truncate">
@@ -470,21 +676,31 @@ function ResultRow({ face, t }: { face: VerifiedFace; t: (k: string) => string }
       </div>
     );
   } else if (o.status === "nomatch") {
-    label = <span className="flex items-center gap-1.5 text-sm text-muted-foreground"><UserX className="w-4 h-4" /> {t("verifyVideo.noMatch")}</span>;
+    who = t("verifyVideo.noMatch");
+    label = <span className="flex items-center gap-1.5 text-sm text-muted-foreground"><UserX className="w-4 h-4" /> {who}</span>;
   } else if (o.status === "noface") {
-    label = <span className="flex items-center gap-1.5 text-sm text-muted-foreground"><ScanFace className="w-4 h-4" /> {t("verifyVideo.noFace")}</span>;
+    who = t("verifyVideo.noFace");
+    label = <span className="flex items-center gap-1.5 text-sm text-muted-foreground"><ScanFace className="w-4 h-4" /> {who}</span>;
   } else {
-    label = <span className="flex items-center gap-1.5 text-sm text-destructive"><AlertCircle className="w-4 h-4" /> {t("verifyVideo.error")}</span>;
+    who = t("verifyVideo.error");
+    label = <span className="flex items-center gap-1.5 text-sm text-destructive"><AlertCircle className="w-4 h-4" /> {who}</span>;
   }
 
   return (
-    <li className="flex items-center gap-3 rounded border border-border p-2 bg-card/40">
-      <img src={face.thumbnail} alt="" className="w-14 h-14 rounded object-cover flex-shrink-0 bg-black" />
-      <div className="flex-1 min-w-0">{label}</div>
-      <div className="text-right text-xs text-muted-foreground/70 flex-shrink-0">
-        <div className="font-mono">{face.frameTimestamp.toFixed(1)}s</div>
-        {face.seenCount > 1 && <div>×{face.seenCount}</div>}
-      </div>
+    <li>
+      <button
+        type="button"
+        onClick={() => onShow(row)}
+        aria-label={`${who}, ${row.firstT.toFixed(1)}s`}
+        className="w-full flex items-center gap-3 rounded border border-border p-2 bg-card/40 text-left transition-colors hover:border-primary/40 hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <img src={row.thumbnail} alt="" className="w-14 h-14 rounded object-cover flex-shrink-0 bg-black" />
+        <div className="flex-1 min-w-0">{label}</div>
+        <div className="text-right text-xs text-muted-foreground/70 flex-shrink-0">
+          <div className="font-mono">{row.firstT.toFixed(1)}s</div>
+          {row.seen > 1 && <div>×{row.seen}</div>}
+        </div>
+      </button>
     </li>
   );
 }

@@ -40,6 +40,11 @@ export interface VerifyOutcome {
   status: VerifyStatus;
   match?: VerifyMatch;
   error?: string;
+  /**
+   * The face's template and the engine's calibration for it, when the server
+   * read one: lets the video check tell whether two faces are one person.
+   */
+  probe?: { embedding: number[]; calibration: Calibration | null };
 }
 
 interface ExtractResponse {
@@ -154,7 +159,8 @@ export async function identifyCrop(
         log: false,
       }),
     })) as IdentifyResponse;
-    return outcomeFromIdentify(ex, idres, ctx);
+    const outcome = outcomeFromIdentify(ex, idres, ctx);
+    return outcome.status === "noface" ? outcome : { ...outcome, probe: { embedding: ex.embedding, calibration: ctx.cal } };
   } catch (err) {
     return { status: "error", error: err instanceof Error ? err.message : String(err) };
   }
