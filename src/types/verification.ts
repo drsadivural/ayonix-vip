@@ -41,6 +41,13 @@ export interface DetectedFace {
   quality: number;
   recognition: FaceRecognitionResult | null;
   /**
+   * Head pose in degrees, when known: yaw (turn; positive when the nose
+   * points to the image's right), pitch (nod; positive looking down) and roll
+   * (tilt; positive clockwise on screen). From the face-mesh model's 3D
+   * transform for live webcam faces, else estimated from the five points.
+   */
+  pose?: { yaw: number; pitch: number; roll: number };
+  /**
    * Result of the strict post-detection validation pipeline.
    * When omitted, callers may treat the face as unvalidated (legacy).
    */

@@ -1,17 +1,27 @@
 /**
  * Browser-side face detection using MediaPipe Tasks Vision (WASM).
  * Provides real-time bounding boxes and landmarks from webcam or video elements.
- * Includes temporal smoothing for stable overlays.
+ *
+ * Each pass runs the 478-point face-mesh model, as often as this computer can
+ * afford (every camera frame on most; down to four times a second on slow
+ * ones), so the 3D landmarks follow the face itself, turns included, rather
+ * than being slid along between rare passes. The face detector looks as well
+ * twice a second (and whenever the mesh model loses a face) for faces the mesh
+ * model does not follow: more than its four, small or far ones, faces turned
+ * away. Faces keep their track through brief misses, and one smoothing stage
+ * (in the landmark pipeline) steadies them without trailing a moving head.
  */
 import { useRef, useCallback, useEffect, useState } from "react";
 import type { FaceDetector, FaceLandmarker } from "@mediapipe/tasks-vision";
-import type { DetectedFace, NormalizedBBox, FaceLandmarks } from "@/types/verification";
+import type { DetectedFace, NormalizedBBox, FaceLandmarks, FaceValidationResult } from "@/types/verification";
 import { FaceTracker } from "@/lib/faceProcessing";
 import { getOrCreateDetector, getOrCreateFaceLandmarker, resetDetectorPromise, resetLandmarkerPromise } from "@/lib/preloader";
 import { validateFace, applyNMS } from "@/lib/faceValidation";
 import { getSettings } from "@/stores/settingsStore";
 import { RoiFlowTracker, shiftBBox, shiftLandmarks } from "@/lib/roiOpticalFlow";
 import { FaceLandmarkPipeline } from "@/lib/faceLandmarkPipeline";
+import { DETECTOR_EVERY_MS, facesMissing, facesToHold, passInterval, poseFromMatrix } from "@/lib/liveFaces";
+import { TrackIdentities } from "@/lib/trackIdentities";
 
 type MPNormalizedLandmark = { x: number; y: number; z?: number };
 
@@ -21,7 +31,6 @@ interface UseMediaPipeFaceDetectionOptions {
   selectedDeviceId?: string;
   maxFaces?: number;
   minConfidence?: number;
-  smoothingFactor?: number; // 0 = no smoothing, 1 = full lock
 }
 
 export interface FaceDetectionDiagnostics {
@@ -31,40 +40,6 @@ export interface FaceDetectionDiagnostics {
   lastError: string | null;
   sourceType: "WEB_CAMERA" | "IP_CAMERA";
   selectedDeviceId?: string;
-}
-
-// ─── Smoothing helpers ───
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function smoothBBox(prev: NormalizedBBox, curr: NormalizedBBox, t: number): NormalizedBBox {
-  return {
-    x: lerp(prev.x, curr.x, t),
-    y: lerp(prev.y, curr.y, t),
-    w: lerp(prev.w, curr.w, t),
-    h: lerp(prev.h, curr.h, t),
-  };
-}
-
-function smoothLandmarks(prev: FaceLandmarks, curr: FaceLandmarks, t: number): FaceLandmarks {
-  const dense = prev.dense && curr.dense && prev.dense.length === curr.dense.length
-    ? curr.dense.map((p, i) => ({
-        x: lerp(prev.dense![i].x, p.x, t),
-        y: lerp(prev.dense![i].y, p.y, t),
-        z: p.z == null || prev.dense![i].z == null ? p.z : lerp(prev.dense![i].z!, p.z, t),
-        confidence: p.confidence,
-      }))
-    : curr.dense;
-  return {
-    leftEye:   { x: lerp(prev.leftEye.x, curr.leftEye.x, t),     y: lerp(prev.leftEye.y, curr.leftEye.y, t) },
-    rightEye:  { x: lerp(prev.rightEye.x, curr.rightEye.x, t),    y: lerp(prev.rightEye.y, curr.rightEye.y, t) },
-    noseTip:   { x: lerp(prev.noseTip.x, curr.noseTip.x, t),      y: lerp(prev.noseTip.y, curr.noseTip.y, t) },
-    mouthLeft: { x: lerp(prev.mouthLeft.x, curr.mouthLeft.x, t),  y: lerp(prev.mouthLeft.y, curr.mouthLeft.y, t) },
-    mouthRight:{ x: lerp(prev.mouthRight.x, curr.mouthRight.x, t),y: lerp(prev.mouthRight.y, curr.mouthRight.y, t) },
-    dense,
-  };
 }
 
 const FACE_OVAL_IDX = [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
@@ -158,7 +133,7 @@ export function useMediaPipeFaceDetection(
   videoRef: React.RefObject<HTMLVideoElement | null>,
   options: UseMediaPipeFaceDetectionOptions = {}
 ) {
-  const { enabled = true, sourceType = "WEB_CAMERA", selectedDeviceId, maxFaces = 10, minConfidence = 0.3, smoothingFactor = 0.45 } = options;
+  const { enabled = true, sourceType = "WEB_CAMERA", selectedDeviceId, maxFaces = 10, minConfidence = 0.3 } = options;
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<FaceDetectionDiagnostics>({
@@ -171,7 +146,6 @@ export function useMediaPipeFaceDetection(
   });
   const facesRef = useRef<DetectedFace[]>([]);        // smoothed
   const rawFacesRef = useRef<DetectedFace[]>([]);      // ALL raw detections + validation info (for debug overlay)
-  const prevFacesRef = useRef<DetectedFace[]>([]);     // previous smoothed frame
   const detectorRef = useRef<FaceDetector | null>(null);
   const landmarkerRef = useRef<FaceLandmarker | null>(null);
   const trackerRef = useRef(new FaceTracker());
@@ -180,6 +154,19 @@ export function useMediaPipeFaceDetection(
   const animFrameRef = useRef<number>(0);
   const lastDetectRef = useRef<number>(0);
   const inferenceTimeRef = useRef<number>(0);
+  /** What a pass costs on this computer (smoothed), which sets how often passes run. */
+  const passMsRef = useRef<number>(0);
+  /** When the detector last looked, and how many faces the mesh model followed then. */
+  const detectorAtRef = useRef<number>(0);
+  const meshCountRef = useRef<number>(0);
+  /** Per track: when a pass last found it, and whether the mesh model was following it. */
+  const lastSeenRef = useRef(new Map<string, number>());
+  const meshTracksRef = useRef(new Set<string>());
+  /** Validation (for the debug overlay) is refreshed a few times a second, not on every pass. */
+  const validatedAtRef = useRef<number>(0);
+  const validationsRef = useRef(new Map<string, FaceValidationResult>());
+  /** Each track's name from recognition, held between its answers (see TrackIdentities). */
+  const identitiesRef = useRef(new TrackIdentities());
   const fpsCounterRef = useRef({ frames: 0, lastTime: performance.now(), fps: 0 });
   const diagRef = useRef({ lastLog: 0, frames: 0, rawTotal: 0, keptTotal: 0, rejReasons: new Map<string, number>() });
   const runningRef = useRef(false);
@@ -235,33 +222,59 @@ export function useMediaPipeFaceDetection(
     try {
       runningRef.current = true;
       const t0 = performance.now();
-      const denseResults = landmarkerRef.current?.detectForVideo(video, t0);
-      const results = denseResults?.faceLandmarks?.length ? null : detector.detectForVideo(video, t0);
-      lastDetectRef.current = t0;
-      inferenceTimeRef.current = performance.now() - t0;
       const settings = getSettings();
+      const limit = Math.min(maxFaces, settings.maxFaces);
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
 
-      const raw = denseResults?.faceLandmarks?.length
-        ? denseResults.faceLandmarks
-            .slice(0, Math.min(maxFaces, settings.maxFaces))
-            .map((lm, i) => denseToDetectedFace(lm, i))
-        : (results?.detections || [])
-            .slice(0, Math.min(maxFaces, settings.maxFaces))
-            .map((d, i) => toDetectedFace(d, i, video.videoWidth, video.videoHeight));
+      // The face-mesh model: 478 points and a 3D head pose per face.
+      const mesh = landmarkerRef.current?.detectForVideo(video, t0);
+      const meshFaces = (mesh?.faceLandmarks ?? []).slice(0, limit).map((lm, i) => {
+        const face = denseToDetectedFace(lm, i);
+        const pose = poseFromMatrix(mesh?.facialTransformationMatrixes?.[i]);
+        return pose ? { ...face, pose } : face;
+      });
 
-      // Assign stable trackIds via IoU tracker
-      const trackIds = trackerRef.current.update(raw);
+      // The detector, for faces the mesh model does not follow. It looks when
+      // the mesh model has no one, when it has lost a face since the last
+      // pass, and twice a second besides.
+      const meshLost = meshFaces.length < meshCountRef.current;
+      meshCountRef.current = meshFaces.length;
+      let detectorFaces: DetectedFace[] = [];
+      if (meshFaces.length === 0 || meshLost || t0 - detectorAtRef.current >= DETECTOR_EVERY_MS) {
+        detectorAtRef.current = t0;
+        const results = detector.detectForVideo(video, t0);
+        detectorFaces = (results?.detections || [])
+          .slice(0, limit)
+          .map((d, i) => toDetectedFace(d, i, vw, vh));
+      }
+      const raw = [...meshFaces, ...facesMissing(detectorFaces, meshFaces)].slice(0, limit);
+      lastDetectRef.current = t0;
+
+      // Stable track ids, by motion-predicted matching.
+      const trackIds = trackerRef.current.update(raw, t0);
+      const meshTracks = meshTracksRef.current;
       for (let i = 0; i < raw.length; i++) {
         raw[i].trackId = trackIds[i];
+        lastSeenRef.current.set(trackIds[i], t0);
+        if (i < meshFaces.length) meshTracks.add(trackIds[i]);
+        else meshTracks.delete(trackIds[i]);
       }
 
       // ─── Strict validation pipeline ───
-      const vw = video.videoWidth;
-      const vh = video.videoHeight;
-      const annotated: DetectedFace[] = raw.map((f) => ({
-        ...f,
-        validation: validateFace(f, video, vw, vh, settings),
-      }));
+      // Metadata for the debug overlay (and the gate in strict mode). Its
+      // crop sampling costs a read-back per face, so outside strict mode it is
+      // refreshed five times a second and reused by track in between.
+      const validateNow = settings.strictValidation || t0 - validatedAtRef.current >= 200;
+      if (validateNow) {
+        validatedAtRef.current = t0;
+        validationsRef.current.clear();
+      }
+      const annotated: DetectedFace[] = raw.map((f) => {
+        const validation = validateNow ? validateFace(f, video, vw, vh, settings) : validationsRef.current.get(f.trackId);
+        if (validateNow) validationsRef.current.set(f.trackId, validation!);
+        return validation ? { ...f, validation } : f;
+      });
       rawFacesRef.current = annotated; // includes rejected items for debug overlay
 
       // ─── Production gating ───
@@ -330,44 +343,60 @@ export function useMediaPipeFaceDetection(
 
       // ─── Hierarchical landmark pipeline ───
       // Stage 1+2: validate 5 primary anchors (geometry, symmetry, proportions)
-      // Stage 3:   weak-perspective pose estimation from validated anchors
+      // Stage 3:   head pose (the mesh model's own, else from the anchors)
       // Stage 4+5: dense mesh adopted ONLY after N consecutive valid frames,
       //            then hard-clamped to the convex hull of the canonical face oval
-      // Stage 6:   per-landmark One-Euro temporal smoothing (sub-pixel, jitter-free)
-      const pipelineNow = performance.now();
+      // Stage 6:   per-landmark One-Euro temporal smoothing (the only smoothing)
       const piped: DetectedFace[] = [];
-      const aliveIds = new Set<string>();
       for (const f of kept) {
-        aliveIds.add(f.trackId);
-        const out = pipelineRef.current.process(f, pipelineNow);
+        const out = pipelineRef.current.process(f, t0);
         if (out) piped.push(out);
       }
-      pipelineRef.current.prune(aliveIds);
-      kept = piped;
 
-      // ─── Temporal smoothing on kept faces ───
-      const prev = prevFacesRef.current;
-      const t = 1 - smoothingFactor;
-      const smoothed: DetectedFace[] = kept.map((face) => {
-        const match = prev.find((p) => p.trackId === face.trackId);
-        if (!match) return face;
-        return {
-          ...face,
-          bbox: smoothBBox(match.bbox, face.bbox, t),
-          landmarks: smoothLandmarks(match.landmarks, face.landmarks, t),
-        };
+      // Faces this pass missed but that were here a moment ago stay, moved
+      // with the picture: a mesh face through a quick turn, a detector-only
+      // face until the detector looks again.
+      const held = facesToHold(facesRef.current, piped, lastSeenRef.current, meshTracks, t0);
+      let shown = piped;
+      if (held.length > 0) {
+        const deltas = flowRef.current.track(video);
+        shown = piped.concat(
+          held.slice(0, Math.max(0, limit - piped.length)).map((f) => {
+            const d = deltas.get(f.trackId);
+            if (!d || (d.dx === 0 && d.dy === 0)) return f;
+            return { ...f, bbox: shiftBBox(f.bbox, d.dx, d.dy), landmarks: shiftLandmarks(f.landmarks, d.dx, d.dy) };
+          }),
+        );
+      }
+
+      // Forget tracks that are gone for good.
+      const alive = new Set(shown.map((f) => f.trackId));
+      for (const [id, seen] of lastSeenRef.current) {
+        if (!alive.has(id) && t0 - seen > 2000) {
+          lastSeenRef.current.delete(id);
+          meshTracks.delete(id);
+        }
+      }
+      const followed = new Set(lastSeenRef.current.keys());
+      pipelineRef.current.prune(followed);
+      identitiesRef.current.retain(followed);
+
+      // Each face carries its track's name from recognition, pass to pass.
+      facesRef.current = shown.map((f) => {
+        const recognition = identitiesRef.current.get(f.trackId);
+        return recognition === f.recognition ? f : { ...f, recognition };
       });
-
-      facesRef.current = smoothed;
-      prevFacesRef.current = smoothed;
-      // Re-seed optical-flow templates from the freshly-detected faces so
-      // intermediate frames can refine bbox/landmarks via translation tracking
-      // instead of waiting for the next detector pass.
-      flowRef.current.seed(video, smoothed);
+      // Re-seed optical-flow templates from this pass's faces so frames
+      // between passes (on slower computers) and held faces follow the picture.
+      flowRef.current.seed(video, facesRef.current);
       statsRef.current.lastDetectionTime = Date.now();
-      statsRef.current.detectionCount += smoothed.length;
+      statsRef.current.detectionCount += shown.length;
       statsRef.current.lastError = null;
       setError(null);
+
+      const passMs = performance.now() - t0;
+      inferenceTimeRef.current = passMs;
+      passMsRef.current = passMsRef.current > 0 ? passMsRef.current * 0.8 + passMs * 0.2 : passMs;
 
       // FPS counter
       const counter = fpsCounterRef.current;
@@ -383,7 +412,7 @@ export function useMediaPipeFaceDetection(
       const d = diagRef.current;
       d.frames += 1;
       d.rawTotal += raw.length;
-      d.keptTotal += smoothed.length;
+      d.keptTotal += shown.length;
       for (const f of annotated) {
         if (!f.validation?.valid && f.validation?.reason) {
           d.rejReasons.set(f.validation.reason, (d.rejReasons.get(f.validation.reason) ?? 0) + 1);
@@ -413,21 +442,24 @@ export function useMediaPipeFaceDetection(
     } finally {
       runningRef.current = false;
     }
-  }, [videoRef, maxFaces, smoothingFactor]);
+  }, [videoRef, maxFaces]);
 
   useEffect(() => {
     if (!ready || !enabled) return;
 
     let lastTime = 0;
-    const targetInterval = 250;
 
     const loop = (time: number) => {
-      if (time - lastTime >= targetInterval) {
+      // A few ms early is fine: on a 60 Hz display a 33 ms pass then lands on
+      // every second animation frame rather than every third.
+      const interval = passInterval(passMsRef.current);
+      if (time - lastTime >= interval - 4) {
         lastTime = time;
         runFaceDetectionOnce();
-      } else {
-        // Between heavy detection passes, refine current faces via NCC
-        // optical-flow translation so overlays follow head motion smoothly.
+      } else if (interval > 50) {
+        // On a computer that cannot pass every frame, refine current faces
+        // between passes via NCC optical-flow translation so overlays follow
+        // head motion smoothly.
         const video = videoRef.current;
         if (video && video.readyState >= 2 && facesRef.current.length > 0) {
           const deltas = flowRef.current.track(video);
@@ -442,7 +474,6 @@ export function useMediaPipeFaceDetection(
               };
             });
             facesRef.current = updated;
-            prevFacesRef.current = updated;
           }
         }
       }
@@ -452,12 +483,21 @@ export function useMediaPipeFaceDetection(
     setDiagnostics((d) => ({ ...d, detectionLoopRunning: true, sourceType, selectedDeviceId }));
     animFrameRef.current = requestAnimationFrame(loop);
     const stability = stabilityRef.current;
+    const lastSeen = lastSeenRef.current;
+    const meshTracks = meshTracksRef.current;
+    const validations = validationsRef.current;
+    const identities = identitiesRef.current;
     return () => {
       cancelAnimationFrame(animFrameRef.current);
       facesRef.current = [];
       rawFacesRef.current = [];
-      prevFacesRef.current = [];
       stability.clear();
+      lastSeen.clear();
+      meshTracks.clear();
+      validations.clear();
+      identities.clear();
+      meshCountRef.current = 0;
+      passMsRef.current = 0;
       flowRef.current.clear();
       pipelineRef.current.clear();
       setDiagnostics((d) => ({ ...d, detectionLoopRunning: false }));
@@ -483,6 +523,7 @@ export function useMediaPipeFaceDetection(
   return {
     facesRef,
     rawFacesRef,
+    identities: identitiesRef.current,
     ready,
     error,
     inferenceTimeRef,

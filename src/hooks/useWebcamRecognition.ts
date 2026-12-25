@@ -73,6 +73,7 @@ supabase.auth.onAuthStateChange?.(() => forgetAuthHeaders());
 getAuthHeaders().catch(() => {});
 
 import { getCachedProvider, getCachedEnrolledCount, preloadEnrolledCount, type InferenceProvider } from "@/lib/preloader";
+import type { TrackIdentities } from "@/lib/trackIdentities";
 
 export type { InferenceProvider };
 
@@ -391,8 +392,18 @@ export function pruneUnrecognizedDetections(detections: LiveDetection[]): LiveDe
 export function useWebcamRecognition(
   videoRef: React.RefObject<HTMLVideoElement | null>,
   facesRef: React.MutableRefObject<DetectedFace[]>,
-  options: { enabled?: boolean; threshold?: number } = {}
+  options: {
+    enabled?: boolean;
+    threshold?: number;
+    /**
+     * The detection hook's per-track names. With them, a face keeps its name
+     * through a few no-matches (a turned head), and a known person turning
+     * away is not recorded as an unknown face.
+     */
+    identities?: TrackIdentities;
+  } = {}
 ) {
+  const identities = options.identities;
   const { settings } = useSettings();
   const enabled = settings.recognitionEnabled && (options.enabled !== false);
   const threshold = settings.matchThreshold;
@@ -614,7 +625,7 @@ export function useWebcamRecognition(
           confidence: currentMatch.confidence,
         };
         attachEnrolmentPhoto(recognition, tenantId);
-        face.recognition = recognition;
+        face.recognition = identities ? identities.matched(face.trackId, recognition) : recognition;
         backendFace.recognition = recognition;
         const det: LiveDetection = {
           id: `webcam_${Date.now()}_${face.trackId}`,
@@ -629,7 +640,9 @@ export function useWebcamRecognition(
         return { detection: det, match: currentMatch, diagnostics, debugImages: data.debugImages };
       }
 
-      face.recognition = null;
+      // A known face turned away keeps its name for a moment, and is no unknown.
+      face.recognition = identities?.unmatched(face.trackId, Date.now()) ?? null;
+      if (face.recognition) return { detection: null, match: null, diagnostics, debugImages: data.debugImages };
       if (diagnostics?.embeddingLength && diagnostics.embeddingLength > 0) {
         const det: LiveDetection = {
           id: `unknown_${Date.now()}_${face.trackId}`,
@@ -788,7 +801,7 @@ export function useWebcamRecognition(
         confidence: currentMatch.confidence,
       };
       attachEnrolmentPhoto(recognition, tenantId);
-      face.recognition = recognition;
+      face.recognition = identities && givenFace ? identities.matched(trackId, recognition) : recognition;
 
       const det: LiveDetection = {
         id: `webcam_${Date.now()}_${trackId}`,
@@ -827,8 +840,14 @@ export function useWebcamRecognition(
       console.log(`[Recognition] MATCH: ${currentMatch.name} (${(currentMatch.confidence * 100).toFixed(1)}%) | Track: ${trackId}`);
       return { detection: det, match: currentMatch };
     } else {
-      // NO_MATCH — deduplicate via cache
-      face.recognition = null;
+      // NO_MATCH. A known face turned away (or blurred, or in shadow) keeps its
+      // name for a moment, and is not recorded as an unknown face.
+      face.recognition = identities && givenFace ? identities.unmatched(trackId, Date.now()) : null;
+      if (face.recognition) {
+        console.log(`[Recognition] NO_MATCH, still ${face.recognition.name} | Track: ${trackId}`);
+        return { detection: null, match: null };
+      }
+      // Deduplicate via cache
       const unkRecord = unknownCache.addOrMerge(trackId, embedding, identityThumb, "webcam", "Local Webcam");
 
       if (unkRecord.count === 1) {
@@ -879,7 +898,7 @@ export function useWebcamRecognition(
       console.log(`[Recognition] NO_MATCH | Track: ${trackId} (dedup count=${unkRecord.count})`);
       return { detection: null, match: null };
     }
-  }, [tenantId, threshold]);
+  }, [tenantId, threshold, identities]);
 
   const recognize = useCallback(async () => {
     if (busyRef.current || !enabled || !tenantId) return;

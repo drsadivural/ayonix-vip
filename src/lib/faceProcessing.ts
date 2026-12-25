@@ -181,19 +181,21 @@ export function normalizeLighting(canvas: HTMLCanvasElement, gamma = 0.8): HTMLC
   return canvas;
 }
 
-// ─── IoU-based Face Tracker ───
+// ─── Face tracker: motion-predicted, closest pairs first ───
 
 interface TrackedFace {
   trackId: string;
   bbox: { x: number; y: number; w: number; h: number };
+  /** Centre velocity (normalised units per ms), from the last two sightings. */
+  vx: number;
+  vy: number;
   lastSeen: number;
   age: number;
 }
 
-function iou(
-  a: { x: number; y: number; w: number; h: number },
-  b: { x: number; y: number; w: number; h: number },
-): number {
+type Box = { x: number; y: number; w: number; h: number };
+
+function iou(a: Box, b: Box): number {
   const x1 = Math.max(a.x, b.x);
   const y1 = Math.max(a.y, b.y);
   const x2 = Math.min(a.x + a.w, b.x + b.w);
@@ -203,61 +205,92 @@ function iou(
   return union > 0 ? inter / union : 0;
 }
 
+/**
+ * Stable track ids for faces from frame to frame.
+ *
+ * Each face is matched to the track whose box, carried forward along its own
+ * motion to now, it overlaps most (or, for a small fast face whose boxes no
+ * longer overlap, whose centre it is nearest: within one face width between
+ * passes a frame apart, up to two and a half when passes are a quarter of a
+ * second apart, as a walking person's face moves that far in that time).
+ * Pairs are joined best first over all faces at once, so two people crossing
+ * keep their own ids instead of whichever face came first in the list taking
+ * the better track. A track survives 1.5 s unseen (a turn, a hand passing).
+ */
 export class FaceTracker {
   private tracks: TrackedFace[] = [];
   private nextId = 1;
-  private readonly iouThreshold = 0.3;
-  private readonly maxMissMs = 1000; // drop after 1s unseen
+  private readonly iouThreshold = 0.2;
+  /** Drop a track after this long unseen: long enough to outlast a face held between detector looks. */
+  private readonly maxMissMs = 1500;
+  /** Furthest a centre may be from where its track was heading, in face widths, `dt` ms on. */
+  private maxCentreJump(dt: number): number {
+    return 1 + 1.5 * Math.min(1, Math.max(0, (dt - 50) / 200));
+  }
+
+  /** Where a track's box is expected now. */
+  private predicted(t: TrackedFace, now: number): Box {
+    const dt = Math.min(500, Math.max(0, now - t.lastSeen));
+    return { ...t.bbox, x: t.bbox.x + t.vx * dt, y: t.bbox.y + t.vy * dt };
+  }
 
   /**
-   * Match new detections against existing tracks using IoU.
+   * Match new detections against existing tracks.
    * Returns stable trackIds for each detection.
    */
   update(
-    detections: Array<{ bbox: { x: number; y: number; w: number; h: number } }>,
+    detections: Array<{ bbox: Box }>,
+    now: number = performance.now(),
   ): string[] {
-    const now = performance.now();
+    // Tracks unseen too long are gone before matching, not after it.
+    this.tracks = this.tracks.filter((t) => now - t.lastSeen < this.maxMissMs);
     const assignments: string[] = new Array(detections.length).fill("");
-    const usedTracks = new Set<number>();
-
-    // Greedy matching by IoU
+    const pairs: Array<{ di: number; ti: number; score: number }> = [];
+    const predictions = this.tracks.map((t) => this.predicted(t, now));
     for (let di = 0; di < detections.length; di++) {
-      let bestIoU = this.iouThreshold;
-      let bestTi = -1;
+      const d = detections[di].bbox;
       for (let ti = 0; ti < this.tracks.length; ti++) {
-        if (usedTracks.has(ti)) continue;
-        const score = iou(detections[di].bbox, this.tracks[ti].bbox);
-        if (score > bestIoU) {
-          bestIoU = score;
-          bestTi = ti;
+        const p = predictions[ti];
+        const overlap = iou(d, p);
+        if (overlap >= this.iouThreshold) {
+          pairs.push({ di, ti, score: 1 + overlap });
+          continue;
         }
+        const size = Math.max(d.w, p.w, 1e-6);
+        const jump = Math.hypot(d.x + d.w / 2 - (p.x + p.w / 2), d.y + d.h / 2 - (p.y + p.h / 2)) / size;
+        const ratio = Math.max(d.w, p.w) / Math.max(1e-6, Math.min(d.w, p.w));
+        const limit = this.maxCentreJump(now - this.tracks[ti].lastSeen);
+        if (jump <= limit && ratio <= 1.8) pairs.push({ di, ti, score: 1 - jump / limit });
       }
-      if (bestTi >= 0) {
-        usedTracks.add(bestTi);
-        this.tracks[bestTi].bbox = { ...detections[di].bbox };
-        this.tracks[bestTi].lastSeen = now;
-        this.tracks[bestTi].age++;
-        assignments[di] = this.tracks[bestTi].trackId;
-      }
+    }
+    pairs.sort((a, b) => b.score - a.score);
+    const usedTracks = new Set<number>();
+    for (const { di, ti } of pairs) {
+      if (assignments[di] || usedTracks.has(ti)) continue;
+      usedTracks.add(ti);
+      const t = this.tracks[ti];
+      const d = detections[di].bbox;
+      const dt = Math.max(1, now - t.lastSeen);
+      // Velocity of the centre, lightly smoothed so one jittery box does not fling the next prediction.
+      const vx = (d.x + d.w / 2 - (t.bbox.x + t.bbox.w / 2)) / dt;
+      const vy = (d.y + d.h / 2 - (t.bbox.y + t.bbox.h / 2)) / dt;
+      t.vx = t.age > 1 ? t.vx * 0.5 + vx * 0.5 : vx;
+      t.vy = t.age > 1 ? t.vy * 0.5 + vy * 0.5 : vy;
+      t.bbox = { ...d };
+      t.lastSeen = now;
+      t.age++;
+      assignments[di] = t.trackId;
     }
 
     // Create new tracks for unmatched detections
     for (let di = 0; di < detections.length; di++) {
       if (!assignments[di]) {
         const trackId = `track_${this.nextId++}`;
-        this.tracks.push({
-          trackId,
-          bbox: { ...detections[di].bbox },
-          lastSeen: now,
-          age: 1,
-        });
+        this.tracks.push({ trackId, bbox: { ...detections[di].bbox }, vx: 0, vy: 0, lastSeen: now, age: 1 });
         assignments[di] = trackId;
-        console.log(`[FaceTracker] New track: ${trackId}`);
       }
     }
 
-    // Prune tracks not seen recently
-    this.tracks = this.tracks.filter((t) => now - t.lastSeen < this.maxMissMs);
     return assignments;
   }
 }
