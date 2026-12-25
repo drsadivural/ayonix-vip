@@ -1,0 +1,161 @@
+/**
+ * Recognise a single face crop against the enrolled gallery.
+ *
+ * Two calls, the same ones the webcam path uses, so a photo, a webcam frame and
+ * a video frame are all matched by the one server pipeline:
+ *   1. /extract-embedding — the server detects the face in the crop (the same
+ *      gated detector as every other path, so a non-face returns `no_face`) and
+ *      returns its template, with the engine's calibration for that probe.
+ *   2. /identify — 1:N against the gallery.
+ *
+ * The two matchers speak different scales, as the webcam path handles:
+ *   - offline (the on-prem inference server's /api/identify) takes a calibrated
+ *     confidence and applies the engine's identity gate itself, and reports
+ *     calibrated confidence plus the raw cosine;
+ *   - online (verification-api → Postgres identify_face) compares raw cosines
+ *     only, so the client sends this probe's cosine floor — never below the
+ *     engine's 1:1 gate (matchFloor) — and turns the returned cosine back into
+ *     calibrated confidence for display.
+ * Either way a stranger reads as "no match" rather than a false high score.
+ */
+import { callApi, isOfflineMode } from "@/lib/offlineMode";
+import { calibratedConfidence, isCalibration, matchFloor, type Calibration } from "@/lib/calibration";
+
+/** The default match bar, as a calibrated confidence: the console's own default. */
+export const DEFAULT_MATCH_CONFIDENCE = 0.48;
+
+export interface VerifyMatch {
+  personId: string;
+  name: string;
+  /** Reported confidence, 0..1 (calibrated for an engine that publishes calibration). */
+  confidence: number;
+  /** Raw cosine when known, else null. */
+  cosine: number | null;
+  tags: string[];
+}
+
+export type VerifyStatus = "match" | "nomatch" | "noface" | "error";
+
+export interface VerifyOutcome {
+  status: VerifyStatus;
+  match?: VerifyMatch;
+  error?: string;
+}
+
+interface ExtractResponse {
+  embedding?: number[] | null;
+  no_face?: boolean;
+  calibration?: unknown;
+}
+
+interface IdentifyMatch {
+  person_id?: string;
+  display_name?: string;
+  confidence?: number;
+  cosine?: number | null;
+  tags?: string[];
+}
+
+interface IdentifyResponse {
+  top_match?: IdentifyMatch | null;
+  matches?: IdentifyMatch[];
+}
+
+export interface MatcherContext {
+  /** True for the cosine-only hosted matcher (verification-api → identify_face). */
+  online: boolean;
+  /** The probe's calibration, when the engine publishes one. */
+  cal: Calibration | null;
+}
+
+/**
+ * The threshold to send /identify for this probe.
+ *
+ * Offline the matcher takes the confidence itself and gates on the server.
+ * Online it compares raw cosines: with a calibration, the cosine this probe
+ * needs to reach `confidence` but never below the engine's 1:1 gate — the
+ * floor whose absence let a stranger read 99% — and without one (an engine
+ * that reports raw cosine) the threshold as it is, as the webcam path does.
+ */
+export function matcherThreshold(ctx: MatcherContext, confidence: number): number {
+  if (!ctx.online) return confidence;
+  return ctx.cal ? matchFloor(ctx.cal, confidence) : confidence;
+}
+
+/**
+ * Map the two server responses to an outcome. Pure, so the decision — a match
+ * only when the server returned one past the floor — and the score shown are
+ * unit-testable without the network.
+ */
+export function outcomeFromIdentify(
+  ex: ExtractResponse | null,
+  idres: IdentifyResponse | null,
+  ctx: MatcherContext = { online: false, cal: null },
+): VerifyOutcome {
+  if (!ex || ex.no_face || !ex.embedding || ex.embedding.length === 0) {
+    return { status: "noface" };
+  }
+  const top = idres?.top_match ?? null;
+  if (!top || !top.person_id) {
+    return { status: "nomatch" };
+  }
+  let confidence: number;
+  let cosine: number | null;
+  if (ctx.online) {
+    // identify_face's `confidence` is the raw cosine.
+    cosine = Number(top.confidence) || 0;
+    confidence = ctx.cal ? calibratedConfidence(ctx.cal, cosine) : cosine;
+  } else {
+    confidence = Number(top.confidence) || 0;
+    cosine = top.cosine == null ? null : Number(top.cosine);
+  }
+  return {
+    status: "match",
+    match: {
+      personId: top.person_id,
+      name: top.display_name || "Unknown",
+      confidence,
+      cosine,
+      tags: Array.isArray(top.tags) ? top.tags : [],
+    },
+  };
+}
+
+/**
+ * Recognise the face in a base64 image (data URL or raw base64) against the
+ * gallery, at `confidence` — the configured match bar (Settings → match
+ * threshold), as for live recognition.
+ */
+export async function identifyCrop(
+  image: string,
+  tenantId: string,
+  confidence: number = DEFAULT_MATCH_CONFIDENCE,
+): Promise<VerifyOutcome> {
+  try {
+    const ex = (await callApi("/extract-embedding", {
+      method: "POST",
+      body: JSON.stringify({ image, tenant_id: tenantId, closeup_retry: true }),
+    })) as ExtractResponse;
+    if (!ex || ex.no_face || !ex.embedding || ex.embedding.length === 0) {
+      return { status: "noface" };
+    }
+    const ctx: MatcherContext = {
+      online: !isOfflineMode,
+      cal: isCalibration(ex.calibration) ? ex.calibration : null,
+    };
+    const idres = (await callApi("/identify", {
+      method: "POST",
+      body: JSON.stringify({
+        tenant_id: tenantId,
+        embedding: ex.embedding,
+        threshold: matcherThreshold(ctx, confidence),
+        limit: 3,
+        // A verification run is not a sighting: it must not appear in Event History.
+        log: false,
+      }),
+    })) as IdentifyResponse;
+    return outcomeFromIdentify(ex, idres, ctx);
+  } catch (err) {
+    return { status: "error", error: err instanceof Error ? err.message : String(err) };
+  }
+}

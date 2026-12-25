@@ -144,6 +144,7 @@ def _register_engine_scorer(db) -> None:
         ayonix_engine.DIM,
         lambda q, G: ayonix_engine.active().score(q, G),
         lambda q, G: ayonix_engine.active().score_1to1(q, G),
+        gate=lambda q: ayonix_engine.active().gate(q),
     )
 
 

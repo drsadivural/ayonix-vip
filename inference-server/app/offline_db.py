@@ -730,15 +730,35 @@ class OfflineDB:
         for key in [k for k in self._matrix_cache if k[0] == tenant_id]:
             self._matrix_cache.pop(key, None)
 
-    def set_scorer(self, dim: int, score_1n: Callable, score_1to1: Callable) -> None:
+    def set_scorer(self, dim: int, score_1n: Callable, score_1to1: Callable,
+                   gate: Optional[Callable] = None) -> None:
         """
         Score templates of length `dim` with an engine's own calibration.
 
         Each callable takes (probe, gallery_matrix) and returns (cosine,
         confidence) arrays. Without one, a template is scored by its plain
         cosine, which is what the ArcFace engine has always reported.
+
+        `gate(probe) -> cosine` is the engine's 1:1 identity gate (its 1e-5
+        false-match-rate threshold). identify() requires a candidate's cosine
+        to reach it as well as the confidence threshold: the 1:N confidence
+        saturates to ~0.99 at a cosine below the gate, so a stranger would
+        otherwise read as a near-certain match. Omit it for an engine whose
+        confidence is a plain cosine (the gate is then the threshold itself).
         """
-        self._scorers[int(dim)] = {"1n": score_1n, "1to1": score_1to1}
+        self._scorers[int(dim)] = {"1n": score_1n, "1to1": score_1to1, "gate": gate}
+
+    def _gate(self, query: np.ndarray) -> float:
+        """The identity gate (cosine) a match must reach for this probe, or
+        -inf when the engine has none (its confidence is already a cosine)."""
+        gate = self._scorers.get(query.shape[0], {}).get("gate")
+        if gate is None:
+            return float("-inf")
+        try:
+            return float(gate(query))
+        except Exception:  # noqa: BLE001 - a missing gate must not fail a match
+            logger.warning("identity gate unavailable; falling back to the confidence threshold")
+            return float("-inf")
 
     def _gallery_matrix(self, tenant_id: str, dim: int):
         """The tenant's templates of one length, stacked once and cached."""
@@ -784,6 +804,13 @@ class OfflineDB:
             return {"matches": [], "top_match": None}
 
         cos, conf = self._score("1n", query, G)
+        # A match must reach the confidence threshold AND the engine's identity
+        # gate (cosine). Without the gate a stranger whose cosine saturates the
+        # 1:N confidence to ~0.99 — below the gate the engine calls two faces
+        # different people — would be reported as a near-certain match. This is
+        # the same floor the camera path applies (matchFloor in _shared/edge.ts).
+        gate = self._gate(query)
+        passed = (conf >= threshold) & (cos >= gate)
 
         # Collapse to the best score per person before applying `limit`.
         # The gallery holds one row per enrolled photo, so without this a
@@ -792,7 +819,7 @@ class OfflineDB:
         # candidates and got one person three times. Taking the max keeps the
         # top match identical while making the rest of the list useful.
         best: Dict[str, Dict] = {}
-        for i in np.flatnonzero(conf >= threshold):
+        for i in np.flatnonzero(passed):
             entry = rows[i]
             current = best.get(entry["person_id"])
             if current is None or conf[i] > current["confidence"]:

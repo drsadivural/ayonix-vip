@@ -10,6 +10,8 @@ import { usePersonThumbnails, type PersonPhoto } from "@/hooks/usePersonThumbnai
 import { useStoredPhoto } from "@/lib/eventPhotos";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
+import { isCalibration, matchFloor } from "@/lib/calibration";
+import { getSettings } from "@/stores/settingsStore";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import BatchEnrollDialog from "@/components/enrollment/BatchEnrollDialog";
@@ -163,10 +165,17 @@ const Enrollment = () => {
         setPhotoSearching(false);
         return;
       }
+      // identify_face compares raw cosines. With a calibrated engine, ask for
+      // this probe's cosine of the match bar, never below the engine's 1:1
+      // gate (matchFloor): the old 0.3 sat under the gate (0.34), so the
+      // search listed strangers. An engine without calibration keeps 0.3.
+      const threshold = isCalibration(embedData.calibration)
+        ? matchFloor(embedData.calibration, getSettings().matchThreshold)
+        : 0.3;
       const { data, error } = await supabase.rpc("identify_face", {
         p_embedding: embedData.embedding,
         p_tenant_id: currentTenant?.id ?? "",
-        p_threshold: 0.3,
+        p_threshold: threshold,
         p_limit: 20,
       });
       if (error) throw error;
