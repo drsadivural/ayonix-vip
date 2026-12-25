@@ -140,3 +140,45 @@ export function managers(devices: Gateway[], cameras: CameraRow[]): Map<string, 
 export function flatCameras(cameras: CameraRow[]): CameraRow[] {
   return cameras.filter((c) => !isNvr(c)).sort(byName);
 }
+
+// ── The gateway chosen at the top of the page ─────────────────
+// "" is every camera; SERVER_SECTION the cameras no device reads; otherwise a
+// device's id. The page lists only the chosen scope's cameras, and the chosen
+// device is the one that runs Auto Scan, Add NVR and stream checks.
+
+/** One choice in the gateway list: the server's own cameras, or a device. */
+export interface GatewayScope {
+  /** SERVER_SECTION, or the device's id. */
+  id: string;
+  name: string;
+  /** Whether it can run commands (the server's own section always can). */
+  online: boolean;
+}
+
+/** What the gateway list offers: as the sections, the server's own first (when it reads any), then every device. */
+export function gatewayScopes(sections: DeviceSection[]): GatewayScope[] {
+  return sections.map((s) => ({ id: s.id, name: s.name, online: s.device ? s.device.status === "ONLINE" : true }));
+}
+
+/** The cameras a scope shows: every camera for "", else those read where the scope says (an NVR's channels with their NVR). */
+export function camerasIn(scope: string, devices: Gateway[], cameras: CameraRow[]): CameraRow[] {
+  if (!scope) return cameras;
+  const ids = new Set(liveDevices(devices).map((d) => d.id));
+  const rows = new Map(cameras.map((c) => [c.id, c]));
+  return cameras.filter((c) => homeOf(c, rows, ids) === scope);
+}
+
+/** The sections a scope shows: all of them for "", else the one it names. */
+export function sectionsIn(scope: string, sections: DeviceSection[]): DeviceSection[] {
+  return scope ? sections.filter((s) => s.id === scope) : sections;
+}
+
+/**
+ * The device that runs Auto Scan, Add NVR and stream checks: the chosen
+ * device when it is online, none when it is offline; with every camera (or
+ * the server's own) shown, the first online device. "" when there is none.
+ */
+export function actionGatewayId(scope: string, online: ReadonlyArray<Pick<Gateway, "id">>): string {
+  if (scope && scope !== SERVER_SECTION) return online.some((g) => g.id === scope) ? scope : "";
+  return online[0]?.id ?? "";
+}
