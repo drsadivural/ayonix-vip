@@ -305,7 +305,6 @@ const en: Record<string, string> = {
   "verifyVideo.noFace": "No face found in this crop",
   "verifyVideo.error": "Recognition failed",
   "verifyVideo.overlayNoMatch": "No match",
-  "verifyVideo.overlayNoFace": "No face found",
   "verifyVideo.rowHint": "Click a result to see it in the video.",
 
   // Event History

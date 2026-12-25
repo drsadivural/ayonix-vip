@@ -197,6 +197,46 @@ export function worthRetrying(track: Pick<FaceTrack, "outcome" | "sentWidth" | "
   return track.tries < MAX_TRIES && width >= track.sentWidth * RETRY_GROWTH;
 }
 
+/** Cosine similarity of two templates. */
+export function cosine(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  return na > 0 && nb > 0 ? dot / Math.sqrt(na * nb) : 0;
+}
+
+/**
+ * Faces found to be one person by their templates, though followed as
+ * separate faces (lost in a crowd, gone and back): a union-find over face ids.
+ */
+export class FaceGroups {
+  private parent = new Map<string, string>();
+
+  root(id: string): string {
+    let r = id;
+    for (let up = this.parent.get(r); up !== undefined && up !== r; up = this.parent.get(r)) r = up;
+    // Point the path straight at the root, so later look-ups are short.
+    for (let at = id, up = this.parent.get(at); up !== undefined && up !== r; at = up, up = this.parent.get(at)) this.parent.set(at, r);
+    return r;
+  }
+
+  join(a: string, b: string): void {
+    const ra = this.root(a);
+    const rb = this.root(b);
+    if (ra !== rb) this.parent.set(rb, ra);
+  }
+
+  clear(): void {
+    this.parent.clear();
+  }
+}
+
 /** One line of the results: a person recognised, or one face that was not. */
 export interface FaceRow {
   key: string;
@@ -211,39 +251,61 @@ export interface FaceRow {
 
 /**
  * The results list: each person recognised once, however many times they
- * left and came back (their surest face shown), and each face that was not
- * recognised on its own line; in the order they first appeared.
+ * left and came back (their surest face shown); each unknown person once,
+ * where their templates show faces followed apart were one person (`groupOf`,
+ * a face's group); in the order they first appeared. Faces the server found
+ * no face in (the back of a head, a pattern) are not listed.
  */
-export function rowsFrom(tracks: readonly FaceTrack[]): FaceRow[] {
-  const people = new Map<string, FaceRow>();
+export function rowsFrom(tracks: readonly FaceTrack[], groupOf: (id: string) => string = (id) => id): FaceRow[] {
+  const rows = new Map<string, FaceRow>();
   const surest = new Map<string, number>();
-  const rows: FaceRow[] = [];
+  const widest = new Map<string, number>();
+  // A group with a recognised face is that person: its other faces join them.
+  const personOf = new Map<string, string>();
   for (const tr of tracks) {
     const o = tr.outcome;
+    if (o?.status === "match" && o.match && !personOf.has(groupOf(tr.id))) personOf.set(groupOf(tr.id), o.match.personId);
+  }
+  const add = (key: string, tr: FaceTrack, o: VerifyOutcome | null) => {
     const firstT = firstSeen(tr);
     const lastT = lastSeen(tr);
+    const row = rows.get(key);
+    if (!row) {
+      rows.set(key, { key, trackIds: [tr.id], thumbnail: tr.thumbnail, outcome: o, firstT, lastT, seen: tr.seen });
+      return rows.get(key)!;
+    }
+    row.trackIds.push(tr.id);
+    row.firstT = Math.min(row.firstT, firstT);
+    row.lastT = Math.max(row.lastT, lastT);
+    row.seen += tr.seen;
+    return row;
+  };
+  for (const tr of tracks) {
+    const o = tr.outcome;
+    if (o?.status === "noface") continue;
     if (o?.status === "match" && o.match) {
       const key = `person:${o.match.personId}`;
-      const row = people.get(key);
-      if (!row) {
-        const fresh: FaceRow = { key, trackIds: [tr.id], thumbnail: tr.thumbnail, outcome: o, firstT, lastT, seen: tr.seen };
-        people.set(key, fresh);
+      const row = add(key, tr, o);
+      if (o.match.confidence > (surest.get(key) ?? -1)) {
         surest.set(key, o.match.confidence);
-        rows.push(fresh);
-      } else {
-        row.trackIds.push(tr.id);
-        row.firstT = Math.min(row.firstT, firstT);
-        row.lastT = Math.max(row.lastT, lastT);
-        row.seen += tr.seen;
-        if (o.match.confidence > (surest.get(key) ?? 0)) {
-          surest.set(key, o.match.confidence);
-          row.thumbnail = tr.thumbnail;
-          row.outcome = o;
-        }
+        row.thumbnail = tr.thumbnail;
+        row.outcome = o;
       }
       continue;
     }
-    rows.push({ key: `face:${tr.id}`, trackIds: [tr.id], thumbnail: tr.thumbnail, outcome: o, firstT, lastT, seen: tr.seen });
+    const group = groupOf(tr.id);
+    const person = o?.status === "nomatch" ? personOf.get(group) : undefined;
+    if (person) {
+      add(`person:${person}`, tr, o);
+      continue;
+    }
+    const key = o?.status === "nomatch" ? `face:${group}` : `face:${tr.id}`;
+    const row = add(key, tr, o);
+    // An unknown person is shown by their biggest, clearest view.
+    if (tr.sentWidth > (widest.get(key) ?? -1)) {
+      widest.set(key, tr.sentWidth);
+      row.thumbnail = tr.thumbnail;
+    }
   }
-  return rows.sort((a, b) => a.firstT - b.firstT);
+  return [...rows.values()].sort((a, b) => a.firstT - b.firstT);
 }

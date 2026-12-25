@@ -27,9 +27,10 @@ import { useTenant } from "@/contexts/TenantContext";
 import { isOfflineMode } from "@/lib/offlineMode";
 import { useSettings } from "@/stores/settingsStore";
 import { getOrCreateImageDetector, getOrCreateImageLandmarker, warmupRecognitionPipeline } from "@/lib/preloader";
-import { detectFacesTiled, landmarksBox, ZOOM_LEVELS, type FaceBox } from "@/lib/tiledFaceDetection";
-import { identifyCrop } from "@/lib/videoVerify";
-import { assignFaces, boxAt, HOLD_S, lookGap, rowsFrom, shownAt, withSighting, worthRetrying, type Box, type FaceRow, type FaceTrack } from "@/lib/videoFaceTracks";
+import { affordableLevels, detectFacesTiled, landmarksBox, ZOOM_LEVELS, type FaceBox } from "@/lib/tiledFaceDetection";
+import { identifyCrop, type VerifyOutcome } from "@/lib/videoVerify";
+import { matchFloor, type Calibration } from "@/lib/calibration";
+import { assignFaces, boxAt, cosine, FaceGroups, HOLD_S, lookGap, rowsFrom, shownAt, withSighting, worthRetrying, type Box, type FaceRow, type FaceTrack } from "@/lib/videoFaceTracks";
 import { drawVideoFaces, type OverlayFace } from "@/lib/videoFaceOverlay";
 import { computeContainMapping } from "@/lib/videoCoordMapper";
 import { categoryOf } from "@/lib/matchAlerts";
@@ -51,12 +52,14 @@ const lookWait = (lookMs: number) => Math.min(MAX_LOOK_GAP_MS, Math.max(LOOK_EVE
 /** Video seconds from one look to the next while playing. */
 const lookEveryS = (lookMs: number, rate: number) => ((lookWait(lookMs) + lookMs) / 1000) * Math.max(1, rate);
 /**
- * How closely a frame is looked at (the tiles its long side is cut into):
- * while it plays, a quicker look; a still frame (paused, sought, Capture
- * Frame) at every level, for the smallest faces.
+ * How closely a frame is looked at (the tiles its long side is cut into). A
+ * still frame (paused, sought, Capture Frame) at every level, for the
+ * smallest faces; while it plays, the closest look this computer can make in
+ * PLAYING_LOOK_MS (every level with graphics acceleration, fewer without).
  */
-const PLAYING_LEVELS = [2, 3, 4];
 const STILL_LEVELS = ZOOM_LEVELS;
+const PLAYING_CHOICES = [ZOOM_LEVELS, [2, 3, 4], [2, 3]];
+const PLAYING_LOOK_MS = 150;
 /** Faces being recognised at once; the rest wait their turn. */
 const MAX_IN_FLIGHT = 3;
 
@@ -89,7 +92,6 @@ function facePicture(frame: HTMLCanvasElement, bb: Box): { dataUrl: string; url:
 interface OverlayLabels {
   pending: string;
   nomatch: string;
-  noface: string;
   error: string;
 }
 
@@ -108,7 +110,9 @@ function overlayFace(tr: FaceTrack, now: number, labels: OverlayLabels): Overlay
     };
   }
   if (o.status === "nomatch") return { box, tone: "nomatch", label: labels.nomatch };
-  if (o.status === "noface") return { box, tone: "noface", label: labels.noface };
+  // The server found no face there (the back of a head, a pattern): a faint
+  // box, no label, and not in the list.
+  if (o.status === "noface") return { box, tone: "noface", label: "" };
   return { box, tone: "error", label: labels.error };
 }
 
@@ -145,8 +149,14 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   const videoUrlRef = useRef<string | null>(null);
   /** A look is running: looks never overlap. */
   const busyRef = useRef(false);
-  /** How long a look while playing takes here (ms, smoothed). */
+  /** How long a look while playing takes here, and one view of it (ms, smoothed). */
   const lookMsRef = useRef(0);
+  const msPerViewRef = useRef(0);
+  /** The first look warms the detector up (shaders, compilation): not a measure of it. */
+  const warmedRef = useRef(false);
+  /** Each face's template (unit length) and which faces are one person. */
+  const probesRef = useRef(new Map<string, { vec: Float32Array; cal: Calibration | null }>());
+  const groupsRef = useRef(new FaceGroups());
   /** Faces waiting to be recognised, and how many are being recognised now. */
   const queueRef = useRef<Array<{ id: string; tries: number; image: string }>>([]);
   const inFlightRef = useRef(0);
@@ -186,9 +196,29 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   const clearFaces = useCallback(() => {
     tracksRef.current.forEach((tr) => URL.revokeObjectURL(tr.thumbnail));
     queueRef.current = [];
+    probesRef.current.clear();
+    groupsRef.current.clear();
     commit([]);
     setStats({ framesProcessed: 0, facesSeen: 0 });
   }, [commit]);
+
+  /**
+   * Faces followed apart (lost in a crowd, gone and back) that are one
+   * person: this face is the same as any whose template is as close as a
+   * match needs to be (the probe's calibrated bar, never below the engine's
+   * identity gate). Without a calibration there is no safe bar: none join.
+   */
+  const sameAs = useCallback((id: string, probe: NonNullable<VerifyOutcome["probe"]>, confidence: number) => {
+    const n = Math.hypot(...probe.embedding) || 1;
+    const vec = Float32Array.from(probe.embedding, (v) => v / n);
+    const bar = probe.calibration ? matchFloor(probe.calibration, confidence) : null;
+    if (bar !== null) {
+      for (const [other, seen] of probesRef.current) {
+        if (other !== id && cosine(vec, seen.vec) >= bar) groupsRef.current.join(other, id);
+      }
+    }
+    probesRef.current.set(id, { vec, cal: probe.calibration });
+  }, []);
 
   // ─── Recognition, a few faces at a time ───
   const pump = useCallback(() => {
@@ -197,11 +227,12 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       inFlightRef.current += 1;
       const { tenantId: tid, matchThreshold: threshold } = matcherRef.current;
       void identifyCrop(job.image, tid, threshold)
-        .then((outcome) => {
+        .then(({ probe, ...outcome }: VerifyOutcome) => {
           // A reply for a face since cleared, or sent again since, is stale.
           const current = tracksRef.current;
           const i = current.findIndex((tr) => tr.id === job.id && tr.tries === job.tries);
           if (i === -1) return;
+          if (probe) sameAs(job.id, probe, threshold);
           const next = current.slice();
           next[i] = { ...current[i], outcome };
           commit(next);
@@ -211,7 +242,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
           pump();
         });
     }
-  }, [commit]);
+  }, [commit, sameAs]);
 
   /**
    * One look's faces, found at video time `t`: continue the faces being
@@ -271,12 +302,16 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       // heads that a close look takes for faces.
       const landmarker = await getOrCreateImageLandmarker().catch(() => null);
       const findFace = landmarker ? (crop: HTMLCanvasElement) => landmarksBox(landmarker.detect(crop).faceLandmarks[0]) : undefined;
+      const levels = still ? STILL_LEVELS : [...affordableLevels(frame.width, frame.height, msPerViewRef.current, PLAYING_LOOK_MS, PLAYING_CHOICES)];
       const started = performance.now();
-      const { faces } = detectFacesTiled(frame, detector, { findFace, levels: still ? STILL_LEVELS : PLAYING_LEVELS });
-      if (!still) {
-        const ms = performance.now() - started;
-        lookMsRef.current = lookMsRef.current ? lookMsRef.current * 0.7 + ms * 0.3 : ms;
+      const { faces, views } = detectFacesTiled(frame, detector, { findFace, levels });
+      const ms = performance.now() - started;
+      const smooth = (was: number, now: number) => (was ? was * 0.5 + now * 0.5 : now);
+      if (warmedRef.current) {
+        msPerViewRef.current = smooth(msPerViewRef.current, ms / Math.max(1, views));
+        if (!still) lookMsRef.current = smooth(lookMsRef.current, ms);
       }
+      warmedRef.current = true;
       setStats((s) => ({ framesProcessed: s.framesProcessed + 1, facesSeen: s.facesSeen + faces.length }));
       absorb(frame, faces, t);
       return faces.length;
@@ -408,7 +443,6 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   const labels = useMemo<OverlayLabels>(() => ({
     pending: t("verifyVideo.verifying"),
     nomatch: t("verifyVideo.overlayNoMatch"),
-    noface: t("verifyVideo.overlayNoFace"),
     error: t("verifyVideo.error"),
   }), [t]);
 
@@ -464,7 +498,8 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     else el.pause();
   }, []);
 
-  const rows = useMemo(() => rowsFrom(tracks), [tracks]);
+  // Groups change only with a reply, which commits new tracks: one memo key.
+  const rows = useMemo(() => rowsFrom(tracks, (id) => groupsRef.current.root(id)), [tracks]);
 
   const summary = useMemo(() => {
     let matched = 0, none = 0, pending = 0;

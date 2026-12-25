@@ -12,6 +12,8 @@ import {
   assignFaces,
   boxAt,
   continuation,
+  cosine,
+  FaceGroups,
   lookGap,
   MAX_GAP_S,
   MAX_SIGHTINGS,
@@ -26,6 +28,7 @@ import {
   type TrackPosition,
 } from "@/lib/videoFaceTracks";
 import { computeContainMapping } from "@/lib/videoCoordMapper";
+import { affordableLevels, viewsFor, ZOOM_LEVELS } from "@/lib/tiledFaceDetection";
 import { drawVideoFaces, toPlayer, TONE_COLORS } from "@/lib/videoFaceOverlay";
 import type { VerifyOutcome } from "@/lib/videoVerify";
 
@@ -210,7 +213,81 @@ describe("the results list", () => {
   it("keeps two different people apart even when both are unknown", () => {
     expect(rowsFrom([track("x", [[1, box(0, 0)]], { status: "nomatch" }), track("y", [[1, box(400, 0)]], { status: "nomatch" })])).toHaveLength(2);
   });
+
+  it("lists an unknown person once when their templates show two faces were one person", () => {
+    const groups = new FaceGroups();
+    groups.join("u1", "u3");
+    const rows = rowsFrom(
+      [
+        track("u1", [[1, box(0, 0, 60)]], { status: "nomatch" }),
+        track("u2", [[2, box(500, 0)]], { status: "nomatch" }),
+        track("u3", [[8, box(0, 0, 140)]], { status: "nomatch" }, { sentWidth: 140 }),
+      ],
+      (id) => groups.root(id),
+    );
+    expect(rows.map((r) => r.trackIds)).toEqual([["u1", "u3"], ["u2"]]);
+    // Shown by the biggest view of them.
+    expect(rows[0].thumbnail).toBe("blob:u3");
+    expect(rows[0].firstT).toBe(1);
+    expect(rows[0].lastT).toBe(8);
+  });
+
+  it("joins a face not recognised to the person it was found to be", () => {
+    const groups = new FaceGroups();
+    groups.join("a", "u");
+    const rows = rowsFrom(
+      [track("u", [[1, box(0, 0)]], { status: "nomatch" }), track("a", [[4, box(0, 0)]], match("p1", "Ada", 0.9))],
+      (id) => groups.root(id),
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].key).toBe("person:p1");
+    expect(rows[0].trackIds.sort()).toEqual(["a", "u"]);
+    expect(rows[0].firstT).toBe(1);
+    expect(rows[0].outcome?.match?.name).toBe("Ada");
+  });
+
+  it("leaves out what the server found no face in", () => {
+    const rows = rowsFrom([track("n", [[1, box(0, 0)]], { status: "noface" }), track("u", [[1, box(400, 0)]], { status: "nomatch" })]);
+    expect(rows.map((r) => r.key)).toEqual(["face:u"]);
+  });
+});
+
+describe("faces that are one person", () => {
+  it("are grouped together, through any chain of them", () => {
+    const g = new FaceGroups();
+    g.join("a", "b");
+    g.join("c", "d");
+    expect(g.root("b")).toBe(g.root("a"));
+    expect(g.root("c")).not.toBe(g.root("a"));
+    g.join("d", "b");
+    expect(new Set(["a", "b", "c", "d"].map((x) => g.root(x))).size).toBe(1);
+    expect(g.root("lone")).toBe("lone");
+    g.clear();
+    expect(g.root("b")).toBe("b");
+  });
+
+  it("are compared by the angle between their templates", () => {
+    expect(cosine([1, 0], [2, 0])).toBeCloseTo(1);
+    expect(cosine([1, 0], [0, 3])).toBeCloseTo(0);
+    expect(cosine([0, 0], [1, 1])).toBe(0);
+  });
 });
 
 // The drawing loop needs nothing beyond the mapping and a 2D context.
 vi.mock("@/lib/typography", () => ({ scaledPx: (px: number) => px, canvasFont: (px: number) => `${px}px sans-serif` }));
+
+describe("how closely to look while playing", () => {
+  const choices = [ZOOM_LEVELS, [2, 3, 4], [2, 3]];
+  it("counts the views of a look", () => {
+    // 1280×720: the frame, then 3 + 6 + 12 + 28 tiles.
+    expect(viewsFor(1280, 720, [2, 3, 4])).toBe(1 + 3 + 6 + 12);
+    expect(viewsFor(1280, 720, ZOOM_LEVELS)).toBe(50);
+  });
+
+  it("looks at every level where this computer can, less closely where it cannot", () => {
+    expect(affordableLevels(1280, 720, 2, 150, choices)).toEqual(ZOOM_LEVELS); // 50 views × 2 ms
+    expect(affordableLevels(1280, 720, 5, 150, choices)).toEqual([2, 3, 4]); // 22 × 5 ms
+    expect(affordableLevels(1280, 720, 25, 150, choices)).toEqual([2, 3]); // nothing fits: the quickest
+    expect(affordableLevels(1280, 720, 0, 150, choices)).toEqual([2, 3, 4]); // not measured yet
+  });
+});

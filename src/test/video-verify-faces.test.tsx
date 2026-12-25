@@ -150,6 +150,34 @@ describe("Video check: every face, each once", () => {
     expect(strokes.at(-1)).toEqual([50, 100, 60, 60]);
   });
 
+  it("lists a person once when they come back after being lost, by their template", async () => {
+    // The engine's calibration for these probes: the match bar is its 1:1 gate.
+    const calibration = { mu: 0.1, sd: 0.1, A: 2, B: 1.4, gate: 0.3391 };
+    const unit = (v: number[]) => v.map((x) => x / Math.hypot(...v));
+    const person = unit([1, 0.2, 0.1, 0]);
+    const sameAgain = unit([0.95, 0.25, 0.1, 0.05]);
+    const stranger = unit([0, 0.1, 1, 0.3]);
+    const probes = [person, sameAgain, stranger];
+    let n = 0;
+    recognise.mockImplementation(async () => ({ status: "nomatch", probe: { embedding: probes[n++], calibration } }));
+    const clip = await loadClip();
+    await clip.showFrame(1, [face(100, 200)]);
+    // Ten seconds later, somewhere else: too far to be followed, but the same face.
+    await clip.showFrame(11, [face(800, 300)]);
+    await clip.showFrame(12, [face(900, 100, 90)]);
+    expect(recognise).toHaveBeenCalledTimes(3);
+    expect(results()).toHaveLength(2);
+    expect(screen.getByText("×2")).toBeInTheDocument();
+  });
+
+  it("does not list what the server found no face in", async () => {
+    recognise.mockImplementation(async () => ({ status: "noface" }));
+    const clip = await loadClip();
+    await clip.showFrame(1, [face(100, 200)]);
+    expect(recognise).toHaveBeenCalledTimes(1);
+    expect(results()).toHaveLength(0);
+  });
+
   it("goes to the moment a result was first seen when it is clicked", async () => {
     const clip = await loadClip();
     await clip.showFrame(2.5, [face(100, 200)]);

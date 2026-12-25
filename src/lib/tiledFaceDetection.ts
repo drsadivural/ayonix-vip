@@ -63,6 +63,27 @@ export function tilesFor(width: number, height: number, n: number): Tile[] {
   return tiles;
 }
 
+/** How many views a look at a width × height photo takes at these zoom levels (the photo, then its tiles). */
+export function viewsFor(width: number, height: number, levels: readonly number[]): number {
+  return 1 + levels.reduce((n, level) => n + tilesFor(width, height, level).length, 0);
+}
+
+/**
+ * The closest look (the first of `choices`, finest first) that takes at most
+ * `budgetMs` where one view takes `msPerView`; the coarsest when none does.
+ * Unmeasured (0), the middle choice.
+ */
+export function affordableLevels(
+  width: number,
+  height: number,
+  msPerView: number,
+  budgetMs: number,
+  choices: readonly (readonly number[])[],
+): readonly number[] {
+  if (!msPerView) return choices[Math.floor((choices.length - 1) / 2)];
+  return choices.find((levels) => viewsFor(width, height, levels) * msPerView <= budgetMs) ?? choices[choices.length - 1];
+}
+
 function overlap(a: FaceBox, b: FaceBox): { iou: number; ofSmaller: number } {
   const ix = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
   const iy = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
