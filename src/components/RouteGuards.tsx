@@ -132,7 +132,7 @@ export function LicensedShell() {
             <div hidden={!onVerification} data-keep-alive="verification">
               <PageErrorBoundary>
                 <Suspense fallback={<PageFallback />}>
-                  <Verification />
+                  <Verification visible={onVerification} />
                 </Suspense>
               </PageErrorBoundary>
             </div>

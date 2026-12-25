@@ -9,7 +9,8 @@ import { useOfflineRecognition } from "@/hooks/useOfflineRecognition";
 import { useCameras } from "@/hooks/useCameras";
 import { useTenant } from "@/contexts/TenantContext";
 import { warmupRecognitionPipeline } from "@/lib/preloader";
-import VerificationTopBar from "@/components/verification/VerificationTopBar";
+import VerificationTopBar, { type VerificationSource } from "@/components/verification/VerificationTopBar";
+import VideoVerificationPanel from "@/components/verification/VideoVerificationPanel";
 import CameraSidebar from "@/components/verification/CameraSidebar";
 import CameraGrid from "@/components/verification/CameraGrid";
 import LiveMatchesPanel from "@/components/verification/LiveMatchesPanel";
@@ -24,7 +25,25 @@ import {
 const LAYOUT_STORAGE_KEY = "verification-panel-layout";
 const DEFAULT_LAYOUT = [65, 35]; // camera 65%, live feed 35%
 
-const Verification = () => {
+interface VerificationProps {
+  /**
+   * False while another page shows: the shell keeps this page mounted, hidden
+   * (components/RouteGuards LicensedShell), and the video view pauses then.
+   */
+  visible?: boolean;
+}
+
+const Verification = ({ visible = true }: VerificationProps) => {
+  // Live cameras, or a video file from this computer. Both views stay mounted
+  // once opened — switching keeps the cameras running and the clip loaded —
+  // and the video view is only built the first time it is chosen.
+  const [source, setSource] = useState<VerificationSource>("live");
+  const [videoOpened, setVideoOpened] = useState(false);
+  const chooseSource = useCallback((next: VerificationSource) => {
+    setSource(next);
+    if (next === "video") setVideoOpened(true);
+  }, []);
+
   // The tiles that were open last time come back open (lib/verificationSession).
   const [selectedCameraIds, setSelectedCameraIds] = useState<string[]>(loadOpenCameras);
   useEffect(() => saveOpenCameras(selectedCameraIds), [selectedCameraIds]);
@@ -195,9 +214,18 @@ const Verification = () => {
         onGridPresetChange={handlePresetChange}
         activeCameraCount={selectedCameraIds.length}
         alertCount={alertCount}
+        source={source}
+        onSourceChange={chooseSource}
       />
 
-      <div className="flex-1 flex min-h-0">
+      {/* `hidden` and the display class change together: a display utility
+          would otherwise win over the hidden attribute. */}
+      <div
+        role="tabpanel"
+        aria-labelledby="verification-source-live"
+        hidden={source !== "live"}
+        className={source === "live" ? "flex-1 flex min-h-0" : "hidden"}
+      >
         <CameraSidebar
           cameras={sidebarCameras}
           loading={camerasLoading}
@@ -253,6 +281,17 @@ const Verification = () => {
           </ResizablePanel>
         </ResizablePanelGroup>
       </div>
+
+      {videoOpened && (
+        <div
+          role="tabpanel"
+          aria-labelledby="verification-source-video"
+          hidden={source !== "video"}
+          className={source === "video" ? "flex-1 min-h-0 overflow-y-auto p-6" : "hidden"}
+        >
+          <VideoVerificationPanel active={visible && source === "video"} />
+        </div>
+      )}
     </div>
   );
 };

@@ -29,7 +29,6 @@ import NotFound from "./pages/NotFound";
 const Dashboard        = lazyPage(() => import("./pages/Dashboard"));
 const Cameras          = lazyPage(() => import("./pages/Cameras"));
 const Enrollment       = lazyPage(() => import("./pages/Enrollment"));
-const VideoVerification = lazyPage(() => import("./pages/VideoVerification"));
 const EventHistory     = lazyPage(() => import("./pages/EventHistory"));
 const Integrations     = lazyPage(() => import("./pages/Integrations"));
 const SettingsPage     = lazyPage(() => import("./pages/SettingsPage"));
@@ -88,7 +87,7 @@ const App = () => (
                 <Route path="/" element={<Dashboard />} />
                 <Route path="/cameras" element={<Cameras />} />
                 <Route path="/enrollment" element={<Enrollment />} />
-                <Route path="/verification" element={<VideoVerification />} />
+                <Route path="/verification" element={null} />
                 <Route path="/events" element={<EventHistory />} />
                 <Route path="/integrations" element={<Integrations />} />
                 <Route path="/settings" element={<SettingsPage />} />
