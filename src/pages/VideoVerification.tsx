@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { useI18n } from "@/contexts/I18nContext";
 import { useTenant } from "@/contexts/TenantContext";
 import { isOfflineMode } from "@/lib/offlineMode";
+import { useSettings } from "@/stores/settingsStore";
 import { getOrCreateImageDetector, getOrCreateImageLandmarker, warmupRecognitionPipeline } from "@/lib/preloader";
 import { detectFacesTiled, landmarksBox } from "@/lib/tiledFaceDetection";
 import { identifyCrop, type VerifyOutcome } from "@/lib/videoVerify";
@@ -91,6 +92,9 @@ export default function VideoVerification() {
   const { t } = useI18n();
   const { currentTenant } = useTenant();
   const tenantId = isOfflineMode ? "default" : (currentTenant?.id ?? "");
+  // The same match bar as live recognition (Settings → match threshold).
+  const { settings } = useSettings();
+  const matchThreshold = settings.matchThreshold;
 
   const [video, setVideo] = useState<{ url: string; name: string } | null>(null);
   const [detecting, setDetecting] = useState(false);
@@ -159,9 +163,9 @@ export default function VideoVerification() {
 
   // Recognise one distinct face against the gallery, then store the result.
   const verifyFace = useCallback(async (id: string, dataUrl: string) => {
-    const outcome = await identifyCrop(dataUrl, tenantId);
+    const outcome = await identifyCrop(dataUrl, tenantId, matchThreshold);
     setFaces((prev) => prev.map((f) => (f.id === id ? { ...f, outcome } : f)));
-  }, [tenantId]);
+  }, [tenantId, matchThreshold]);
 
   // Turn a detection into a new distinct face (or count an existing one).
   const takeDetection = useCallback((source: HTMLCanvasElement, bb: DetectionBox, score: number, timestamp: number): VerifiedFace | null => {

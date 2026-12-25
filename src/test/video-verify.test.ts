@@ -6,7 +6,38 @@
  * (no embedding) reads as "no face".
  */
 import { describe, it, expect } from "vitest";
-import { outcomeFromIdentify } from "@/lib/videoVerify";
+import { matcherThreshold, outcomeFromIdentify } from "@/lib/videoVerify";
+import { calibratedConfidence, cosineForConfidence, type Calibration } from "@/lib/calibration";
+
+/**
+ * A realistic Ayonix probe: 0.48 confidence asks a cosine of ~0.24 and 0.99
+ * only ~0.28, while the engine's 1e-5 gate is 0.339 — the saturation that
+ * let a stranger read 99%.
+ */
+const CAL: Calibration = { mu: 0.1, sd: 0.04, A: 4.675, B: 3.5171, gate: 0.3391 };
+
+describe("matcherThreshold", () => {
+  it("sends the confidence itself to the offline matcher, which gates on the server", () => {
+    expect(matcherThreshold({ online: false, cal: CAL }, 0.48)).toBe(0.48);
+  });
+
+  it("never sends the online matcher a cosine below the engine's gate", () => {
+    // The confidence alone asks for ~0.24, where a stranger at 0.28 reads 99%.
+    expect(cosineForConfidence(CAL, 0.48)).toBeLessThan(0.3);
+    expect(calibratedConfidence(CAL, 0.28)).toBeGreaterThan(0.98);
+    // The floor sent is the gate, so that stranger is not returned at all.
+    expect(matcherThreshold({ online: true, cal: CAL }, 0.48)).toBeCloseTo(0.3391, 4);
+  });
+
+  it("uses the confidence's own cosine online when that is above the gate", () => {
+    const lowGate: Calibration = { ...CAL, gate: 0.2 };
+    expect(matcherThreshold({ online: true, cal: lowGate }, 0.48)).toBeCloseTo(cosineForConfidence(lowGate, 0.48), 6);
+  });
+
+  it("keeps the threshold as it is online for an engine without calibration", () => {
+    expect(matcherThreshold({ online: true, cal: null }, 0.48)).toBe(0.48);
+  });
+});
 
 describe("outcomeFromIdentify", () => {
   const embedding = Array.from({ length: 8 }, (_, i) => i / 8);
@@ -47,5 +78,26 @@ describe("outcomeFromIdentify", () => {
     expect(out.match?.name).toBe("Unknown");
     expect(out.match?.cosine).toBeNull();
     expect(out.match?.tags).toEqual([]);
+  });
+
+  it("online, reads identify_face's raw cosine back as calibrated confidence", () => {
+    const out = outcomeFromIdentify(
+      { embedding },
+      { top_match: { person_id: "p3", display_name: "Bea", confidence: 0.42 } },
+      { online: true, cal: CAL },
+    );
+    expect(out.status).toBe("match");
+    expect(out.match?.cosine).toBeCloseTo(0.42, 6);
+    expect(out.match?.confidence).toBeCloseTo(calibratedConfidence(CAL, 0.42), 6);
+  });
+
+  it("online without calibration, shows the raw cosine as the score", () => {
+    const out = outcomeFromIdentify(
+      { embedding },
+      { top_match: { person_id: "p4", display_name: "Cy", confidence: 0.55 } },
+      { online: true, cal: null },
+    );
+    expect(out.match?.confidence).toBeCloseTo(0.55, 6);
+    expect(out.match?.cosine).toBeCloseTo(0.55, 6);
   });
 });
