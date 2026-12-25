@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.face_engine import (  # noqa: E402
     _bbox_fraction_landmarks,
     _landmarks_for,
+    face_like_landmarks,
     postprocess_fd,
     preprocess_for_fd,
 )
@@ -168,6 +169,62 @@ class TestLandmarkSelection:
         assert got == pytest.approx(np.array([
             [30.0, 35.0], [70.0, 35.0], [50.0, 55.0], [35.0, 75.0], [65.0, 75.0],
         ], np.float32))
+
+
+class TestFaceLikeLandmarks:
+    """
+    The gate that drops a detector box whose five keypoints are not arranged
+    like a face — the non-faces a detector hallucinates on texture, and boxes
+    whose landmarks fall off the face. It judges structure, not frontality, so
+    real faces (including tilted and three-quarter views) survive.
+    """
+
+    BOX = (100.0, 100.0, 200.0, 200.0)
+
+    def test_a_frontal_face_passes(self):
+        kps = np.array([[130, 140], [170, 140], [150, 160], [138, 178], [162, 178]], np.float32)
+        assert face_like_landmarks(kps, *self.BOX) is True
+
+    def test_a_tilted_face_passes(self):
+        kps = np.array([[128, 132], [168, 152], [148, 166], [132, 186], [162, 196]], np.float32)
+        assert face_like_landmarks(kps, *self.BOX) is True
+
+    def test_a_three_quarter_face_passes(self):
+        # Yaw foreshortens the interocular distance while the vertical stays;
+        # the structure is still a face, so it must pass.
+        kps = np.array([[142, 138], [168, 140], [150, 162], [146, 182], [166, 183]], np.float32)
+        assert face_like_landmarks(kps, *self.BOX) is True
+
+    def test_none_is_not_judged(self):
+        # No keypoint head — the caller's other gates decide, so don't reject.
+        assert face_like_landmarks(None, *self.BOX) is True
+
+    def test_non_finite_keypoints_are_rejected(self):
+        kps = np.array([[130, 140], [np.nan, 140], [150, 160], [138, 178], [162, 178]], np.float32)
+        assert face_like_landmarks(kps, *self.BOX) is False
+
+    def test_keypoints_scattered_outside_the_box_are_rejected(self):
+        # The nose lands far outside the face box — a hallucinated detection.
+        kps = np.array([[130, 140], [170, 140], [460, 160], [138, 178], [162, 178]], np.float32)
+        assert face_like_landmarks(kps, *self.BOX) is False
+
+    def test_collapsed_eyes_are_rejected(self):
+        kps = np.array([[150, 140], [151, 140], [150, 160], [138, 178], [162, 178]], np.float32)
+        assert face_like_landmarks(kps, *self.BOX) is False
+
+    def test_a_nose_above_the_eyes_is_rejected(self):
+        # Nose well above the eye line — not between eyes and mouth, so the
+        # arrangement is not a face.
+        kps = np.array([[130, 150], [170, 150], [150, 108], [138, 185], [162, 185]], np.float32)
+        assert face_like_landmarks(kps, *self.BOX) is False
+
+    def test_an_implausibly_wide_mouth_is_rejected(self):
+        kps = np.array([[135, 140], [165, 140], [150, 160], [104, 178], [196, 178]], np.float32)
+        assert face_like_landmarks(kps, *self.BOX) is False
+
+    def test_a_degenerate_box_is_rejected(self):
+        kps = np.array([[130, 140], [170, 140], [150, 160], [138, 178], [162, 178]], np.float32)
+        assert face_like_landmarks(kps, 100.0, 100.0, 100.0, 100.0) is False
 
 
 class TestAlignmentCarriesPose:

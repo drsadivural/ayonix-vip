@@ -541,6 +541,81 @@ def _landmarks_for(kps, x1: float, y1: float, x2: float, y2: float) -> np.ndarra
     return pts
 
 
+def _landmark_sanity_enabled() -> bool:
+    """Whether the landmark-geometry gate runs. On by default; set
+    OFFLINE_LANDMARK_SANITY=0 to turn it off if it ever rejects real faces."""
+    return os.getenv("OFFLINE_LANDMARK_SANITY", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def face_like_landmarks(kps, x1: float, y1: float, x2: float, y2: float) -> bool:
+    """
+    Whether the detector's five keypoints are arranged like a real face inside
+    the box.
+
+    det_10g regresses five points — the two eyes, the nose and the two mouth
+    corners — for every box it proposes, including the boxes it hallucinates on
+    texture: streetlights at night, foliage, patterned walls, a photo of a
+    photo. On a real face those points sit on the face in a fixed arrangement;
+    on a non-face they scatter outside the box or collapse together. Testing
+    that arrangement lets a non-face be dropped before it is embedded and shown
+    with landmarks that "start somewhere not the face area".
+
+    It tests structure, not frontality, so a profile or three-quarter view
+    passes — only genuinely broken or non-face geometry is rejected. Returns
+    True when there are no keypoints to judge (a detector without a keypoint
+    head), so the caller's other gates still decide.
+    """
+    if kps is None:
+        return True
+    p = np.asarray(kps, dtype=np.float64)
+    if p.shape != (5, 2) or not np.all(np.isfinite(p)):
+        return False
+
+    bw, bh = float(x2 - x1), float(y2 - y1)
+    if bw <= 0 or bh <= 0:
+        return False
+    face = max(bw, bh)
+
+    # 1) Every keypoint lies on the face: inside the box, with up to 30% of its
+    #    size of overspill for a landmark the detector pushed just past the edge
+    #    on a turned head. A box on texture usually fails this outright.
+    mx, my = 0.30 * bw, 0.30 * bh
+    if (np.any(p[:, 0] < x1 - mx) or np.any(p[:, 0] > x2 + mx) or
+            np.any(p[:, 1] < y1 - my) or np.any(p[:, 1] > y2 + my)):
+        return False
+
+    le, re, nose, lm, rm = p
+    eye_mid = (le + re) / 2.0
+    mouth_mid = (lm + rm) / 2.0
+    d_eye = float(np.linalg.norm(le - re))             # interocular distance
+    d_mouth = float(np.linalg.norm(lm - rm))           # mouth width
+    down = mouth_mid - eye_mid
+    d_vert = float(np.linalg.norm(down))               # eye line to mouth line
+
+    # 2) Non-degenerate spacing: eyes apart, and the mouth below the eyes, each
+    #    a sensible fraction of the box. Collapsed keypoints are the classic
+    #    texture detection.
+    if d_eye < 0.15 * face or d_vert < 0.15 * face:
+        return False
+
+    # 3) Loosely human proportions: the eye-to-mouth drop is comparable to the
+    #    interocular distance, and the mouth is not far wider than the eyes.
+    #    Wide enough to pass a three-quarter view, which foreshortens one axis.
+    if not (0.4 <= d_vert / d_eye <= 2.8):
+        return False
+    if d_mouth > 1.8 * d_eye:
+        return False
+
+    # 4) The nose sits between the eye line and the mouth line along the face's
+    #    own vertical axis, so head roll does not matter.
+    axis = down / d_vert
+    t_nose = float((nose - eye_mid) @ axis) / d_vert   # 0 at the eyes, 1 at the mouth
+    if not (0.05 <= t_nose <= 1.25):
+        return False
+
+    return True
+
+
 def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
                          max_faces: int = 20, threshold: float = 0.5, source: str = "offline",
                          include_debug_images: bool = False) -> list:
@@ -633,6 +708,8 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     kpss = kpss[keep][:max_faces] if have_kps else [None] * len(bboxes)
     debug_info["alignmentSource"] = "scrfd_keypoints" if have_kps else "bbox_fractions"
 
+    landmark_sanity = _landmark_sanity_enabled()
+    rejected_landmarks = 0
     results = []
     for bbox, score, kps in zip(bboxes, scores, kpss):
         x1, y1, x2, y2 = bbox.astype(int)
@@ -653,6 +730,15 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
         # detector's false-positive rate is highest.
         min_edge = min(bw_px, bh_px)
         if min_edge < 48 and float(score) < 0.60:
+            continue
+
+        # Landmark-geometry gate — drop a box whose five keypoints are not
+        # arranged like a face (texture the detector hallucinated a face on,
+        # or landmarks that fall off the face). Without it a non-face is
+        # embedded and shown with meaningless landmarks. Checks structure, not
+        # frontality, so a profile or three-quarter view still passes.
+        if landmark_sanity and not face_like_landmarks(kps, x1, y1, x2, y2):
+            rejected_landmarks += 1
             continue
 
         landmarks_5 = _landmarks_for(kps, x1, y1, x2, y2)
@@ -688,7 +774,10 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
         results.append(result)
 
     debug_info["lastFacesCount"] = int(len(results))
+    debug_info["rejectedByLandmarks"] = int(rejected_landmarks)
     debug_info["lastModelStage"] = "FR" if results else "LM"
+    if rejected_landmarks:
+        logger.info(f"[FD] source={source} dropped {rejected_landmarks} non-face box(es) by landmark geometry")
     _record_inference_debug(source, debug_info)
 
     elapsed_ms = (time.time() - t0) * 1000

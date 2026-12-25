@@ -41,6 +41,17 @@ def blend(a: list, b: list, w: float) -> list:
     return (v / np.linalg.norm(v)).tolist()
 
 
+def at_cosine(probe: list, target: float, seed: int) -> list:
+    """A unit vector whose cosine with `probe` is exactly `target`."""
+    p = np.asarray(probe, dtype=np.float64)
+    p = p / np.linalg.norm(p)
+    r = np.random.default_rng(seed).normal(size=p.shape[0])
+    r = r - (r @ p) * p            # the part of r orthogonal to p
+    r = r / np.linalg.norm(r)
+    v = target * p + np.sqrt(max(1.0 - target * target, 0.0)) * r
+    return (v / np.linalg.norm(v)).astype(np.float32).tolist()
+
+
 @pytest.fixture
 def db(tmp_path):
     return OfflineDB(str(tmp_path / "gallery.db"))
@@ -222,3 +233,71 @@ class TestEngineScorer:
         assert scored_db.identify(TENANT, probe, threshold=0.0)["top_match"] is None
         add_person(scored_db, "Rui", [probe])
         assert scored_db.identify(TENANT, probe, threshold=0.0)["top_match"]["display_name"] == "Rui"
+
+
+class TestIdentityGate:
+    """
+    The engine's 1:N calibrated confidence saturates to ~0.99 at a cosine well
+    below the identity gate, so a confidence threshold alone lets a stranger
+    read as a near-certain match — the 99.5%-confidence wrong match the user
+    reported. identify() must also require the probe's cosine to reach the
+    engine's gate, the self-hosted mirror of the camera path's matchFloor.
+    """
+
+    GATE = 0.34   # a profile's 1e-5 false-match-rate cosine threshold
+
+    @staticmethod
+    def saturating(cos):
+        """A 1:N confidence that is already ~0.997 by cosine 0.28, like the
+        SDK's below the gate."""
+        return 1.0 / (1.0 + np.exp(-60.0 * (np.asarray(cos) - 0.18)))
+
+    @pytest.fixture
+    def gated_db(self, db):
+        db.set_scorer(
+            512,
+            lambda q, G: (G @ q, self.saturating(G @ q)),
+            lambda q, G: (G @ q, np.full(len(G), 0.77)),
+            gate=lambda q: self.GATE,
+        )
+        return db
+
+    def test_a_saturated_confidence_below_the_gate_is_not_a_match(self, gated_db):
+        probe = unit("probe")
+        # cosine 0.28 < 0.34 gate, yet the 1:N confidence saturates to ~0.997.
+        add_person(gated_db, "Stranger", [at_cosine(probe, 0.28, 1)])
+        result = gated_db.identify(TENANT, probe, threshold=0.9)
+        assert result["top_match"] is None, "a below-gate stranger was reported as a match"
+        assert result["matches"] == []
+
+    def test_a_candidate_above_the_gate_still_matches(self, gated_db):
+        probe = unit("probe")
+        add_person(gated_db, "RealPerson", [at_cosine(probe, 0.40, 2)])
+        top = gated_db.identify(TENANT, probe, threshold=0.9)["top_match"]
+        assert top is not None and top["display_name"] == "RealPerson"
+        assert top["cosine"] == pytest.approx(0.40, abs=1e-3)
+
+    def test_the_gate_drops_the_stranger_and_keeps_the_match(self, gated_db):
+        probe = unit("probe")
+        add_person(gated_db, "Stranger", [at_cosine(probe, 0.28, 3)])
+        add_person(gated_db, "RealPerson", [at_cosine(probe, 0.42, 4)])
+        names = [m["display_name"] for m in gated_db.identify(TENANT, probe, threshold=0.9)["matches"]]
+        assert names == ["RealPerson"]
+
+    def test_without_a_gate_the_confidence_threshold_alone_decides(self, db):
+        # The ArcFace path registers no gate (its confidence is a plain cosine),
+        # so its behaviour is unchanged — the old threshold-only match.
+        db.set_scorer(512, lambda q, G: (G @ q, self.saturating(G @ q)),
+                      lambda q, G: (G @ q, np.full(len(G), 0.77)))
+        probe = unit("probe")
+        add_person(db, "Stranger", [at_cosine(probe, 0.28, 5)])
+        assert db.identify(TENANT, probe, threshold=0.9)["top_match"] is not None
+
+    def test_a_broken_gate_falls_back_and_does_not_fail_the_match(self, db):
+        def boom(q):
+            raise RuntimeError("engine not ready")
+        db.set_scorer(512, lambda q, G: (G @ q, self.saturating(G @ q)),
+                      lambda q, G: (G @ q, np.full(len(G), 0.77)), gate=boom)
+        probe = unit("probe")
+        add_person(db, "Stranger", [at_cosine(probe, 0.28, 6)])
+        assert db.identify(TENANT, probe, threshold=0.9)["top_match"] is not None

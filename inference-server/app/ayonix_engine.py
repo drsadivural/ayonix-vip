@@ -222,6 +222,17 @@ class AyonixEngine:
         thr = getattr(self.frs, "thr_1to1", None) or {}
         return float(thr.get("1e-3", 0.24))
 
+    def gate(self, probe_raw=None, fmr: str = "1e-5") -> float:
+        """The identity gate (cosine) a 1:N match must reach: the profile's 1:1
+        threshold at this false-match rate. The 1:N calibrated confidence
+        saturates to ~0.99 at a cosine below it, so identify() requires a match
+        to reach this as well as the confidence threshold, as the camera path
+        does. Profile-constant, so `probe_raw` is ignored. -inf when unknown
+        (then the confidence threshold alone decides, the old behaviour)."""
+        thr = getattr(self.frs, "thr_1to1", None) or {}
+        g = thr.get(fmr)
+        return float(g) if g is not None else float("-inf")
+
     def close(self) -> None:
         self.frs.close()
 
