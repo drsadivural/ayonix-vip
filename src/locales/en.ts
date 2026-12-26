@@ -306,6 +306,8 @@ const en: Record<string, string> = {
   "verifyVideo.error": "Recognition failed",
   "verifyVideo.overlayNoMatch": "No match",
   "verifyVideo.rowHint": "Click a result to see it in the video.",
+  "verifyVideo.timeline": "Position in the video",
+  "verifyVideo.facesAt": "Faces at {t}s ({n})",
 
   // Event History
   "events.title": "Event History",

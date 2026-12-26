@@ -326,3 +326,38 @@ export function rowsFrom(tracks: readonly FaceTrack[], groupOf: (id: string) => 
   }
   return [...rows.values()].sort((a, b) => a.firstT - b.firstT);
 }
+
+/** A mark on the video check's timeline: faces seen around a moment, and what recognition said. */
+export type MarkTone = "match" | "nomatch" | "pending";
+
+export interface TimelineMark {
+  t: number;
+  tone: MarkTone;
+  /** How many faces were seen around this moment. */
+  faces: number;
+}
+
+/** Marks for the timeline: the faces seen, one per `buckets`-th of the video (the surest tone wins). */
+export function timelineMarks(tracks: readonly FaceTrack[], duration: number, buckets = 200): TimelineMark[] {
+  if (!(duration > 0)) return [];
+  const rank: Record<MarkTone, number> = { pending: 0, nomatch: 1, match: 2 };
+  const byBucket = new Map<number, TimelineMark>();
+  for (const tr of tracks) {
+    const o = tr.outcome;
+    if (o?.status === "noface" || o?.status === "error") continue;
+    const tone: MarkTone = !o ? "pending" : o.status === "match" ? "match" : "nomatch";
+    const seen = new Set<number>();
+    for (const s of tr.seenAt) {
+      const b = Math.min(buckets - 1, Math.max(0, Math.floor((s.t / duration) * buckets)));
+      if (seen.has(b)) continue;
+      seen.add(b);
+      const m = byBucket.get(b);
+      if (!m) byBucket.set(b, { t: s.t, tone, faces: 1 });
+      else {
+        m.faces += 1;
+        if (rank[tone] > rank[m.tone]) m.tone = tone;
+      }
+    }
+  }
+  return [...byBucket.values()].sort((a, b) => a.t - b.t);
+}
