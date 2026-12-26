@@ -62,9 +62,9 @@ describe("Faces waiting for the server", () => {
   });
 
   it("draws a sure face until the server says there is none", () => {
-    expect(isDrawn(track("a", 1, 40, { sure: true }))).toBe(true);
+    expect(isDrawn(track("a", 1, 40, { confirmed: true }))).toBe(true); // read before; a clearer picture is being read
     expect(isDrawn(track("a", 1, 40))).toBe(false);
-    expect(isDrawn(track("a", 1, 40, { sure: true, outcome: { status: "noface" } }))).toBe(false);
+    expect(isDrawn(track("a", 1, 40, { confirmed: true, outcome: { status: "noface" } }))).toBe(false);
     expect(isDrawn(track("a", 1, 40, { outcome: { status: "nomatch" } }))).toBe(true);
   });
 });

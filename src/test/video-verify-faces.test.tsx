@@ -160,9 +160,8 @@ describe("Video check: every face, each once", () => {
     expect(results()).toHaveLength(1);
   });
 
-  it("draws a face it is sure of before the server answers, and no doubtful one", async () => {
-    // Reported: "majority of faces not found in video": a crowd takes the
-    // server a second a face, and no box was drawn until it had answered.
+  it("draws nothing before the server has read a face, however sure the detector is", async () => {
+    // Reported: "show only real face drawing (what is blue?)".
     recognise.mockImplementation(() => new Promise(() => {}));
     const clip = await loadClip();
     await clip.showFrame(1, [{ ...face(100, 200), score: 0.9 }, { ...face(600, 100), score: 0.65 }]);
@@ -172,8 +171,7 @@ describe("Video check: every face, each once", () => {
     Object.defineProperty(canvas, "clientWidth", { configurable: true, value: 640 });
     Object.defineProperty(canvas, "clientHeight", { configurable: true, value: 360 });
     await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
-    expect(strokes.length).toBeGreaterThan(0);
-    expect(new Set(strokes.map((s) => s.join()))).toEqual(new Set(["50,100,60,60"]));
+    expect(strokes).toEqual([]);
   });
 
   it("draws the faces over the video", async () => {
