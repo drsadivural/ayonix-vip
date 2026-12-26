@@ -258,7 +258,7 @@ export default function ImageVerificationPanel() {
                     style={{ left: pct(f.box.x, photo.width), top: pct(f.box.y, photo.height), width: pct(f.box.width, photo.width), height: pct(f.box.height, photo.height) }}
                     data-testid="verify-image-box"
                   >
-                    <span className="absolute -top-5 left-0 whitespace-nowrap rounded bg-background/90 px-1 text-[10px] font-medium text-foreground">
+                    <span className="absolute -top-5 left-0 whitespace-nowrap rounded bg-background/90 px-1 text-10 font-medium text-foreground">
                       {f.id}{o?.status === "match" && o.match ? ` · ${o.match.name}` : ""}
                     </span>
                   </button>
@@ -353,7 +353,7 @@ function FaceResult({ face, selected, onSelect, onOpenEvent, t }: {
       <div className="flex items-start gap-3">
         <div className="relative flex-shrink-0">
           <img src={face.thumb} alt="" className="w-16 h-16 rounded object-cover bg-black" />
-          <span className="absolute -top-1 -left-1 rounded-full bg-primary text-primary-foreground text-[10px] w-4 h-4 flex items-center justify-center">{face.id}</span>
+          <span className="absolute -top-1 -left-1 rounded-full bg-primary text-primary-foreground text-10 w-4 h-4 flex items-center justify-center">{face.id}</span>
         </div>
         <div className="flex-1 min-w-0">
           {!o && <span className="flex items-center gap-1.5 text-xs text-primary"><Loader2 className="w-3.5 h-3.5 animate-spin" /> {t("verifyVideo.verifying")}</span>}
@@ -403,8 +403,8 @@ function FaceResult({ face, selected, onSelect, onOpenEvent, t }: {
                   data-testid="verify-image-event"
                 >
                   <EventThumb event={ev} className="w-12 h-12" />
-                  <span className="text-[10px] text-muted-foreground font-mono">{new Date(ev.timestamp).toLocaleDateString()}</span>
-                  {typeof ev.similarity === "number" && <span className="text-[10px] text-success">{Math.round(ev.similarity * 100)}%</span>}
+                  <span className="text-10 text-muted-foreground font-mono">{new Date(ev.timestamp).toLocaleDateString()}</span>
+                  {typeof ev.similarity === "number" && <span className="text-10 text-success">{Math.round(ev.similarity * 100)}%</span>}
                 </button>
               ))}
             </div>

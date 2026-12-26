@@ -97,6 +97,11 @@ interface OverlayLabels {
   error: string;
 }
 
+/** Whether the server read a real face in this track's box (someone recognised, or not enrolled). */
+function isConfirmedFace(tr: FaceTrack): boolean {
+  return tr.outcome?.status === "match" || tr.outcome?.status === "nomatch";
+}
+
 /** How a face is drawn on the video: its box now, and what recognition said. */
 function overlayFace(tr: FaceTrack, now: number, labels: OverlayLabels): OverlayFace {
   const box = boxAt(tr, now);
@@ -140,7 +145,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [stats, setStats] = useState({ framesProcessed: 0, facesSeen: 0 });
+  const [stats, setStats] = useState({ framesProcessed: 0 });
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
@@ -206,7 +211,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     groupsRef.current.clear();
     peopleRef.current.clear();
     commit([]);
-    setStats({ framesProcessed: 0, facesSeen: 0 });
+    setStats({ framesProcessed: 0 });
   }, [commit]);
 
   /**
@@ -361,7 +366,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
         if (!still) lookMsRef.current = smooth(lookMsRef.current, ms);
       }
       warmedRef.current = true;
-      setStats((s) => ({ framesProcessed: s.framesProcessed + 1, facesSeen: s.facesSeen + faces.length }));
+      setStats((s) => ({ ...s, framesProcessed: s.framesProcessed + 1 }));
       absorb(frame, faces, t, bodies);
       return faces.length;
     } finally {
@@ -521,7 +526,10 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       const now = el.currentTime;
       // A face stays drawn until the next look could have seen it again.
       const hold = Math.max(HOLD_S, 1.2 * lookEveryS(lookMsRef.current, el.playbackRate));
-      const faces = tracksRef.current.filter((tr) => shownAt(tr, now, hold)).map((tr) => overlayFace(tr, now, labels));
+      // Only faces the server confirmed are drawn: a box the browser's
+      // detector put on shelves, a sign or the back of a head is not a face
+      // until the server reads one in it, and never is if it reads none.
+      const faces = tracksRef.current.filter((tr) => isConfirmedFace(tr) && shownAt(tr, now, hold)).map((tr) => overlayFace(tr, now, labels));
       if (faces.length > 0) drawVideoFaces(ctx, faces, computeContainMapping(el.videoWidth, el.videoHeight, cw, ch), cw, ch);
     };
     raf = requestAnimationFrame(draw);
@@ -554,6 +562,10 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     if (el.paused) void el.play();
     else el.pause();
   }, []);
+
+  // Faces seen: sightings of faces the server confirmed, not every box the
+  // browser's detector proposed (shelves, signs, the backs of heads).
+  const facesSeen = useMemo(() => tracks.reduce((n, tr) => n + (isConfirmedFace(tr) ? tr.seen : 0), 0), [tracks]);
 
   // Groups change only with a reply, which commits new tracks: one memo key.
   const rows = useMemo(() => rowsFrom(tracks, (id) => groupsRef.current.root(id)), [tracks]);
@@ -670,7 +682,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
 
               <div className="flex items-center gap-4 text-xs text-muted-foreground/70 px-1">
                 <span>{t("verifyVideo.frames")}: {stats.framesProcessed}</span>
-                <span>{t("verifyVideo.facesSeen")}: {stats.facesSeen}</span>
+                <span>{t("verifyVideo.facesSeen")}: {facesSeen}</span>
                 <span>{t("verifyVideo.distinctFaces")}: {rows.length}</span>
               </div>
             </div>
