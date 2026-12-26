@@ -24,11 +24,12 @@
  * is false meanwhile, and the video is paused so nobody's unseen clip keeps
  * playing or sending faces.
  */
-import { useState, useRef, useCallback, useEffect, useMemo, type DragEvent } from "react";
-import { AlertCircle, Loader2, Camera, Play, Pause, SkipForward, SkipBack, Upload, Video, Zap, ZapOff, UserX, ScanFace, Clock, Repeat, Maximize, CheckCircle2, UserRound, Users, Film } from "lucide-react";
+import { useState, useRef, useCallback, useEffect, useMemo, type DragEvent, type MouseEvent, type PointerEvent } from "react";
+import { AlertCircle, Loader2, Camera, Play, Pause, SkipForward, SkipBack, Upload, Video, Zap, ZapOff, UserX, ScanFace, Clock, Repeat, Maximize, CheckCircle2, UserRound, Users, Film, Download, ZoomIn, ZoomOut, Crosshair, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useI18n } from "@/contexts/I18nContext";
+import { recordRun } from "@/lib/activityLog";
 import { useTenant } from "@/contexts/TenantContext";
 import { isOfflineMode } from "@/lib/offlineMode";
 import { useSettings } from "@/stores/settingsStore";
@@ -37,10 +38,13 @@ import { affordableLevels, detectFacesTiled, landmarksBox, ZOOM_LEVELS, type Fac
 import { identifyCrop, pictureOf, type CropFace, type VerifyOutcome } from "@/lib/videoVerify";
 import { affordableSide, CROWD_THRESHOLD, FAINT_THRESHOLD, getCrowdDetector, lookSize, PLAYING_SIDES, STILL_SIDE, type CrowdDetector } from "@/lib/crowdFaces";
 import { matchFloor, type Calibration } from "@/lib/calibration";
-import { assignLook, BETTER_WAITING, boxAt, cosine, FaceGroups, glide, isDrawn, isSureFace, lookGap, nextToRecognise, onVideoAt, pictureQuality, rowsFrom, rowsInView, settle, withLook, withSighting, worthRetrying, type Box, type Drawn, type FaceRow, type FaceTrack } from "@/lib/videoFaceTracks";
+import { assignLook, BETTER_WAITING, boxAt, cosine, FaceGroups, glide, isDrawn, isSureFace, lookGap, nextToRecognise, onVideoAt, pictureQuality, rowsFrom, rowsInView, settle, withLook, withSighting, worthRetrying, SAME_PLACE_COSINE, seenTogether, shotsOf, wantsShot, type Box, type Drawn, type FaceRow, type FaceTrack } from "@/lib/videoFaceTracks";
 import { canPlayThrough, playThrough, prepareMoments, seekFrame, videoLoaded } from "@/lib/videoPrepare";
 import { drawVideoFaces, type OverlayFace } from "@/lib/videoFaceOverlay";
 import { computeContainMapping } from "@/lib/videoCoordMapper";
+import { centredOn, CLICK_ZOOM, easeTo, faceNear, panBy, wheelFactor, WHOLE, zoomAt, zoomedMapping, zoomForFace, type ZoomView } from "@/lib/videoZoom";
+import { download, savedName, saveProcessedVideo } from "@/lib/videoExport";
+import PeopleGallery from "@/components/verification/PeopleGallery";
 import { categoryOf } from "@/lib/matchAlerts";
 import { CATEGORY_COLORS } from "@/types/verification";
 import { VideoPeople } from "@/lib/videoPeople";
@@ -80,6 +84,12 @@ const playingHoldS = (lookMs: number, rate: number) =>
   Math.min(LONGEST_HOLD_S, Math.max(SHORTEST_HOLD_S, 1.3 * (lookEveryS(lookMs, rate) + (lookMs / 1000) * Math.max(1, rate))));
 /** Its faces found, a video is ready to play once they are recognised, or after this long: the rest are recognised as it plays, those on it first. */
 const RECOGNISE_WAIT_S = 30;
+/** How much of the progress bar finding the faces is; recognising them is the rest. */
+const SCAN_SHARE = 0.7;
+/** A click on the player waits this long for a second one (a double click zooms). */
+const DOUBLE_CLICK_MS = 230;
+/** The view follows a face zoomed to; this long (s) after it was last seen it stays where it is. */
+const FOLLOW_LOST_S = 2;
 /**
  * How closely MediaPipe's detector looks at a frame (the tiles its long side is cut into). A
  * still frame (paused, sought, Capture Frame) at every level, for the
@@ -146,7 +156,7 @@ function isVideoFile(file: Pick<File, "type" | "name">): boolean {
  * to find and read it, as an object URL for the results list, and where the
  * face is in it (the server's face must be that one, not one in the margin).
  */
-function facePicture(frame: HTMLCanvasElement, bb: Box): { dataUrl: string; url: string; face: CropFace } {
+function facePicture(frame: HTMLCanvasElement, bb: Box): { dataUrl: string; url: string; again: () => string; face: CropFace } {
   const { x, y, w, h, face } = pictureOf(frame.width, frame.height, bb);
   const fc = document.createElement("canvas");
   fc.width = face.width;
@@ -156,7 +166,15 @@ function facePicture(frame: HTMLCanvasElement, bb: Box): { dataUrl: string; url:
   const binary = atob(dataUrl.split(",")[1]);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return { dataUrl, url: URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })), face };
+  const blob = new Blob([bytes], { type: "image/jpeg" });
+  // `again`: a second URL of the picture, to keep when the first one goes.
+  return { dataUrl, url: URL.createObjectURL(blob), again: () => URL.createObjectURL(blob), face };
+}
+
+/** A face's pictures go with it. */
+function releasePictures(tr: FaceTrack): void {
+  URL.revokeObjectURL(tr.thumbnail);
+  tr.shots?.forEach((s) => URL.revokeObjectURL(s.url));
 }
 
 /** A face's picture waiting to be recognised. */
@@ -198,6 +216,8 @@ function overlayFace(tr: FaceTrack, box: Box, labels: OverlayLabels): OverlayFac
   return { box, tone: "error", label: labels.error };
 }
 
+const ZOOM_BUTTON = "flex h-7 items-center justify-center rounded transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-40";
+
 export interface VideoVerificationPanelProps {
   /** False while the view is hidden (live cameras, or another page showing). */
   active?: boolean;
@@ -229,6 +249,8 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   /** The video processed (its URL), and the one whose processing was skipped. */
   const [prepared, setPrepared] = useState<{ url: string } | null>(null);
   const [skipped, setSkipped] = useState<string | null>(null);
+  const skippedRef = useRef(skipped);
+  skippedRef.current = skipped;
   const preparedRef = useRef(prepared);
   preparedRef.current = prepared;
   /** While it runs, the player is moved by it alone. */
@@ -240,6 +262,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
+  const playerRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const autoCaptureRef = useRef(autoCapture);
   const activeRef = useRef(active);
@@ -258,6 +281,8 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   /** Each face's template (unit length) and which faces are one person. */
   const probesRef = useRef(new Map<string, { vec: Float32Array; cal: Calibration | null }>());
   const groupsRef = useRef(new FaceGroups());
+  /** Faces that came up where another was lost: one person if their templates agree (SAME_PLACE_COSINE). */
+  const placesRef = useRef<Array<[string, string]>>([]);
   /** Those of them that are one person by their templates: only these share a name. */
   const alikeRef = useRef(new FaceGroups());
   /** People followed through their faces being lost (see VideoPeople). */
@@ -287,7 +312,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     return () => {
       if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
       videoUrlRef.current = null;
-      tracksRef.current.forEach((tr) => URL.revokeObjectURL(tr.thumbnail));
+      tracksRef.current.forEach(releasePictures);
       tracksRef.current = [];
       queueRef.current = [];
     };
@@ -306,11 +331,12 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   }, []);
 
   const clearFaces = useCallback(() => {
-    tracksRef.current.forEach((tr) => URL.revokeObjectURL(tr.thumbnail));
+    tracksRef.current.forEach(releasePictures);
     queueRef.current = [];
     looksRef.current = [];
     probesRef.current.clear();
     groupsRef.current.clear();
+    placesRef.current = [];
     alikeRef.current.clear();
     peopleRef.current.clear();
     commit([]);
@@ -327,15 +353,26 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     const n = Math.hypot(...probe.embedding) || 1;
     const vec = Float32Array.from(probe.embedding, (v) => v / n);
     const bar = probe.calibration ? matchFloor(probe.calibration, confidence) : null;
+    const membersOf = (groups: FaceGroups, of: string) => tracksRef.current.filter((tr) => groups.root(tr.id) === groups.root(of));
+    // Two faces in the video at one moment are two people, however alike
+    // (side by side, the server can read the one in the other's picture).
+    const join = (groups: FaceGroups, other: string) => {
+      if (groups.root(other) !== groups.root(id) && !seenTogether(membersOf(groups, id), membersOf(groups, other))) groups.join(other, id);
+    };
     if (bar !== null) {
       for (const [other, seen] of probesRef.current) {
         if (other !== id && cosine(vec, seen.vec) >= bar) {
-          groupsRef.current.join(other, id);
-          alikeRef.current.join(other, id);
+          join(groupsRef.current, other);
+          join(alikeRef.current, other);
         }
       }
     }
     probesRef.current.set(id, { vec, cal: probe.calibration });
+    for (const [a, b] of placesRef.current) {
+      const other = a === id ? b : b === id ? a : null;
+      const seen = other && probesRef.current.get(other);
+      if (other && seen && cosine(vec, seen.vec) >= SAME_PLACE_COSINE) join(groupsRef.current, other);
+    }
   }, []);
 
   // ─── Recognition, a few faces at a time ───
@@ -372,7 +409,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     looksRef.current = withLook(looksRef.current, t);
     const before = tracksRef.current;
     const asBox = (f: FaceBox): Box => ({ x: f.x, y: f.y, width: f.width, height: f.height });
-    const kept = assignLook(before, sure.map(asBox), faint.map(asBox), t, lookGap(lookEveryS(lookMsRef.current, videoRef.current?.playbackRate ?? 1)));
+    const kept = assignLook(before, sure.map(asBox), faint.map(asBox), t, lookGap(lookEveryS(lookMsRef.current, videoRef.current?.playbackRate ?? 1)), looksRef.current);
     const found = kept.map((k) => (k.box < sure.length ? sure[k.box] : faint[k.box - sure.length]));
     const boxes = found.map(asBox);
     const assignment = kept.map((k) => k.track);
@@ -388,9 +425,13 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
         // Still waiting its turn: it goes with the best picture seen so far.
         // Answered inconclusively: again, with a clearly better one.
         const job = queueRef.current.find((q) => q.id === tr.id);
-        const better = kept[i].box < sure.length && quality >= (tr.sentQuality ?? 0) * BETTER_WAITING;
-        if (better && (job || worthRetrying(tr, quality))) {
-          const pic = facePicture(frame, box);
+        const isSure = kept[i].box < sure.length;
+        const better = isSure && quality >= (tr.sentQuality ?? 0) * BETTER_WAITING;
+        const send = better && (!!job || worthRetrying(tr, quality));
+        const keep = isSure && wantsShot(tr.shots ?? [], t);
+        const pic = send || keep ? facePicture(frame, box) : null;
+        if (pic && keep) updated = { ...updated, shots: [...(tr.shots ?? []), { t, url: send ? pic.again() : pic.url }] };
+        if (pic && send) {
           replaced.push(tr.thumbnail);
           updated = { ...updated, thumbnail: pic.url, sentWidth: box.width, sentQuality: quality, tries: job ? tr.tries : tr.tries + 1 };
           if (job) Object.assign(job, { image: pic.dataUrl, face: pic.face });
@@ -400,15 +441,15 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       } else {
         const pic = facePicture(frame, box);
         const id = `vf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-        next.push({ id, seenAt: [{ t, box }], seen: 1, score: found[i].score, thumbnail: pic.url, sentWidth: box.width, sentQuality: quality, tries: 1, outcome: null });
+        next.push({ id, seenAt: [{ t, box }], seen: 1, score: found[i].score, thumbnail: pic.url, sentWidth: box.width, sentQuality: quality, tries: 1, outcome: null, shots: [{ t, url: pic.again() }] });
         sends.push({ id, tries: 1, image: pic.dataUrl, face: pic.face });
       }
     });
     // A new face that is someone followed before (back on the body followed
     // all along, or where a face was lost a moment ago) is one line in the
-    // results while nobody is recognised. Never a name: in a crowd the next
-    // face there can be someone else's, so a name comes only from the
-    // server reading this very face.
+    // results while nobody is recognised, if their templates agree (sameAs).
+    // Never a name: in a crowd the next face there can be someone else's, so
+    // a name comes only from the server reading this very face.
     const W = frame.width || 1;
     const H = frame.height || 1;
     const snap = snapshotOf(frame, W, H);
@@ -422,7 +463,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     const earlier = peopleRef.current.look(t, bodies?.map((b) => ({ ...b, look: snap ? lookOfBody(snap, b.box) : null })) ?? null, faces);
     for (const [id, link] of earlier) {
       if (link.kind === "look") continue; // looks alone: a lead, not this person for sure
-      groupsRef.current.join(link.trackId, id);
+      placesRef.current.push([link.trackId, id]);
     }
     commit(next);
     replaced.forEach((url) => URL.revokeObjectURL(url));
@@ -662,6 +703,11 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     const onPlay = () => setIsPlaying(!preparingRef.current);
     const onPause = () => setIsPlaying(false);
     const onTime = () => {
+      // Being processed, it runs out of sight: the page shows its start.
+      if (preparingRef.current) {
+        setDuration(el.duration || 0);
+        return;
+      }
       setCurrentTime(el.currentTime);
       setDuration(el.duration || 0);
     };
@@ -744,6 +790,131 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     return onVideoAt(tr, now, looksRef.current, hold);
   }, []);
 
+  // ─── Zoom ───
+  /** Where the view is, and where it is going (see videoZoom). */
+  const viewRef = useRef<ZoomView>(WHOLE);
+  const goalRef = useRef<ZoomView>(WHOLE);
+  /** The face the view follows, and when (page's clock) it was last seen. */
+  const followRef = useRef<{ id: string; seen: number } | null>(null);
+  /** The faces drawn in the last frame, to know which one the mouse is on. */
+  const shownRef = useRef<Array<{ id: string; box: Box }>>([]);
+  const movedAtRef = useRef(0);
+  const [zoomShown, setZoomShown] = useState(1);
+  const [following, setFollowing] = useState(false);
+
+  const follow = useCallback((id: string | null) => {
+    followRef.current = id ? { id, seen: performance.now() } : null;
+    setFollowing(!!id);
+  }, []);
+  const goTo = useCallback((goal: ZoomView) => {
+    goalRef.current = goal;
+    setZoomShown(goal.s);
+    if (goal.s === 1) follow(null);
+  }, [follow]);
+  const resetZoom = useCallback(() => goTo(WHOLE), [goTo]);
+  const stopFollowing = useCallback(() => {
+    follow(null);
+    goalRef.current = viewRef.current;
+  }, [follow]);
+  const zoomBy = (factor: number) => goTo(zoomAt(goalRef.current, factor, 0.5, 0.5));
+
+  /** A frame of the way to where the view is going; following a face, that is wherever the face is. */
+  const moveView = useCallback((el: HTMLVideoElement, now: number, at: number, cw: number, ch: number) => {
+    const f = followRef.current;
+    if (f) {
+      // The same face may go on as another track of that person, once it was lost for a moment.
+      const person = alikeRef.current.root(f.id);
+      const there = tracksRef.current.filter((x) => alikeRef.current.root(x.id) === person && isOnVideo(x, now));
+      const tr = there.find((x) => x.id === f.id) ?? there[0];
+      if (tr) {
+        f.id = tr.id;
+        f.seen = at;
+        const m = computeContainMapping(el.videoWidth, el.videoHeight, cw, ch);
+        const b = boxAt(tr, now);
+        goalRef.current = centredOn(goalRef.current.s, ((b.x + b.width / 2) * m.scale + m.offsetX) / cw, ((b.y + b.height / 2) * m.scale + m.offsetY) / ch);
+      } else if (at - f.seen > FOLLOW_LOST_S * 1000) follow(null);
+    }
+    const was = viewRef.current;
+    const v = easeTo(was, goalRef.current, Math.min(0.1, (at - movedAtRef.current) / 1000));
+    movedAtRef.current = at;
+    if (v === was) return;
+    viewRef.current = v;
+    el.style.transform = v.s === 1 ? "" : `translate(${v.x * 100}%, ${v.y * 100}%) scale(${v.s})`;
+  }, [follow, isOnVideo]);
+
+  /** Where on the player the mouse is (fractions), and the face there. */
+  const pointAt = useCallback((e: { clientX: number; clientY: number }) => {
+    const el = videoRef.current;
+    const r = playerRef.current?.getBoundingClientRect();
+    if (!el || !r?.width || !r.height) return null;
+    const px = (e.clientX - r.left) / r.width;
+    const py = (e.clientY - r.top) / r.height;
+    const m = zoomedMapping(computeContainMapping(el.videoWidth || 1, el.videoHeight || 1, r.width, r.height), viewRef.current, r.width, r.height);
+    const face = faceNear(shownRef.current, (px * r.width - m.offsetX) / m.scale, (py * r.height - m.offsetY) / m.scale);
+    return { px, py, face, share: face ? (face.box.height * m.scale) / viewRef.current.s / r.height : 0 };
+  }, []);
+
+  // The wheel zooms where the mouse is; on a face, the view then follows it.
+  // Not through React: its wheel listeners cannot keep the page from scrolling.
+  useEffect(() => {
+    const player = playerRef.current;
+    if (!video || !player) return;
+    goTo(WHOLE);
+    const onWheel = (e: WheelEvent) => {
+      if (preparingRef.current) return;
+      const factor = wheelFactor(e);
+      // All of it showing already: the page scrolls on.
+      if (factor <= 1 && goalRef.current.s === 1) return;
+      e.preventDefault();
+      const at = pointAt(e);
+      if (!at) return;
+      goTo(zoomAt(goalRef.current, factor, at.px, at.py));
+      if (factor > 1 && at.face && followRef.current?.id !== at.face.id) follow(at.face.id);
+      else if (factor > 1 && !at.face) follow(null);
+    };
+    player.addEventListener("wheel", onWheel, { passive: false });
+    return () => player.removeEventListener("wheel", onWheel);
+  }, [video, goTo, follow, pointAt]);
+
+  /** Dragging a zoomed picture moves it. */
+  const dragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const draggedRef = useRef(false);
+  const clickTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(clickTimer.current), []);
+  const onPointerDown = (e: PointerEvent<HTMLVideoElement>) => {
+    draggedRef.current = false;
+    if (e.button !== 0 || goalRef.current.s === 1) return;
+    dragRef.current = { x: e.clientX, y: e.clientY, moved: false };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const onPointerMove = (e: PointerEvent<HTMLVideoElement>) => {
+    const d = dragRef.current;
+    const r = playerRef.current?.getBoundingClientRect();
+    if (!d || !r?.width) return;
+    if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4) return;
+    if (!d.moved) follow(null);
+    draggedRef.current = true;
+    goalRef.current = panBy(goalRef.current, (e.clientX - d.x) / r.width, (e.clientY - d.y) / r.height);
+    dragRef.current = { x: e.clientX, y: e.clientY, moved: true };
+  };
+  const endDrag = () => { dragRef.current = null; };
+  const onPlayerClick = () => {
+    if (draggedRef.current) return;
+    window.clearTimeout(clickTimer.current);
+    clickTimer.current = window.setTimeout(togglePlay, DOUBLE_CLICK_MS);
+  };
+  /** On a face: that face, followed. Elsewhere: closer there, or all of it again. */
+  const onPlayerDoubleClick = (e: MouseEvent<HTMLVideoElement>) => {
+    window.clearTimeout(clickTimer.current);
+    const at = pointAt(e);
+    if (!at || preparingRef.current) return;
+    if (at.face && followRef.current?.id !== at.face.id) {
+      goTo(zoomAt(goalRef.current, Math.max(1, zoomForFace(at.share) / goalRef.current.s), at.px, at.py));
+      follow(at.face.id);
+    } else if (goalRef.current.s > 1) resetZoom();
+    else goTo(zoomAt(WHOLE, CLICK_ZOOM, at.px, at.py));
+  };
+
   useEffect(() => {
     if (!video || !active) return;
     let raf = 0;
@@ -769,18 +940,26 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       ctx.clearRect(0, 0, cw, ch);
       if (!el.videoWidth || !el.videoHeight) return;
       const now = el.currentTime;
+      moveView(el, now, clock, cw, ch);
+      if (preparingRef.current) return;
       const next = new Map<string, Drawn>();
+      const shown: Array<{ id: string; box: Box }> = [];
       const faces = tracksRef.current.filter((tr) => isOnVideo(tr, now)).map((tr) => {
         const box = el.paused ? boxAt(tr, now) : glide(tr, now, clock, drawn.get(tr.id));
         next.set(tr.id, { box, now, clock });
+        shown.push({ id: tr.id, box });
         return overlayFace(tr, box, labels);
       });
       drawn = next;
-      if (faces.length > 0) drawVideoFaces(ctx, faces, computeContainMapping(el.videoWidth, el.videoHeight, cw, ch), cw, ch);
+      shownRef.current = shown;
+      const m = zoomedMapping(computeContainMapping(el.videoWidth, el.videoHeight, cw, ch), viewRef.current, cw, ch);
+      // Zoomed in, only the faces in view: a label must not be left at the edge without its box.
+      const visible = faces.filter(({ box: b }) => (b.x + b.width) * m.scale + m.offsetX > 0 && b.x * m.scale + m.offsetX < cw && (b.y + b.height) * m.scale + m.offsetY > 0 && b.y * m.scale + m.offsetY < ch);
+      if (visible.length > 0) drawVideoFaces(ctx, visible, m, cw, ch);
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [video, active, labels, isOnVideo]);
+  }, [video, active, labels, isOnVideo, moveView]);
 
   const seek = useCallback((delta: number) => {
     if (videoRef.current && !preparingRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime + delta);
@@ -831,6 +1010,37 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     return { matched, none, pending, total: rows.length };
   }, [rows]);
 
+  // Kept for the Calendar, once a video: when it is processed, or, played
+  // without that, when it has played to its end, or gives way to another.
+  const runRef = useRef<{ url: string; name: string; recorded: boolean; faces: number; matched: number; seconds: number } | null>(null);
+  const recordVideo = useCallback((whole: boolean) => {
+    const run = runRef.current;
+    if (!run || run.recorded || (!whole && run.faces === 0)) return;
+    run.recorded = true;
+    void recordRun(tenantId, { kind: "video", fileName: run.name, faces: run.faces, matched: run.matched, details: { seconds: Math.round(run.seconds), whole } });
+  }, [tenantId]);
+  const recordRef = useRef(recordVideo);
+  recordRef.current = recordVideo;
+  useEffect(() => {
+    if (!video) return;
+    if (runRef.current?.url !== video.url) {
+      recordVideo(false);
+      runRef.current = { url: video.url, name: video.name, recorded: false, faces: 0, matched: 0, seconds: 0 };
+    }
+    // Clear empties the list, not what was found.
+    if (summary.total > 0) Object.assign(runRef.current!, { faces: summary.total, matched: summary.matched });
+    if (duration > 0) runRef.current!.seconds = duration;
+    if (isPrepared) recordVideo(true);
+  }, [video, summary, duration, isPrepared, recordVideo]);
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!video || !el) return;
+    const onEnded = () => { if (!preparingRef.current) recordRef.current(true); };
+    el.addEventListener("ended", onEnded);
+    return () => el.removeEventListener("ended", onEnded);
+  }, [video]);
+  useEffect(() => () => recordRef.current(false), []);
+
   // The result whose appearances are listed (Detections): the one chosen, or
   // else the first person recognised, or the first face.
   const [chosenKey, setChosenKey] = useState<string | null>(null);
@@ -844,8 +1054,100 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   const detections = selected ? appearanceMap.get(selected.key) ?? [] : [];
   const detectionNow = appearanceAt(detections, currentTime);
 
+  // ─── The people, and all their faces ───
+  const [showPeople, setShowPeople] = useState(false);
+  const people = useMemo(() => {
+    if (!showPeople) return [];
+    const byId = new Map(tracks.map((tr) => [tr.id, tr]));
+    const known = (r: FaceRow) => (r.outcome?.status === "match" ? 0 : 1);
+    return [...rows].sort((a, b) => known(a) - known(b)).map((row) => ({ row, faces: shotsOf(row, byId) }));
+  }, [showPeople, rows, tracks]);
+
+  // ─── Saving the video with its faces ───
+  /** Waiting for it to be processed, for the last answers, or being recorded (0 to 1). */
+  const [saving, setSaving] = useState<{ stage: "process" | "names" | "record"; share: number; left?: number } | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const saveRef = useRef<AbortController | null>(null);
+  const stopSaving = useCallback(() => {
+    saveRef.current?.abort();
+    saveRef.current = null;
+    setSaving(null);
+  }, []);
+  // Another video, or the page left: what was being saved is no longer wanted.
+  useEffect(() => {
+    setSaved(null);
+    return stopSaving;
+  }, [video, stopSaving]);
+  const labelsRef = useRef(labels);
+  labelsRef.current = labels;
+
+  const saveVideo = async () => {
+    if (!video || saveRef.current) return;
+    const stop = new AbortController();
+    saveRef.current = stop;
+    const pause = () => new Promise((r) => setTimeout(r, 200));
+    setSaved(null);
+    setError(null);
+    try {
+      // A video not processed yet is, first: its faces are what is saved.
+      if (preparedRef.current?.url !== video.url) {
+        setSaving({ stage: "process", share: 0 });
+        videoRef.current?.pause();
+        setPreprocess(true);
+        setSkipped(null);
+        skippedRef.current = null;
+        while (preparedRef.current?.url !== video.url) {
+          await pause();
+          if (stop.signal.aborted) return;
+          if (skippedRef.current === video.url) return;
+        }
+      }
+      // Every face's answer: it plays with names still to come, but is not saved without them.
+      const total = queueRef.current.length + inFlightRef.current;
+      for (let left = total; left > 0; left = queueRef.current.length + inFlightRef.current) {
+        setSaving({ stage: "names", share: 1 - left / Math.max(total, left), left });
+        await pause();
+        if (stop.signal.aborted) return;
+      }
+      setSaving({ stage: "record", share: 0 });
+      let drawn = new Map<string, Drawn>();
+      const facesAt = (now: number) => {
+        // The recording's own time moves the boxes, not how fast this computer records.
+        const at = now * 1000;
+        const next = new Map<string, Drawn>();
+        const faces = tracksRef.current
+          .filter((tr) => isDrawn(tr) && onVideoAt(tr, now, looksRef.current, playingHoldS(lookMsRef.current, 1)))
+          .map((tr) => {
+            const box = glide(tr, now, at, drawn.get(tr.id));
+            next.set(tr.id, { box, now, clock: at });
+            return overlayFace(tr, box, labelsRef.current);
+          });
+        drawn = next;
+        return faces;
+      };
+      let shown = -1;
+      const blob = await saveProcessedVideo(video.url, facesAt, (share) => {
+        const p = Math.floor(share * 100);
+        if (p !== shown && !stop.signal.aborted) setSaving({ stage: "record", share });
+        shown = p;
+      }, stop.signal);
+      if (!blob || stop.signal.aborted) return;
+      const name = savedName(video.name, blob.type);
+      download(blob, name);
+      setSaved(name);
+    } catch (e) {
+      if (stop.signal.aborted) return;
+      console.warn("[VideoCheck] not saved:", e);
+      setError(t("verifyVideo.cannotSave"));
+    } finally {
+      if (saveRef.current === stop) {
+        saveRef.current = null;
+        setSaving(null);
+      }
+    }
+  };
+
   const [rate, setRate] = useState(1);
-  const playerRef = useRef<HTMLDivElement>(null);
   const changeRate = (r: number) => {
     setRate(r);
     if (videoRef.current) videoRef.current.playbackRate = r;
@@ -883,7 +1185,9 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       {t("verifyVideo.preprocess")}
     </label>
   );
-  const percent = prep && prep.total > 0 ? Math.round((prep.done / prep.total) * 100) : 0;
+  // One bar for the whole of it: finding the faces, then recognising them.
+  const part = prep && prep.total > 0 ? prep.done / prep.total : 0;
+  const percent = !prep ? 0 : Math.round(100 * (prep.stage === "scan" ? part * SCAN_SHARE : SCAN_SHARE + part * (1 - SCAN_SHARE)));
 
   const dropZone = (
     <div
@@ -936,6 +1240,9 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
         {video && (
           <div className="flex items-center gap-4">
             {preprocessSwitch}
+            <Button variant="outline" size="sm" onClick={() => void saveVideo()} disabled={!!saving} title={t("verifyVideo.saveHint")} className="gap-2" data-testid="verify-video-save">
+              <Download className="w-4 h-4" /> {t("verifyVideo.save")}
+            </Button>
             <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()} className="gap-2" data-testid="verify-video-replace">
               <Repeat className="w-4 h-4" /> {t("verifyVideo.replace")}
             </Button>
@@ -965,30 +1272,63 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
           ) : (
             <div className="rounded-lg border border-border bg-card p-3 space-y-3">
               <div ref={playerRef} className={`relative aspect-video bg-black rounded overflow-hidden ${dragging ? "ring-2 ring-primary" : ""}`}>
-                <video ref={videoRef} src={video.url} className="w-full h-full object-contain" playsInline onClick={togglePlay} />
+                <video ref={videoRef} src={video.url} className={`h-full w-full origin-top-left select-none object-contain ${zoomShown > 1 ? "touch-none cursor-grab active:cursor-grabbing" : ""}`} playsInline onClick={onPlayerClick} onDoubleClick={onPlayerDoubleClick} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag} data-testid="verify-video-player" />
                 {/* The faces found, and who each is, over the picture. */}
                 <canvas ref={overlayRef} className="absolute inset-0 w-full h-full pointer-events-none" data-testid="verify-video-overlay" aria-hidden="true" />
+                {!preparing && (
+                  <div className="absolute right-2 top-2 flex items-center gap-1 rounded bg-black/65 p-1 text-white" data-testid="verify-video-zoom">
+                    {following && (
+                      <button type="button" onClick={stopFollowing} className={`${ZOOM_BUTTON} gap-1.5 px-2 text-xs`} title={t("verifyVideo.stopFollowing")}>
+                        <Crosshair className="h-3.5 w-3.5 text-success" /> {t("verifyVideo.following")} <X className="h-3 w-3" />
+                      </button>
+                    )}
+                    <button type="button" onClick={() => zoomBy(1 / 1.5)} disabled={zoomShown <= 1} className={`${ZOOM_BUTTON} w-7`} aria-label={t("verifyVideo.zoomOut")}><ZoomOut className="h-4 w-4" /></button>
+                    <button type="button" onClick={resetZoom} disabled={zoomShown <= 1} className={`${ZOOM_BUTTON} min-w-11 px-1 text-xs tabular-nums`} aria-label={t("verifyVideo.zoomReset")} title={t("verifyVideo.zoomHint")}>{zoomShown.toFixed(1)}×</button>
+                    <button type="button" onClick={() => zoomBy(1.5)} className={`${ZOOM_BUTTON} w-7`} aria-label={t("verifyVideo.zoomIn")} title={t("verifyVideo.zoomHint")}><ZoomIn className="h-4 w-4" /></button>
+                  </div>
+                )}
+                {/* Processed out of sight: this covers the player, and its bar is all that moves. */}
                 {preparing && (
-                  <div className="absolute inset-x-0 bottom-0 flex items-center gap-4 bg-black/75 px-4 py-3 text-white" data-testid="verify-video-preparing">
-                    <div className="min-w-0 flex-1 space-y-2">
-                      <div className="flex items-center gap-2 text-sm" role="status">
-                        <Loader2 className="w-4 h-4 animate-spin flex-shrink-0" />
-                        <span className="truncate">
-                          {prep?.stage === "recognise" ? t("verifyVideo.recognisingLeft").replace("{n}", String(prep.total - prep.done)) : t("verifyVideo.scanning")}
-                          {prep?.secondsLeft !== undefined && ` · ${t("verifyVideo.timeLeft").replace("{n}", String(Math.ceil(Math.min(RECOGNISE_WAIT_S, prep.secondsLeft) / 5) * 5))}`}
-                        </span>
-                        <span className="ml-auto tabular-nums" aria-hidden="true">{percent}%</span>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 bg-neutral-950 px-8 text-white" data-testid="verify-video-preparing">
+                    <div className="w-full max-w-lg space-y-3">
+                      <div className="flex items-end justify-between gap-4">
+                        <div className="min-w-0" role="status">
+                          <p className="text-base font-medium">{t("verifyVideo.processing")}</p>
+                          <p className="text-sm text-white/70">
+                            {prep?.stage === "recognise" ? t("verifyVideo.recognisingLeft").replace("{n}", String(prep.total - prep.done)) : t("verifyVideo.scanning")}
+                            {prep?.secondsLeft !== undefined && ` · ${t("verifyVideo.timeLeft").replace("{n}", String(Math.ceil(Math.min(RECOGNISE_WAIT_S, prep.secondsLeft) / 5) * 5))}`}
+                          </p>
+                        </div>
+                        <span className="text-2xl font-medium tabular-nums" aria-hidden="true">{percent}%</span>
                       </div>
-                      <div className="h-1.5 overflow-hidden rounded bg-white/25" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-label={t("verifyVideo.preprocess")}>
-                        <div className="h-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
+                      <div className="h-2.5 overflow-hidden rounded-full bg-white/20" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-label={t("verifyVideo.processing")}>
+                        <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
                       </div>
                     </div>
-                    <Button size="sm" onClick={playNow} className="gap-2 flex-shrink-0" data-testid="verify-video-play-now">
+                    <Button size="sm" variant="secondary" onClick={playNow} className="gap-2" data-testid="verify-video-play-now">
                       <Play className="w-4 h-4" /> {t("verifyVideo.playNow")}
                     </Button>
                   </div>
                 )}
               </div>
+
+              {saving && saving.stage !== "process" && (
+                <div className="flex items-center gap-4 rounded border border-border bg-muted/40 px-3 py-2" data-testid="verify-video-saving">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex items-center justify-between gap-3 text-sm" role="status">
+                      <span>{saving.stage === "names" ? t("verifyVideo.saveNames").replace("{n}", String(saving.left ?? 0)) : t("verifyVideo.savingNow")}</span>
+                      <span className="tabular-nums">{Math.round(saving.share * 100)}%</span>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(saving.share * 100)} aria-label={t("verifyVideo.save")}>
+                      <div className="h-full bg-primary transition-[width]" style={{ width: `${saving.share * 100}%` }} />
+                    </div>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={stopSaving}>{t("verifyVideo.cancel")}</Button>
+                </div>
+              )}
+              {saved && !saving && (
+                <p role="status" className="flex items-center gap-2 text-sm text-success"><CheckCircle2 className="h-4 w-4" /> {t("verifyVideo.saved").replace("{name}", saved)}</p>
+              )}
 
               <VideoTimeline
                 duration={duration}
@@ -1058,7 +1398,12 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
                 <span className="h-4 w-px bg-border" />
                 <span className="flex items-center gap-1.5 text-foreground"><UserRound className="w-4 h-4 text-muted-foreground" /> {t("verifyVideo.unknown")} {summary.none}</span>
                 {summary.pending > 0 && <span className="text-primary flex items-center gap-1"><Loader2 className="w-3.5 h-3.5 animate-spin" /> {summary.pending}</span>}
-                {rows.length > 0 && !preparing && <button onClick={clearAll} className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-2">{t("verifyVideo.clear")}</button>}
+                {rows.length > 0 && (
+                  <Button variant="outline" size="sm" className="h-8 gap-2" onClick={() => setShowPeople(true)} data-testid="verify-show-people">
+                    <Users className="h-4 w-4" /> {t("verifyVideo.showPeople")}
+                  </Button>
+                )}
+                {rows.length > 0 && !preparing && !saving && <button onClick={clearAll} className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-2">{t("verifyVideo.clear")}</button>}
               </div>
             </div>
             {rows.length === 0 ? (
@@ -1110,6 +1455,8 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
           </section>
         </div>
       </div>
+
+      <PeopleGallery open={showPeople} onOpenChange={setShowPeople} people={people} t={t} onShowAt={(row, at) => { setChosenKey(row.key); showAt(at); }} />
 
       {/* Status bar */}
       {video && (

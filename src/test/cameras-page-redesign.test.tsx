@@ -64,6 +64,7 @@ vi.mock("@/components/cameras/RelayPlayer", () => ({ RelayPlayer: ({ cam }: { ca
 vi.mock("@/components/cameras/CameraFaces", () => ({ CameraFaces: () => null }));
 
 import Cameras, { cameraMatches, stepsDone } from "@/pages/Cameras";
+import { sizesFor } from "@/components/cameras/GridSizePicker";
 import { I18nProvider } from "@/contexts/I18nContext";
 
 const GW = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -135,7 +136,26 @@ describe("the Cameras page", () => {
     expect(stepsDone("extraction")).toBe(2);
   });
 
+  const many = (n: number) => Array.from({ length: n }, (_, i) => camera(`c${i}`, `Cam ${i}`, { gateway_id: GW, ip: `192.0.2.${i + 1}` }));
+  const sizes = () => within(screen.getByTestId("camera-grid-size")).getAllByRole("button").map((b) => b.getAttribute("aria-label"));
+
+  it("offers only the grids the cameras can use, each as a drawing", () => {
+    expect([1, 2, 3, 4, 5, 9, 17].map((n) => sizesFor([1, 2, 4, 8, 16, 32], n).at(-1))).toEqual([1, 2, 4, 4, 8, 16, 32]);
+    renderPage(); // two cameras
+    expect(sizes()).toEqual(["1x1", "2x2"]);
+    expect(screen.getByTestId("camera-grid-size").querySelectorAll("svg")).toHaveLength(2);
+    expect(screen.getByTestId("camera-grid").style.gridTemplateColumns).toBe("repeat(2, minmax(0, 1fr))");
+  });
+
+  it("offers no grid for one camera", () => {
+    h.cameras = many(1);
+    renderPage();
+    expect(screen.queryByTestId("camera-grid-size")).toBeNull();
+    expect(screen.getByTestId("camera-grid").style.gridTemplateColumns).toBe("repeat(1, minmax(0, 1fr))");
+  });
+
   it("lays out the chosen number a row, pictures only from 8x8, and remembers it", () => {
+    h.cameras = many(6);
     renderPage();
     const grid = screen.getByTestId("camera-grid");
     expect(grid.style.gridTemplateColumns).toBe("repeat(4, minmax(0, 1fr))");
@@ -154,14 +174,26 @@ describe("the Cameras page", () => {
 });
 
 describe("Connect to VMS", () => {
-  it("opens as a pop-up and says what is not supported yet", () => {
+  it("asks each platform for the login it has, and sends it", async () => {
     renderPage();
     fireEvent.click(screen.getByTestId("open-vms"));
     const dialog = screen.getByTestId("vms-dialog");
-    fireEvent.change(within(dialog).getByLabelText("VMS platform"), { target: { value: "genetec" } });
-    expect(within(dialog).getByTestId("vms-status")).toHaveTextContent("Genetec Security Center can't be connected yet");
+    const pick = (value: string) => fireEvent.change(within(dialog).getByLabelText("VMS platform"), { target: { value } });
+    pick("hikcentral");
+    expect(within(dialog).getByLabelText("Partner key (AppKey)")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("vms-needs")).toHaveTextContent("Turn on OpenAPI in HikCentral");
+    pick("milestone");
+    expect(within(dialog).getByLabelText("Open Network Bridge (optional)")).toBeInTheDocument();
+    pick("genetec");
+    fireEvent.change(within(dialog).getByLabelText("IP address / hostname"), { target: { value: "192.0.2.30" } });
+    fireEvent.change(within(dialog).getByLabelText("Username"), { target: { value: "sdk" } });
+    expect(within(dialog).getByTestId("vms-status")).toHaveTextContent("Enter the application id");
     expect(within(dialog).getByTestId("vms-connect")).toBeDisabled();
-    expect(within(dialog).getByTestId("vms-test")).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText("Application ID"), { target: { value: "APP" } });
+    h.apiAnswer = { ok: true, cameras: 1, note: "No Media Gateway role was found" };
+    await act(async () => { fireEvent.click(within(dialog).getByTestId("vms-test")); });
+    expect(h.api.at(-1)).toMatchObject({ path: "/vms", body: { platform: "genetec", app_id: "APP", test: true } });
+    expect(within(dialog).getByTestId("vms-status")).toHaveTextContent("1 camera found. No Media Gateway role was found");
   });
 
   it("tests an Nx Witness login, then connects it through the chosen gateway", async () => {
@@ -191,7 +223,7 @@ describe("Connect to VMS", () => {
 
 describe("reading an Nx Witness server", () => {
   it("checks the request", () => {
-    expect(parseVmsRequest({ platform: "zoom" })).toEqual({ error: "platform must be nx, genetec or milestone" });
+    expect(parseVmsRequest({ platform: "zoom" })).toEqual({ error: "platform must be nx, hikcentral, milestone or genetec" });
     expect(parseVmsRequest({ platform: "nx", host: "" })).toHaveProperty("error");
     expect(parseVmsRequest({ platform: "nx", host: "a b", username: "u" })).toEqual({ error: "host is not an address" });
     expect(parseVmsRequest({ platform: "nx", host: "192.0.2.20", username: "admin", password: "p", test: true }))

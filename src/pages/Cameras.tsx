@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Camera, Plus, Wifi, WifiOff, AlertCircle, Maximize2, X, Loader2, Trash2, Search, ChevronDown, Link, Radar, Copy, Server, ChevronRight, Grid3x3, Pencil, AlertTriangle, HardDrive, Router, LayoutGrid, Network, Play, Settings, MoreHorizontal, ScanFace, Fingerprint, UserCheck, MonitorPlay } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { GridSizePicker, fittingSize, sizesFor } from "@/components/cameras/GridSizePicker";
 import { VmsConnectDialog } from "@/components/cameras/VmsConnectDialog";
 import { LiveGrid } from "@/components/cameras/LiveGrid";
 import { AddNvrDialog } from "@/components/edge/AddNvrDialog";
@@ -696,7 +697,7 @@ const Cameras = () => {
   // Search, status and grid size of the list (the grid size is remembered).
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [gridSize, setGridSizeState] = useState<GridSize>(readGridSize);
+  const [chosenGrid, setGridSizeState] = useState<GridSize>(readGridSize);
   const setGridSize = (n: GridSize) => { setGridSizeState(n); saveGridSize(n); };
   const filtering = query.trim() !== "" || statusFilter !== "all";
   const shownList = useMemo(() => flatList.filter((c) => cameraMatches(c, query, statusFilter)), [flatList, query, statusFilter]);
@@ -784,6 +785,9 @@ const Cameras = () => {
   }, []);
 
   // An NVR is not a camera: its channels are.
+  // The grids this many cameras can use; the remembered one comes back when there are more.
+  const gridOffered = sizesFor(GRID_SIZES, flatList.length);
+  const gridSize = fittingSize(chosenGrid, gridOffered);
   const onlineCount = flatList.filter(c => liveStatus(c) === "ONLINE").length;
 
   // Helper: check if a discovered device is already saved
@@ -1947,15 +1951,12 @@ const Cameras = () => {
                   </button>
                 ))}
               </div>
-              <span id="camera-grid-label" className="text-xs text-muted-foreground">Grid size</span>
-              <div role="group" aria-labelledby="camera-grid-label" className="inline-flex rounded border border-border p-0.5" data-testid="camera-grid-size">
-                {GRID_SIZES.map((n) => (
-                  <button key={n} type="button" aria-pressed={gridSize === n} onClick={() => setGridSize(n)}
-                    className={`rounded px-2 py-1.5 text-xs tabular-nums transition-colors ${gridSize === n ? "bg-primary/10 text-brand" : "text-muted-foreground hover:text-foreground"}`}>
-                    {n}x{n}
-                  </button>
-                ))}
-              </div>
+              {gridOffered.length > 1 && (
+                <>
+                  <span id="camera-grid-label" className="text-xs text-muted-foreground">Grid size</span>
+                  <GridSizePicker offered={gridOffered} value={gridSize} onChange={setGridSize} labelledBy="camera-grid-label" testId="camera-grid-size" />
+                </>
+              )}
             </div>
           </div>
 
@@ -1971,7 +1972,7 @@ const Cameras = () => {
           ) : shownList.length === 0 ? (
             <p className="py-8 text-center text-sm text-muted-foreground">{filtering ? "No cameras match." : t("cameras.noCamerasOnDevice")}</p>
           ) : (
-            <div className="grid gap-4" style={gridStyle(gridSize)} data-testid="camera-grid">
+            <div className={`grid gap-4 ${flatList.length === 1 ? "max-w-3xl" : ""}`} style={gridStyle(gridSize)} data-testid="camera-grid">
               {shownList.map((cam, i) => (
                 <CameraTile key={cam.id} cam={cam} thumb={thumbs[cam.id]} t={t} delayMs={Math.min(i, 12) * 60}
                   manager={managerOf.get(cam.id)} onClick={() => setSelectedCamera(cam.id)} compact={gridSize >= COMPACT_FROM} />

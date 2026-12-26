@@ -14,7 +14,7 @@ import {
   type RescanResult,
 } from "../_shared/events.ts";
 import { maskLogin, parseNvrRequest, streamHost, streamPort } from "../_shared/nvrs.ts";
-import { VMS_SUPPORTED, nxStreamUrl, parseVmsRequest, readNx } from "../_shared/vms.ts";
+import { VMS_NAMES, parseVmsRequest, readVms, type VmsRead } from "../_shared/vms.ts";
 
 // This server, for licences bound to one (see _shared/license.ts).
 const SERVER_ID = await serverIdFrom(Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
@@ -110,6 +110,26 @@ async function installerCall(path: string, init: RequestInit = {}): Promise<{ st
   } catch {
     return { status: 503, body: { error: "The server's installer is not running: redeploy the server, or use the install command." } };
   }
+}
+
+/**
+ * fetch, for a server on the devices' network. One with a certificate of its
+ * own, which this runtime refuses, is asked through the installer service
+ * (deploy/tencent/installer/https.ts), when this server has one.
+ */
+async function lanFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, redirect: "manual" });
+  } catch (e) {
+    if (!INSTALLER_URL || !/^https:/i.test(url) || !/certificate/i.test((e as Error)?.message ?? "")) throw e;
+  }
+  const { status, body } = await installerCall("/https", {
+    method: "POST",
+    body: JSON.stringify({ url, method: init.method ?? "GET", headers: init.headers ?? {}, body: init.body ?? "" }),
+  });
+  if (status !== 200 || typeof body.status !== "number") throw new Error(typeof body.error === "string" ? body.error : `HTTP ${status}`);
+  const text = typeof body.body === "string" ? body.body : "";
+  return new Response([204, 205, 304].includes(body.status) ? null : text, { status: body.status });
 }
 
 /** Run work after the response has gone out (the edge runtime keeps the worker for it). */
@@ -2481,7 +2501,8 @@ Deno.serve(async (req) => {
     // Connect to a video management system: test signs in and counts its
     // cameras; connect adds the VMS as an NVR-like group and each of its
     // cameras under it, read by the chosen device from the VMS server's own
-    // streams (the login is kept in camera_secrets, as an NVR's is).
+    // streams (the login is kept in camera_secrets, as an NVR's is). Connecting
+    // again adds what is new and brings the others' addresses up to date.
     if (path === "/vms" && method === "POST") {
       const ask = parseVmsRequest(await req.json().catch(() => null));
       if ("error" in ask) return err(ask.error);
@@ -2489,28 +2510,30 @@ Deno.serve(async (req) => {
       if (tErr) return tErr;
       const aErr = requireAdmin();
       if (aErr) return aErr;
-      if (!VMS_SUPPORTED.includes(ask.platform)) {
-        return err("Only Network Optix Nx Witness can be connected for now: add this system's cameras by RTSP, or as an NVR", 400);
-      }
-      let read: Awaited<ReturnType<typeof readNx>>;
+      let read: VmsRead;
       try {
-        read = await readNx(ask.host, ask.username, ask.password);
+        read = await readVms(ask, lanFetch);
       } catch (e) {
         return err((e as Error).message, 502);
       }
-      if (ask.test) return json({ ok: true, cameras: read.cameras.length, online: read.cameras.filter((c) => c.online).length });
+      if (ask.test) {
+        const known = read.cameras.filter((c) => c.online !== null);
+        return json({ ok: true, cameras: read.cameras.length, online: known.length ? known.filter((c) => c.online).length : undefined, note: read.note });
+      }
       const device = await companyDevice(ask.tenantId, ask.gatewayId);
       if (device instanceof Response) return device;
-      const host = new URL(read.base).hostname;
-      const port = Number(new URL(read.base).port) || 7001;
+      const at = new URL(read.base);
+      const host = at.hostname;
+      const port = Number(at.port) || (at.protocol === "http:" ? 80 : 443);
       const login = { username: ask.username, password: ask.password };
-      const groupName = `Nx Witness ${host}`.slice(0, 100);
+      const { vendor, product } = VMS_NAMES[ask.platform];
+      const groupName = `${product} ${host}`.slice(0, 100);
       let { data: group } = await sb.from("cameras").select("id").eq("tenant_id", ask.tenantId)
         .eq("gateway_id", device.id).eq("kind", "NVR").eq("name", groupName).maybeSingle();
       if (!group) {
         const made = await sb.from("cameras").insert({
           tenant_id: ask.tenantId, gateway_id: device.id, name: groupName, kind: "NVR", type: "RTSP",
-          ip: host, port, vendor: "Network Optix", model: "Nx Witness", onvif_username: ask.username,
+          ip: host, port, vendor, model: product, onvif_username: ask.username,
           edge_role: null, status: "UNKNOWN",
         }).select("id").single();
         if (made.error) return err(made.error.message, 500);
@@ -2518,30 +2541,47 @@ Deno.serve(async (req) => {
       }
       const groupSecret = await saveSecrets(group!.id, ask.tenantId, login);
       if (groupSecret) return err(groupSecret.message, 500);
+      const { data: before } = await sb.from("cameras").select("id, name").eq("tenant_id", ask.tenantId).eq("parent_camera_id", group!.id);
+      const have = new Map((before ?? []).map((c: { id: string; name: string }) => [c.name, c.id]));
+      // Only what the camera's stream needs is kept with it: a HikCentral
+      // address carries its own permission, and a login would break it.
+      const streamLogin = read.streamLogin ? login : { username: null, password: null };
+      const shown = (url: string) => read.streamLogin ? maskLogin(url) : url.replace(/^(rtsps?:\/\/[^/]+)\/.*$/i, "$1/***");
       const added: string[] = [];
       const refused: { name: string; error: string }[] = [];
       for (const cam of read.cameras) {
-        const stream = nxStreamUrl(read.base, cam.id, ask.username, ask.password);
+        let stream: string;
+        try {
+          stream = await read.stream(cam);
+        } catch (e) {
+          refused.push({ name: cam.name, error: (e as Error).message });
+          continue;
+        }
+        const old = have.get(cam.name);
+        if (old) {
+          // Added before: its address and login are brought up to date.
+          const { error } = await sb.from("cameras").update({ rtsp_url: shown(stream) }).eq("id", old).eq("tenant_id", ask.tenantId);
+          const secErr = error ?? await saveSecrets(old, ask.tenantId, { ...streamLogin, rtsp_url: stream });
+          refused.push({ name: cam.name, error: secErr ? secErr.message : "already added" });
+          continue;
+        }
         const { data: row, error } = await sb.from("cameras").insert({
           tenant_id: ask.tenantId, gateway_id: device.id, parent_camera_id: group!.id,
           name: cam.name, kind: "CAMERA", type: "RTSP", ip: cam.ip ?? host, port,
-          vendor: cam.vendor, model: cam.model, rtsp_url: maskLogin(stream),
-          onvif_username: ask.username, edge_role: null, status: "UNKNOWN",
+          vendor: cam.vendor, model: cam.model, rtsp_url: shown(stream),
+          onvif_username: read.streamLogin ? ask.username : null, edge_role: null, status: "UNKNOWN",
         }).select("id").single();
         if (error) {
           const code = (error as { code?: string }).code;
-          if (code === "PT402") {
-            refused.push({ name: cam.name, error: error.message });
-            break;
-          }
-          refused.push({ name: cam.name, error: code === "23505" ? "already added" : error.message });
+          refused.push({ name: cam.name, error: code === "23505" ? "another camera on this gateway has that name" : error.message });
+          if (code === "PT402") break;
           continue;
         }
-        const secErr = await saveSecrets(row.id, ask.tenantId, { ...login, rtsp_url: stream });
+        const secErr = await saveSecrets(row.id, ask.tenantId, { ...streamLogin, rtsp_url: stream });
         if (secErr) refused.push({ name: cam.name, error: secErr.message });
         else added.push(cam.name);
       }
-      return json({ ok: true, found: read.cameras.length, added: added.length, refused });
+      return json({ ok: true, found: read.cameras.length, added: added.length, refused, note: read.note });
     }
 
     // ========================

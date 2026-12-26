@@ -8,6 +8,7 @@ import { ImageUp, Loader2, ScanSearch } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ChoiceRow } from "@/components/ChoiceRow";
 import { useI18n } from "@/contexts/I18nContext";
+import { recordRun } from "@/lib/activityLog";
 import { photoForSearch, searchByPhoto, type Closeness, type PeriodKey, type PhotoSearch } from "@/hooks/useEventRescan";
 
 export interface PhotoSearchResult extends PhotoSearch {
@@ -25,6 +26,7 @@ export function PhotoSearchDialog({ open, onOpenChange, tenantId, onResult }: {
 }) {
   const { t } = useI18n();
   const [photo, setPhoto] = useState<string | null>(null);
+  const nameRef = useRef<string>("");
   const [period, setPeriod] = useState<PeriodKey>("30d");
   const [closeness, setCloseness] = useState<Closeness>("close");
   const [busy, setBusy] = useState(false);
@@ -43,6 +45,7 @@ export function PhotoSearchDialog({ open, onOpenChange, tenantId, onResult }: {
     setProblem(null);
     try {
       setPhoto(await photoForSearch(file));
+      nameRef.current = file.name;
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     }
@@ -62,6 +65,7 @@ export function PhotoSearchDialog({ open, onOpenChange, tenantId, onResult }: {
         setProblem("No face was found in this photo. Choose one where the face is clear and not too small.");
         return;
       }
+      void recordRun(tenantId, { kind: "photo_search", fileName: nameRef.current, faces: 1, matched: out.events.length, details: { of: "events" } });
       onResult({ ...out, photo, period, closeness });
       onOpenChange(false);
     } catch (e) {

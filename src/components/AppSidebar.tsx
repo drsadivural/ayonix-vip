@@ -8,7 +8,7 @@ import { useMenuVisibility } from "@/hooks/useMenuVisibility";
 import { supabase } from "@/integrations/supabase/client";
 import {
   LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
-  ChevronLeft, ChevronRight, Key, Server, Users, Bell, Eye,
+  ChevronLeft, ChevronRight, Key, Server, Users, Bell, Eye, CalendarDays,
 } from "lucide-react";
 import type { Permission } from "@/contexts/AuthContext";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
@@ -27,6 +27,7 @@ const coreNav: NavItem[] = [
   { titleKey: "nav.enrollment", path: "/enrollment", icon: UserPlus, permission: "view_enrollment", menuKey: "enrollment" },
   { titleKey: "nav.verification", path: "/verification", icon: ShieldCheck, menuKey: "verification" },
   { titleKey: "nav.eventHistory", path: "/events", icon: Clock, permission: "view_events", menuKey: "events" },
+  { titleKey: "nav.calendar", path: "/calendar", icon: CalendarDays, permission: "view_events", menuKey: "calendar" },
   { titleKey: "nav.watchlist", path: "/watchlist", icon: Eye, permission: "view_events", menuKey: "watchlist" },
   { titleKey: "nav.gateway", path: "/gateway", icon: Server, permission: "manage_settings", menuKey: "gateway" },
   { titleKey: "nav.integrations", path: "/integrations", icon: Key, permission: "manage_integrations", menuKey: "integrations" },

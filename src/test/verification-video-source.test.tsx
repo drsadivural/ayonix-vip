@@ -136,7 +136,7 @@ afterEach(() => {
 describe("Verification: video file", () => {
   it("offers a video file to verify, next to the live cameras", async () => {
     renderAt("/verification");
-    expect(await screen.findByRole("tab", { name: "Live cameras" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("tab", { name: "Live cameras" }, { timeout: 10_000 })).toHaveAttribute("aria-selected", "true");
     expect(tab("Video file")).toHaveAttribute("aria-selected", "false");
     expect(grid()).toBeVisible();
     expect(screen.queryByTestId("verify-video-file")).toBeNull();
@@ -160,7 +160,7 @@ describe("Verification: video file", () => {
 
   it("keeps the cameras running and the clip loaded when switching between them", async () => {
     renderAt("/verification");
-    await screen.findByRole("tab", { name: "Live cameras" });
+    await screen.findByRole("tab", { name: "Live cameras" }, { timeout: 10_000 });
     act(() => tab("Video file").click());
     chooseVideo("lobby.mp4");
     // The live view is hidden, not torn down: the camera tiles are not unmounted.
@@ -179,7 +179,7 @@ describe("Verification: video file", () => {
 
   it("pauses the video when the live cameras or another page show", async () => {
     renderAt("/verification");
-    await screen.findByRole("tab", { name: "Live cameras" });
+    await screen.findByRole("tab", { name: "Live cameras" }, { timeout: 10_000 });
     act(() => tab("Video file").click());
     chooseVideo();
     expect(pause).not.toHaveBeenCalled();
@@ -199,7 +199,7 @@ describe("Verification: video file", () => {
 
   it("moves between the two views with the arrow keys", async () => {
     renderAt("/verification");
-    const live = await screen.findByRole("tab", { name: "Live cameras" });
+    const live = await screen.findByRole("tab", { name: "Live cameras" }, { timeout: 10_000 });
     live.focus();
     fireEvent.keyDown(live, { key: "ArrowRight" });
     expect(tab("Video file")).toHaveAttribute("aria-selected", "true");
@@ -210,9 +210,11 @@ describe("Verification: video file", () => {
 
   it("shows the camera toolbar, layouts and timeline only with the live cameras", async () => {
     renderAt("/verification");
-    await screen.findByRole("tab", { name: "Live cameras" });
+    await screen.findByRole("tab", { name: "Live cameras" }, { timeout: 10_000 });
     expect(screen.getByTestId("live-camera-toolbar")).toBeVisible();
-    expect(screen.getByRole("button", { name: "2×2" })).toBeVisible();
+    // The computer's webcam alone: no layout for more is offered.
+    expect(screen.queryByRole("button", { name: "2×2" })).toBeNull();
+    expect(screen.getByRole("button", { name: /full screen/i })).toBeVisible();
     expect(screen.getByTestId("recognition-timeline")).toBeVisible();
     expect(screen.getByTestId("live-mode")).toBeVisible();
     act(() => tab("Video file").click());

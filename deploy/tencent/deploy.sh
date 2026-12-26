@@ -233,7 +233,7 @@ mkdir -p "$WORK/relay"
 cp "$HERE/relay/main.ts" "$HERE/relay/relay.ts" "$WORK/relay/"
 # The device installer (compose.yml, service installer), likewise.
 mkdir -p "$WORK/installer"
-cp "$HERE/installer/main.ts" "$HERE/installer/installer.ts" "$WORK/installer/"
+cp "$HERE/installer/main.ts" "$HERE/installer/installer.ts" "$HERE/installer/https.ts" "$WORK/installer/"
 # verify_jwt = false in config.toml: these check their callers themselves
 # (API keys, webhook signatures), as on the hosted platform.
 SKIP_JWT="$(awk '/^\[functions\./{n=$0; sub(/^\[functions\./,"",n); sub(/\].*/,"",n); next} /^\[/{n=""} n!="" && /^[[:space:]]*verify_jwt[[:space:]]*=[[:space:]]*false/{print n}' \

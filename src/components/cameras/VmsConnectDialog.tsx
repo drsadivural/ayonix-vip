@@ -1,8 +1,9 @@
 /**
  * Connect to VMS, as a pop-up: the platform, the VMS server's address and
  * login, Test connection (signs in and counts its cameras) and Connect (adds
- * them, read by the chosen device). Network Optix Nx Witness is read today;
- * Genetec Security Center and Milestone XProtect are listed, and say so.
+ * them, read by the chosen device from the VMS's own streams). What a login
+ * is differs: HikCentral has a partner key and secret, Genetec also an
+ * application ID; each platform says what must be on in it.
  */
 import { useState } from "react";
 import { Eye, EyeOff, Loader2, MonitorPlay, PlugZap, CheckCircle2, AlertCircle } from "lucide-react";
@@ -12,12 +13,35 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { api } from "@/hooks/useGateways";
 import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
 
-export const VMS_CHOICES = [
-  { value: "nx", label: "Network Optix Nx Witness", ready: true },
-  { value: "genetec", label: "Genetec Security Center", ready: false },
-  { value: "milestone", label: "Milestone XProtect", ready: false },
-] as const;
-export type VmsChoice = (typeof VMS_CHOICES)[number]["value"];
+interface VmsPlatformInfo {
+  value: "nx" | "hikcentral" | "milestone" | "genetec";
+  label: string;
+  user: string;
+  password: string;
+  host: string;
+  /** Genetec's application ID; HikCentral's user the key acts for. */
+  app?: { label: string; placeholder: string; required: boolean };
+  /** Where the video comes from, when it is a service of its own. */
+  video?: { label: string; placeholder: string };
+  /** What must be on in the VMS. */
+  needs: string;
+}
+
+export const VMS_CHOICES: readonly VmsPlatformInfo[] = [
+  { value: "nx", label: "Network Optix Nx Witness", user: "Username", password: "Password", host: "192.168.1.20 (port 7001)",
+    needs: "Use an Nx user that may view the cameras, with digest authentication allowed for it in Nx (its video needs that)." },
+  { value: "hikcentral", label: "Hikvision HikCentral Professional", user: "Partner key (AppKey)", password: "Partner secret (AppSecret)", host: "192.168.1.20 or 192.168.1.20:8080",
+    app: { label: "HikCentral user", placeholder: "admin", required: false },
+    needs: "Turn on OpenAPI in HikCentral (System, Third-Party Integration, Integrate via OpenAPI Gateway) and add a partner there: it gives the key and secret." },
+  { value: "milestone", label: "Milestone XProtect", user: "Basic user", password: "Password", host: "Management server, 192.168.1.20",
+    video: { label: "Open Network Bridge (optional)", placeholder: "Same address, port 554" },
+    needs: "Needs XProtect's API Gateway and Open Network Bridge installed, and a basic user (not a Windows one) that may view the cameras." },
+  { value: "genetec", label: "Genetec Security Center", user: "Username", password: "Password", host: "192.168.1.20 (port 4590)",
+    app: { label: "Application ID", placeholder: "From your Genetec SDK certificate", required: true },
+    video: { label: "Media Gateway (optional)", placeholder: "Read from Security Center" },
+    needs: "Needs the Web-based SDK and Media Gateway roles on, a user allowed to log on using the SDK, and an SDK certificate in the Genetec licence." },
+];
+export type VmsChoice = VmsPlatformInfo["value"];
 
 export interface VmsDevice {
   id: string;
@@ -28,8 +52,8 @@ type Check = { kind: "ok"; text: string } | { kind: "error"; text: string } | nu
 
 /** Ask the server (online) or the local engine (offline) to test or connect. */
 export async function vmsRequest(body: {
-  tenant_id: string; gateway_id: string; platform: VmsChoice; host: string; username: string; password: string; test: boolean;
-}): Promise<{ cameras?: number; online?: number; found?: number; added?: number; refused?: { name: string; error: string }[] }> {
+  tenant_id: string; gateway_id: string; platform: VmsChoice; host: string; username: string; password: string; app_id?: string; video_host?: string; test: boolean;
+}): Promise<{ note?: string; cameras?: number; online?: number; found?: number; added?: number; refused?: { name: string; error: string }[] }> {
   if (isOfflineMode) {
     const res = await fetch(`${API_BASE}/api/cameras/import-nx`, {
       method: "POST",
@@ -56,6 +80,8 @@ export function VmsConnectDialog({ open, onOpenChange, tenantId, devices, defaul
   const [host, setHost] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [appId, setAppId] = useState("");
+  const [videoHost, setVideoHost] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [deviceId, setDeviceId] = useState<string>(defaultDeviceId ?? devices[0]?.id ?? "");
   const [busy, setBusy] = useState<"test" | "connect" | null>(null);
@@ -64,9 +90,10 @@ export function VmsConnectDialog({ open, onOpenChange, tenantId, devices, defaul
   const choice = VMS_CHOICES.find((c) => c.value === platform);
   const reader = isOfflineMode ? "local" : deviceId || defaultDeviceId || devices[0]?.id || "";
   const missing = !platform ? "Choose the VMS platform"
-    : !choice?.ready ? `${choice?.label} can't be connected yet: add its cameras by RTSP, or as an NVR`
+    : isOfflineMode && platform !== "nx" ? `${choice?.label} needs the online server: this offline console connects Nx Witness`
     : !host.trim() ? "Enter the VMS server's IP address or hostname"
-    : !username.trim() ? "Enter the username"
+    : !username.trim() ? `Enter the ${platform === "hikcentral" ? "partner key" : "username"}`
+    : choice?.app?.required && !appId.trim() ? `Enter the ${choice.app.label.toLowerCase()}`
     : null;
   const needsDevice = !isOfflineMode && !reader;
 
@@ -76,15 +103,18 @@ export function VmsConnectDialog({ open, onOpenChange, tenantId, devices, defaul
     setBusy(test ? "test" : "connect");
     setCheck(null);
     try {
-      const out = await vmsRequest({ tenant_id: tenantId, gateway_id: reader, platform, host: host.trim(), username: username.trim(), password, test });
+      const out = await vmsRequest({ tenant_id: tenantId, gateway_id: reader, platform, host: host.trim(), username: username.trim(), password,
+        ...(choice?.app && appId.trim() ? { app_id: appId.trim() } : {}),
+        ...(choice?.video && videoHost.trim() ? { video_host: videoHost.trim() } : {}),
+        test });
       if (test) {
         const n = out.cameras ?? 0;
-        setCheck({ kind: "ok", text: `Connected: ${n} camera${n === 1 ? "" : "s"} found${out.online != null ? `, ${out.online} online` : ""}` });
+        setCheck({ kind: "ok", text: `Connected: ${n} camera${n === 1 ? "" : "s"} found${out.online != null ? `, ${out.online} online` : ""}${out.note ? `. ${out.note}` : ""}` });
       } else {
         const refused = out.refused ?? [];
         const already = refused.filter((r) => r.error === "already added").length;
         toast.success(`${out.added ?? 0} camera${out.added === 1 ? "" : "s"} added from ${choice?.label}`, {
-          description: [already ? `${already} already added` : "", refused.length - already ? `${refused.length - already} not added: ${refused.find((r) => r.error !== "already added")?.error}` : ""].filter(Boolean).join(" · ") || undefined,
+          description: [already ? `${already} already added` : "", refused.length - already ? `${refused.length - already} not added: ${refused.find((r) => r.error !== "already added")?.error}` : "", out.note ?? ""].filter(Boolean).join(" · ") || undefined,
         });
         queryClient.invalidateQueries({ queryKey: ["cameras"] });
         onOpenChange(false);
@@ -101,7 +131,7 @@ export function VmsConnectDialog({ open, onOpenChange, tenantId, devices, defaul
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md" data-testid="vms-dialog">
+      <DialogContent className="max-h-[90vh] max-w-md overflow-y-auto" data-testid="vms-dialog">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><MonitorPlay className="h-5 w-5 text-brand" strokeWidth={1.5} />Connect to VMS</DialogTitle>
           <DialogDescription>Add the cameras of a video management system.</DialogDescription>
@@ -109,22 +139,23 @@ export function VmsConnectDialog({ open, onOpenChange, tenantId, devices, defaul
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); run(false); }}>
           <div>
             <label htmlFor="vms-platform" className={label}>VMS platform</label>
-            <select id="vms-platform" value={platform} onChange={(e) => { setPlatform(e.target.value as VmsChoice); setCheck(null); }} className={field}>
+            <select id="vms-platform" value={platform} onChange={(e) => { setPlatform(e.target.value as VmsChoice); setCheck(null); setAppId(""); setVideoHost(""); }} className={field}>
               <option value="">Select VMS</option>
-              {VMS_CHOICES.map((c) => <option key={c.value} value={c.value}>{c.label}{c.ready ? "" : " (coming soon)"}</option>)}
+              {VMS_CHOICES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
             </select>
+            {choice && <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground" data-testid="vms-needs">{choice.needs}</p>}
           </div>
           <div>
             <label htmlFor="vms-host" className={label}>IP address / hostname</label>
-            <input id="vms-host" value={host} onChange={(e) => setHost(e.target.value)} placeholder="192.168.1.20 or vms.example.local" className={field} autoComplete="off" />
+            <input id="vms-host" value={host} onChange={(e) => setHost(e.target.value)} placeholder={choice?.host ?? "192.168.1.20 or vms.example.local"} className={field} autoComplete="off" />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label htmlFor="vms-user" className={label}>Username</label>
+              <label htmlFor="vms-user" className={label}>{choice?.user ?? "Username"}</label>
               <input id="vms-user" value={username} onChange={(e) => setUsername(e.target.value)} className={field} autoComplete="off" />
             </div>
             <div>
-              <label htmlFor="vms-password" className={label}>Password</label>
+              <label htmlFor="vms-password" className={label}>{choice?.password ?? "Password"}</label>
               <div className="relative">
                 <input id="vms-password" type={showPassword ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} className={`${field} pr-9`} autoComplete="new-password" />
                 <button type="button" onClick={() => setShowPassword((v) => !v)} aria-label={showPassword ? "Hide password" : "Show password"}
@@ -134,6 +165,18 @@ export function VmsConnectDialog({ open, onOpenChange, tenantId, devices, defaul
               </div>
             </div>
           </div>
+          {choice?.app && (
+            <div>
+              <label htmlFor="vms-app" className={label}>{choice.app.label}</label>
+              <input id="vms-app" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder={choice.app.placeholder} className={field} autoComplete="off" />
+            </div>
+          )}
+          {choice?.video && (
+            <div>
+              <label htmlFor="vms-video" className={label}>{choice.video.label}</label>
+              <input id="vms-video" value={videoHost} onChange={(e) => setVideoHost(e.target.value)} placeholder={choice.video.placeholder} className={field} autoComplete="off" />
+            </div>
+          )}
           {!isOfflineMode && (
             <div>
               <label htmlFor="vms-device" className={label}>Cameras read by</label>
