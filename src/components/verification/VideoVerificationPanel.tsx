@@ -65,9 +65,9 @@ const lookEveryS = (lookMs: number, rate: number) => ((lookWait(lookMs) + lookMs
  * smallest faces; while it plays, the closest look this computer can make in
  * PLAYING_LOOK_MS (every level with graphics acceleration, fewer without).
  */
-const STILL_LEVELS = ZOOM_LEVELS;
-const PLAYING_CHOICES = [ZOOM_LEVELS, [2, 3, 4], [2, 3]];
-const PLAYING_LOOK_MS = 150;
+const STILL_LEVELS = [...ZOOM_LEVELS, 8];
+const PLAYING_CHOICES = [[...ZOOM_LEVELS, 8], ZOOM_LEVELS, [2, 3, 4], [2, 3]];
+const PLAYING_LOOK_MS = 250;
 /** Faces being recognised at once; the rest wait their turn. */
 const MAX_IN_FLIGHT = 3;
 
@@ -341,7 +341,10 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       const findFace = landmarker ? (crop: HTMLCanvasElement) => landmarksBox(landmarker.detect(crop).faceLandmarks[0]) : undefined;
       const levels = still ? STILL_LEVELS : [...affordableLevels(frame.width, frame.height, msPerViewRef.current, PLAYING_LOOK_MS, PLAYING_CHOICES)];
       const started = performance.now();
-      const { faces, views } = detectFacesTiled(frame, detector, { findFace, levels });
+      // Every face must pass the face check, however sure the detector is:
+      // up close it puts boxes on shirts and hands. Without the check (it
+      // failed to load), only the faces it is surest of are kept.
+      const { faces, views } = detectFacesTiled(frame, detector, { findFace, levels, confirmAll: true });
       // People's bodies, to follow them while their faces are lost. The
       // person detector loads in the background; looks go on without it.
       if (personDetectorRef.current === null) {

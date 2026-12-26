@@ -137,7 +137,7 @@ describe("Video check: every face, each once", () => {
   it("looks closely at a still frame, at every zoom level", async () => {
     const clip = await loadClip();
     await clip.showFrame(1, [face(100, 200)]);
-    expect(detection.levels.at(-1)).toEqual([2, 3, 4, 6]);
+    expect(detection.levels.at(-1)).toEqual([2, 3, 4, 6, 8]);
   });
 
   it("draws the faces over the video", async () => {

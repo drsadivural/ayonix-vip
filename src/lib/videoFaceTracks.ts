@@ -120,8 +120,14 @@ export function continuation(track: TrackPosition, box: Box, t: number, maxGap =
   return d <= reach ? d / reach : null;
 }
 
-/** Whether a face has a name, or is being recognised and may get one. */
-export const isNamed = (tr: TrackPosition) => tr.outcome === null || tr.outcome?.status === "match";
+/**
+ * Whether a face is held to NAMED_REACH: it has a name, is being recognised
+ * and may get one, or the server read a face in it and found no one (its "No
+ * match" is about that face, and must not slide down onto the shirt below it
+ * when the detector puts a box there).
+ */
+export const isNamed = (tr: TrackPosition) =>
+  tr.outcome === null || tr.outcome?.status === "match" || tr.outcome?.status === "nomatch";
 
 /**
  * Which face each of `boxes` (one look, at `t`) continues: an index into
@@ -155,7 +161,9 @@ export function assignFaces(tracks: readonly TrackPosition[], boxes: readonly Bo
  */
 export const HOLD_S = 1.2;
 /** How far ahead a face's box follows its motion between looks. */
-const LEAD_S = 1.0;
+const LEAD_S = 0.5;
+/** Furthest a box is carried along its motion, in face widths: past that it would leave the face. */
+const MAX_LEAD_SHIFT = 0.5;
 
 /** Whether a face is on the video shown at `now`: seen within HOLD_S of it. */
 export function shownAt(track: TrackPosition, now: number, hold = HOLD_S): boolean {
@@ -178,10 +186,15 @@ export function boxAt(track: TrackPosition, now: number): Box {
   const span = before ? at.t - before.t : 0;
   const ahead = Math.min(LEAD_S, now - at.t);
   if (!before || span <= 0 || span > LONGEST_GAP_S || ahead <= 0) return at.box;
-  const k = ahead / span;
+  let k = ahead / span;
+  const dx = at.box.x - before.box.x;
+  const dy = at.box.y - before.box.y;
+  const moved = Math.hypot(dx, dy) * k;
+  const most = MAX_LEAD_SHIFT * at.box.width;
+  if (moved > most) k *= most / moved;
   return {
-    x: at.box.x + (at.box.x - before.box.x) * k,
-    y: at.box.y + (at.box.y - before.box.y) * k,
+    x: at.box.x + dx * k,
+    y: at.box.y + dy * k,
     width: at.box.width,
     height: at.box.height,
   };
