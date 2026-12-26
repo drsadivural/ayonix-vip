@@ -36,6 +36,7 @@ import { computeContainMapping } from "@/lib/videoCoordMapper";
 import { categoryOf } from "@/lib/matchAlerts";
 import { CATEGORY_COLORS } from "@/types/verification";
 import { VideoPeople } from "@/lib/videoPeople";
+import VideoTimeline from "@/components/verification/VideoTimeline";
 import { lookBelowFace, lookOfBody, personBoxes, snapshotOf, type NBox } from "@/lib/personAppearance";
 import type { BodySighting } from "@/lib/personTracker";
 import type { ObjectDetector } from "@mediapipe/tasks-vision";
@@ -531,6 +532,14 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime + delta);
   }, []);
 
+  /** The timeline moved the video to `t`: shown at once, its faces looked at when it settles. */
+  const seekTo = useCallback((t: number) => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.currentTime = Math.max(0, Math.min(t, el.duration || t));
+    setCurrentTime(el.currentTime);
+  }, []);
+
   /** Show a result where it first appeared: the video paused at that moment. */
   const showRow = useCallback((row: FaceRow) => {
     const el = videoRef.current;
@@ -614,6 +623,17 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
                 {/* The faces found, and who each is, over the picture. */}
                 <canvas ref={overlayRef} className="absolute inset-0 w-full h-full pointer-events-none" data-testid="verify-video-overlay" aria-hidden="true" />
               </div>
+
+              <VideoTimeline
+                duration={duration}
+                currentTime={currentTime}
+                tracks={tracks}
+                onSeek={seekTo}
+                labels={{
+                  slider: t("verifyVideo.timeline"),
+                  faceAt: (at, n) => t("verifyVideo.facesAt").replace("{t}", at).replace("{n}", String(n)),
+                }}
+              />
 
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1">
