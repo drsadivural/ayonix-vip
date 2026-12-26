@@ -48,6 +48,16 @@ export const MAX_GAP_S = 2.5;
 /** However rarely the looks come, a face unseen this long is someone new. */
 export const LONGEST_GAP_S = 6;
 
+/**
+ * A face the looks did not see for longer than this has been hidden, and the
+ * face that comes up there next is a new one, recognised itself. In a crowd
+ * it is mostly the next person: measured on a station gate, the faces that
+ * went on after a longer gap went on as someone else.
+ */
+export const HIDDEN_S = 0.5;
+/** A face that a look or two missed goes on only this near (face widths) to where it was, or where it was going. */
+export const MISSED_REACH = 0.5;
+
 /** The gap allowed when looks come every `everyS` video seconds: two and a half looks' worth. */
 export function lookGap(everyS: number): number {
   return Math.min(LONGEST_GAP_S, Math.max(MAX_GAP_S, 2.5 * everyS));
@@ -163,12 +173,16 @@ export const isNamed = (tr: TrackPosition) =>
  * Which face each of `boxes` (one look, at `t`) continues: an index into
  * `tracks`, or -1 for a new face. The closest pairs are joined first, and
  * each track takes at most one box. A face with a name (or waiting for one)
- * is continued only by a box near it (NAMED_REACH).
+ * is continued only by a box near it (NAMED_REACH). `looks`: the moments
+ * looked at, to know a face that was hidden (HIDDEN_S) from one that nobody
+ * looked for.
  */
-export function assignFaces(tracks: readonly TrackPosition[], boxes: readonly Box[], t: number, maxGap = MAX_GAP_S): number[] {
+export function assignFaces(tracks: readonly TrackPosition[], boxes: readonly Box[], t: number, maxGap = MAX_GAP_S, looks: readonly number[] = []): number[] {
   const pairs: Array<{ track: number; box: number; cost: number }> = [];
   tracks.forEach((tr, ti) => {
-    const reach = isNamed(tr) ? NAMED_REACH : MAX_REACH;
+    const missed = missedFor(tr, t, looks);
+    if (missed > HIDDEN_S + 1e-3) return;
+    const reach = missed > 0 ? MISSED_REACH : isNamed(tr) ? NAMED_REACH : MAX_REACH;
     boxes.forEach((b, bi) => {
       const cost = continuation(tr, b, t, maxGap, reach);
       if (cost !== null) pairs.push({ track: ti, box: bi, cost });
@@ -185,6 +199,14 @@ export function assignFaces(tracks: readonly TrackPosition[], boxes: readonly Bo
   return result;
 }
 
+/** How long before `t` (or after) `track` was seen, if looks in between missed it; 0 when there were none. */
+function missedFor(track: TrackPosition, t: number, looks: readonly number[]): number {
+  const near = nearestSighting(track, t);
+  if (!near) return 0;
+  const next = looks[firstAfter(looks, Math.min(t, near.t) + 1e-3)];
+  return next !== undefined && next < Math.max(t, near.t) - 1e-3 ? Math.abs(t - near.t) : 0;
+}
+
 /** How recently a face must have been seen for a faint box to continue it (video seconds). */
 const FAINT_GAP_S = 1;
 
@@ -195,12 +217,12 @@ const FAINT_GAP_S = 1;
  * does not continue is dropped. For each box kept: its index among `sure`
  * then `faint`, and the track it continues (-1: a new face).
  */
-export function assignLook(tracks: readonly TrackPosition[], sure: readonly Box[], faint: readonly Box[], t: number, maxGap = MAX_GAP_S): Array<{ box: number; track: number }> {
-  const out = assignFaces(tracks, sure, t, maxGap).map((track, box) => ({ box, track }));
+export function assignLook(tracks: readonly TrackPosition[], sure: readonly Box[], faint: readonly Box[], t: number, maxGap = MAX_GAP_S, looks: readonly number[] = []): Array<{ box: number; track: number }> {
+  const out = assignFaces(tracks, sure, t, maxGap, looks).map((track, box) => ({ box, track }));
   if (faint.length === 0) return out;
   const taken = new Set(out.map((a) => a.track));
   const left = tracks.map((_, i) => i).filter((i) => !taken.has(i));
-  assignFaces(left.map((i) => tracks[i]), faint, t, Math.min(maxGap, FAINT_GAP_S)).forEach((k, i) => {
+  assignFaces(left.map((i) => tracks[i]), faint, t, Math.min(maxGap, FAINT_GAP_S), looks).forEach((k, i) => {
     if (k >= 0) out.push({ box: sure.length + i, track: left[k] });
   });
   return out;
@@ -367,6 +389,28 @@ export function glide(track: TrackPosition, now: number, clock: number, last: Dr
   return { x: mix("x"), y: mix("y"), width: mix("width"), height: mix("height") };
 }
 
+/** A picture of a face, kept for the person's page. */
+export interface FaceShot {
+  t: number;
+  url: string;
+}
+
+/** Pictures of a face are kept this far apart, and further the longer it is followed (a share of that time). */
+const SHOT_EVERY_S = 0.5;
+const SHOT_SHARE = 1 / 24;
+
+/** Whether a picture of this face at `t` is worth keeping beside those kept. */
+export function wantsShot(shots: readonly FaceShot[], t: number): boolean {
+  if (shots.length === 0) return true;
+  const apart = Math.max(SHOT_EVERY_S, Math.abs(t - shots[0].t) * SHOT_SHARE);
+  return shots.every((s) => Math.abs(s.t - t) >= apart - 1e-3);
+}
+
+/** Every picture kept of one result's faces, in the order of the video. */
+export function shotsOf(row: Pick<FaceRow, "trackIds">, tracks: ReadonlyMap<string, FaceTrack>): FaceShot[] {
+  return row.trackIds.flatMap((id) => tracks.get(id)?.shots ?? []).sort((a, b) => a.t - b.t);
+}
+
 /** A face being followed, with what recognition said about it. */
 export interface FaceTrack extends TrackPosition {
   id: string;
@@ -384,6 +428,8 @@ export interface FaceTrack extends TrackPosition {
   sentQuality?: number;
   /** The surest the browser's detector was of it, 0..1. */
   score?: number;
+  /** Pictures of it through the video. */
+  shots?: FaceShot[];
 }
 
 /**
@@ -514,6 +560,20 @@ export class FaceGroups {
   clear(): void {
     this.parent.clear();
   }
+}
+
+/**
+ * A face that came up where another was lost, or on the body it was on, is
+ * that person only if their templates agree this far: less than a match
+ * needs, as the place speaks for it too, but further than two people do. In a
+ * crowd the place alone joins strangers, one to the next.
+ */
+export const SAME_PLACE_COSINE = 0.22;
+
+/** Whether two sets of faces were in the video at one moment: then they are two people. */
+export function seenTogether(a: readonly TrackPosition[], b: readonly TrackPosition[]): boolean {
+  const at = new Set(a.flatMap((tr) => tr.seenAt.map((s) => s.t)));
+  return b.some((tr) => tr.seenAt.some((s) => at.has(s.t)));
 }
 
 /** One line of the results: a person recognised, or one face that was not. */

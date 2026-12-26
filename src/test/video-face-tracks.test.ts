@@ -9,6 +9,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import {
+  seenTogether,
   assignFaces,
   boxAt,
   continuation,
@@ -304,5 +305,24 @@ describe("how closely to look while playing", () => {
     expect(affordableLevels(1280, 720, 5, 150, choices)).toEqual([2, 3, 4]); // 22 × 5 ms
     expect(affordableLevels(1280, 720, 25, 150, choices)).toEqual([2, 3]); // nothing fits: the quickest
     expect(affordableLevels(1280, 720, 0, 150, choices)).toEqual([2, 3, 4]); // not measured yet
+  });
+});
+
+describe("a face hidden for a while", () => {
+  const seen = { seenAt: [{ t: 1, box: box(100, 100) }] };
+  it("does not go on as the next face that comes up there", () => {
+    expect(assignFaces([seen], [box(102, 100)], 1.8, MAX_GAP_S, [1, 1.2, 1.4, 1.6, 1.8])).toEqual([-1]);
+  });
+  it("goes on after a blink, or where nobody looked in between", () => {
+    expect(assignFaces([seen], [box(102, 100)], 1.4, MAX_GAP_S, [1, 1.2, 1.4])).toEqual([0]);
+    expect(assignFaces([seen], [box(102, 100)], 2.2, MAX_GAP_S, [1, 2.2])).toEqual([0]);
+  });
+  it("goes on after a blink only near where it was", () => {
+    expect(assignFaces([seen], [box(100 + 0.7 * box(0, 0).width, 100)], 1.4, MAX_GAP_S, [1, 1.4])).toEqual([0]);
+    expect(assignFaces([seen], [box(100 + 0.7 * box(0, 0).width, 100)], 1.4, MAX_GAP_S, [1, 1.2, 1.4])).toEqual([-1]);
+  });
+  it("is another person than one in the video at the same moment", () => {
+    expect(seenTogether([seen], [{ seenAt: [{ t: 1, box: box(400, 100) }] }])).toBe(true);
+    expect(seenTogether([seen], [{ seenAt: [{ t: 2, box: box(400, 100) }] }])).toBe(false);
   });
 });

@@ -8,7 +8,7 @@
  * detector only ever looked at the whole frame, where faces a few metres from
  * the camera are too small for it.
  */
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/contexts/I18nContext";
 import type { FaceBox } from "@/lib/tiledFaceDetection";
@@ -216,6 +216,19 @@ describe("Video check: every face, each once", () => {
     expect(screen.getByText("2 occurrences")).toBeInTheDocument();
   });
 
+  it("never takes the next person where a face was lost for the same one", async () => {
+    const calibration = { mu: 0.1, sd: 0.1, A: 2, B: 1.4, gate: 0.3391 };
+    const probes = [[1, 0, 0], [0.05, 1, 0]];
+    let n = 0;
+    recognise.mockImplementation(async () => ({ status: "nomatch", probe: { embedding: probes[n++], calibration } }));
+    const clip = await loadClip();
+    await clip.showFrame(1, [face(100, 200)]);
+    await clip.showFrame(1.3, []);
+    await clip.showFrame(1.8, [face(104, 200)]);
+    expect(recognise).toHaveBeenCalledTimes(2);
+    expect(results()).toHaveLength(2);
+  });
+
   it("does not list what the server found no face in", async () => {
     recognise.mockImplementation(async () => ({ status: "noface" }));
     const clip = await loadClip();
@@ -318,5 +331,75 @@ describe("Video check: processed before it plays", () => {
     await settle(20);
     expect(screen.getByRole("alert")).toHaveTextContent("could not be processed beforehand");
     expect(screen.getByRole("button", { name: "Play" })).toBeEnabled();
+  });
+
+  it("covers the player with one bar while it runs, whose clock stays at the start", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    detection.next = [face(100, 200)];
+    recognise.mockImplementation(() => new Promise(() => {}));
+    const { video } = await openClip(0.4);
+    await settle(400);
+    await act(async () => { video.currentTime = 0.3; video.dispatchEvent(new Event("timeupdate")); });
+    const bar = screen.getByRole("progressbar", { name: "Processing the video" });
+    // The faces are found; none is recognised yet.
+    expect(bar).toHaveAttribute("aria-valuenow", "70");
+    expect(screen.getByTestId("verify-video-preparing").className).toContain("inset-0");
+    expect(screen.getByText(/^00:00\.0 \/ 00:00\.4$/)).toBeInTheDocument();
+    expect(screen.queryByTestId("verify-video-zoom")).toBeNull();
+  });
+
+  it("says so when this browser cannot save the video", async () => {
+    detection.next = [];
+    await openClip(0.3);
+    await settle(300);
+    fireEvent.click(screen.getByTestId("verify-video-save"));
+    await settle(20);
+    expect(screen.getByRole("alert")).toHaveTextContent("could not be saved in this browser");
+    expect(screen.getByTestId("verify-video-save")).toBeEnabled();
+  });
+});
+
+describe("Show people", () => {
+  it("shows one picture a person, all their faces when chosen, and the moment of a face", async () => {
+    const clip = await loadClip();
+    await clip.showFrame(1, [face(100, 200), face(400, 210)]);
+    await clip.showFrame(1.6, [face(104, 200), face(404, 210)]);
+    await clip.showFrame(2.2, [face(108, 200), face(408, 210)]);
+    fireEvent.click(screen.getByTestId("verify-show-people"));
+    const people = within(screen.getByTestId("people-list")).getAllByRole("button");
+    expect(people).toHaveLength(2);
+    // Someone recognised first.
+    expect(people[0]).toHaveTextContent("Ada Lovelace");
+    expect(people[0]).toHaveTextContent("3 faces");
+    fireEvent.click(people[0]);
+    const faces = within(screen.getByTestId("person-faces")).getAllByRole("button");
+    expect(faces.map((f) => f.textContent)).toEqual(["00:01.0", "00:01.6", "00:02.2"]);
+    fireEvent.click(faces[1]);
+    expect(clip.video.currentTime).toBe(1.6);
+    expect(screen.queryByTestId("people-gallery")).toBeNull();
+  });
+});
+
+describe("Zoom", () => {
+  it("zooms with the wheel, resets, and leaves the page to scroll when all is showing", async () => {
+    const { video } = await loadClip();
+    video.parentElement!.getBoundingClientRect = () => ({ left: 0, top: 0, width: 640, height: 360 }) as DOMRect;
+    const turn = (deltaY: number) => {
+      const e = new WheelEvent("wheel", { deltaY, clientX: 320, clientY: 180, bubbles: true, cancelable: true });
+      act(() => { video.dispatchEvent(e); });
+      return e.defaultPrevented;
+    };
+    expect(turn(100)).toBe(false);
+    expect(turn(-100)).toBe(true);
+    expect(turn(-200)).toBe(true);
+    const reset = screen.getByRole("button", { name: "Show the whole picture" });
+    expect(reset).toHaveTextContent("1.8×");
+    fireEvent.click(reset);
+    expect(reset).toHaveTextContent("1.0×");
+    // A double click where there is no face: closer there, and back.
+    fireEvent.doubleClick(video, { clientX: 100, clientY: 100 });
+    expect(reset).toHaveTextContent("2.5×");
+    fireEvent.doubleClick(video, { clientX: 100, clientY: 100 });
+    expect(reset).toHaveTextContent("1.0×");
   });
 });
