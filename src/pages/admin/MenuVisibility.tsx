@@ -21,6 +21,7 @@ const ALL_MENU_ITEMS = [
   { key: "enrollment", label: "Enrollment", path: "/enrollment" },
   { key: "verification", label: "Verification", path: "/verification" },
   { key: "events", label: "Event History", path: "/events" },
+  { key: "calendar", label: "Calendar", path: "/calendar" },
   { key: "gateway", label: "Gateways", path: "/gateway" },
   { key: "billing", label: "Billing", path: "/billing" },
   { key: "integrations", label: "Integrations", path: "/integrations" },

@@ -19,10 +19,11 @@ export interface ToolbarCamera {
 /** The most tiles in view at once. */
 export const MAX_TILES = 4;
 
-const LAYOUTS: Array<{ preset: GridPreset; labelKey: string; icon: typeof Square }> = [
-  { preset: "1x1", labelKey: "liveView.layout1", icon: Square },
-  { preset: "2x1", labelKey: "liveView.layout2", icon: Columns2 },
-  { preset: "2x2", labelKey: "liveView.layout4", icon: LayoutGrid },
+/** `needs`: the cameras there must be before a layout is worth offering. */
+const LAYOUTS: Array<{ preset: GridPreset; labelKey: string; icon: typeof Square; needs: number }> = [
+  { preset: "1x1", labelKey: "liveView.layout1", icon: Square, needs: 1 },
+  { preset: "2x1", labelKey: "liveView.layout2", icon: Columns2, needs: 2 },
+  { preset: "2x2", labelKey: "liveView.layout4", icon: LayoutGrid, needs: 3 },
 ];
 
 interface Props {
@@ -49,6 +50,8 @@ const LiveCameraToolbar = memo(function LiveCameraToolbar({
   const byId = new Map(cameras.map((c) => [c.id, c]));
   const openCams = selectedIds.map((id) => byId.get(id)).filter((c): c is ToolbarCamera => !!c);
   const online = openCams.filter((c) => c.online).length;
+  // The one in use is always shown, whatever the cameras are now.
+  const layouts = LAYOUTS.filter((l) => l.needs <= cameras.length || l.preset === preset);
   const full = selectedIds.length >= MAX_TILES;
   const q = query.trim().toLowerCase();
   const listed = q ? cameras.filter((c) => `${c.name} ${c.location ?? ""}`.toLowerCase().includes(q)) : cameras;
@@ -140,7 +143,7 @@ const LiveCameraToolbar = memo(function LiveCameraToolbar({
       )}
 
       <div className="ml-auto flex items-center gap-2">
-        {LAYOUTS.map(({ preset: p, labelKey, icon: Icon }) => {
+        {layouts.length > 1 && layouts.map(({ preset: p, labelKey, icon: Icon }) => {
           const on = preset === p;
           return (
             <button

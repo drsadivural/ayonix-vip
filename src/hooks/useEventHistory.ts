@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useTenant } from "@/contexts/TenantContext";
 import { isOfflineMode, API_BASE } from "@/lib/offlineMode";
+import { isWithin, type DateBounds } from "@/lib/dateRange";
 import { photoUrl, signPhotoPath, storagePathOf } from "@/lib/eventPhotos";
 
 export interface RealEvent {
@@ -169,7 +170,11 @@ export function mapOfflineRow(row: any): RealEvent {
   };
 }
 
-export function useEventHistory() {
+/** The most events read at once from an offline server, which cannot read by date: the dates choose among them. */
+const OFFLINE_DATED = 1000;
+
+/** The company's events, newest first: all of them, or those of `bounds`. */
+export function useEventHistory(bounds: DateBounds | null = null) {
   const { currentTenant } = useTenant();
   const tenantId = currentTenant?.id ?? "";
   const [events, setEvents] = useState<RealEvent[]>([]);
@@ -177,6 +182,10 @@ export function useEventHistory() {
   const [hasMore, setHasMore] = useState(true);
   const [isLive, setIsLive] = useState(false);
   const offsetRef = useRef(0);
+  // Only the latest read counts: one begun for other dates is dropped.
+  const readRef = useRef(0);
+  const after = bounds?.from ?? null;
+  const before = bounds?.to ?? null;
 
   // ── Offline fetch ──
   const fetchEventsOffline = useCallback(async (reset = false) => {
@@ -185,24 +194,27 @@ export function useEventHistory() {
       setHasMore(true);
     }
     setLoading(true);
+    const read = ++readRef.current;
     try {
-      const limit = PAGE_SIZE;
+      const limit = after ? OFFLINE_DATED : PAGE_SIZE;
       const res = await fetch(`${API_BASE}/api/verification-logs?tenant_id=default&limit=${limit}`);
       if (!res.ok) throw new Error("Failed to fetch offline events");
       const data = await res.json();
-      const mapped = (data || []).map(mapOfflineRow);
+      if (read !== readRef.current) return;
+      const mapped = (data || []).map(mapOfflineRow)
+        .filter((e: RealEvent) => isWithin(e.timestamp, after && before ? { from: after, to: before } : null));
       if (reset) {
         setEvents(mapped);
       } else {
         setEvents((prev) => [...prev, ...mapped]);
       }
       offsetRef.current = mapped.length;
-      setHasMore(mapped.length === PAGE_SIZE);
+      setHasMore(!after && mapped.length === PAGE_SIZE);
     } catch (err) {
       console.error("[EventHistory] Offline fetch error:", err);
     }
-    setLoading(false);
-  }, []);
+    if (read === readRef.current) setLoading(false);
+  }, [after, before]);
 
   // ── Supabase fetch (online) ──
   const fetchEventsOnline = useCallback(async (reset = false) => {
@@ -212,15 +224,20 @@ export function useEventHistory() {
       setHasMore(true);
     }
     setLoading(true);
+    const read = ++readRef.current;
     const from = offsetRef.current;
     const to = from + PAGE_SIZE - 1;
 
-    const { data, error } = await supabase
+    let query = supabase
       .from("verification_logs")
       .select(EVENT_HISTORY_SELECT)
-      .eq("tenant_id", tenantId)
+      .eq("tenant_id", tenantId);
+    if (after) query = query.gte("created_at", after);
+    if (before) query = query.lt("created_at", before);
+    const { data, error } = await query
       .order("created_at", { ascending: false })
       .range(from, to);
+    if (read !== readRef.current) return;
 
     if (error) {
       console.error("[EventHistory] Fetch error:", error.message);
@@ -229,6 +246,7 @@ export function useEventHistory() {
     }
 
     const mapped = await withFreshPhotos((data || []).map(mapRow));
+    if (read !== readRef.current) return;
     if (reset) {
       setEvents(mapped);
     } else {
@@ -237,7 +255,7 @@ export function useEventHistory() {
     offsetRef.current = from + mapped.length;
     setHasMore(mapped.length === PAGE_SIZE);
     setLoading(false);
-  }, [tenantId]);
+  }, [tenantId, after, before]);
 
   const fetchEvents = isOfflineMode ? fetchEventsOffline : fetchEventsOnline;
 
@@ -265,6 +283,8 @@ export function useEventHistory() {
   }, [fetchEventsOffline]);
 
   // Realtime subscription (online only)
+  const datesRef = useRef(bounds);
+  datesRef.current = bounds;
   useEffect(() => {
     if (isOfflineMode || !tenantId) return;
 
@@ -279,6 +299,7 @@ export function useEventHistory() {
           filter: `tenant_id=eq.${tenantId}`,
         },
         async (payload) => {
+          if (!isWithin(payload.new.created_at ?? new Date().toISOString(), datesRef.current)) return;
           const { data } = await supabase
             .from("verification_logs")
             .select(EVENT_HISTORY_SELECT)
@@ -287,6 +308,7 @@ export function useEventHistory() {
 
           if (data) {
             const [mapped] = await withFreshPhotos([mapRow(data)]);
+            if (!isWithin(mapped.timestamp, datesRef.current)) return;
             setEvents((prev) => {
               if (prev.some((e) => e.id === mapped.id)) return prev;
               return [mapped, ...prev].slice(0, 500);

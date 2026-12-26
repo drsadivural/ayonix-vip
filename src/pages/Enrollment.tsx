@@ -13,6 +13,10 @@ import { API_BASE, isOfflineMode } from "@/lib/offlineMode";
 import { isCalibration, matchFloor } from "@/lib/calibration";
 import { occludedSearch } from "@/lib/occludedFaces";
 import { getSettings } from "@/stores/settingsStore";
+import { DateRangeFilter } from "@/components/dates/DateRangeFilter";
+import { useDateRangeParam } from "@/hooks/useDateRangeParam";
+import { isWithin } from "@/lib/dateRange";
+import { recordRun } from "@/lib/activityLog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import BatchEnrollDialog from "@/components/enrollment/BatchEnrollDialog";
@@ -81,13 +85,15 @@ const Enrollment = () => {
   // Each person's picture: looked up a few people at a time, shown as it comes.
   const thumbs = usePersonThumbnails(persons, currentTenant?.id ?? "");
 
-  // Search
+  // Search, and the days they were enrolled
+  const { range, bounds, setRange } = useDateRangeParam();
   const filteredPersons = useMemo(() => {
     let list = persons;
     if (photoMatchIds) {
       const idSet = new Set(photoMatchIds);
       list = list.filter(p => idSet.has(p.id));
     }
+    if (bounds) list = list.filter((p) => isWithin(p.created_at, bounds));
     if (!searchText.trim()) return list;
     const q = searchText.toLowerCase();
     return list.filter(p =>
@@ -96,7 +102,7 @@ const Enrollment = () => {
       (p.tags && p.tags.some(t => t.toLowerCase().includes(q))) ||
       p.status.toLowerCase().includes(q)
     );
-  }, [persons, searchText, photoMatchIds]);
+  }, [persons, searchText, photoMatchIds, bounds]);
 
   const allFilteredIds = useMemo(() => filteredPersons.map(p => p.id), [filteredPersons]);
 
@@ -188,6 +194,7 @@ const Enrollment = () => {
       if (error) throw error;
       const matchedIds = (data ?? []).map((r: any) => r.person_id as string);
       setPhotoMatchIds(matchedIds.length > 0 ? matchedIds : []);
+      void recordRun(currentTenant?.id, { kind: "photo_search", fileName: file.name, faces: 1, matched: matchedIds.length, details: { of: "people" } });
       if (matchedIds.length === 0) toast.info("No matching persons found");
     } catch (err: any) {
       toast.error(`Photo search failed: ${err.message}`);
@@ -249,8 +256,8 @@ const Enrollment = () => {
       </div>
 
       {/* Search bar */}
-      <div className="flex items-center gap-3">
-        <div className="relative flex-1 max-w-md">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-[14rem] max-w-md">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
           <input value={searchText} onChange={e => setSearchText(e.target.value)}
             placeholder="Search by name, ID, tag, status…"
@@ -261,6 +268,7 @@ const Enrollment = () => {
             </button>
           )}
         </div>
+        <DateRangeFilter value={range} onChange={setRange} label={t("dates.enrolled")} />
         <div className="flex items-center gap-2">
           <button onClick={() => photoSearchRef.current?.click()} disabled={photoSearching}
             className="flex items-center gap-2 px-3 py-2.5 text-xs border border-border rounded hover:bg-accent/20 transition-colors disabled:opacity-50">
@@ -276,6 +284,10 @@ const Enrollment = () => {
           )}
         </div>
       </div>
+
+      {!isLoading && persons.length > 0 && bounds && filteredPersons.length === 0 && (
+        <p className="py-8 text-center text-sm text-muted-foreground">{t("dates.none")}</p>
+      )}
 
       {/* Bulk Action Toolbar */}
       {hasSelection && (

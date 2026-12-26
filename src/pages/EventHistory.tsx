@@ -5,6 +5,9 @@ import type { CameraFace } from "@/hooks/useCameraFaces";
 import { EventFaceDialog } from "@/components/events/EventFaceDialog";
 import { RescanDialog } from "@/components/events/RescanDialog";
 import { PhotoSearchDialog, type PhotoSearchResult } from "@/components/events/PhotoSearchDialog";
+import { DateRangeFilter } from "@/components/dates/DateRangeFilter";
+import { useDateRangeParam } from "@/hooks/useDateRangeParam";
+import { isWithin } from "@/lib/dateRange";
 import { useI18n } from "@/contexts/I18nContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { isOfflineMode } from "@/lib/offlineMode";
@@ -59,7 +62,10 @@ const EventHistory = () => {
   const [viewing, setViewing] = useState<{ id: string; personId: string | null } | null>(null);
   const { t } = useI18n();
   const { hasPermission } = useAuth();
-  const { events, loading, hasMore, loadMore, isLive, applyRescan, tenantId } = useEventHistory();
+  const { range, bounds, setRange } = useDateRangeParam();
+  const { events, loading, hasMore, loadMore, isLive, applyRescan, tenantId } = useEventHistory(bounds);
+  // Past dates get no new events.
+  const liveNow = isLive && isWithin(new Date().toISOString(), bounds);
   const [rescanOpen, setRescanOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   // The events a searched face appears in; null: all events.
@@ -99,6 +105,7 @@ const EventHistory = () => {
   const filtered = useMemo(
     () =>
       listed.filter((e) => {
+        if (found && !isWithin(e.timestamp, bounds)) return false;
         if (filter !== "all" && e.eventType !== filter) return false;
         if (search) {
           const q = search.toLowerCase();
@@ -111,7 +118,7 @@ const EventHistory = () => {
         }
         return true;
       }),
-    [listed, filter, search],
+    [listed, filter, search, found, bounds],
   );
   // Each person's matches in one row, where their newest match is; a photo
   // search's events each in its own, most alike first.
@@ -143,8 +150,11 @@ const EventHistory = () => {
     { label: t("events.alerts"), value: "UNKNOWN" },
   ];
 
+  const today = new Date().toDateString();
   const formatTime = (iso: string) => {
     const d = new Date(iso);
+    // A time alone is today's; another day's event says which day.
+    if (d.toDateString() !== today) return d.toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   };
 
@@ -243,7 +253,7 @@ const EventHistory = () => {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          {isLive && (
+          {liveNow && (
             <div className="flex items-center gap-2 text-success text-xs font-medium">
               <Radio className="w-3.5 h-3.5 animate-pulse" />
               Live
@@ -291,8 +301,8 @@ const EventHistory = () => {
         </div>
       )}
 
-      <div className="flex items-center gap-4 opacity-0 animate-fade-in">
-        <div className="relative flex-1 max-w-sm">
+      <div className="flex flex-wrap items-center gap-4 opacity-0 animate-fade-in">
+        <div className="relative flex-1 min-w-[12rem] max-w-sm">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" strokeWidth={1.5} />
           <input
             placeholder={t("events.searchEvents")}
@@ -301,6 +311,7 @@ const EventHistory = () => {
             className="w-full bg-card border border-border rounded pl-10 pr-4 py-2.5 text-sm text-foreground focus:border-primary/50 focus:outline-none transition-colors"
           />
         </div>
+        <DateRangeFilter value={range} onChange={setRange} />
         <div className="flex gap-2">
           {filterButtons.map((f) => (
             <button
@@ -332,7 +343,7 @@ const EventHistory = () => {
 
         {!loading && rows.length === 0 && (
           <div className="px-6 py-16 text-center text-muted-foreground text-sm">
-            {found ? "No events with this face in this period" : "No events yet"}
+            {found ? "No events with this face in this period" : range ? t("dates.none") : "No events yet"}
           </div>
         )}
 

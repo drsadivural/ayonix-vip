@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { AlertCircle, ImageUp, Loader2, ScanFace, UserCheck, UserX, History } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
+import { recordRun } from "@/lib/activityLog";
 import { useTenant } from "@/contexts/TenantContext";
 import { useSettings } from "@/stores/settingsStore";
 import { isOfflineMode } from "@/lib/offlineMode";
@@ -223,6 +224,14 @@ export default function ImageVerificationPanel() {
   };
 
   const matched = faces.filter((f) => f.outcome?.status === "match").length;
+
+  // The photo read to the end is kept for the Calendar, once.
+  const recordedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!photo || busy || error || recordedRef.current === photo.url || faces.some((f) => !f.outcome)) return;
+    recordedRef.current = photo.url;
+    void recordRun(tenantId, { kind: "image", fileName: photo.name, faces: faces.length, matched });
+  }, [photo, busy, error, faces, matched, tenantId]);
   const pct = (v: number, of: number) => `${(v / of) * 100}%`;
 
   return (

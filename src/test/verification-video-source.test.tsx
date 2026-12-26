@@ -212,7 +212,9 @@ describe("Verification: video file", () => {
     renderAt("/verification");
     await screen.findByRole("tab", { name: "Live cameras" }, { timeout: 10_000 });
     expect(screen.getByTestId("live-camera-toolbar")).toBeVisible();
-    expect(screen.getByRole("button", { name: "2×2" })).toBeVisible();
+    // The computer's webcam alone: no layout for more is offered.
+    expect(screen.queryByRole("button", { name: "2×2" })).toBeNull();
+    expect(screen.getByRole("button", { name: /full screen/i })).toBeVisible();
     expect(screen.getByTestId("recognition-timeline")).toBeVisible();
     expect(screen.getByTestId("live-mode")).toBeVisible();
     act(() => tab("Video file").click());

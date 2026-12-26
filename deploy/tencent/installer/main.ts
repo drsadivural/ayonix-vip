@@ -17,6 +17,11 @@
  *   GET  /jobs/:id   the job: state (connecting, signing_in, checking,
  *                    installing or uninstalling, then succeeded or failed,
  *                    with failed_in), step, log (without the password or key)
+ *   POST /https      {url, method, headers, body}
+ *                    One HTTPS request to a server on the devices' network
+ *                    that has a certificate of its own (a VMS), which the
+ *                    functions' runtime cannot talk to: 200 {status, body,
+ *                    certificate}, or 502 {error} (https.ts)
  *
  * SSH is ssh2's, which Deno runs; its AES-GCM ciphers need a Node API Deno
  * lacks (setAutoPadding), so the AES-CTR ones with SHA-2 MACs are offered.
@@ -47,6 +52,7 @@ import {
   sudoRefusal,
   uninstallScript,
 } from "./installer.ts";
+import { httpsRequest, readHttpsAsk } from "./https.ts";
 
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const PORT = Number(Deno.env.get("INSTALLER_PORT") || "8092");
@@ -357,6 +363,15 @@ Deno.serve({ port: PORT, hostname: "0.0.0.0" }, async (req) => {
   }
   if (!authorized(req)) return reply({ error: "unauthorized" }, 401);
   if (url.pathname === "/jobs" && req.method === "POST") return await startJob(req);
+  if (url.pathname === "/https" && req.method === "POST") {
+    const ask = readHttpsAsk(await req.json().catch(() => null));
+    if ("error" in ask) return reply(ask, 400);
+    try {
+      return reply(await httpsRequest(ask));
+    } catch (e) {
+      return reply({ error: (e as Error).message || String(e) }, 502);
+    }
+  }
   const m = url.pathname.match(/^\/jobs\/([0-9a-f-]{36})$/);
   if (m && req.method === "GET") {
     const job = jobs.get(m[1]);

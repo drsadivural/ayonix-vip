@@ -57,6 +57,7 @@ const ru: Record<string, string> = {
 
   "nav.dashboard": "Панель", "nav.cameras": "Камеры", "nav.enrollment": "Регистрация", "nav.verification": "Верификация",
   "nav.eventHistory": "История событий", "nav.billing": "Биллинг", "nav.integrations": "Интеграции", "nav.watchlist": "Список наблюдения",
+  "nav.calendar": "Календарь",
   "nav.settings": "Настройки", "nav.gateways": "Шлюзы", "nav.gateway": "Шлюз",
   "nav.pipelineConfig": "Настройки конвейера", "nav.models": "Модели", "nav.evaluation": "Оценка",
   "nav.index": "Индекс", "nav.pipelineAudit": "Аудит конвейера", "nav.tenants": "Арендаторы",

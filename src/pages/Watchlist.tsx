@@ -9,12 +9,20 @@ import {
 import { useWatchlist, useRemoveWatchlistItem, type WatchlistItem } from "@/hooks/useWatchlist";
 import WatchlistDialog from "@/components/watchlist/WatchlistDialog";
 import AlertLogsDrawer from "@/components/watchlist/AlertLogsDrawer";
+import { DateRangeFilter } from "@/components/dates/DateRangeFilter";
+import { useDateRangeParam } from "@/hooks/useDateRangeParam";
+import { isWithin } from "@/lib/dateRange";
+import { useI18n } from "@/contexts/I18nContext";
 import { toast } from "sonner";
 
 const channelIcon: Record<string, any> = { email: Mail, http: Globe, whatsapp: MessageSquare };
 
 export default function WatchlistPage() {
+  const { t } = useI18n();
   const { data: items = [], isLoading } = useWatchlist();
+  const { range, bounds, setRange } = useDateRangeParam();
+  // Added in the chosen days, or alerted in them.
+  const shown = bounds ? items.filter((i) => isWithin(i.created_at, bounds) || isWithin(i.last_alert_sent_at, bounds)) : items;
   const remove = useRemoveWatchlistItem();
   const [editing, setEditing] = useState<WatchlistItem | null>(null);
   const [logsFor, setLogsFor] = useState<string | null>(null);
@@ -29,11 +37,12 @@ export default function WatchlistPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-3xl tracking-tight">Watchlist</h1>
           <p className="text-sm text-muted-foreground mt-1">Per-person alert rules with independent channels and cooldowns.</p>
         </div>
+        {items.length > 0 && <DateRangeFilter value={range} onChange={setRange} label={t("dates.addedOrAlerted")} />}
       </div>
 
       {isLoading ? (
@@ -43,6 +52,8 @@ export default function WatchlistPage() {
           <Eye className="w-10 h-10 mx-auto mb-3 text-muted-foreground" />
           <p className="text-muted-foreground">No watched persons yet. Go to <span className="text-foreground">Enrollment</span> and click "Watch" on a person to start.</p>
         </div>
+      ) : shown.length === 0 ? (
+        <p className="py-8 text-center text-sm text-muted-foreground">{t("dates.none")}</p>
       ) : (
         <div className="border border-border rounded-lg overflow-hidden bg-card/30">
           <div className="overflow-x-auto">
@@ -61,7 +72,7 @@ export default function WatchlistPage() {
                 </tr>
               </thead>
               <tbody>
-                {items.map((item) => (
+                {shown.map((item) => (
                   <tr key={item.id} className="border-t border-border/40 hover:bg-muted/20">
                     <td className="px-4 py-3 font-medium">{item.person?.display_name || "—"} {item.person?.surname}</td>
                     <td className="px-4 py-3 text-xs text-muted-foreground font-mono">{item.person_id.slice(0, 8)}…</td>

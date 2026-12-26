@@ -5,6 +5,7 @@ import type { CameraRow } from "@/hooks/useCameras";
 import { getStreamMjpegUrl, isOfflineMode } from "@/lib/offlineMode";
 import { RelayPlayer } from "./RelayPlayer";
 import { isEdgeCamera } from "@/lib/cameraStatus";
+import { GridSizePicker, fittingSize, sizesFor } from "./GridSizePicker";
 
 type StreamMode = "auto" | "lan" | "relay";
 
@@ -133,7 +134,7 @@ const StreamCell = ({
 
 export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
   const { t } = useI18n();
-  const [layout, setLayout] = useState<Layout>(4);
+  const [chosen, setLayout] = useState<Layout>(4);
   const [page, setPage] = useState(0);
   const [maximizedId, setMaximizedId] = useState<string | null>(null);
 
@@ -160,6 +161,9 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
     [cameras],
   );
 
+  // Only grids these cameras fill: one camera has no 2x2.
+  const offered = sizesFor(LAYOUTS, streamable.length);
+  const layout = fittingSize(chosen, offered);
   const totalPages = Math.max(1, Math.ceil(streamable.length / layout));
   useEffect(() => {
     if (page >= totalPages) setPage(0);
@@ -208,19 +212,7 @@ export const LiveGrid = ({ cameras, onClose }: LiveGridProps) => {
               <Cloud className="w-3 h-3" strokeWidth={1.5} /> Relay
             </div>
           )}
-          {LAYOUTS.map(n => (
-            <button
-              key={n}
-              onClick={() => { setLayout(n); setMaximizedId(null); }}
-              className={`px-3 py-1.5 text-xs rounded border transition-all ${
-                layout === n
-                  ? "border-primary bg-primary/10 text-primary"
-                  : "border-border text-muted-foreground hover:border-primary/30"
-              }`}
-            >
-              {n === 1 ? "1×1" : n === 4 ? "2×2" : n === 9 ? "3×3" : "4×4"}
-            </button>
-          ))}
+          {offered.length > 1 && <GridSizePicker offered={offered} value={layout} onChange={(n) => { setLayout(n); setPage(0); setMaximizedId(null); }} squares={(n) => Math.sqrt(n)} testId="live-grid-size" />}
           {totalPages > 1 && (
             <div className="flex items-center gap-2 ml-3">
               <button onClick={() => setPage(p => Math.max(0, p - 1))} disabled={page === 0}

@@ -29,6 +29,7 @@ import { AlertCircle, Loader2, Camera, Play, Pause, SkipForward, SkipBack, Uploa
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useI18n } from "@/contexts/I18nContext";
+import { recordRun } from "@/lib/activityLog";
 import { useTenant } from "@/contexts/TenantContext";
 import { isOfflineMode } from "@/lib/offlineMode";
 import { useSettings } from "@/stores/settingsStore";
@@ -1008,6 +1009,37 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     }
     return { matched, none, pending, total: rows.length };
   }, [rows]);
+
+  // Kept for the Calendar, once a video: when it is processed, or, played
+  // without that, when it has played to its end, or gives way to another.
+  const runRef = useRef<{ url: string; name: string; recorded: boolean; faces: number; matched: number; seconds: number } | null>(null);
+  const recordVideo = useCallback((whole: boolean) => {
+    const run = runRef.current;
+    if (!run || run.recorded || (!whole && run.faces === 0)) return;
+    run.recorded = true;
+    void recordRun(tenantId, { kind: "video", fileName: run.name, faces: run.faces, matched: run.matched, details: { seconds: Math.round(run.seconds), whole } });
+  }, [tenantId]);
+  const recordRef = useRef(recordVideo);
+  recordRef.current = recordVideo;
+  useEffect(() => {
+    if (!video) return;
+    if (runRef.current?.url !== video.url) {
+      recordVideo(false);
+      runRef.current = { url: video.url, name: video.name, recorded: false, faces: 0, matched: 0, seconds: 0 };
+    }
+    // Clear empties the list, not what was found.
+    if (summary.total > 0) Object.assign(runRef.current!, { faces: summary.total, matched: summary.matched });
+    if (duration > 0) runRef.current!.seconds = duration;
+    if (isPrepared) recordVideo(true);
+  }, [video, summary, duration, isPrepared, recordVideo]);
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!video || !el) return;
+    const onEnded = () => { if (!preparingRef.current) recordRef.current(true); };
+    el.addEventListener("ended", onEnded);
+    return () => el.removeEventListener("ended", onEnded);
+  }, [video]);
+  useEffect(() => () => recordRef.current(false), []);
 
   // The result whose appearances are listed (Detections): the one chosen, or
   // else the first person recognised, or the first face.

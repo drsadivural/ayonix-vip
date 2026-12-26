@@ -132,6 +132,14 @@ beforeEach(() => {
 });
 
 describe("the Alerts page", () => {
+  it("asks for the alerts of days chosen on the calendar", async () => {
+    h.alerts = sample();
+    renderAt("/alerts?from=2026-12-10&to=2026-12-12");
+    await waitFor(() => expect(listCalls().length).toBeGreaterThan(0));
+    expect(listCalls().at(-1)).toMatchObject({ p_since: new Date(2026, 11, 10).toISOString(), p_until: new Date(2026, 11, 13).toISOString() });
+    expect(screen.getByTestId("date-filter")).toHaveTextContent("2026");
+  });
+
   it("shows the figures, the inbox and the newest alert, as the design does", async () => {
     renderAt();
     expect(screen.getByRole("heading", { level: 1, name: "Alerts" })).toBeInTheDocument();

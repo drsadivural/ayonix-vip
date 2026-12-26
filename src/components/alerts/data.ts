@@ -5,6 +5,7 @@
  * given to, and what people do with it. Live: the page follows changes as
  * they happen, and runs the device check while it is open.
  */
+import type { DateBounds } from "@/lib/dateRange";
 import { useEffect, useMemo, useRef } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -80,6 +81,8 @@ export interface AlertAssignee {
 
 export interface AlertFilters {
   range: AlertRange;
+  /** Chosen days, instead of the range: only the alerts of those days. */
+  dates?: DateBounds | null;
   status: AlertStatus | null;
   severity: AlertSeverity | null;
   cameraId: string | null;
@@ -101,6 +104,10 @@ export function sinceFor(range: AlertRange, now = Date.now()): string | null {
   const ms = RANGE_MS[range];
   return ms === null ? null : new Date(now - ms).toISOString();
 }
+
+/** The time asked for: the chosen days, or from the range on. An older server knows no end, so it is sent only when there is one. */
+const timeArgs = (range: AlertRange, dates?: DateBounds | null) =>
+  dates ? { p_since: dates.from, p_until: dates.to } : { p_since: sinceFor(range) };
 
 // The alert functions and tables are newer than the generated database types.
 interface Untyped {
@@ -130,12 +137,12 @@ function useTenantId(): string {
 }
 
 /** The figures above the inbox. */
-export function useAlertSummary(range: AlertRange) {
+export function useAlertSummary(range: AlertRange, dates: DateBounds | null = null) {
   const tenantId = useTenantId();
   return useQuery({
-    queryKey: ["alerts", "summary", tenantId, range],
+    queryKey: ["alerts", "summary", tenantId, range, dates],
     queryFn: async () => {
-      const rows = await rpc<AlertSummary[]>("alert_summary", { p_tenant: tenantId, p_since: sinceFor(range) });
+      const rows = await rpc<AlertSummary[]>("alert_summary", { p_tenant: tenantId, ...timeArgs(range, dates) });
       const r = rows?.[0];
       return {
         total: Number(r?.total ?? 0),
@@ -159,7 +166,7 @@ export function useAlertList(filters: AlertFilters) {
     queryFn: ({ pageParam }) =>
       rpc<AlertRow[]>("alert_list", {
         p_tenant: tenantId,
-        p_since: sinceFor(filters.range),
+        ...timeArgs(filters.range, filters.dates),
         p_status: filters.status,
         p_severity: filters.severity,
         p_camera: filters.cameraId,

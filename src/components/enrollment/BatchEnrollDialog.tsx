@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
+import { recordRun } from "@/lib/activityLog";
 import { useTenant } from "@/contexts/TenantContext";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -170,6 +171,10 @@ export default function BatchEnrollDialog({ open, onOpenChange }: Props) {
 
     const s = result.summary;
     if (s) {
+      void recordRun(tenantId, {
+        kind: "batch_enrol", matched: s.totalNewEnrollments + s.totalMerged,
+        details: { photos: result.results.length, enrolled: s.totalNewEnrollments, merged: s.totalMerged, skipped: s.totalSkipped + s.totalNotProcessed, failed: s.totalFailed, stopped },
+      });
       const problems = s.totalSkipped + s.totalFailed + s.totalNotProcessed;
       toast.success(
         `Batch ${stopped ? "stopped" : "complete"}: ${s.totalNewEnrollments} new, ${s.totalMerged} merged, ${problems} skipped/failed`,

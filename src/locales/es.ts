@@ -56,6 +56,7 @@ const es: Record<string, string> = {
 
   "nav.dashboard": "Panel", "nav.cameras": "Cámaras", "nav.enrollment": "Inscripción", "nav.verification": "Verificación",
   "nav.eventHistory": "Historial de eventos", "nav.billing": "Facturación", "nav.integrations": "Integraciones", "nav.watchlist": "Lista de vigilancia",
+  "nav.calendar": "Calendario",
   "nav.settings": "Configuración", "nav.gateways": "Puertas de enlace", "nav.gateway": "Puerta de enlace",
   "nav.pipelineConfig": "Config. del pipeline", "nav.models": "Modelos", "nav.evaluation": "Evaluación",
   "nav.index": "Índice", "nav.pipelineAudit": "Auditoría del pipeline", "nav.tenants": "Inquilinos",

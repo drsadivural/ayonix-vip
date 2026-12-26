@@ -36,6 +36,8 @@ import {
   type AlertStatus,
 } from "@/components/alerts/data";
 import { kindTitles, useAlertsText } from "@/components/alerts/strings";
+import { DateRangeFilter } from "@/components/dates/DateRangeFilter";
+import { boundsOf, rangeOf } from "@/lib/dateRange";
 import AlertsSettings from "./AlertsSettings";
 
 const RANGES: AlertRange[] = ["hour", "day", "week", "month", "all"];
@@ -60,6 +62,11 @@ function AlertsView() {
   const [params, setParams] = useSearchParams();
 
   const range = pick(params.get("range"), RANGES) ?? "day";
+  // Days chosen on the calendar, instead of the range.
+  const fromDay = params.get("from");
+  const toDay = params.get("to");
+  const days = useMemo(() => rangeOf(fromDay, toDay), [fromDay, toDay]);
+  const dates = useMemo(() => boundsOf(days), [days]);
   const status = pick(params.get("status"), STATUSES);
   const severity = pick(params.get("severity"), SEVERITIES);
   const cameraId = params.get("camera");
@@ -99,10 +106,10 @@ function AlertsView() {
   }, [query, text.locale]);
 
   const filters: AlertFilters = useMemo(
-    () => ({ range, status, severity, cameraId, query, kinds }),
-    [range, status, severity, cameraId, query, kinds],
+    () => ({ range, dates, status, severity, cameraId, query, kinds }),
+    [range, dates, status, severity, cameraId, query, kinds],
   );
-  const summary = useAlertSummary(range);
+  const summary = useAlertSummary(range, dates);
   const list = useAlertList(filters);
   const alerts = useFlatAlerts(list.data?.pages);
 
@@ -149,13 +156,13 @@ function AlertsView() {
             <BellRing className="h-4 w-4" strokeWidth={1.5} aria-hidden />
             {text("notifications")}
           </Link>
-          <Select value={range} onValueChange={(v) => update({ range: v === "day" ? null : v, alert: null })}>
+          <Select value={days ? "" : range} onValueChange={(v) => update({ range: v === "day" ? null : v, from: null, to: null, alert: null })}>
             <SelectTrigger
               aria-label={text("rangeLabel")}
               className="h-10 w-56 justify-start gap-2 rounded border-border bg-card px-3 text-sm shadow-sm [&>span]:flex-1 [&>span]:text-start"
             >
               <CalendarDays className="h-4 w-4 shrink-0 text-muted-foreground" strokeWidth={1.5} aria-hidden />
-              <SelectValue />
+              <SelectValue placeholder="—" />
             </SelectTrigger>
             <SelectContent>
               {RANGES.map((r) => (
@@ -163,6 +170,7 @@ function AlertsView() {
               ))}
             </SelectContent>
           </Select>
+          <DateRangeFilter value={days} onChange={(r) => update({ from: r?.from ?? null, to: r?.to ?? null, alert: null })} />
         </div>
       </header>
 

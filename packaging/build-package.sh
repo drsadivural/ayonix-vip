@@ -210,7 +210,7 @@ cp -R "$SRC/deploy/tencent/supabase/functions/." "$FN_SRC/"
 cp -R "$SRC/supabase/functions/." "$FN_SRC/"
 mkdir -p "$WORK/relay-src" "$WORK/installer-src"
 cp "$SRC/deploy/tencent/relay/main.ts" "$SRC/deploy/tencent/relay/relay.ts" "$WORK/relay-src/"
-cp "$SRC/deploy/tencent/installer/main.ts" "$SRC/deploy/tencent/installer/installer.ts" "$WORK/installer-src/"
+cp "$SRC/deploy/tencent/installer/main.ts" "$SRC/deploy/tencent/installer/installer.ts" "$SRC/deploy/tencent/installer/https.ts" "$WORK/installer-src/"
 deno_bundle() {
   # deno_bundle <input under $WORK> <output under $WORK> [extra flags]
   local input="$1" output="$2"
