@@ -394,7 +394,6 @@ function FaceResult({ face, selected, onSelect, onOpenEvent, t }: {
                 </div>
                 <div className="text-xs text-muted-foreground">
                   {t("verifyImage.enrolledMatch")} · <span className="text-success">{Math.round(match.confidence * 100)}%</span>
-                  {match.cosine != null && <span className="ml-2 font-mono">cos {match.cosine.toFixed(3)}</span>}
                 </div>
               </div>
             </div>
