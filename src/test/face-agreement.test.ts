@@ -151,9 +151,18 @@ describe("following a named face", () => {
   });
 
   it("follows a face with no name there, and a named face that moved a little", () => {
-    expect(assignFaces([seen({ status: "nomatch" })], [nearby], 1.5)).toEqual([0]);
+    expect(assignFaces([{ seenAt: [{ t: 1, box: box(100, 100) }], outcome: { status: "noface" } }], [nearby], 1.5)).toEqual([0]);
+    expect(assignFaces([seen({ status: "nomatch" })], [box(150, 100)], 1.5)).toEqual([0]);
     expect(assignFaces([{ seenAt: [{ t: 1, box: box(100, 100) }] }], [nearby], 1.5)).toEqual([0]);
     expect(assignFaces([seen(sadi)], [box(150, 100)], 1.5)).toEqual([0]);
+  });
+});
+
+describe("a face the server found no one for", () => {
+  it("keeps its No match on the face, not on the shirt below it", () => {
+    const box = (x: number, y: number, w = 100): Box => ({ x, y, width: w, height: w });
+    const shirt = box(100, 260); // a box the detector put a face and a half lower
+    expect(assignFaces([{ seenAt: [{ t: 1, box: box(100, 100) }], outcome: { status: "nomatch" } }], [shirt], 1.5)).toEqual([-1]);
   });
 });
 

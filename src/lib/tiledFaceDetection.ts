@@ -20,12 +20,16 @@ export interface FaceBox {
   score: number;
   /** Found in the whole photo, or only up close in a tile. */
   source?: "photo" | "tile";
+  /** The detector's face points (eyes, nose, mouth, ears), in the photo's pixels. */
+  keypoints?: { x: number; y: number }[];
 }
 
 /** What the detector returns (MediaPipe's FaceDetector.detect). */
 interface Detection {
   boundingBox?: { originX: number; originY: number; width: number; height: number };
   categories?: { score: number }[];
+  /** Normalised to the image the detector looked at. */
+  keypoints?: { x: number; y: number }[];
 }
 export interface FaceDetectorLike {
   detect(image: HTMLCanvasElement): { detections?: Detection[] };
@@ -119,13 +123,20 @@ function boxesOf(
   scale: number,
   minScore: number,
   source: FaceBox["source"],
+  /** The size of the image looked at, in its own pixels (for the face points). */
+  seenW = 0,
+  seenH = 0,
 ): FaceBox[] {
   const out: FaceBox[] = [];
   for (const d of result.detections ?? []) {
     const bb = d.boundingBox;
     const score = d.categories?.[0]?.score ?? 0;
     if (!bb || score < minScore || bb.width <= 0 || bb.height <= 0) continue;
-    out.push({ x: offsetX + bb.originX * scale, y: offsetY + bb.originY * scale, width: bb.width * scale, height: bb.height * scale, score, source });
+    const keypoints =
+      d.keypoints?.length && seenW > 0 && seenH > 0
+        ? d.keypoints.map((k) => ({ x: offsetX + k.x * seenW * scale, y: offsetY + k.y * seenH * scale }))
+        : undefined;
+    out.push({ x: offsetX + bb.originX * scale, y: offsetY + bb.originY * scale, width: bb.width * scale, height: bb.height * scale, score, source, ...(keypoints ? { keypoints } : {}) });
   }
   return out;
 }
@@ -212,8 +223,11 @@ export type LookAt = (tile: Tile | null) => FaceBox[];
  * first of the thresholds that finds any face. The tiles add the faces they
  * are sure of. With `confirm` (a face check), a face below SURE_TILE_SCORE
  * must pass it: one found up close always, one in the whole photo when a
- * surer face shows what the photo's faces look like. Faces smaller than
- * `minFace` pixels (too small to recognise anyone by) are left out.
+ * surer face shows what the photo's faces look like. With `confirmAll`,
+ * every face must pass it, however sure the detector is (a live picture,
+ * where a box on a wall or between two people must never be shown); without
+ * a check to run, only faces of SURE_TILE_SCORE are kept then. Faces smaller
+ * than `minFace` pixels (too small to recognise anyone by) are left out.
  */
 export function findFaces(
   width: number,
@@ -224,7 +238,8 @@ export function findFaces(
     minFace = 20,
     levels = ZOOM_LEVELS,
     confirm,
-  }: { thresholds?: number[]; minFace?: number; levels?: number[]; confirm?: (face: FaceBox) => boolean } = {},
+    confirmAll = false,
+  }: { thresholds?: number[]; minFace?: number; levels?: readonly number[]; confirm?: (face: FaceBox) => boolean; confirmAll?: boolean } = {},
 ): { faces: FaceBox[]; views: number; threshold: number } {
   const big = (f: FaceBox) => Math.min(f.width, f.height) >= minFace;
   const lowest = Math.min(...thresholds);
@@ -257,8 +272,10 @@ export function findFaces(
   const anySure = candidates.some((f) => f.score >= SURE_TILE_SCORE);
   const verdicts = new Map<FaceBox, boolean>();
   const passes = (f: FaceBox, sure: number) => {
-    if (f.score >= sure || !confirm) return true;
-    if (f.source === "photo" && !anySure) return true;
+    if (confirmAll && !confirm) return f.score >= SURE_TILE_SCORE;
+    if (!confirm) return true;
+    if (!confirmAll && f.score >= sure) return true;
+    if (!confirmAll && f.source === "photo" && !anySure) return true;
     let ok = verdicts.get(f);
     if (ok === undefined) {
       try {
@@ -297,13 +314,19 @@ export function detectFacesTiled(
   {
     findFace,
     ...options
-  }: { thresholds?: number[]; minFace?: number; levels?: number[]; findFace?: (crop: HTMLCanvasElement) => CropBox | null } = {},
+  }: {
+    thresholds?: number[];
+    minFace?: number;
+    levels?: readonly number[];
+    confirmAll?: boolean;
+    findFace?: (crop: HTMLCanvasElement) => CropBox | null;
+  } = {},
 ): TiledResult {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const tile = document.createElement("canvas");
   const ctx = tile.getContext("2d");
   const look: LookAt = (t) => {
-    if (!t) return boxesOf(detector.detect(photo), 0, 0, 1, 0, "photo");
+    if (!t) return boxesOf(detector.detect(photo), 0, 0, 1, 0, "photo", photo.width, photo.height);
     if (!ctx) return [];
     const px = Math.min(t.size, TILE_PIXELS);
     if (tile.width !== px) {
@@ -311,7 +334,7 @@ export function detectFacesTiled(
       tile.height = px;
     }
     ctx.drawImage(photo, t.x, t.y, t.size, t.size, 0, 0, px, px);
-    return boxesOf(detector.detect(tile), t.x, t.y, t.size / px, 0, "tile");
+    return boxesOf(detector.detect(tile), t.x, t.y, t.size / px, 0, "tile", px, px);
   };
   const confirm = findFace
     ? (f: FaceBox) => {

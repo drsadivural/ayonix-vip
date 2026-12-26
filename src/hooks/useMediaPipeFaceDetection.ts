@@ -21,12 +21,30 @@ import { useRef, useCallback, useEffect, useState } from "react";
 import type { FaceDetector, FaceLandmarker, ObjectDetector } from "@mediapipe/tasks-vision";
 import type { DetectedFace, NormalizedBBox, FaceLandmarks, FaceValidationResult } from "@/types/verification";
 import { FaceTracker } from "@/lib/faceProcessing";
-import { getOrCreateDetector, getOrCreateFaceLandmarker, resetDetectorPromise, resetLandmarkerPromise } from "@/lib/preloader";
+import {
+  getOrCreateDetector,
+  getOrCreateFaceLandmarker,
+  getOrCreateImageDetector,
+  getOrCreateImageLandmarker,
+  resetDetectorPromise,
+  resetLandmarkerPromise,
+} from "@/lib/preloader";
+import { affordableLevels, detectFacesTiled, landmarksBox, type FaceBox } from "@/lib/tiledFaceDetection";
 import { validateFace, applyNMS } from "@/lib/faceValidation";
 import { getSettings } from "@/stores/settingsStore";
 import { RoiFlowTracker, shiftBBox, shiftLandmarks } from "@/lib/roiOpticalFlow";
 import { FaceLandmarkPipeline } from "@/lib/faceLandmarkPipeline";
-import { DETECTOR_EVERY_MS, PERSON_EVERY_MS, facesMissing, facesToHold, passInterval, poseFromMatrix } from "@/lib/liveFaces";
+import {
+  LIVE_LEVEL_CHOICES,
+  LIVE_LOOK_MS,
+  LIVE_MIN_FACE_PX,
+  PERSON_EVERY_MS,
+  facesMissing,
+  facesToHold,
+  lookDue,
+  passInterval,
+  poseFromMatrix,
+} from "@/lib/liveFaces";
 import { TrackIdentities } from "@/lib/trackIdentities";
 import { PersonTracker } from "@/lib/personTracker";
 import { lookBelowFace, lookOfBody, personBoxes, snapshotOf, type Snapshot } from "@/lib/personAppearance";
@@ -137,6 +155,19 @@ function toDetectedFace(
   };
 }
 
+/** A face the tiled look found (in the frame's pixels), as a detected face. */
+function fromFaceBox(f: FaceBox, idx: number, vw: number, vh: number): DetectedFace {
+  return toDetectedFace(
+    {
+      boundingBox: { originX: f.x, originY: f.y, width: f.width, height: f.height },
+      keypoints: f.keypoints?.map((k) => ({ x: k.x / vw, y: k.y / vh })),
+    },
+    idx,
+    vw,
+    vh,
+  );
+}
+
 export function useMediaPipeFaceDetection(
   videoRef: React.RefObject<HTMLVideoElement | null>,
   options: UseMediaPipeFaceDetectionOptions = {}
@@ -156,6 +187,18 @@ export function useMediaPipeFaceDetection(
   const rawFacesRef = useRef<DetectedFace[]>([]);      // ALL raw detections + validation info (for debug overlay)
   const detectorRef = useRef<FaceDetector | null>(null);
   const landmarkerRef = useRef<FaceLandmarker | null>(null);
+  /**
+   * The look for faces the mesh model does not follow: a still-image detector
+   * over the frame and closer views of it, and a still-image face mesh that
+   * every face it finds must pass (a box on a wall or between two people is
+   * never shown). Loaded in the background; until then the video detector looks.
+   */
+  const wideDetectorRef = useRef<FaceDetector | null>(null);
+  const checkMeshRef = useRef<FaceLandmarker | null>(null);
+  const frameRef = useRef<HTMLCanvasElement | null>(null);
+  /** What one view of a look costs here (smoothed), which sets how closely a look can look. */
+  const msPerViewRef = useRef<number>(0);
+  const looksRef = useRef<number>(0);
   const trackerRef = useRef(new FaceTracker());
   const flowRef = useRef(new RoiFlowTracker());
   const pipelineRef = useRef(new FaceLandmarkPipeline());
@@ -204,6 +247,17 @@ export function useMediaPipeFaceDetection(
               resetLandmarkerPromise();
               console.warn("[MediaPipe] FaceLandmarker unavailable; using detector fallback:", e);
             });
+          // The still-image detector and face check, for small and far-off faces.
+          getOrCreateImageDetector(0.3)
+            .then((d) => {
+              if (!cancelled) wideDetectorRef.current = d;
+            })
+            .catch((e) => console.warn("[MediaPipe] still-image detector unavailable; small faces are not looked for:", e));
+          getOrCreateImageLandmarker()
+            .then((m) => {
+              if (!cancelled) checkMeshRef.current = m;
+            })
+            .catch((e) => console.warn("[MediaPipe] face check unavailable; only sure detections are shown:", e));
           // The person detector, in its own chunk; without it, faces are still
           // followed, and people found again by face position and looks.
           import("@/lib/personDetector")
@@ -255,18 +309,49 @@ export function useMediaPipeFaceDetection(
         return pose ? { ...face, pose } : face;
       });
 
-      // The detector, for faces the mesh model does not follow. It looks when
-      // the mesh model has no one, when it has lost a face since the last
-      // pass, and twice a second besides.
+      // The detector, for faces the mesh model does not follow: small and
+      // far-off ones. It looks twice a second, and soon after the mesh model
+      // loses a face; in between, the faces it found are held and moved with
+      // the picture. It looks at the whole frame and closer views of it, as
+      // closely as this computer affords, and every face it finds must pass
+      // the face check, so nothing but a face gets a box.
       const meshLost = meshFaces.length < meshCountRef.current;
       meshCountRef.current = meshFaces.length;
       let detectorFaces: DetectedFace[] = [];
-      if (meshFaces.length === 0 || meshLost || t0 - detectorAtRef.current >= DETECTOR_EVERY_MS) {
+      if (lookDue(t0, detectorAtRef.current, meshLost)) {
         detectorAtRef.current = t0;
-        const results = detector.detectForVideo(video, t0);
-        detectorFaces = (results?.detections || [])
-          .slice(0, limit)
-          .map((d, i) => toDetectedFace(d, i, vw, vh));
+        const wide = wideDetectorRef.current;
+        const frame = wide && vw > 0 && vh > 0 ? (frameRef.current ??= document.createElement("canvas")) : null;
+        const fctx = frame?.getContext("2d");
+        if (wide && frame && fctx) {
+          if (frame.width !== vw || frame.height !== vh) {
+            frame.width = vw;
+            frame.height = vh;
+          }
+          fctx.drawImage(video, 0, 0, vw, vh);
+          const check = checkMeshRef.current;
+          const findFace = check ? (crop: HTMLCanvasElement) => landmarksBox(check.detect(crop).faceLandmarks[0]) : undefined;
+          const levels = affordableLevels(vw, vh, msPerViewRef.current, LIVE_LOOK_MS, LIVE_LEVEL_CHOICES);
+          const { faces: found, views, ms } = detectFacesTiled(frame, wide, {
+            findFace,
+            levels,
+            confirmAll: true,
+            minFace: LIVE_MIN_FACE_PX,
+          });
+          // The first look warms the models up; its time says nothing.
+          if (looksRef.current++ > 0) {
+            const perView = ms / Math.max(1, views);
+            msPerViewRef.current = msPerViewRef.current ? msPerViewRef.current * 0.7 + perView * 0.3 : perView;
+          }
+          detectorFaces = found.slice(0, limit).map((f, i) => fromFaceBox(f, i, vw, vh));
+        } else {
+          // Until the still-image models load: the video detector, its sure faces only.
+          const results = detector.detectForVideo(video, t0);
+          detectorFaces = (results?.detections || [])
+            .filter((d) => (d.categories?.[0]?.score ?? 0) >= 0.7)
+            .slice(0, limit)
+            .map((d, i) => toDetectedFace(d, i, vw, vh));
+        }
       }
       const raw = [...meshFaces, ...facesMissing(detectorFaces, meshFaces)].slice(0, limit);
       lastDetectRef.current = t0;

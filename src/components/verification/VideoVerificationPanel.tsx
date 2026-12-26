@@ -3,10 +3,10 @@
  * Play a video from this computer and recognise the faces in it against the
  * enrolled gallery.
  *
- * While it plays, every face in the frame is looked for twice a second — the
- * whole frame, then closer views of it (lib/tiledFaceDetection), so faces far
- * from the camera are found too — and a paused frame, or Capture Frame, is
- * looked at more closely still. Each face is followed from look to look
+ * While it plays, every face in the frame is looked for several times a second with a
+ * detector that finds every face of a crowd (lib/crowdFaces; where it cannot
+ * load, MediaPipe's, looking at the frame in closer and closer tiles) and a
+ * paused frame, or Capture Frame, is looked at more closely still. Each face is followed from look to look
  * (lib/videoFaceTracks) and drawn on the video with what recognition said
  * about it. A face is sent to the server once — the same detect→embed→
  * identify pipeline as a camera, so a non-face is dropped and a stranger
@@ -29,8 +29,9 @@ import { useSettings } from "@/stores/settingsStore";
 import { getOrCreateImageDetector, getOrCreateImageLandmarker, warmupRecognitionPipeline } from "@/lib/preloader";
 import { affordableLevels, detectFacesTiled, landmarksBox, ZOOM_LEVELS, type FaceBox } from "@/lib/tiledFaceDetection";
 import { identifyCrop, pictureOf, type CropFace, type VerifyOutcome } from "@/lib/videoVerify";
+import { affordableSide, getCrowdDetector, lookSize, STILL_SIDE, SURE_FACE_SCORE, type CrowdDetector } from "@/lib/crowdFaces";
 import { matchFloor, type Calibration } from "@/lib/calibration";
-import { assignFaces, boxAt, cosine, FaceGroups, HOLD_S, lookGap, rowsFrom, shownAt, withSighting, worthRetrying, type Box, type FaceRow, type FaceTrack } from "@/lib/videoFaceTracks";
+import { assignFaces, boxAt, cosine, FaceGroups, HOLD_S, isDrawn, lookGap, nextToRecognise, rowsFrom, shownAt, withSighting, worthRetrying, type Box, type FaceRow, type FaceTrack } from "@/lib/videoFaceTracks";
 import { drawVideoFaces, type OverlayFace } from "@/lib/videoFaceOverlay";
 import { computeContainMapping } from "@/lib/videoCoordMapper";
 import { categoryOf } from "@/lib/matchAlerts";
@@ -47,27 +48,61 @@ import type { ObjectDetector } from "@mediapipe/tasks-vision";
 const getDetector = () => getOrCreateImageDetector(0.3);
 
 /**
- * How often faces are looked for while the video plays: twice a second, or
- * less often where a look takes long (no graphics acceleration), so looking
- * takes at most about a third of the page's time and the player stays smooth.
+ * How often faces are looked for while the video plays: about four times a
+ * second (small faces in a crowd move past their own width in half a second),
+ * or less often where a look takes long, so looking takes at most about a
+ * third of the page's time and the player stays smooth.
  */
-const LOOK_EVERY_MS = 500;
+const LOOK_EVERY_MS = 200;
 const MAX_LOOK_GAP_MS = 2000;
-const LOOK_SHARE = 3;
+const LOOK_SHARE = 2;
 
 /** The wait between looks while playing, for looks that take `lookMs`. */
 const lookWait = (lookMs: number) => Math.min(MAX_LOOK_GAP_MS, Math.max(LOOK_EVERY_MS, lookMs * LOOK_SHARE));
 /** Video seconds from one look to the next while playing. */
 const lookEveryS = (lookMs: number, rate: number) => ((lookWait(lookMs) + lookMs) / 1000) * Math.max(1, rate);
 /**
- * How closely a frame is looked at (the tiles its long side is cut into). A
+ * How closely MediaPipe's detector looks at a frame (the tiles its long side is cut into). A
  * still frame (paused, sought, Capture Frame) at every level, for the
  * smallest faces; while it plays, the closest look this computer can make in
  * PLAYING_LOOK_MS (every level with graphics acceleration, fewer without).
  */
-const STILL_LEVELS = ZOOM_LEVELS;
-const PLAYING_CHOICES = [ZOOM_LEVELS, [2, 3, 4], [2, 3]];
-const PLAYING_LOOK_MS = 150;
+const STILL_LEVELS = [...ZOOM_LEVELS, 8];
+const PLAYING_CHOICES = [[...ZOOM_LEVELS, 8], ZOOM_LEVELS, [2, 3, 4], [2, 3]];
+const PLAYING_LOOK_MS = 250;
+
+/** One look's faces, how long it took, and what that is per unit of work. */
+interface Looked {
+  faces: FaceBox[];
+  ms: number;
+  views?: number;
+  megapixels?: number;
+}
+
+/** A look with the crowd detector, as closely as this computer can afford while playing. */
+async function lookAtCrowd(crowd: CrowdDetector, frame: HTMLCanvasElement, still: boolean, msPerMp: number): Promise<Looked> {
+  const side = still ? STILL_SIDE : affordableSide(frame.width, frame.height, msPerMp, PLAYING_LOOK_MS);
+  const { width, height } = lookSize(frame.width, frame.height, side);
+  const started = performance.now();
+  const faces = await crowd.detect(frame, side);
+  return { faces, ms: performance.now() - started, megapixels: (width * height) / 1e6 };
+}
+
+/** A look with MediaPipe's detector, in closer and closer tiles. */
+async function lookInTiles(frame: HTMLCanvasElement, still: boolean, msPerView: number): Promise<Looked> {
+  const detector = await getDetector();
+  // The face check (a face mesh) turns down patterns and the backs of heads
+  // that a close look takes for faces. Every face must pass it, however sure
+  // the detector is: up close it puts boxes on shirts and hands. Without the
+  // check (it failed to load), only the faces it is surest of are kept.
+  const landmarker = await getOrCreateImageLandmarker().catch(() => null);
+  const findFace = landmarker ? (crop: HTMLCanvasElement) => landmarksBox(landmarker.detect(crop).faceLandmarks[0]) : undefined;
+  const levels = still ? STILL_LEVELS : [...affordableLevels(frame.width, frame.height, msPerView, PLAYING_LOOK_MS, PLAYING_CHOICES)];
+  const started = performance.now();
+  const { faces, views } = detectFacesTiled(frame, detector, { findFace, levels, confirmAll: true });
+  return { faces, ms: performance.now() - started, views };
+}
+
 /** Faces being recognised at once; the rest wait their turn. */
 const MAX_IN_FLIGHT = 3;
 
@@ -95,7 +130,6 @@ function facePicture(frame: HTMLCanvasElement, bb: Box): { dataUrl: string; url:
 }
 
 interface OverlayLabels {
-  pending: string;
   nomatch: string;
   error: string;
 }
@@ -109,7 +143,8 @@ function isConfirmedFace(tr: FaceTrack): boolean {
 function overlayFace(tr: FaceTrack, now: number, labels: OverlayLabels): OverlayFace {
   const box = boxAt(tr, now);
   const o = tr.outcome;
-  if (!o) return { box, tone: "pending", label: labels.pending };
+  // Waiting for the server: a box, no label (a crowd of them would hide it).
+  if (!o) return { box, tone: "pending", label: "" };
   if (o.status === "match" && o.match) {
     const category = categoryOf(o.match.tags);
     return {
@@ -162,6 +197,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   /** How long a look while playing takes here, and one view of it (ms, smoothed). */
   const lookMsRef = useRef(0);
   const msPerViewRef = useRef(0);
+  const msPerMpRef = useRef(0);
   /** The first look warms the detector up (shaders, compilation): not a measure of it. */
   const warmedRef = useRef(false);
   /** Each face's template (unit length) and which faces are one person. */
@@ -183,6 +219,9 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   // Warm the recognition backend as soon as the page opens, so the first
   // match does not wait out a cold model load.
   useEffect(() => { warmupRecognitionPipeline(tenantId); }, [tenantId]);
+  // The detector too, once the view is shown: the first look then does not
+  // wait for it. (A failed load is reported, and got round, at the look.)
+  useEffect(() => { if (active) getCrowdDetector().catch(() => {}); }, [active]);
 
   // Our object URLs go with the page.
   useEffect(() => {
@@ -238,7 +277,8 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   // ─── Recognition, a few faces at a time ───
   const pump = useCallback(() => {
     while (inFlightRef.current < MAX_IN_FLIGHT && queueRef.current.length > 0) {
-      const job = queueRef.current.shift()!;
+      const next = nextToRecognise(queueRef.current, tracksRef.current, videoRef.current?.currentTime ?? 0);
+      const [job] = queueRef.current.splice(next, 1);
       inFlightRef.current += 1;
       const { tenantId: tid, matchThreshold: threshold } = matcherRef.current;
       void identifyCrop(job.image, tid, threshold, job.face)
@@ -248,9 +288,9 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
           const i = current.findIndex((tr) => tr.id === job.id && tr.tries === job.tries);
           if (i === -1) return;
           if (probe) sameAs(job.id, probe, threshold);
-          const next = current.slice();
-          next[i] = { ...current[i], outcome };
-          commit(next);
+          const after = current.slice();
+          after[i] = { ...current[i], outcome };
+          commit(after);
         })
         .finally(() => {
           inFlightRef.current -= 1;
@@ -263,7 +303,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
    * One look's faces, found at video time `t`: continue the faces being
    * followed, start the new ones, and send what needs recognising.
    */
-  const absorb = useCallback((frame: HTMLCanvasElement, found: readonly FaceBox[], t: number, bodies: BodySighting[] | null = null) => {
+  const absorb = useCallback((frame: HTMLCanvasElement, found: readonly FaceBox[], t: number, bodies: BodySighting[] | null = null, scoresTrusted = false) => {
     const before = tracksRef.current;
     const boxes: Box[] = found.map((f) => ({ x: f.x, y: f.y, width: f.width, height: f.height }));
     const assignment = assignFaces(before, boxes, t, lookGap(lookEveryS(lookMsRef.current, videoRef.current?.playbackRate ?? 1)));
@@ -271,21 +311,23 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     const sends: Array<{ id: string; tries: number; image: string; face: CropFace }> = [];
     const replaced: string[] = [];
     boxes.forEach((box, i) => {
+      // Only the crowd detector's scores mean this (MediaPipe's are as high on shirts).
+      const sure = scoresTrusted && found[i].score >= SURE_FACE_SCORE;
       const ti = assignment[i];
       if (ti >= 0) {
         const tr = next[ti];
-        let updated: FaceTrack = { ...tr, seenAt: withSighting(tr.seenAt, { t, box }), seen: tr.seen + 1 };
+        let updated: FaceTrack = { ...tr, seenAt: withSighting(tr.seenAt, { t, box }), seen: tr.seen + 1, sure: tr.sure || sure };
         if (worthRetrying(tr, box.width)) {
           const pic = facePicture(frame, box);
           replaced.push(tr.thumbnail);
-          updated = { ...updated, thumbnail: pic.url, sentWidth: box.width, tries: tr.tries + 1, outcome: null };
+          updated = { ...updated, thumbnail: pic.url, sentWidth: box.width, tries: tr.tries + 1, outcome: null, sure: updated.sure || tr.outcome?.status === "nomatch" };
           sends.push({ id: tr.id, tries: updated.tries, image: pic.dataUrl, face: pic.face });
         }
         next[ti] = updated;
       } else {
         const pic = facePicture(frame, box);
         const id = `vf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-        next.push({ id, seenAt: [{ t, box }], seen: 1, thumbnail: pic.url, sentWidth: box.width, tries: 1, outcome: null });
+        next.push({ id, seenAt: [{ t, box }], seen: 1, thumbnail: pic.url, sentWidth: box.width, tries: 1, outcome: null, sure });
         sends.push({ id, tries: 1, image: pic.dataUrl, face: pic.face });
       }
     });
@@ -334,14 +376,16 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       frame.height = el.videoHeight;
       frame.getContext("2d")!.drawImage(el, 0, 0);
       const t = el.currentTime;
-      const detector = await getDetector();
-      // The face check (a face mesh) turns down patterns and the backs of
-      // heads that a close look takes for faces.
-      const landmarker = await getOrCreateImageLandmarker().catch(() => null);
-      const findFace = landmarker ? (crop: HTMLCanvasElement) => landmarksBox(landmarker.detect(crop).faceLandmarks[0]) : undefined;
-      const levels = still ? STILL_LEVELS : [...affordableLevels(frame.width, frame.height, msPerViewRef.current, PLAYING_LOOK_MS, PLAYING_CHOICES)];
-      const started = performance.now();
-      const { faces, views } = detectFacesTiled(frame, detector, { findFace, levels });
+      const clip = videoUrlRef.current;
+      const crowd = await getCrowdDetector().catch((e) => {
+        console.warn("[VideoCheck] crowd detector unavailable; using the close-up looks:", e);
+        return null;
+      });
+      const looked = crowd ? await lookAtCrowd(crowd, frame, still, msPerMpRef.current) : await lookInTiles(frame, still, msPerViewRef.current);
+      // Another video was opened meanwhile: these faces are not in it.
+      if (videoUrlRef.current !== clip) return null;
+      const { faces } = looked;
+      const started = performance.now() - looked.ms;
       // People's bodies, to follow them while their faces are lost. The
       // person detector loads in the background; looks go on without it.
       if (personDetectorRef.current === null) {
@@ -365,12 +409,13 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       const ms = performance.now() - started;
       const smooth = (was: number, now: number) => (was ? was * 0.5 + now * 0.5 : now);
       if (warmedRef.current) {
-        msPerViewRef.current = smooth(msPerViewRef.current, ms / Math.max(1, views));
+        if (looked.megapixels) msPerMpRef.current = smooth(msPerMpRef.current, looked.ms / looked.megapixels);
+        if (looked.views) msPerViewRef.current = smooth(msPerViewRef.current, ms / looked.views);
         if (!still) lookMsRef.current = smooth(lookMsRef.current, ms);
       }
       warmedRef.current = true;
       setStats((s) => ({ ...s, framesProcessed: s.framesProcessed + 1 }));
-      absorb(frame, faces, t, bodies);
+      absorb(frame, faces, t, bodies, !!crowd);
       return faces.length;
     } finally {
       busyRef.current = false;
@@ -475,7 +520,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     };
   }, [video, look, lookFailed]);
 
-  // While it plays: a look twice a second, or as often as this computer
+  // While it plays: a look several times a second, or as often as this computer
   // keeps up with (one at a time).
   useEffect(() => {
     if (!isPlaying || !autoCapture) return;
@@ -498,7 +543,6 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
 
   // ─── The faces, drawn on the video ───
   const labels = useMemo<OverlayLabels>(() => ({
-    pending: t("verifyVideo.verifying"),
     nomatch: t("verifyVideo.overlayNoMatch"),
     error: t("verifyVideo.error"),
   }), [t]);
@@ -529,10 +573,9 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       const now = el.currentTime;
       // A face stays drawn until the next look could have seen it again.
       const hold = Math.max(HOLD_S, 1.2 * lookEveryS(lookMsRef.current, el.playbackRate));
-      // Only faces the server confirmed are drawn: a box the browser's
-      // detector put on shelves, a sign or the back of a head is not a face
-      // until the server reads one in it, and never is if it reads none.
-      const faces = tracksRef.current.filter((tr) => isConfirmedFace(tr) && shownAt(tr, now, hold)).map((tr) => overlayFace(tr, now, labels));
+      // Only real faces are drawn (isDrawn): those the server read a face in,
+      // and those the detector is sure of until it answers.
+      const faces = tracksRef.current.filter((tr) => isDrawn(tr) && shownAt(tr, now, hold)).map((tr) => overlayFace(tr, now, labels));
       if (faces.length > 0) drawVideoFaces(ctx, faces, computeContainMapping(el.videoWidth, el.videoHeight, cw, ch), cw, ch);
     };
     raf = requestAnimationFrame(draw);

@@ -116,7 +116,7 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
     const faces = facesRef.current || [];
     const videoW = video?.videoWidth || 0;
     const videoH = video?.videoHeight || 0;
-    const overlayOpts = { showLandmarks: true, showBbox: true, showMesh: false, showLandmarkPoints: true };
+    const overlayOpts = { showLandmarks: true, showBbox: true, showMesh: false, showLandmarkPoints: true, mirrored: true };
 
     const g = guidedRef.current;
     if (g && !g.done) {
@@ -669,11 +669,10 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
           }}
         />
 
-        {/* Real-time detection overlay (mirrored to match the video): bbox + eye/nose/mouth landmarks */}
+        {/* Real-time detection overlay: bbox + eye/nose/mouth landmarks, mirrored like the video by drawFaceOverlays */}
         <canvas
           ref={canvasRef}
           className="absolute inset-0 pointer-events-none"
-          style={{ transform: "scaleX(-1)" }}
         />
 
         {/* Live indicator */}

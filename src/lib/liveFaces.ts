@@ -19,6 +19,28 @@ export const DETECTOR_EVERY_MS = 500;
  * a face back on its person.
  */
 export const PERSON_EVERY_MS = 400;
+/**
+ * The look for faces the mesh model does not follow (small and far-off ones)
+ * is the whole picture and closer views of it (lib/tiledFaceDetection). It
+ * may take about this long; how close it looks is chosen to fit.
+ */
+export const LIVE_LOOK_MS = 35;
+/** The closer views a live look may take, closest first (the long side cut into 2 and 3, then 2, then the picture alone). */
+export const LIVE_LEVEL_CHOICES: readonly (readonly number[])[] = [[2, 3], [2], []];
+/** After the mesh model loses a face, the next look comes this soon. */
+export const LOST_LOOK_MS = 150;
+/** Faces smaller than this many pixels are not looked for: too small to show or name anyone. */
+export const LIVE_MIN_FACE_PX = 24;
+
+/**
+ * Whether the detector should look now: on its own beat, sooner when the
+ * mesh model has just lost a face.
+ */
+export function lookDue(now: number, lastLook: number, meshLost: boolean): boolean {
+  const since = now - lastLook;
+  return since >= DETECTOR_EVERY_MS || (meshLost && since >= LOST_LOOK_MS);
+}
+
 /** A mesh face missing from a pass is held this long (a quick turn, a blink of the model). */
 export const HOLD_MESH_MS = 400;
 /** A detector-only face is held until the detector has had a second look. */
