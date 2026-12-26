@@ -1,17 +1,18 @@
 import { memo, useState, useEffect, useRef, type KeyboardEvent } from "react";
 import {
-  Bell, Search, Shield, Settings2, Cctv, FileVideo,
+  Bell, Search, Shield, Settings2, Cctv, FileVideo, ImageIcon,
 } from "lucide-react";
 import GridPresetSelector from "./GridPresetSelector";
 import type { GridPreset } from "@/types/verification";
 import { useI18n } from "@/contexts/I18nContext";
 
-/** What the console verifies: its live cameras, or a video file from this computer. */
-export type VerificationSource = "live" | "video";
+/** What the console verifies: its live cameras, or a video file or a photo from this computer. */
+export type VerificationSource = "live" | "video" | "image";
 
 const SOURCES: Array<{ id: VerificationSource; labelKey: string; icon: typeof Cctv }> = [
   { id: "live", labelKey: "verifyVideo.sourceLive", icon: Cctv },
   { id: "video", labelKey: "verifyVideo.sourceVideo", icon: FileVideo },
+  { id: "image", labelKey: "verifyImage.sourceImage", icon: ImageIcon },
 ];
 
 interface VerificationTopBarProps {

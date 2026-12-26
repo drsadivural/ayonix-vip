@@ -11,6 +11,7 @@ import { useTenant } from "@/contexts/TenantContext";
 import { warmupRecognitionPipeline } from "@/lib/preloader";
 import VerificationTopBar, { type VerificationSource } from "@/components/verification/VerificationTopBar";
 import VideoVerificationPanel from "@/components/verification/VideoVerificationPanel";
+import ImageVerificationPanel from "@/components/verification/ImageVerificationPanel";
 import CameraSidebar from "@/components/verification/CameraSidebar";
 import CameraGrid from "@/components/verification/CameraGrid";
 import LiveMatchesPanel from "@/components/verification/LiveMatchesPanel";
@@ -39,9 +40,11 @@ const Verification = ({ visible = true }: VerificationProps) => {
   // and the video view is only built the first time it is chosen.
   const [source, setSource] = useState<VerificationSource>("live");
   const [videoOpened, setVideoOpened] = useState(false);
+  const [imageOpened, setImageOpened] = useState(false);
   const chooseSource = useCallback((next: VerificationSource) => {
     setSource(next);
     if (next === "video") setVideoOpened(true);
+    if (next === "image") setImageOpened(true);
   }, []);
 
   // The tiles that were open last time come back open (lib/verificationSession).
@@ -290,6 +293,17 @@ const Verification = ({ visible = true }: VerificationProps) => {
           className={source === "video" ? "flex-1 min-h-0 overflow-y-auto p-6" : "hidden"}
         >
           <VideoVerificationPanel active={visible && source === "video"} />
+        </div>
+      )}
+
+      {imageOpened && (
+        <div
+          role="tabpanel"
+          aria-labelledby="verification-source-image"
+          hidden={source !== "image"}
+          className={source === "image" ? "flex-1 min-h-0 overflow-y-auto p-6" : "hidden"}
+        >
+          <ImageVerificationPanel />
         </div>
       )}
     </div>
