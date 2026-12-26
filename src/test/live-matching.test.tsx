@@ -76,7 +76,8 @@ vi.mock("@/lib/identityThumbnail", () => ({
   },
 }));
 
-import { useWebcamRecognition, faceCropBox, CROP_FACE_SCALE, CROP_FACE_PX, FIRST_ANSWER_HOLD_MS } from "@/hooks/useWebcamRecognition";
+import { useWebcamRecognition, faceCropBox, faceInCrop, alignedFaceRead, CROP_FACE_SCALE, CROP_FACE_PX, FIRST_ANSWER_HOLD_MS } from "@/hooks/useWebcamRecognition";
+import { TrackIdentities } from "@/lib/trackIdentities";
 
 // jsdom has no canvas: record what would have been drawn and encoded.
 const drawn: { w: number; h: number }[] = [];
@@ -118,15 +119,21 @@ const face: DetectedFace = {
 } as DetectedFace;
 
 type Call = { path: string; body: Record<string, unknown> };
-function stubBackend(match: boolean, personId = "p1") {
+/**
+ * The functions, as the engine answers: it reads the face where it was told
+ * the face is (`face_box`), or, for a whole frame, where the face is in it;
+ * `readsBeside` is a box elsewhere in the picture, the face it reads instead.
+ */
+function stubBackend(match: boolean, personId = "p1", readsBeside?: number[]) {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = new URL(url, "https://frs.test").pathname.replace(/.*verification-api/, "");
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     calls.push({ path, body });
     shots.order.push(path);
+    const bbox = readsBeside ?? (Array.isArray(body.face_box) ? body.face_box : [200, 120, 330, 270]);
     const json = path === "/extract-embedding"
-      ? { embedding: new Array(512).fill(0.044), no_face: false, bbox: [200, 120, 330, 270], confidence: 0.9, model_version: "arcface-v1.0" }
+      ? { embedding: new Array(512).fill(0.044), no_face: false, bbox, confidence: 0.9, model_version: "arcface-v1.0" }
       : match
         ? { matches: [{ person_id: personId, display_name: "Ana", tags: ["Employee"], confidence: 0.77 }], top_match: { person_id: personId, display_name: "Ana", tags: ["Employee"], confidence: 0.77 } }
         : { matches: [], top_match: null };
@@ -135,10 +142,10 @@ function stubBackend(match: boolean, personId = "p1") {
   return calls;
 }
 
-function useHarness(faces: DetectedFace[], video: HTMLVideoElement) {
+function useHarness(faces: DetectedFace[], video: HTMLVideoElement, identities?: TrackIdentities) {
   const facesRef = useRef<DetectedFace[]>(faces);
   const videoRef = useRef<HTMLVideoElement | null>(video);
-  return useWebcamRecognition(videoRef, facesRef, { enabled: true });
+  return useWebcamRecognition(videoRef, facesRef, { enabled: true, identities });
 }
 
 async function settle() {
@@ -173,6 +180,41 @@ describe("the crop the engine gets", () => {
   it("refuses an empty frame or face", () => {
     expect(faceCropBox(0, 480, face.bbox)).toBeNull();
     expect(faceCropBox(640, 480, { x: 0, y: 0, w: 0, h: 0 })).toBeNull();
+  });
+});
+
+describe("a box that is not on a face", () => {
+  it("knows where the face is in its crop", () => {
+    const box = faceCropBox(640, 480, face.bbox)!;
+    const inCrop = faceInCrop(640, 480, face.bbox, box);
+    expect(inCrop.x).toBeCloseTo(0.4 * 640 - box.x);
+    expect(inCrop.y).toBeCloseTo(0.3 * 480 - box.y);
+    expect(inCrop.width).toBeCloseTo(128);
+    expect(inCrop.height).toBeCloseTo(144);
+  });
+
+  it("gets no name when the face the engine read is beside it, and its track loses the name it had", async () => {
+    const identities = new TrackIdentities();
+    identities.matched("t1", { personId: "p-beside", name: "Ana", category: "Employee", confidence: 0.99 } as never);
+    // The engine reads a face in the corner of the crop: someone beside the box.
+    const calls = stubBackend(true, "p-beside", [0, 0, 60, 60]);
+    const { result } = renderHook(() => useHarness([{ ...face }], liveVideo(), identities));
+    await runFor(250);
+    const extract = calls.find((c) => c.path === "/extract-embedding")!;
+    // Told where the face is.
+    expect(extract.body.face_box).toHaveLength(4);
+    // Nobody is looked up for the box, nothing is recorded, and the name is gone.
+    expect(calls.filter((c) => c.path === "/identify")).toHaveLength(0);
+    expect(inserts.rows).toHaveLength(0);
+    expect(identities.get("t1")).toBeNull();
+    expect(result.current.recognitionState.currentMatch).toBeNull();
+  });
+
+  it("is read in the aligned crop only on the face it was aligned on", () => {
+    // The aligned crop puts the eyes at 48,56 and 112,56 of 160 pixels.
+    expect(alignedFaceRead([20, 10, 140, 150])).toBe(true);
+    expect(alignedFaceRead([100, 0, 160, 60])).toBe(false);
+    expect(alignedFaceRead(undefined)).toBe(true);
   });
 });
 

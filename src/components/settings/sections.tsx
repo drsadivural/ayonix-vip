@@ -5,6 +5,8 @@ import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/sonner";
 import { useTenant } from "@/contexts/TenantContext";
 import { useLearnSetting, useSetLearnSetting } from "@/hooks/useLearnedFaces";
+import { useMaskedFacesStatus, usePrepareMaskedFaces } from "@/hooks/useMaskedFaces";
+import { Button } from "@/components/ui/button";
 import { isOfflineMode } from "@/lib/offlineMode";
 import { Check, ChevronRight, Lock, ShieldCheck, Users, type LucideIcon } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
@@ -157,6 +159,49 @@ function LearningPanel() {
   );
 }
 
+/**
+ * Masked faces: how many enrolment photos have the masked and visor-cut
+ * versions the server matches faces in a mask against, and preparing the
+ * rest (photos enrolled before the server's engine made them). Anyone who
+ * enrols may run it: it only adds to what the photos already give.
+ */
+function MaskedFacesPanel() {
+  const text = useSettingsText();
+  const { currentTenant } = useTenant();
+  const { currentRole, isPlatformAdmin } = useAuth();
+  const tenantId = currentTenant?.id ?? null;
+  const { data: status } = useMaskedFacesStatus(tenantId);
+  const prep = usePrepareMaskedFaces(tenantId);
+  const canRun = isPlatformAdmin || currentRole === "admin" || currentRole === "operator";
+  if (isOfflineMode || !status) return null;
+  const shown = prep.progress ?? status;
+  const counts = { prepared: text.number(shown.prepared), total: text.number(shown.templates) };
+  return (
+    <SettingsPanel title={text("maskedFaces")}>
+      <div className="space-y-3 px-6 py-4" data-testid="masked-faces">
+        <p className="max-w-prose text-sm text-muted-foreground">{text("maskedFacesHint")}</p>
+        {!shown.supported ? (
+          <p className="text-sm text-muted-foreground">{text("maskedUnsupported")}</p>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <p className="text-base text-foreground" aria-live="polite">
+              {prep.running
+                ? text("maskedPreparing", counts)
+                : shown.remaining > 0 ? text("maskedReady", counts) : text("maskedAllReady")}
+            </p>
+            {canRun && shown.remaining > 0 && (
+              prep.running
+                ? <Button variant="outline" onClick={prep.cancel}>{text("maskedStop")}</Button>
+                : <Button onClick={() => void prep.start()}>{text("maskedPrepare")}</Button>
+            )}
+          </div>
+        )}
+        {prep.error && <p className="text-sm text-destructive">{prep.error}</p>}
+      </div>
+    </SettingsPanel>
+  );
+}
+
 function Panel({ title, controls }: { title?: SettingsTextKey; controls: Control[] }) {
   const text = useSettingsText();
   return (
@@ -179,6 +224,7 @@ export function SectionBody({ id }: { id: SectionId }) {
       return (
         <>
           <LearningPanel />
+          <MaskedFacesPanel />
           <Panel title="matching" controls={MATCHING} />
           <Panel title="display" controls={DISPLAY} />
           <Panel title="strictValidation" controls={STRICT_VALIDATION} />

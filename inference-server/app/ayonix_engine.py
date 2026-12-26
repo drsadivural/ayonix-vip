@@ -26,12 +26,14 @@ rather than as the broken install it is.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sys
+import tempfile
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
@@ -98,16 +100,8 @@ class AyonixEngine:
             return None
         return self.frs.emb.embed_array(np.ascontiguousarray(bgr))
 
-    def embed_face(self, image: np.ndarray, bbox) -> Optional[np.ndarray]:
-        """
-        Template of the face inside `bbox` (x1, y1, x2, y2 in image pixels).
-
-        The engine detects, selects and aligns on its own, so it receives a
-        square crop with context around the face rather than a tight box: tight
-        crops starve its detector of the forehead and chin it aligns on. In a
-        crowded frame the margin can take in part of a neighbour; the engine's
-        main-face rule (area, centrality, confidence) keeps the centred face.
-        """
+    def _crop_box(self, image: np.ndarray, bbox) -> Optional[Tuple[int, int, int, int]]:
+        """Where face_crop cuts the image (left, top, right, bottom), or None."""
         h, w = image.shape[:2]
         x1, y1, x2, y2 = (float(v) for v in bbox)
         side = max(x2 - x1, y2 - y1)
@@ -119,7 +113,57 @@ class AyonixEngine:
         r, b = int(min(w, round(cx + half))), int(min(h, round(cy + half)))
         if r - l < 16 or b - t < 16:
             return None
-        return self.embed_image(image[t:b, l:r])
+        return l, t, r, b
+
+    def face_crop(self, image: np.ndarray, bbox) -> Optional[np.ndarray]:
+        """
+        What the engine is given for the face inside `bbox` (x1, y1, x2, y2 in
+        image pixels): a square crop with context around the face rather than a
+        tight box, since the engine detects, selects and aligns on its own and
+        tight crops starve its detector of the forehead and chin it aligns on.
+        In a crowded frame the margin can take in part of a neighbour; the
+        engine's main-face rule (area, centrality, confidence) keeps the
+        centred face, and embed_face checks it did. None when the box is too
+        small to embed.
+        """
+        box = self._crop_box(image, bbox)
+        if box is None:
+            return None
+        l, t, r, b = box
+        return image[t:b, l:r]
+
+    def embed_face(self, image: np.ndarray, bbox) -> Optional[np.ndarray]:
+        """
+        Template of the face inside `bbox` (x1, y1, x2, y2 in image pixels);
+        see face_crop. None when there is none, or when the face the engine
+        read in the crop is not that one: the engine finds the face in the
+        crop itself, and when `bbox` is on something that is not a face (the
+        detector here took a pattern for one) with a real face in the margin,
+        it read that face, whose name then came back for a box not on it.
+        The engine's own eye centres (SDK 1.6.0+, from the same pass) must lie
+        in `bbox`.
+        """
+        from .face_boxes import eyes_inside
+
+        box = self._crop_box(image, bbox)
+        if box is None:
+            return None
+        l, t, r, b = box
+        crop = image[t:b, l:r]
+        embed_eyes = getattr(self.frs.emb, "embed_eyes", None)
+        if embed_eyes is None:
+            return self.embed_image(crop)
+        with _png(crop) as path:
+            vec, eyes = embed_eyes(path)
+        if vec is None:
+            return None
+        if eyes is not None:
+            x1, y1, x2, y2 = (float(v) for v in bbox)
+            centres = [float(v) for v in np.asarray(eyes, dtype=np.float64).ravel()[:4]]
+            if len(centres) == 4 and not eyes_inside(centres, (x1 - l, y1 - t, x2 - l, y2 - t)):
+                logger.info("[Engine] the face read is beside the face detected, not it: no template")
+                return None
+        return np.asarray(vec, dtype=np.float32)
 
     # ── scoring ───────────────────────────────────────────────
 
@@ -191,7 +235,98 @@ class AyonixEngine:
         upd = self.update_rule()
         if upd:
             out["update"] = upd
+        occ = self.occlusion_rule()
+        if occ:
+            out["occ"] = occ
         return out
+
+    # ── masked and visor-cut faces (the SDK's occlusion variants, 1.6.0) ──
+
+    def occlusion_rule(self) -> Optional[Dict[str, Any]]:
+        """
+        The profile's rule for occluded faces, when it has one (SDK 1.6.0+):
+
+        * `gates`: the 1:1 thresholds (false-match rate -> cosine) for a face
+          scored as the best of an enrolment photo and its masked and
+          visor-cut versions; fitted so occluded faces keep the false-match
+          rate the plain rule gives them;
+        * `tau`: the occlusion index above which a face counts as occluded
+          (only then are the versions used);
+        * `delta`: what a version's score is lowered by.
+
+        None when the profile has none (then nothing about matching changes).
+        """
+        thr = getattr(self.frs, "thr_occ", None) or {}
+        tau = getattr(self.frs, "occ_tau", None)
+        if not thr or tau is None or getattr(self.frs, "_ref", None) is None:
+            return None
+        return {
+            "gates": {k: float(v) for k, v in thr.items()},
+            "tau": float(tau),
+            "delta": float(getattr(self.frs, "occ_delta", 0.0) or 0.0),
+        }
+
+    def occlusion(self, probe_raw) -> Optional[Dict[str, Any]]:
+        """
+        How occluded a face looks, as the SDK measures it (occlusion_index): a
+        masked or visor-cut face resembles masked and visor-cut versions of
+        the 500 reference ID photos shipped with the engine more than the
+        photos themselves, so the mean of that difference rises with the
+        occlusion. `occluded`: past the profile's line (`tau`).
+
+        The SDK's formula, computed here rather than through
+        AyonixFRS.occlusion_index: that one caches the last probe on the
+        shared object, which two requests on worker threads would overwrite
+        for each other.
+        """
+        rule = self.occlusion_rule()
+        if rule is None or probe_raw is None:
+            return None
+        probe = self.to_profile(probe_raw)[0]
+        ref_card, ref_mask, ref_visor = self.frs._ref
+        index = float((np.maximum(ref_mask @ probe, ref_visor @ probe) - ref_card @ probe).mean())
+        return {"index": round(index, 6), "occluded": bool(index > rule["tau"])}
+
+    def variants(self, crop: np.ndarray) -> Tuple[Optional[np.ndarray], Dict[str, np.ndarray]]:
+        """
+        Raw templates of a masked and a visor-cut version of the face in
+        `crop` (what face_crop gives the engine for an enrolment photo's
+        face), made by the SDK's occlusion.py from the eye centres the engine
+        finds: a light surgical mask from the nose bridge to below the chin,
+        and a dark band down to just above the eyes. Returns (the crop's own
+        template from the same engine pass, {"mask": ..., "visor": ...}).
+        ({} when the profile has no occlusion rule or the engine finds no eyes.)
+        """
+        if self.occlusion_rule() is None or crop is None or crop.size == 0:
+            return None, {}
+        import occlusion  # noqa: E402 — the SDK's own, next to ayonix_frs.py
+
+        with _png(crop) as path:
+            base, eyes = self.frs.emb.embed_eyes(path)
+        if base is None or eyes is None:
+            return None, {}
+        out: Dict[str, np.ndarray] = {}
+        for kind, image in occlusion.variants(np.ascontiguousarray(crop), eyes).items():
+            with _png(image) as path:
+                vec = self.frs.emb.embed(path)
+            if vec is not None:
+                out[str(kind)] = np.asarray(vec, dtype=np.float32)
+        return np.asarray(base, dtype=np.float32), out
+
+    # ── frame quality (the SDK's quality model, 1.12.0) ─────────
+
+    def quality(self, raws) -> Optional[np.ndarray]:
+        """
+        The SDK's frame quality of each raw template: the cosine the face is
+        expected to have with other faces of the same person (a small model on
+        the template itself, calib/quality.npz). Higher is more usable; on the
+        vendor's held-out video 0.52 / 0.57 / 0.60 are the 10th / 20th / 30th
+        percentiles. None when the package has no quality model.
+        """
+        if getattr(self.frs, "_qm", None) is None or raws is None or len(raws) == 0:
+            return None
+        R = np.atleast_2d(np.asarray(raws, dtype=np.float64))
+        return np.asarray(self.frs._quality(R), dtype=np.float64).ravel()
 
     def update_rule(self) -> Optional[Dict[str, Any]]:
         """The SDK's template-updating rule, when the profile has one: keep the
@@ -235,6 +370,22 @@ class AyonixEngine:
 
     def close(self) -> None:
         self.frs.close()
+
+
+@contextlib.contextmanager
+def _png(image: np.ndarray) -> Iterator[str]:
+    """`image` in a temporary PNG file, for the engine's path-based requests."""
+    import cv2  # noqa: E402
+
+    fd, path = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    try:
+        if not cv2.imwrite(path, image):
+            raise ValueError("could not write the face image for the engine")
+        yield path
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
 
 
 # ── process-wide engine ───────────────────────────────────────
@@ -319,7 +470,9 @@ def status() -> Dict[str, Any]:
         out.update({"id": ENGINE_ID, "dim": DIM, "package": _home})
     if eng is not None:
         out.update({"version": eng.version, "provider": eng.provider, "profile": eng.profile,
-                    "startup_seconds": eng.startup_seconds})
+                    "startup_seconds": eng.startup_seconds,
+                    # Makes masked and visor-cut versions of enrolment photos (/variants).
+                    "occlusion": eng.occlusion_rule() is not None})
     if _error:
         out["error"] = _error
     return out

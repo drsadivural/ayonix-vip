@@ -50,9 +50,9 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
     saveWebcam({ on: false, deviceId: activeDeviceId });
     stop();
   }, [stop, activeDeviceId]);
-  const { facesRef, rawFacesRef, ready: mpReady, error: mpError, inferenceTimeRef, fpsRef, diagnostics, runFaceDetectionOnce } =
+  const { facesRef, rawFacesRef, identities, ready: mpReady, error: mpError, inferenceTimeRef, fpsRef, diagnostics, runFaceDetectionOnce } =
     useMediaPipeFaceDetection(videoRef, { enabled: active && videoReady, sourceType: "WEB_CAMERA", selectedDeviceId: activeDeviceId });
-  const { recognitionState, detectionsRef: recDetectionsRef, unknownRecordsRef } = useWebcamRecognition(videoRef, facesRef, { enabled: active });
+  const { recognitionState, detectionsRef: recDetectionsRef, unknownRecordsRef } = useWebcamRecognition(videoRef, facesRef, { enabled: active, identities });
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);

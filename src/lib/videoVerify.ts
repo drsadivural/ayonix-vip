@@ -20,6 +20,8 @@
  */
 import { callApi, isOfflineMode } from "@/lib/offlineMode";
 import { calibratedConfidence, isCalibration, matchFloor, type Calibration } from "@/lib/calibration";
+import { occludedSearch } from "@/lib/occludedFaces";
+import { engineReadThisFace, type PixelBox } from "@/lib/faceAgreement";
 
 /** The default match bar, as a calibrated confidence: the console's own default. */
 export const DEFAULT_MATCH_CONFIDENCE = 0.48;
@@ -45,12 +47,48 @@ export interface VerifyOutcome {
    * read one: lets the video check tell whether two faces are one person.
    */
   probe?: { embedding: number[]; calibration: Calibration | null };
+  /**
+   * "noface" because the face the engine read in the picture is beside the
+   * box asked about, not in it (see faceAgreement): the box is not on a face.
+   */
+  elsewhere?: boolean;
+}
+
+/** Where the face asked about is in the picture sent: its box and the picture's size, in pixels. */
+export interface CropFace {
+  box: PixelBox;
+  width: number;
+  height: number;
+}
+
+/**
+ * The picture of a face the video check sends (`bb`, in the frame's pixels):
+ * the face with a margin of half its size on each side, cut to the frame,
+ * drawn at least 32 pixels a side. The frame's part to draw (x, y, w, h), and
+ * where the face is in the picture.
+ */
+export function pictureOf(frameW: number, frameH: number, bb: PixelBox): { x: number; y: number; w: number; h: number; face: CropFace } {
+  const pad = Math.max(bb.width, bb.height) * 0.5;
+  const x = Math.max(0, bb.x - pad);
+  const y = Math.max(0, bb.y - pad);
+  const w = Math.min(frameW - x, bb.width + pad * 2);
+  const h = Math.min(frameH - y, bb.height + pad * 2);
+  const width = Math.max(32, Math.round(w));
+  const height = Math.max(32, Math.round(h));
+  const kx = width / Math.max(1, w);
+  const ky = height / Math.max(1, h);
+  const box = { x: (bb.x - x) * kx, y: (bb.y - y) * ky, width: bb.width * kx, height: bb.height * ky };
+  return { x, y, w, h, face: { box, width, height } };
 }
 
 interface ExtractResponse {
   embedding?: number[] | null;
   no_face?: boolean;
+  /** where in the picture the face it read is: x1, y1, x2, y2 */
+  bbox?: unknown;
   calibration?: unknown;
+  /** how occluded the face looks (a mask, a visor), from engines that measure it */
+  occlusion?: unknown;
 }
 
 interface IdentifyMatch {
@@ -131,32 +169,52 @@ export function outcomeFromIdentify(
  * gallery, at `confidence` — the configured match bar (Settings → match
  * threshold), as for live recognition.
  */
+/**
+ * Recognise the face in `image`. With `face` (where in the picture the face
+ * asked about is), a face the engine reads beside that box rather than in it
+ * is no face: the box is not on one, and the name of the person beside it
+ * must not come back for it. The engine is told where the face is as well
+ * (`face_box`), so one that can (this server's, from the version that reads
+ * it) picks that face out of a picture with two in it.
+ */
 export async function identifyCrop(
   image: string,
   tenantId: string,
   confidence: number = DEFAULT_MATCH_CONFIDENCE,
+  face?: CropFace,
 ): Promise<VerifyOutcome> {
   try {
+    const faceBox = face
+      ? [face.box.x, face.box.y, face.box.x + face.box.width, face.box.y + face.box.height].map((v) => Math.round(v * 10) / 10)
+      : null;
     const ex = (await callApi("/extract-embedding", {
       method: "POST",
-      body: JSON.stringify({ image, tenant_id: tenantId, closeup_retry: true }),
+      body: JSON.stringify({ image, tenant_id: tenantId, closeup_retry: true, ...(faceBox ? { face_box: faceBox } : {}) }),
     })) as ExtractResponse;
     if (!ex || ex.no_face || !ex.embedding || ex.embedding.length === 0) {
       return { status: "noface" };
+    }
+    if (face && !engineReadThisFace(face.box, ex.bbox, face)) {
+      return { status: "noface", elsewhere: true };
     }
     const ctx: MatcherContext = {
       online: !isOfflineMode,
       cal: isCalibration(ex.calibration) ? ex.calibration : null,
     };
+    const threshold = matcherThreshold(ctx, confidence);
+    // A masked face is also matched against masked and visor-cut versions of
+    // the enrolment photos (online, with an engine that has the rule).
+    const occluded = ctx.online && ctx.cal ? occludedSearch(ctx.cal, ex.occlusion, threshold) : null;
     const idres = (await callApi("/identify", {
       method: "POST",
       body: JSON.stringify({
         tenant_id: tenantId,
         embedding: ex.embedding,
-        threshold: matcherThreshold(ctx, confidence),
+        threshold,
         limit: 3,
         // A verification run is not a sighting: it must not appear in Event History.
         log: false,
+        ...(occluded ?? {}),
       }),
     })) as IdentifyResponse;
     const outcome = outcomeFromIdentify(ex, idres, ctx);

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { functionUrl } from "@/lib/backend";
 import { resolveEnrollmentImageUrl } from "@/lib/enrollmentImages";
+import { prepareMaskedFacesSoon } from "@/hooks/useMaskedFaces";
 
 const FUNC_URL = functionUrl("verification-api");
 
@@ -198,6 +199,8 @@ export async function resyncPerson(
 
   const oldIds = (old ?? []).map((r: { id: string }) => r.id);
   if (oldIds.length) await supabase.from("face_embeddings").delete().in("id", oldIds).eq("tenant_id", tenantId);
+  // The new templates' masked and visor-cut versions (the old ones went with the old templates).
+  prepareMaskedFacesSoon(tenantId, made);
   await supabase.from("persons").update({ status: "enrolled", updated_at: new Date().toISOString() }).eq("id", person.id).eq("tenant_id", tenantId);
   const faceless = photos.length - made;
   return faceless > 0

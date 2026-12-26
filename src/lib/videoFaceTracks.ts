@@ -35,6 +35,8 @@ export interface Sighting {
 export interface TrackPosition {
   /** Every moment it was seen, in video-time order (the latest MAX_SIGHTINGS). */
   seenAt: Sighting[];
+  /** What recognition said (null while it is recognising), for faces being recognised. */
+  outcome?: VerifyOutcome | null;
 }
 
 /**
@@ -52,6 +54,16 @@ export function lookGap(everyS: number): number {
 }
 /** A face this many times bigger or smaller than it was is someone else. */
 export const MAX_SIZE_RATIO = 1.8;
+/** Furthest a face can have moved (face widths), however long it was unseen. */
+export const MAX_REACH = 1.5;
+/**
+ * Furthest a face that has a name, or is waiting for one, can have moved
+ * (face widths). Further, the box found is a new face to recognise: when the
+ * detector misses a person's head for a moment and puts a box on the shelves
+ * or a sign beside it, that box must not carry on as the person and take
+ * their name with it.
+ */
+export const NAMED_REACH = 0.75;
 /** Sightings kept per face: minutes of video at a couple of looks a second. */
 export const MAX_SIGHTINGS = 600;
 
@@ -88,10 +100,10 @@ export function withSighting(seenAt: readonly Sighting[], sighting: Sighting): S
 /**
  * How well `box`, seen at `t`, continues a face: 0 is exactly where it was at
  * the nearest moment it was seen, up to 1 at the furthest it could have moved
- * since; null when it cannot be that face (unseen too long around `t`, too
- * different in size, too far away).
+ * since (never more than `maxReach` face widths); null when it cannot be that
+ * face (unseen too long around `t`, too different in size, too far away).
  */
-export function continuation(track: TrackPosition, box: Box, t: number, maxGap = MAX_GAP_S): number | null {
+export function continuation(track: TrackPosition, box: Box, t: number, maxGap = MAX_GAP_S, maxReach = MAX_REACH): number | null {
   const near = nearestSighting(track, t);
   if (!near) return null;
   const dt = Math.abs(t - near.t);
@@ -101,23 +113,28 @@ export function continuation(track: TrackPosition, box: Box, t: number, maxGap =
   if (ratio > MAX_SIZE_RATIO) return null;
   // How far a face can move between two looks, in face widths: a little
   // between looks at the same moment, more the longer it was unseen.
-  const reach = Math.min(1.5, 0.5 + 0.8 * dt);
+  const reach = Math.min(maxReach, 0.5 + 0.8 * dt);
   const ca = centre(a);
   const cb = centre(box);
   const d = Math.hypot(ca.x - cb.x, ca.y - cb.y) / Math.max(a.width, box.width);
   return d <= reach ? d / reach : null;
 }
 
+/** Whether a face has a name, or is being recognised and may get one. */
+export const isNamed = (tr: TrackPosition) => tr.outcome === null || tr.outcome?.status === "match";
+
 /**
  * Which face each of `boxes` (one look, at `t`) continues: an index into
  * `tracks`, or -1 for a new face. The closest pairs are joined first, and
- * each track takes at most one box.
+ * each track takes at most one box. A face with a name (or waiting for one)
+ * is continued only by a box near it (NAMED_REACH).
  */
 export function assignFaces(tracks: readonly TrackPosition[], boxes: readonly Box[], t: number, maxGap = MAX_GAP_S): number[] {
   const pairs: Array<{ track: number; box: number; cost: number }> = [];
   tracks.forEach((tr, ti) => {
+    const reach = isNamed(tr) ? NAMED_REACH : MAX_REACH;
     boxes.forEach((b, bi) => {
-      const cost = continuation(tr, b, t, maxGap);
+      const cost = continuation(tr, b, t, maxGap, reach);
       if (cost !== null) pairs.push({ track: ti, box: bi, cost });
     });
   });

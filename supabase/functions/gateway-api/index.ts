@@ -2,9 +2,11 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { bearerToken, timingSafeEqual } from "../_shared/timing-safe-equal.ts";
 import {
   DEVICE_KEY_RE, deviceEngineOffer, EDGE_RECOGNITION_LIMIT_DEFAULT, edgeCameraStatuses, faceViews, float32ToBase64,
-  formatCode, galleryEngines, generateDeviceKey, learnDecision, matchFloor, networkWeights, normalizeCode,
+  formatCode, galleryEngines, generateDeviceKey, learnDecision, matchFloor, networkWeights, normalizeCode, occludedFloor,
+  occludedSearch,
   parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, recognitionAllowed, reportedConfidence, scrubSecrets,
 } from "../_shared/edge.ts";
+import { cornersOf, deviceBox, engineReadThisFace } from "../_shared/face-boxes.ts";
 import { companyLicence, engineLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
 import {
   EVENT_HISTORY_SELECT, MAX_PHOTO_BYTES, PHOTO_BUCKET, base64ToBytes, bytesToBase64, enrolledPhotoPath, enrolledQuality,
@@ -1570,26 +1572,44 @@ Deno.serve(async (req) => {
       cosine?: number;
       template_id?: string;
       learned?: boolean;
+      /** what matched: the photo, a learned template, or its masked / visor-cut version */
+      reference?: string;
     }
 
-    /** The company's people whose best template scores at least `threshold`, best first. */
-    async function searchGallery(tenantId: string, embedding: number[], threshold: number, limit: number, modelVersion?: string) {
+    /**
+     * The company's people whose best template scores at least `threshold`,
+     * best first. A face the engine found occluded (`occlusion`) is also
+     * compared with masked and visor-cut versions of enrolment photos, at the
+     * occluded-face gate for the same false-match rate (occludedSearch).
+     */
+    async function searchGallery(
+      tenantId: string, embedding: number[], threshold: number, limit: number, modelVersion?: string,
+      occluded?: { calibration: unknown; occlusion: unknown },
+    ) {
+      const occ = occluded ? occludedSearch(occluded.calibration, occluded.occlusion, threshold) : null;
       const { data, error } = modelVersion
         ? await sb.rpc("identify_face_version", {
           p_tenant_id: tenantId, p_embedding: embedding, p_model_version: modelVersion, p_threshold: threshold, p_limit: limit,
+          ...(occ ?? {}),
         })
-        : await sb.rpc("identify_face", { p_tenant_id: tenantId, p_embedding: embedding, p_threshold: threshold, p_limit: limit });
+        : await sb.rpc("identify_face", {
+          p_tenant_id: tenantId, p_embedding: embedding, p_threshold: threshold, p_limit: limit, ...(occ ?? {}),
+        });
       if (error) throw new Error(error.message);
       return (data ?? []) as GalleryHit[];
     }
 
     /** Search the company's gallery for one template, at the edge match floor. */
-    async function identifyTemplate(tenantId: string, embedding: number[], calibration: unknown, modelVersion?: string) {
+    async function identifyTemplate(
+      tenantId: string, embedding: number[], calibration: unknown, modelVersion?: string, occlusion?: unknown,
+    ) {
       const floor = matchFloor(calibration, EDGE_MATCH_CONFIDENCE, EDGE_RAW_THRESHOLD);
-      const top = (await searchGallery(tenantId, embedding, floor, 1, modelVersion))[0];
+      const occluded = occludedSearch(calibration, occlusion, floor) !== null;
+      const top = (await searchGallery(tenantId, embedding, floor, 1, modelVersion, { calibration, occlusion }))[0];
       return {
         top: top ?? null,
         floor,
+        occluded,
         confidence: top ? reportedConfidence(calibration, top.confidence) : 0,
       };
     }
@@ -1616,6 +1636,7 @@ Deno.serve(async (req) => {
       m: {
         top: GalleryHit | null; calibration: unknown; embedding: number[]; modelVersion: string | null;
         segments: unknown; eventId: string | null; photoPath: string | null; versioned: boolean;
+        occlusion?: unknown;
       },
     ): Promise<{ learned: boolean; reason: string | null; captures?: number }> {
       try {
@@ -1623,7 +1644,7 @@ Deno.serve(async (req) => {
         if (!top?.template_id || !m.modelVersion) return { learned: false, reason: "no template to learn" };
         if (!(await learningOn(dev.tenant_id))) return { learned: false, reason: "learning is off" };
         const near = await searchGallery(dev.tenant_id, m.embedding, top.confidence - EDGE_LEARN_MARGIN, 3,
-          m.versioned ? m.modelVersion : undefined);
+          m.versioned ? m.modelVersion : undefined, { calibration: m.calibration, occlusion: m.occlusion });
         const other = near.find((h) => h.person_id !== top.person_id);
         const decision = learnDecision(m.calibration, top.confidence, other ? other.confidence : null, {
           fmr: EDGE_LEARN_FMR, confidence: EDGE_LEARN_CONFIDENCE, margin: EDGE_LEARN_MARGIN,
@@ -1646,6 +1667,12 @@ Deno.serve(async (req) => {
           p_cosine: top.cosine ?? top.confidence,
           p_confidence: reportedConfidence(m.calibration, top.confidence),
           p_min_card: decision.minCard,
+          // Matched through a masked or visor-cut version: a face in a mask is
+          // anchored to that version (at the occluded gate as loose as the
+          // photo's own anchor), or it could never be learned.
+          ...(top.reference === "mask" || top.reference === "visor"
+            ? { p_min_variant: occludedFloor(m.calibration, decision.minCard) ?? decision.minCard }
+            : {}),
         });
         if (error) return { learned: false, reason: error.message };
         const row = (Array.isArray(data) ? data[0] : data) as { learned?: boolean; captures?: number; reason?: string | null } | null;
@@ -1664,13 +1691,17 @@ Deno.serve(async (req) => {
     }
 
     /** What the event records of how it was matched: the views fused, and the template that matched. */
-    function matchMeta(top: GalleryHit | null, views: Record<string, number>[], fused: { used?: number } | null) {
+    function matchMeta(
+      top: GalleryHit | null, views: Record<string, number>[], fused: { used?: number } | null, occluded = false,
+    ) {
       const out: Record<string, unknown> = {};
       if (views.length) out.views = views;
       if (fused) out.fused = fused;
+      if (occluded) out.occluded = true;
       if (top) {
         out.raw_cosine = top.cosine ?? top.confidence;
         out.template_learned = !!top.learned;
+        if (top.reference) out.matched_via = top.reference;
       }
       return out;
     }
@@ -1711,12 +1742,17 @@ Deno.serve(async (req) => {
       // fuses them into one template, far surer than one blurred or turned view.
       const views = faceViews(body, imageB64);
       const many = views.images.length > 1;
+      // Where the device's face is in its photo (x, y, width, height): the
+      // face the engine reads must be that one, not one in the margin beside
+      // it (a box the device put on a pattern next to someone's head).
+      const asked = deviceBox(body.bbox);
       const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
         method: "POST",
         headers: inferenceHeaders(licenceKey),
         body: JSON.stringify({
           image: `data:image/jpeg;base64,${photo}`,
           closeup_retry: true,
+          ...(asked ? { face_box: cornersOf(asked) } : {}),
           ...(many ? { images: views.images.map((b) => `data:image/jpeg;base64,${b}`), weights: views.weights } : {}),
         }),
         signal: AbortSignal.timeout(60_000),
@@ -1728,8 +1764,11 @@ Deno.serve(async (req) => {
       const extracted = await res.json();
       const embedding = parseEmbedding(extracted?.embedding);
       if (!embedding) return json({ no_face: true });
+      if (!engineReadThisFace(asked, extracted?.bbox)) return json({ no_face: true, elsewhere: true });
 
-      const { top, floor, confidence } = await identifyTemplate(dev.tenant_id, embedding, extracted.calibration);
+      const { top, floor, occluded, confidence } = await identifyTemplate(
+        dev.tenant_id, embedding, extracted.calibration, undefined, extracted.occlusion,
+      );
       const fused = extracted?.fused && typeof extracted.fused === "object" ? extracted.fused : null;
       const event = await recordEdgeEvent(dev, cam, {
         person_id: top?.person_id ?? null,
@@ -1737,14 +1776,15 @@ Deno.serve(async (req) => {
         photo,
         metadata: {
           ...trackMeta(body, "detection"), cosine: top?.confidence ?? null, floor, model_version: extracted.model_version ?? null,
-          ...matchMeta(top, views.meta, fused),
+          ...matchMeta(top, views.meta, fused, occluded),
         },
       });
-      keepEventFace(dev.tenant_id, event.id, extracted.model_version, embedding, extracted.calibration);
+      keepEventFace(dev.tenant_id, event.id, extracted.model_version, embedding, extracted.calibration, extracted.occlusion);
       const learned = top
         ? await learnFrom(dev, cam, {
           top, calibration: extracted.calibration, embedding, modelVersion: extracted.model_version ?? null,
           segments: extracted.segments, eventId: event.id, photoPath: event.photoPath, versioned: false,
+          occlusion: extracted.occlusion,
         })
         : null;
       return json({
@@ -1781,7 +1821,9 @@ Deno.serve(async (req) => {
           409,
         );
       }
-      const { top, floor, confidence } = await identifyTemplate(dev.tenant_id, embedding, body.calibration, mv ?? undefined);
+      const { top, floor, occluded, confidence } = await identifyTemplate(
+        dev.tenant_id, embedding, body.calibration, mv ?? undefined, body.occlusion,
+      );
       const fused = body.fused && typeof body.fused === "object" ? body.fused as { used?: number } : null;
       const event = await recordEdgeEvent(dev, cam, {
         person_id: top?.person_id ?? null,
@@ -1789,16 +1831,18 @@ Deno.serve(async (req) => {
         photo: imageB64(body.image),
         metadata: {
           ...trackMeta(body, "extraction"), cosine: top?.confidence ?? null, floor, model_version: body.model_version ?? null,
-          ...matchMeta(top, faceViews(body, imageB64).meta, fused),
+          ...matchMeta(top, faceViews(body, imageB64).meta, fused, occluded),
         },
       });
       // A search by photo compares the server engine's templates: the device's
       // own engine's are left for a rescan to make again from the photo.
-      if (mv && mv === engine.model_version) keepEventFace(dev.tenant_id, event.id, mv, embedding, body.calibration);
+      if (mv && mv === engine.model_version) {
+        keepEventFace(dev.tenant_id, event.id, mv, embedding, body.calibration, body.occlusion);
+      }
       const learned = top
         ? await learnFrom(dev, cam, {
           top, calibration: body.calibration, embedding, modelVersion: mv, segments: body.segments,
-          eventId: event.id, photoPath: event.photoPath, versioned: true,
+          eventId: event.id, photoPath: event.photoPath, versioned: true, occlusion: body.occlusion,
         })
         : null;
       return json({
@@ -1845,12 +1889,16 @@ Deno.serve(async (req) => {
     }
 
     /** An event's face template, kept for rescans and searches by photo (after the response). */
-    function keepEventFace(tenantId: string, eventId: string | null, modelVersion: unknown, embedding: number[], calibration: unknown) {
+    function keepEventFace(
+      tenantId: string, eventId: string | null, modelVersion: unknown, embedding: number[], calibration: unknown,
+      occlusion?: unknown,
+    ) {
       if (!eventId || typeof modelVersion !== "string" || !modelVersion) return;
       background(
         sb.from("event_faces").upsert({
           event_id: eventId, tenant_id: tenantId, model_version: modelVersion, embedding,
           calibration: calibration && typeof calibration === "object" ? calibration : null, missing: null,
+          occlusion: occlusion && typeof occlusion === "object" ? occlusion : null,
         }, { onConflict: "event_id" }).then(({ error }) => {
           if (error) throw new Error(error.message);
         }),
@@ -1868,7 +1916,9 @@ Deno.serve(async (req) => {
     }
 
     /** A face's template from the engine: none when it finds no face. */
-    async function extractFace(b64: string): Promise<{ embedding: number[] | null; calibration: unknown; modelVersion: string | null }> {
+    async function extractFace(
+      b64: string,
+    ): Promise<{ embedding: number[] | null; calibration: unknown; modelVersion: string | null; occlusion: unknown }> {
       const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
         method: "POST",
         headers: inferenceHeaders(licenceKey),
@@ -1885,6 +1935,7 @@ Deno.serve(async (req) => {
         embedding: parseEmbedding(out?.embedding),
         calibration: out?.calibration ?? null,
         modelVersion: typeof out?.model_version === "string" ? out.model_version : null,
+        occlusion: out?.occlusion ?? null,
       };
     }
 
@@ -1900,6 +1951,7 @@ Deno.serve(async (req) => {
       model_version: string | null;
       embedding: number[] | null;
       calibration: unknown;
+      occlusion?: unknown;
     }
 
     /** An event's photo as base64, read back from storage: null when it kept none. */
@@ -1928,10 +1980,13 @@ Deno.serve(async (req) => {
         if (error) throw new Error(error.message);
       };
       try {
-        let face: { embedding: number[] | null; calibration: unknown; modelVersion: string | null } | null = null;
+        let face: { embedding: number[] | null; calibration: unknown; modelVersion: string | null; occlusion: unknown } | null = null;
         const keptTemplate = kept?.embedding ? parseEmbedding(kept.embedding) : null;
         if (keptTemplate && kept?.model_version && kept.model_version === engineVersion) {
-          face = { embedding: keptTemplate, calibration: kept.calibration ?? null, modelVersion: kept.model_version };
+          face = {
+            embedding: keptTemplate, calibration: kept.calibration ?? null, modelVersion: kept.model_version,
+            occlusion: kept.occlusion ?? null,
+          };
         } else {
           const photo = await eventPhotoB64(tenantId, ev);
           const missing = photo ? null : "no_photo";
@@ -1946,11 +2001,12 @@ Deno.serve(async (req) => {
           }
         }
         const embedding = face.embedding!;
-        const { top, confidence } = await identifyTemplate(tenantId, embedding, face.calibration);
+        const { top, confidence } = await identifyTemplate(tenantId, embedding, face.calibration, undefined, face.occlusion);
         await save({
           model_version: face.modelVersion ?? engineVersion,
           embedding,
           calibration: face.calibration && typeof face.calibration === "object" ? face.calibration : null,
+          occlusion: face.occlusion && typeof face.occlusion === "object" ? face.occlusion : null,
           missing: null,
           rematch_person_id: top?.person_id ?? null,
           rematch_confidence: top ? confidence : null,
@@ -1996,7 +2052,7 @@ Deno.serve(async (req) => {
       const kept = new Map<string, KeptFace>();
       if (queue.length) {
         const { data: faces } = await sb.from("event_faces")
-          .select("event_id, model_version, embedding, calibration")
+          .select("event_id, model_version, embedding, calibration, occlusion")
           .in("event_id", queue.map((r) => r.id));
         for (const f of (faces ?? []) as KeptFace[]) kept.set(f.event_id, f);
       }

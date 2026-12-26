@@ -87,7 +87,7 @@ export function drawFaceOverlays(
     // Draw mesh first (behind bbox/labels)
     if (drawOpts.showMesh || drawOpts.showLandmarkPoints) {
       drawFaceMesh(
-        ctx, face.trackId, face.bbox, face.landmarks,
+        ctx, face.bbox, face.landmarks,
         videoWidth, videoHeight, mapping,
         { showMesh: drawOpts.showMesh, showLandmarkPoints: drawOpts.showLandmarkPoints }
       );

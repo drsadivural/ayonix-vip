@@ -3,7 +3,7 @@
  * Single <video> element (never conditionally unmounted) to prevent black preview.
  */
 import { useState, useRef, useEffect, useCallback } from "react";
-import { Camera, RefreshCw, ChevronDown, Loader2, AlertCircle, X, Info, RotateCcw, ScanFace, AlertTriangle } from "lucide-react";
+import { Camera, RefreshCw, ChevronDown, Loader2, AlertCircle, X, Info, RotateCcw, ScanFace, AlertTriangle, Move3d } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getOrCreateImageDetector } from "@/lib/preloader";
 import type { EnrollmentFace } from "./CreatePersonDialog";
@@ -16,6 +16,7 @@ import { useTenant } from "@/contexts/TenantContext";
 import { getAuthHeaders } from "@/lib/apiAuth";
 import { toast } from "sonner";
 import { functionUrl } from "@/lib/backend";
+import { GuidedCapture, STEP_PROMPT, type GuidedStep } from "@/lib/guidedCapture";
 
 const FUNC_URL = functionUrl("verification-api");
 
@@ -23,12 +24,16 @@ interface DuplicateWarning { faceId: string; personId: string; name: string; sco
 
 const getDetector = () => getOrCreateImageDetector(0.3);
 
+const VIEW_LABEL: Record<GuidedStep, string> = { front: "Front", left: "Left", right: "Right" };
+
 interface DetectedFace {
   id: string;
   thumbnail: string;
   blob: Blob;
   confidence: number;
   selected: boolean;
+  /** taken by a guided step: the front, or turned to the person's left or right */
+  view?: GuidedStep;
 }
 
 interface CameraDiagnostics {
@@ -63,6 +68,10 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
   const [diagnostics, setDiagnostics] = useState<CameraDiagnostics | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [liveRes, setLiveRes] = useState("");
+  // Guided capture: the front, then each side, taken as the person turns.
+  const guidedRef = useRef<GuidedCapture | null>(null);
+  const [guided, setGuided] = useState<{ step: GuidedStep | null; at: number; of: number; noPose: boolean } | null>(null);
+  const captureRef = useRef<(view?: GuidedStep) => Promise<boolean>>(async () => false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -108,6 +117,20 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
     const videoW = video?.videoWidth || 0;
     const videoH = video?.videoHeight || 0;
     const overlayOpts = { showLandmarks: true, showBbox: true, showMesh: false, showLandmarkPoints: true };
+
+    const g = guidedRef.current;
+    if (g && !g.done) {
+      const largest = faces.length
+        ? faces.reduce((a, b) => (a.bbox.w * a.bbox.h >= b.bbox.w * b.bbox.h ? a : b))
+        : null;
+      if (g.update(largest?.pose, performance.now())) {
+        const step = g.step;
+        void captureRef.current(step ?? undefined).then((ok) => {
+          g.captured(ok);
+          setGuided({ step: g.step, ...g.position, noPose: false });
+        });
+      }
+    }
 
     if (faces.length > 0 && videoW > 0) {
       drawFaceOverlays(ctx, faces, rect.width, rect.height, videoW, videoH, false, undefined, null, overlayOpts);
@@ -417,17 +440,18 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
     }
   }, [streaming, startStream]);
 
-  const handleCapture = useCallback(async () => {
+  /** Take a photo of the faces in the frame now; `view`: a guided step's (its largest face only). */
+  const captureFrame = useCallback(async (view?: GuidedStep): Promise<boolean> => {
     const video = videoRef.current;
     if (!video || !streamReady) {
       setError("Camera not ready — waiting for frames.");
-      return;
+      return false;
     }
     if (video.videoWidth === 0 || video.videoHeight === 0) {
       setError("Cannot capture: video has zero dimensions.");
       setShowDiagnostics(true);
       setDiagnostics(collectDiagnostics());
-      return;
+      return false;
     }
 
     const canvas = document.createElement("canvas");
@@ -444,7 +468,7 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
     }
     if (nonBlack < 10) {
       setError("Captured frame is black — video may not be rendering.");
-      return;
+      return false;
     }
 
     setDetecting(true);
@@ -454,13 +478,19 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
       const result = detector.detect(canvas);
 
       if (result.detections.length === 0) {
-        setError("No faces detected. Adjust position and try again.");
+        // A guided step simply waits for the next good moment.
+        if (!view) setError("No faces detected. Adjust position and try again.");
         setDetecting(false);
-        return;
+        return false;
       }
 
+      // A guided step is of the person enrolling: the largest face.
+      const detections = view
+        ? [result.detections.reduce((a, b) =>
+          ((a.boundingBox?.width ?? 0) * (a.boundingBox?.height ?? 0) >= (b.boundingBox?.width ?? 0) * (b.boundingBox?.height ?? 0) ? a : b))]
+        : result.detections;
       const faces: DetectedFace[] = [];
-      for (const det of result.detections) {
+      for (const det of detections) {
         const bb = det.boundingBox!;
         const pad = Math.max(bb.width, bb.height) * 0.5;
         const x = Math.max(0, bb.originX - pad);
@@ -481,19 +511,52 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
           blob,
           confidence: det.categories?.[0]?.score ?? 0.9,
           selected: false,
+          view,
         });
         // Warn if this face is already enrolled (best-effort, non-blocking).
         void checkDuplicate(faceId, blob);
       }
 
       setDetectedFaces(prev => [...prev, ...faces]);
+      return true;
     } catch (err) {
       console.error("Camera detection error:", err);
       setError("Face detection failed");
+      return false;
     } finally {
       setDetecting(false);
     }
   }, [streamReady, collectDiagnostics]);
+
+  useEffect(() => {
+    captureRef.current = captureFrame;
+  }, [captureFrame]);
+
+  const handleCapture = useCallback(() => {
+    void captureFrame();
+  }, [captureFrame]);
+
+  const startGuided = useCallback(() => {
+    const g = new GuidedCapture();
+    guidedRef.current = g;
+    // The steps need each face's head pose, from the face-mesh model.
+    const noPose = !facesRef.current.some((f) => f.pose);
+    setGuided({ step: g.step, ...g.position, noPose });
+  }, [facesRef]);
+
+  const stopGuided = useCallback(() => {
+    guidedRef.current = null;
+    setGuided(null);
+  }, []);
+
+  // Until the mesh model reports a pose, say so; drop the note once one comes.
+  useEffect(() => {
+    if (!guided?.noPose) return;
+    const iv = setInterval(() => {
+      if (facesRef.current.some((f) => f.pose)) setGuided((g) => (g ? { ...g, noPose: false } : g));
+    }, 500);
+    return () => clearInterval(iv);
+  }, [guided?.noPose, facesRef]);
 
   const handleAddSelected = useCallback((selectedIds: string[]) => {
     const idSet = new Set(selectedIds);
@@ -540,6 +603,7 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
     id: f.id,
     thumbnail: f.thumbnail,
     confidence: f.confidence,
+    label: f.view ? VIEW_LABEL[f.view] : undefined,
   }));
 
   return (
@@ -645,6 +709,23 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
           </div>
         )}
 
+        {/* Guided capture: what to do now */}
+        {streaming && guided && (
+          <div
+            className="absolute top-9 left-1/2 -translate-x-1/2 max-w-[90%] rounded bg-background/85 px-3 py-1.5 text-center text-xs text-foreground"
+            data-testid="guided-prompt"
+            aria-live="polite"
+          >
+            {guided.step
+              ? <>
+                <span className="font-mono text-muted-foreground">{guided.at}/{guided.of} </span>
+                {STEP_PROMPT[guided.step]}
+                {guided.noPose && <span className="block text-10 text-muted-foreground">Waiting for the face model to see your head's angle…</span>}
+              </>
+              : "Done: the front and both sides are captured. Add them below."}
+          </div>
+        )}
+
         {/* Controls */}
         {streaming && (
           <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex gap-2">
@@ -652,6 +733,21 @@ export default function CameraMethodPanel({ onAddFaces }: Props) {
               {detecting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
               {streamReady ? "Capture" : "Not Ready"}
             </Button>
+            {guided?.step
+              ? (
+                <Button size="sm" variant="outline" onClick={stopGuided} className="text-xs h-8 gap-1 bg-background/80">
+                  <X className="w-3 h-3" /> Stop guide
+                </Button>
+              )
+              : (
+                <Button
+                  size="sm" variant="outline" onClick={startGuided} disabled={!streamReady}
+                  className="text-xs h-8 gap-1 bg-background/80"
+                  title="Captures the face from the front and turned a little to each side, which helps recognise the person when they turn"
+                >
+                  <Move3d className="w-3 h-3" /> Guided capture
+                </Button>
+              )}
             <Button size="sm" variant="outline" onClick={stopStream} className="text-xs h-8 gap-1 bg-background/80">
               <X className="w-3 h-3" /> Stop
             </Button>

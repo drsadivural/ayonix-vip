@@ -29,6 +29,7 @@ import { cosineSimilarity } from "@/lib/faceProcessing";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
 import { engineLabel, parseEngineInfo, type EngineInfo } from "@/lib/engineInfo";
 import { isCalibration, sameFaceThreshold, type Calibration } from "@/lib/calibration";
+import { prepareMaskedFacesSoon } from "@/hooks/useMaskedFaces";
 
 const FUNC_URL = isOfflineMode ? `${API_BASE}/api` : functionUrl("verification-api");
 const ANON_KEY = SUPABASE_ANON_KEY;
@@ -623,6 +624,8 @@ export default function CreatePersonDialog({ open, onOpenChange, editPerson, ini
         },
       );
       queryClient.invalidateQueries({ queryKey: ["enrollment-images", tenantId, personId] });
+      // The new photos' masked and visor-cut versions, for faces in a mask (in the background).
+      prepareMaskedFacesSoon(tenantId, validFaces.length);
 
       // 8. Verify round-trip: read back the embedding from DB
       if (!isOfflineMode) {

@@ -12,6 +12,15 @@
  * If validation fails, the previous stable frame is held and the dense mesh
  * is suppressed for that face — preventing the "floating landmarks on hair /
  * background" failure mode.
+ *
+ * A head turned well away from the camera is not a failure: a profile's eyes
+ * sit close together and its nose far off the eye line, which the anchor
+ * checks used to read as a broken face — and after a few such frames the face
+ * was dropped from the view (no box, no recognition) whenever someone turned.
+ * Faces from the face-mesh model are trusted at any angle (the model only
+ * returns faces it found); a detector-only face is kept through pose changes
+ * and suppressed only for geometry no face can have (mouth above the nose, an
+ * upside-down face, an impossible mouth).
  */
 
 import type {
@@ -30,27 +39,34 @@ const FACE_OVAL_IDX = [
 
 // ─── One-Euro filter (sub-pixel jitter suppression) ───
 
+// Speed is measured in face sizes per second (the value's change divided by
+// the face's size), so a small far face and a large near one are treated
+// alike. A still face is held steady (a 1.2 Hz cut-off takes about two thirds
+// of the jitter out at 30 frames a second); a moving one is followed closely
+// (at one face size per second the cut-off is over 5 Hz, a lag under one
+// frame). The old setting (beta 0.015 on frame coordinates) never rose at
+// these speeds, so every landmark trailed a turning head by some 150 ms.
 class OneEuro {
   private xPrev = NaN;
   private dxPrev = 0;
   private tPrev = 0;
   constructor(
-    private minCutoff = 1.0,
-    private beta = 0.015,
+    private minCutoff = 1.2,
+    private beta = 4.0,
     private dCutoff = 1.0,
   ) {}
   private alpha(cutoff: number, dt: number) {
     const tau = 1 / (2 * Math.PI * cutoff);
     return 1 / (1 + tau / dt);
   }
-  filter(value: number, tMs: number): number {
+  filter(value: number, tMs: number, scale = 1): number {
     if (!Number.isFinite(this.xPrev)) {
       this.xPrev = value;
       this.tPrev = tMs;
       return value;
     }
     const dt = Math.max(1, tMs - this.tPrev) / 1000;
-    const dx = (value - this.xPrev) / dt;
+    const dx = (value - this.xPrev) / dt / Math.max(1e-3, scale);
     const aD = this.alpha(this.dCutoff, dt);
     const dxHat = aD * dx + (1 - aD) * this.dxPrev;
     const cutoff = this.minCutoff + this.beta * Math.abs(dxHat);
@@ -67,12 +83,13 @@ class OneEuro {
 class PointFilter {
   private fx = new OneEuro();
   private fy = new OneEuro();
-  private fz = new OneEuro(0.6, 0.01);
-  filter(p: NormalizedPoint, t: number): NormalizedPoint {
+  private fz = new OneEuro(0.8, 2.0);
+  /** `scale`: the face's size in the same units as the point. */
+  filter(p: NormalizedPoint, t: number, scale: number): NormalizedPoint {
     return {
-      x: this.fx.filter(p.x, t),
-      y: this.fy.filter(p.y, t),
-      z: p.z != null ? this.fz.filter(p.z, t) : undefined,
+      x: this.fx.filter(p.x, t, scale),
+      y: this.fy.filter(p.y, t, scale),
+      z: p.z != null ? this.fz.filter(p.z, t, scale) : undefined,
       confidence: p.confidence,
     };
   }
@@ -89,7 +106,14 @@ export interface AnchorValidation {
   roll: number;
 }
 
-function validateAnchors(lm: FaceLandmarks, bbox: NormalizedBBox): AnchorValidation {
+/**
+ * Anchor checks a turned, raised or lowered head fails while still being a
+ * face: a profile's eyes close together and its nose off the eye line; a head
+ * looking down or up stretches the eye-nose-mouth proportions.
+ */
+export const POSE_REASONS = new Set(["EYES_TOO_CLOSE", "NOSE_OFF_AXIS", "BAD_PROPORTIONS"]);
+
+export function validateAnchors(lm: FaceLandmarks, bbox: NormalizedBBox): AnchorValidation {
   const { leftEye, rightEye, noseTip, mouthLeft, mouthRight } = lm;
   // Order: ensure left/right by image x.
   const [lEye, rEye] = leftEye.x <= rightEye.x ? [leftEye, rightEye] : [rightEye, leftEye];
@@ -247,10 +271,14 @@ export class FaceLandmarkPipeline {
   process(face: DetectedFace, tMs: number): DetectedFace | null {
     const state = this.ensure(face.trackId);
     state.lastSeen = tMs;
+    const rawDense = face.landmarks.dense;
+    const fromMesh = !!rawDense && rawDense.length >= 100;
 
-    // Stage 1+2 — validate 5 anchors.
+    // Stage 1+2 — validate 5 anchors. The mesh model's faces are trusted at
+    // any pose; a detector face fails only on geometry no face can have.
     const v = validateAnchors(face.landmarks, face.bbox);
-    if (!v.valid) {
+    const broken = !v.valid && !fromMesh && !POSE_REASONS.has(v.reason ?? "");
+    if (broken) {
       state.invalidStreak += 1;
       state.validStreak = 0;
       if (state.invalidStreak >= INVALID_FRAMES_TO_DROP) {
@@ -265,11 +293,13 @@ export class FaceLandmarkPipeline {
     state.invalidStreak = 0;
     if (state.validStreak >= VALID_FRAMES_TO_TRUST) state.trusted = true;
 
-    // Stage 3 — head pose (weak-perspective from validated anchors).
-    state.pose = { yaw: v.yaw, pitch: v.pitch, roll: v.roll };
+    // Stage 3 — head pose: the mesh model's own 3D pose when it gave one,
+    // else the weak-perspective estimate from the anchors.
+    state.pose = face.pose ?? { yaw: v.yaw, pitch: v.pitch, roll: v.roll };
 
     // Stage 6 (anchors) — One-Euro smooth the 5 primary points first.
-    const smooth = (key: string, p: NormalizedPoint) => this.getFilter(state, key).filter(p, tMs);
+    const scale = Math.max(0.01, face.bbox.w, face.bbox.h);
+    const smooth = (key: string, p: NormalizedPoint) => this.getFilter(state, key).filter(p, tMs, scale);
     const anchors: FaceLandmarks = {
       leftEye:    smooth("leftEye",    face.landmarks.leftEye),
       rightEye:   smooth("rightEye",   face.landmarks.rightEye),
@@ -277,12 +307,15 @@ export class FaceLandmarkPipeline {
       mouthLeft:  smooth("mouthLeft",  face.landmarks.mouthLeft),
       mouthRight: smooth("mouthRight", face.landmarks.mouthRight),
     };
+    // The box, by its corners: steady when still, close behind a moving head.
+    const tl = smooth("boxTL", { x: face.bbox.x, y: face.bbox.y });
+    const br = smooth("boxBR", { x: face.bbox.x + face.bbox.w, y: face.bbox.y + face.bbox.h });
+    const bbox: NormalizedBBox = { x: tl.x, y: tl.y, w: Math.max(0, br.x - tl.x), h: Math.max(0, br.y - tl.y) };
 
     // Stages 4+5+6 — dense points ONLY if we've established trust AND the
     // detector actually returned a dense topology. Smooth + hull-clamp each.
     let dense: NormalizedPoint[] | undefined;
-    const rawDense = face.landmarks.dense;
-    if (state.trusted && rawDense && rawDense.length >= 100) {
+    if (state.trusted && fromMesh && rawDense) {
       // Build the hard facial hull from the canonical face-oval indices.
       const ovalPts = FACE_OVAL_IDX.map((i) => rawDense[i]).filter(Boolean) as NormalizedPoint[];
       const hull = ovalPts.length >= 12 ? convexHull(ovalPts) : convexHull(rawDense);
@@ -299,13 +332,15 @@ export class FaceLandmarkPipeline {
           dense[i] = { x: cx, y: cy, z: 0, confidence: 0 };
           continue;
         }
-        const filtered = this.getFilter(state, `d${i}`).filter(p, tMs);
+        const filtered = this.getFilter(state, `d${i}`).filter(p, tMs, scale);
         dense[i] = clampToHull(filtered, hull, cx, cy);
       }
     }
 
     const stable: DetectedFace = {
       ...face,
+      bbox,
+      pose: state.pose,
       landmarks: { ...anchors, dense },
     };
     state.lastStable = stable;

@@ -28,7 +28,7 @@ import { isOfflineMode } from "@/lib/offlineMode";
 import { useSettings } from "@/stores/settingsStore";
 import { getOrCreateImageDetector, getOrCreateImageLandmarker, warmupRecognitionPipeline } from "@/lib/preloader";
 import { affordableLevels, detectFacesTiled, landmarksBox, ZOOM_LEVELS, type FaceBox } from "@/lib/tiledFaceDetection";
-import { identifyCrop, type VerifyOutcome } from "@/lib/videoVerify";
+import { identifyCrop, pictureOf, type CropFace, type VerifyOutcome } from "@/lib/videoVerify";
 import { matchFloor, type Calibration } from "@/lib/calibration";
 import { assignFaces, boxAt, cosine, FaceGroups, HOLD_S, lookGap, rowsFrom, shownAt, withSighting, worthRetrying, type Box, type FaceRow, type FaceTrack } from "@/lib/videoFaceTracks";
 import { drawVideoFaces, type OverlayFace } from "@/lib/videoFaceOverlay";
@@ -70,23 +70,20 @@ function isVideoFile(file: Pick<File, "type" | "name">): boolean {
 
 /**
  * The face with a margin of half its size: as a JPEG data URL for the server
- * to find and read it, and as an object URL for the results list.
+ * to find and read it, as an object URL for the results list, and where the
+ * face is in it (the server's face must be that one, not one in the margin).
  */
-function facePicture(frame: HTMLCanvasElement, bb: Box): { dataUrl: string; url: string } {
-  const pad = Math.max(bb.width, bb.height) * 0.5;
-  const x = Math.max(0, bb.x - pad);
-  const y = Math.max(0, bb.y - pad);
-  const w = Math.min(frame.width - x, bb.width + pad * 2);
-  const h = Math.min(frame.height - y, bb.height + pad * 2);
+function facePicture(frame: HTMLCanvasElement, bb: Box): { dataUrl: string; url: string; face: CropFace } {
+  const { x, y, w, h, face } = pictureOf(frame.width, frame.height, bb);
   const fc = document.createElement("canvas");
-  fc.width = Math.max(32, Math.round(w));
-  fc.height = Math.max(32, Math.round(h));
+  fc.width = face.width;
+  fc.height = face.height;
   fc.getContext("2d")!.drawImage(frame, x, y, w, h, 0, 0, fc.width, fc.height);
   const dataUrl = fc.toDataURL("image/jpeg", 0.92);
   const binary = atob(dataUrl.split(",")[1]);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return { dataUrl, url: URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })) };
+  return { dataUrl, url: URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })), face };
 }
 
 interface OverlayLabels {
@@ -158,7 +155,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   const probesRef = useRef(new Map<string, { vec: Float32Array; cal: Calibration | null }>());
   const groupsRef = useRef(new FaceGroups());
   /** Faces waiting to be recognised, and how many are being recognised now. */
-  const queueRef = useRef<Array<{ id: string; tries: number; image: string }>>([]);
+  const queueRef = useRef<Array<{ id: string; tries: number; image: string; face: CropFace }>>([]);
   const inFlightRef = useRef(0);
   const matcherRef = useRef({ tenantId, matchThreshold });
 
@@ -226,7 +223,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       const job = queueRef.current.shift()!;
       inFlightRef.current += 1;
       const { tenantId: tid, matchThreshold: threshold } = matcherRef.current;
-      void identifyCrop(job.image, tid, threshold)
+      void identifyCrop(job.image, tid, threshold, job.face)
         .then(({ probe, ...outcome }: VerifyOutcome) => {
           // A reply for a face since cleared, or sent again since, is stale.
           const current = tracksRef.current;
@@ -253,7 +250,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     const boxes: Box[] = found.map((f) => ({ x: f.x, y: f.y, width: f.width, height: f.height }));
     const assignment = assignFaces(before, boxes, t, lookGap(lookEveryS(lookMsRef.current, videoRef.current?.playbackRate ?? 1)));
     const next = before.slice();
-    const sends: Array<{ id: string; tries: number; image: string }> = [];
+    const sends: Array<{ id: string; tries: number; image: string; face: CropFace }> = [];
     const replaced: string[] = [];
     boxes.forEach((box, i) => {
       const ti = assignment[i];
@@ -264,14 +261,14 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
           const pic = facePicture(frame, box);
           replaced.push(tr.thumbnail);
           updated = { ...updated, thumbnail: pic.url, sentWidth: box.width, tries: tr.tries + 1, outcome: null };
-          sends.push({ id: tr.id, tries: updated.tries, image: pic.dataUrl });
+          sends.push({ id: tr.id, tries: updated.tries, image: pic.dataUrl, face: pic.face });
         }
         next[ti] = updated;
       } else {
         const pic = facePicture(frame, box);
         const id = `vf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
         next.push({ id, seenAt: [{ t, box }], seen: 1, thumbnail: pic.url, sentWidth: box.width, tries: 1, outcome: null });
-        sends.push({ id, tries: 1, image: pic.dataUrl });
+        sends.push({ id, tries: 1, image: pic.dataUrl, face: pic.face });
       }
     });
     commit(next);
