@@ -21,6 +21,8 @@ interface Entry {
   misses: number;
   firstMissAt: number;
   rival: { personId: string; count: number } | null;
+  /** Found again only by looks: the name waits for the face to be recognised. */
+  suspended?: boolean;
 }
 
 export class TrackIdentities {
@@ -29,7 +31,8 @@ export class TrackIdentities {
   /** The track's face matched `match`; returns the name the track now carries. */
   matched(trackId: string, match: FaceRecognitionResult): FaceRecognitionResult {
     const held = this.entries.get(trackId);
-    if (!held || held.recognition.personId === match.personId) {
+    // A name held only by looks gives way to whoever the face is.
+    if (!held || held.suspended || held.recognition.personId === match.personId) {
       this.entries.set(trackId, { recognition: match, misses: 0, firstMissAt: 0, rival: null });
       return match;
     }
@@ -46,6 +49,11 @@ export class TrackIdentities {
   unmatched(trackId: string, now: number): FaceRecognitionResult | null {
     const held = this.entries.get(trackId);
     if (!held) return null;
+    // Held only by looks, and the face is no one: no name.
+    if (held.suspended) {
+      this.entries.delete(trackId);
+      return null;
+    }
     if (held.misses === 0) held.firstMissAt = now;
     held.misses += 1;
     held.rival = null;
@@ -64,9 +72,20 @@ export class TrackIdentities {
     this.entries.delete(trackId);
   }
 
+  /**
+   * The track was found again only by the person's looks (their clothes, see
+   * PersonTracker): its name is not shown until the face is recognised again,
+   * and goes if the face turns out to be someone else or no one.
+   */
+  suspend(trackId: string): void {
+    const held = this.entries.get(trackId);
+    if (held) held.suspended = true;
+  }
+
   /** The name a track carries now, if any. */
   get(trackId: string): FaceRecognitionResult | null {
-    return this.entries.get(trackId)?.recognition ?? null;
+    const held = this.entries.get(trackId);
+    return held && !held.suspended ? held.recognition : null;
   }
 
   /** Forget the tracks no longer followed. */

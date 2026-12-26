@@ -10,9 +10,15 @@
  * model does not follow: more than its four, small or far ones, faces turned
  * away. Faces keep their track through brief misses, and one smoothing stage
  * (in the landmark pipeline) steadies them without trailing a moving head.
+ *
+ * A face's track is its person's (PersonTracker): a person detector looks a
+ * few times a second, so a face that comes back on a body followed all along
+ * (turned away, looked down, walked behind someone) is that person again,
+ * with their name; someone who left and came back is known again by what
+ * they wear, and named again once their face is recognised.
  */
 import { useRef, useCallback, useEffect, useState } from "react";
-import type { FaceDetector, FaceLandmarker } from "@mediapipe/tasks-vision";
+import type { FaceDetector, FaceLandmarker, ObjectDetector } from "@mediapipe/tasks-vision";
 import type { DetectedFace, NormalizedBBox, FaceLandmarks, FaceValidationResult } from "@/types/verification";
 import { FaceTracker } from "@/lib/faceProcessing";
 import { getOrCreateDetector, getOrCreateFaceLandmarker, resetDetectorPromise, resetLandmarkerPromise } from "@/lib/preloader";
@@ -20,8 +26,10 @@ import { validateFace, applyNMS } from "@/lib/faceValidation";
 import { getSettings } from "@/stores/settingsStore";
 import { RoiFlowTracker, shiftBBox, shiftLandmarks } from "@/lib/roiOpticalFlow";
 import { FaceLandmarkPipeline } from "@/lib/faceLandmarkPipeline";
-import { DETECTOR_EVERY_MS, facesMissing, facesToHold, passInterval, poseFromMatrix } from "@/lib/liveFaces";
+import { DETECTOR_EVERY_MS, PERSON_EVERY_MS, facesMissing, facesToHold, passInterval, poseFromMatrix } from "@/lib/liveFaces";
 import { TrackIdentities } from "@/lib/trackIdentities";
+import { PersonTracker } from "@/lib/personTracker";
+import { lookBelowFace, lookOfBody, personBoxes, snapshotOf, type Snapshot } from "@/lib/personAppearance";
 
 type MPNormalizedLandmark = { x: number; y: number; z?: number };
 
@@ -167,6 +175,10 @@ export function useMediaPipeFaceDetection(
   const validationsRef = useRef(new Map<string, FaceValidationResult>());
   /** Each track's name from recognition, held between its answers (see TrackIdentities). */
   const identitiesRef = useRef(new TrackIdentities());
+  /** People, not just faces: a face's track is its person's (see PersonTracker). */
+  const personDetectorRef = useRef<ObjectDetector | null>(null);
+  const personTrackerRef = useRef(new PersonTracker());
+  const personAtRef = useRef<number>(0);
   const fpsCounterRef = useRef({ frames: 0, lastTime: performance.now(), fps: 0 });
   const diagRef = useRef({ lastLog: 0, frames: 0, rawTotal: 0, keptTotal: 0, rejReasons: new Map<string, number>() });
   const runningRef = useRef(false);
@@ -192,6 +204,14 @@ export function useMediaPipeFaceDetection(
               resetLandmarkerPromise();
               console.warn("[MediaPipe] FaceLandmarker unavailable; using detector fallback:", e);
             });
+          // The person detector, in its own chunk; without it, faces are still
+          // followed, and people found again by face position and looks.
+          import("@/lib/personDetector")
+            .then(({ getPersonDetector }) => getPersonDetector("VIDEO"))
+            .then((d) => {
+              if (!cancelled) personDetectorRef.current = d;
+            })
+            .catch((e) => console.warn("[MediaPipe] person detector unavailable; following faces without bodies:", e));
           setReady(true);
           setError(null);
         })
@@ -251,14 +271,43 @@ export function useMediaPipeFaceDetection(
       const raw = [...meshFaces, ...facesMissing(detectorFaces, meshFaces)].slice(0, limit);
       lastDetectRef.current = t0;
 
-      // Stable track ids, by motion-predicted matching.
-      const trackIds = trackerRef.current.update(raw, t0);
+      // Stable face tracks, by motion-predicted matching...
+      const faceKeys = trackerRef.current.update(raw, t0);
+      // ...and stable people: a face's track is its person's. The person
+      // detector looks a few times a second; looks (what people wear) are
+      // read from a small copy of the frame, when it looks and for faces
+      // new to the tracker.
+      const people = personTrackerRef.current;
+      let snap: Snapshot | null = null;
+      const personDetector = personDetectorRef.current;
+      if (personDetector && t0 - personAtRef.current >= PERSON_EVERY_MS) {
+        personAtRef.current = t0;
+        try {
+          const boxes = personBoxes(personDetector.detectForVideo(video, t0), vw, vh);
+          snap = snapshotOf(video, vw, vh);
+          people.bodies(boxes.map((box) => ({ box, look: snap ? lookOfBody(snap, box) : null })), t0);
+        } catch (e) {
+          console.warn("[MediaPipe] person detection failed:", e);
+        }
+      }
+      if (!snap && faceKeys.some((k) => !people.has(k))) snap = snapshotOf(video, vw, vh);
+      const links = people.faces(
+        raw.map((f, i) => ({ key: faceKeys[i], box: f.bbox, look: snap ? lookBelowFace(snap, f.bbox) : null })),
+        t0,
+      );
       const meshTracks = meshTracksRef.current;
       for (let i = 0; i < raw.length; i++) {
-        raw[i].trackId = trackIds[i];
-        lastSeenRef.current.set(trackIds[i], t0);
-        if (i < meshFaces.length) meshTracks.add(trackIds[i]);
-        else meshTracks.delete(trackIds[i]);
+        const id = links[i].personId;
+        raw[i].trackId = id;
+        if (links[i].kind !== "same") {
+          // Back after a while, maybe elsewhere: its smoothing starts afresh.
+          pipelineRef.current.forget(id);
+          // Found again only by looks: the name waits for the face.
+          if (links[i].kind === "look") identitiesRef.current.suspend(id);
+        }
+        lastSeenRef.current.set(id, t0);
+        if (i < meshFaces.length) meshTracks.add(id);
+        else meshTracks.delete(id);
       }
 
       // ─── Strict validation pipeline ───
@@ -377,7 +426,9 @@ export function useMediaPipeFaceDetection(
           meshTracks.delete(id);
         }
       }
+      // People in sight by their body keep their name while their face is away.
       const followed = new Set(lastSeenRef.current.keys());
+      for (const id of people.inSight(t0)) followed.add(id);
       pipelineRef.current.prune(followed);
       identitiesRef.current.retain(followed);
 
@@ -487,6 +538,7 @@ export function useMediaPipeFaceDetection(
     const meshTracks = meshTracksRef.current;
     const validations = validationsRef.current;
     const identities = identitiesRef.current;
+    const people = personTrackerRef.current;
     return () => {
       cancelAnimationFrame(animFrameRef.current);
       facesRef.current = [];
@@ -496,6 +548,8 @@ export function useMediaPipeFaceDetection(
       meshTracks.clear();
       validations.clear();
       identities.clear();
+      people.clear();
+      personAtRef.current = 0;
       meshCountRef.current = 0;
       passMsRef.current = 0;
       flowRef.current.clear();

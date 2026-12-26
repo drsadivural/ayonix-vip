@@ -354,6 +354,11 @@ export class FaceLandmarkPipeline {
     }
   }
 
+  /** Start a track's smoothing afresh: its face is back after a while, maybe elsewhere. */
+  forget(id: string) {
+    this.tracks.delete(id);
+  }
+
   /** Read the latest pose for a track (for HUD/debug). */
   pose(id: string): { yaw: number; pitch: number; roll: number } | null {
     return this.tracks.get(id)?.pose ?? null;

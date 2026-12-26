@@ -15,6 +15,7 @@ it. What helps is choosing: a track keeps its sharpest, best-lit views
 """
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -284,3 +285,72 @@ def encode_preview(frame, max_width: int = 960, quality: int = 70):
     if not ok:
         return None
     return buf.tobytes(), scale, int(img.shape[1]), int(img.shape[0])
+
+
+# ── what a person wears ───────────────────────────────────────
+
+LOOK_HUE_BINS = 12
+LOOK_BINS = LOOK_HUE_BINS + 4
+
+
+def _look_histogram(pixels) -> Optional[List[float]]:
+    """16 shares: 12 hues (shared between the two nearest bins) for coloured
+    pixels, 4 lightness steps for grey or dark ones. The console's
+    personAppearance.histogram counts the same way."""
+    import numpy as np
+
+    if pixels is None or pixels.size == 0:
+        return None
+    p = pixels.reshape(-1, 3).astype(np.float32) / 255.0
+    if len(p) < 24:
+        return None
+    b, g, r = p[:, 0], p[:, 1], p[:, 2]
+    mx = p.max(axis=1)
+    mn = p.min(axis=1)
+    c = mx - mn
+    sat = np.where(mx > 0, c / np.maximum(mx, 1e-6), 0.0)
+    grey = (sat < 0.25) | (mx < 0.2)
+    hist = np.zeros(LOOK_BINS, dtype=np.float64)
+    np.add.at(hist, LOOK_HUE_BINS + np.minimum(3, np.floor(mx[grey] * 4).astype(int)), 1.0)
+    col = ~grey
+    if col.any():
+        rc, gc, bc, mc, cc = r[col], g[col], b[col], mx[col], np.maximum(c[col], 1e-6)
+        hue = np.where(mc == rc, np.mod((gc - bc) / cc, 6.0),
+                       np.where(mc == gc, (bc - rc) / cc + 2.0, (rc - gc) / cc + 4.0))
+        hue = np.mod(hue * 60.0 + 360.0, 360.0)
+        f = hue / (360.0 / LOOK_HUE_BINS) - 0.5
+        lo = np.floor(f).astype(int)
+        w = f - lo
+        np.add.at(hist, np.mod(lo, LOOK_HUE_BINS), 1.0 - w)
+        np.add.at(hist, np.mod(lo + 1, LOOK_HUE_BINS), w)
+    hist /= len(p)
+    return [round(float(v), 5) for v in hist]
+
+
+def person_look(frame, det: FaceDet) -> Optional[Dict[str, List[float]]]:
+    """What the person of a face wears: the hair or hat just above the face
+    and the clothes just below the chin, as colour histograms; None when the
+    clothes are not in the picture. Regions are read every few pixels, a few
+    thousand at most: colours, not detail."""
+    h, w = frame.shape[:2]
+    x, y, bw, bh = det.box
+    cx = x + bw / 2.0
+
+    def region(x0: float, y0: float, x1: float, y1: float):
+        area = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+        if area <= 0:
+            return None
+        ax, ay, bx, by = max(0.0, x0), max(0.0, y0), min(float(w), x1), min(float(h), y1)
+        inside = max(0.0, bx - ax) * max(0.0, by - ay)
+        if inside / area < 0.6:
+            return None
+        step = max(1, int(math.sqrt(inside / 4000.0)))
+        return frame[int(ay):int(by):step, int(ax):int(bx):step]
+
+    out: Dict[str, List[float]] = {}
+    for name, rect in (("head", (cx - bw * 0.35, y - bh * 0.3, cx + bw * 0.35, y + bh * 0.05)),
+                       ("torso", (cx - bw, y + bh * 1.25, cx + bw, y + bh * 2.6))):
+        hist = _look_histogram(region(*rect))
+        if hist is not None:
+            out[name] = hist
+    return out if "torso" in out else None

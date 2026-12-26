@@ -13,6 +13,12 @@ export const MAX_PASS_MS = 250;
 export const PASS_SHARE = 4;
 /** The detector looks this often besides, for faces the mesh model does not follow. */
 export const DETECTOR_EVERY_MS = 500;
+/**
+ * How often the person detector looks (PersonTracker): people move slower
+ * than faces turn, and their bodies only have to be known well enough to put
+ * a face back on its person.
+ */
+export const PERSON_EVERY_MS = 400;
 /** A mesh face missing from a pass is held this long (a quick turn, a blink of the model). */
 export const HOLD_MESH_MS = 400;
 /** A detector-only face is held until the detector has had a second look. */
