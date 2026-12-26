@@ -1,6 +1,6 @@
 import { memo, useState, useEffect, useRef, type KeyboardEvent } from "react";
 import {
-  Bell, Search, Shield, Settings2, Cctv, FileVideo, ImageIcon,
+  Bell, Search, Shield, Settings2, Cctv, FileVideo, ImageIcon, Lock,
 } from "lucide-react";
 import GridPresetSelector from "./GridPresetSelector";
 import type { GridPreset } from "@/types/verification";
@@ -63,7 +63,7 @@ const VerificationTopBar = memo(function VerificationTopBar({
       <div className="flex items-center gap-4">
         <div className="flex items-center gap-2">
           <Shield className="w-4 h-4 text-primary" strokeWidth={1.5} />
-          <span className="text-13 font-display text-foreground tracking-wider">Surveillance Console</span>
+          <span className="text-13 font-display text-foreground tracking-wider">{source === "video" ? t("verifyVideo.inspection") : source === "image" ? t("verifyImage.title") : "Surveillance Console"}</span>
         </div>
         <div className="h-4 w-px bg-border/30" />
         <div role="tablist" aria-label={t("verifyVideo.sourceLabel")} className="flex items-center gap-0.5 rounded border border-border/30 p-0.5">
@@ -93,9 +93,20 @@ const VerificationTopBar = memo(function VerificationTopBar({
           })}
         </div>
         <div className="h-4 w-px bg-border/30" />
-        <span className="text-10 text-muted-foreground/80 tracking-widest uppercase">
-          {activeCameraCount} stream{activeCameraCount !== 1 ? "s" : ""} active
-        </span>
+        {source === "live" ? (
+          <span className="text-10 text-muted-foreground/80 tracking-widest uppercase">
+            {activeCameraCount} stream{activeCameraCount !== 1 ? "s" : ""} active
+          </span>
+        ) : (
+          <span
+            className="flex items-center gap-1.5 rounded border border-border/60 px-2 py-0.5 text-11 text-foreground"
+            title={t("verifyVideo.localHint")}
+            data-testid="verification-local-badge"
+          >
+            <Lock className="w-3 h-3" strokeWidth={1.75} />
+            {source === "video" ? t("verifyVideo.localVideo") : t("verifyImage.localImage")}
+          </span>
+        )}
       </div>
 
       {/* Center: Grid presets (they arrange the live tiles) */}
