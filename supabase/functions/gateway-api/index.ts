@@ -2,7 +2,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { bearerToken, timingSafeEqual } from "../_shared/timing-safe-equal.ts";
 import {
   DEVICE_KEY_RE, deviceEngineOffer, EDGE_RECOGNITION_LIMIT_DEFAULT, edgeCameraStatuses, faceViews, float32ToBase64,
-  formatCode, galleryEngines, generateDeviceKey, learnDecision, matchFloor, networkWeights, normalizeCode, occludedFloor,
+  enrolmentAgreement, formatCode, galleryEngines, generateDeviceKey, learnDecision, matchFloor, networkWeights, normalizeCode, occludedFloor,
   occludedSearch,
   parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, recognitionAllowed, reportedConfidence, scrubSecrets,
 } from "../_shared/edge.ts";
@@ -14,6 +14,7 @@ import {
   type RescanResult,
 } from "../_shared/events.ts";
 import { maskLogin, parseNvrRequest, streamHost, streamPort } from "../_shared/nvrs.ts";
+import { VMS_SUPPORTED, nxStreamUrl, parseVmsRequest, readNx } from "../_shared/vms.ts";
 
 // This server, for licences bound to one (see _shared/license.ts).
 const SERVER_ID = await serverIdFrom(Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
@@ -2188,6 +2189,27 @@ Deno.serve(async (req) => {
           .eq("id", ask.personId).eq("tenant_id", ask.tenantId).maybeSingle();
         if (!data) return err("No such person in this company", 404);
         person = data;
+        // The face must be this person: compared with their enrolment photos
+        // (as enrolled, not as learned since) at the engine's 1:1 gate. A
+        // stranger's face added to someone makes every later sighting of the
+        // stranger match them, surely, since it is their own photo.
+        const { data: tpls, error: tplErr } = await sb.from("face_embeddings")
+          .select("embedding, card_embedding").eq("tenant_id", ask.tenantId).eq("person_id", person.id)
+          .eq("model_version", engine.model_version);
+        if (tplErr) return err(tplErr.message, 500);
+        const photos = ((tpls ?? []) as { embedding: unknown; card_embedding: unknown }[])
+          .map((t) => parseEmbedding(t.card_embedding) ?? parseEmbedding(t.embedding))
+          .filter((e): e is number[] => !!e);
+        const agreement = enrolmentAgreement(calibration, embedding, photos);
+        if (agreement && !agreement.agrees) {
+          const pct = Math.round(reportedConfidence(calibration, agreement.best) * 100);
+          return json({
+            error: `This face does not look like ${person.display_name} (${pct}% alike; the same person reads 50% or more). ` +
+              "Enrol it as a new person, or choose the person it is.",
+            code: "not_same_person",
+            similarity: reportedConfidence(calibration, agreement.best),
+          }, 409);
+        }
       } else {
         const { data, error } = await sb.from("persons").insert({
           tenant_id: ask.tenantId, display_name: ask.person!.display_name, surname: ask.person!.surname,
@@ -2451,6 +2473,75 @@ Deno.serve(async (req) => {
       const secErr = await saveSecrets(cam.id, body.tenant_id, body);
       if (secErr) return err(secErr.message, 500);
       return json(cam);
+    }
+
+    // ========================
+    // VMS (UI, administrators)
+    // ========================
+    // Connect to a video management system: test signs in and counts its
+    // cameras; connect adds the VMS as an NVR-like group and each of its
+    // cameras under it, read by the chosen device from the VMS server's own
+    // streams (the login is kept in camera_secrets, as an NVR's is).
+    if (path === "/vms" && method === "POST") {
+      const ask = parseVmsRequest(await req.json().catch(() => null));
+      if ("error" in ask) return err(ask.error);
+      const tErr = enforceUiTenant(ask.tenantId);
+      if (tErr) return tErr;
+      const aErr = requireAdmin();
+      if (aErr) return aErr;
+      if (!VMS_SUPPORTED.includes(ask.platform)) {
+        return err("Only Network Optix Nx Witness can be connected for now: add this system's cameras by RTSP, or as an NVR", 400);
+      }
+      let read: Awaited<ReturnType<typeof readNx>>;
+      try {
+        read = await readNx(ask.host, ask.username, ask.password);
+      } catch (e) {
+        return err((e as Error).message, 502);
+      }
+      if (ask.test) return json({ ok: true, cameras: read.cameras.length, online: read.cameras.filter((c) => c.online).length });
+      const device = await companyDevice(ask.tenantId, ask.gatewayId);
+      if (device instanceof Response) return device;
+      const host = new URL(read.base).hostname;
+      const port = Number(new URL(read.base).port) || 7001;
+      const login = { username: ask.username, password: ask.password };
+      const groupName = `Nx Witness ${host}`.slice(0, 100);
+      let { data: group } = await sb.from("cameras").select("id").eq("tenant_id", ask.tenantId)
+        .eq("gateway_id", device.id).eq("kind", "NVR").eq("name", groupName).maybeSingle();
+      if (!group) {
+        const made = await sb.from("cameras").insert({
+          tenant_id: ask.tenantId, gateway_id: device.id, name: groupName, kind: "NVR", type: "RTSP",
+          ip: host, port, vendor: "Network Optix", model: "Nx Witness", onvif_username: ask.username,
+          edge_role: null, status: "UNKNOWN",
+        }).select("id").single();
+        if (made.error) return err(made.error.message, 500);
+        group = made.data;
+      }
+      const groupSecret = await saveSecrets(group!.id, ask.tenantId, login);
+      if (groupSecret) return err(groupSecret.message, 500);
+      const added: string[] = [];
+      const refused: { name: string; error: string }[] = [];
+      for (const cam of read.cameras) {
+        const stream = nxStreamUrl(read.base, cam.id, ask.username, ask.password);
+        const { data: row, error } = await sb.from("cameras").insert({
+          tenant_id: ask.tenantId, gateway_id: device.id, parent_camera_id: group!.id,
+          name: cam.name, kind: "CAMERA", type: "RTSP", ip: cam.ip ?? host, port,
+          vendor: cam.vendor, model: cam.model, rtsp_url: maskLogin(stream),
+          onvif_username: ask.username, edge_role: null, status: "UNKNOWN",
+        }).select("id").single();
+        if (error) {
+          const code = (error as { code?: string }).code;
+          if (code === "PT402") {
+            refused.push({ name: cam.name, error: error.message });
+            break;
+          }
+          refused.push({ name: cam.name, error: code === "23505" ? "already added" : error.message });
+          continue;
+        }
+        const secErr = await saveSecrets(row.id, ask.tenantId, { ...login, rtsp_url: stream });
+        if (secErr) refused.push({ name: cam.name, error: secErr.message });
+        else added.push(cam.name);
+      }
+      return json({ ok: true, found: read.cameras.length, added: added.length, refused });
     }
 
     // ========================

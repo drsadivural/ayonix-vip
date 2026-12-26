@@ -878,7 +878,6 @@ function ResultCard({ row, occurrences, selected, t, onChoose }: {
     detail = (
       <span>
         <span className={`whitespace-nowrap ${confClass}`}>{conf}% {t("verifyVideo.confidence")}</span>
-        {match.cosine != null && <span className="whitespace-nowrap text-muted-foreground"> · cos {match.cosine.toFixed(3)}</span>}
       </span>
     );
   } else if (o.status === "nomatch") {

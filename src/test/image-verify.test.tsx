@@ -135,5 +135,25 @@ describe("Image check", () => {
     await act(async () => { fireEvent.click(screen.getByRole("radio", { name: "7 days" })); });
     for (let i = 0; i < 10; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     expect(h.search).toHaveBeenLastCalledWith("t1", probe, expect.objectContaining({ period: "7d" }));
+    // Who the face is does not depend on the period: it is read once.
+    expect(h.identify).toHaveBeenCalledTimes(1);
+  });
+
+  it("searches every event of the period, newest first, and lists the first ones with Show all", async () => {
+    h.faces = [face(300)];
+    h.identify.mockResolvedValue({ status: "nomatch", probe });
+    const ev = (i: number) => ({
+      id: `e${i}`, created_at: new Date(Date.UTC(2026, 11, 1 + (i % 28), i % 24)).toISOString(), confidence: 0.9, matched: false,
+      similarity: 0.9 - i / 100, camera_id: null, metadata: {},
+    });
+    h.search.mockResolvedValue({ face: true, events: Array.from({ length: 30 }, (_, i) => ev(i)), total: 30, indexed: 30 });
+    await choosePhoto();
+    expect(h.search.mock.calls[0][2].limit).toBeGreaterThanOrEqual(500);
+    expect(screen.getAllByTestId("verify-image-event")).toHaveLength(24);
+    const times = screen.getAllByTestId("verify-image-event").map((b) => new Date(b.getAttribute("title")!.split(" · ")[0]).getTime());
+    expect(times.every(Number.isFinite)).toBe(true);
+    expect(times).toEqual([...times].sort((a, b) => b - a));
+    await act(async () => { fireEvent.click(screen.getByTestId("verify-image-events-all")); });
+    expect(screen.getAllByTestId("verify-image-event")).toHaveLength(30);
   });
 });

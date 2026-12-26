@@ -936,6 +936,17 @@ async def import_nx_cameras(req: Request):
     if not user or not password:
         raise HTTPException(400, "Nx credentials required (nx_url, nx_user, nx_password)")
 
+    if body.get("test"):
+        # Only check the login and count the cameras: save and add nothing.
+        from .nx_witness import _login, _devices
+        try:
+            devices = _devices(base.rstrip("/"), _login(base.rstrip("/"), user, password))
+        except httpx.HTTPStatusError as e:
+            raise HTTPException(502, f"Nx server error: {e.response.status_code}")
+        except Exception as e:
+            raise HTTPException(502, f"Could not reach the Nx server: {e}")
+        return {"ok": True, "cameras": len(devices)}
+
     save_config({"nx_url": base, "nx_user": user, "nx_password": password})
 
     db = _get_offline_db()

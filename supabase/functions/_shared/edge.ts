@@ -93,6 +93,8 @@ export interface Calibration {
   A: number;
   B: number;
   gate?: number;
+  /** The engine's 1:1 thresholds (false-match rate -> cosine): the scale a score is read on. */
+  gates?: Record<string, number>;
 }
 
 export function isCalibration(x: unknown): x is Calibration {
@@ -100,13 +102,68 @@ export function isCalibration(x: unknown): x is Calibration {
   return !!c && [c.mu, c.sd, c.A, c.B].every((v) => typeof v === "number" && Number.isFinite(v)) && c.sd > 0 && c.A > 0;
 }
 
+// ── The 1:1 scale: what a score means ──────────────────────
+// The engine's 1:N confidence above (z against a cohort) answers "is this the
+// best of a crowd", not "is this the same person", and it saturates: a probe
+// whose cohort scores spread little reads 99.5% at a cosine just past the
+// 1-in-100,000 gate, where the SDK itself calls two faces barely alike. So
+// when the engine publishes its 1:1 thresholds (`gates`: false-match rate ->
+// cosine), a score is the SDK's 1:1 confidence instead:
+//
+//     conf = 1 / (1 + FMR(cos) / 1e-5)
+//
+// 50% exactly at the 1e-5 gate, ~91% ten times rarer (1e-6), ~99% at 1e-7,
+// ~9% ten times commoner (1e-4). FMR(cos) is read off the gates: log10 FMR is
+// linear in the cosine between two gates, and beyond the outermost ones it
+// keeps the nearest pair's slope.
+
+/** The point of the scale: the false-match rate that reads 50%, as tens (1e-5 -> 5). */
+const SCALE_DECADES = 5;
+
+/** The engine's 1:1 gates as [cosine, -log10 FMR] points, cosine ascending; null if fewer than two. */
+function gatePoints(c: unknown): [number, number][] | null {
+  const g = (c as { gates?: unknown } | null)?.gates;
+  if (!g || typeof g !== "object") return null;
+  const pts: [number, number][] = [];
+  for (const [k, v] of Object.entries(g as Record<string, unknown>)) {
+    const cos = Number(v);
+    const d = -Math.log10(Number(k));
+    if (Number.isFinite(cos) && cos > 0 && cos < 1 && Number.isFinite(d) && d > 0) pts.push([cos, d]);
+  }
+  pts.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < pts.length; i++) if (!(pts[i][0] > pts[i - 1][0] && pts[i][1] > pts[i - 1][1])) return null;
+  return pts.length >= 2 ? pts : null;
+}
+
+/** -log10 of the false-match rate at `cos`. */
+function decadesAt(pts: [number, number][], cos: number): number {
+  let i = 1;
+  while (i < pts.length - 1 && cos > pts[i][0]) i++;
+  const [c0, d0] = pts[i - 1];
+  const [c1, d1] = pts[i];
+  return d0 + ((cos - c0) * (d1 - d0)) / (c1 - c0);
+}
+
+/** The cosine whose false-match rate is 10^-d. */
+function cosineAtDecades(pts: [number, number][], d: number): number {
+  let i = 1;
+  while (i < pts.length - 1 && d > pts[i][1]) i++;
+  const [c0, d0] = pts[i - 1];
+  const [c1, d1] = pts[i];
+  return c0 + ((d - d0) * (c1 - c0)) / (d1 - d0);
+}
+
 export function calibratedConfidence(c: Calibration, cosine: number): number {
+  const pts = gatePoints(c);
+  if (pts) return 1 / (1 + 10 ** (SCALE_DECADES - decadesAt(pts, cosine)));
   const z = (cosine - c.mu) / c.sd;
   return 1 / (1 + Math.exp(-c.A * (z - c.B)));
 }
 
 export function cosineForConfidence(c: Calibration, confidence: number): number {
   const p = Math.min(0.999, Math.max(0.001, confidence));
+  const pts = gatePoints(c);
+  if (pts) return cosineAtDecades(pts, SCALE_DECADES + Math.log10(p / (1 - p)));
   return c.mu + c.sd * (c.B + Math.log(p / (1 - p)) / c.A);
 }
 
@@ -268,6 +325,34 @@ export function gateAt(cal: unknown, fmr: string): number | null {
   return Number.isFinite(v) && v > 0 && v < 1 ? v : null;
 }
 
+/** Cosine of two templates (0 when either is empty or their sizes differ). */
+export function cosineOf(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  if (!a.length || a.length !== b.length) return 0;
+  let ab = 0, aa = 0, bb = 0;
+  for (let i = 0; i < a.length; i++) {
+    ab += a[i] * b[i];
+    aa += a[i] * a[i];
+    bb += b[i] * b[i];
+  }
+  return aa > 0 && bb > 0 ? ab / Math.sqrt(aa * bb) : 0;
+}
+
+/**
+ * Whether a new enrolment face is the person it is being added to: its best
+ * cosine against their enrolment photos (each template's photo, not what it
+ * learned since) and whether that reaches the engine's 1:1 gate. Null when
+ * there is nothing to compare with or the engine publishes no gate.
+ */
+export function enrolmentAgreement(
+  cal: unknown, embedding: ArrayLike<number>, photos: ArrayLike<number>[],
+): { best: number; gate: number; agrees: boolean } | null {
+  const gate = gateAt(cal, "1e-5") ?? (isCalibration(cal) && typeof cal.gate === "number" ? cal.gate : null);
+  const same = photos.filter((p) => p.length === embedding.length);
+  if (gate === null || !same.length) return null;
+  const best = Math.max(...same.map((p) => cosineOf(embedding, p)));
+  return { best, gate, agrees: best >= gate };
+}
+
 export interface LearnPolicy {
   /** the stricter gate a learned face must pass, as a false-match rate */
   fmr: string;
@@ -294,8 +379,11 @@ export function learnDecision(cal: unknown, score: number, runnerUp: number | nu
   if (!(score >= strict)) return { learn: false, reason: "not past the stricter gate" };
   if (calibratedConfidence(cal, score) < policy.confidence) return { learn: false, reason: "not sure enough" };
   if (runnerUp !== null && score - runnerUp < policy.margin) return { learn: false, reason: "another person is too close" };
-  // Each learned face must still look like the enrolment photo, at the loosest gate.
-  return { learn: true, keep: rule.K, shift: rule.shift, minCard: gateAt(cal, "1e-3") ?? 0 };
+  // Each learned face must also look like the enrolment photo itself, at the
+  // same strict gate: not merely like the template as it has learned so far,
+  // or a few look-alike faces in a row walk the template to someone else
+  // (seen: a child learned into another child's template at the 1e-3 gate).
+  return { learn: true, keep: rule.K, shift: rule.shift, minCard: strict };
 }
 
 /**

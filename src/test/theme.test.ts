@@ -161,7 +161,7 @@ describe("surveillance console", () => {
 
   it("keeps the video tiles dark in both themes", () => {
     for (const file of ["src/components/verification/WebcamTile.tsx", "src/components/verification/CameraTile.tsx"]) {
-      expect(read(file), file).toMatch(/className="dark relative w-full h-full/);
+      expect(read(file), file).toMatch(/className=(?:"|\{`)dark relative w-full h-full/);
     }
   });
 });

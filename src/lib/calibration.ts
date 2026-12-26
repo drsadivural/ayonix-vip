@@ -29,6 +29,8 @@ export interface Calibration {
    * general profile): below it, the SDK calls two faces different people.
    */
   gate?: number;
+  /** The engine's 1:1 thresholds (false-match rate -> cosine): the scale a score is read on. */
+  gates?: Record<string, number>;
 }
 
 export function isCalibration(x: unknown): x is Calibration {
@@ -36,8 +38,61 @@ export function isCalibration(x: unknown): x is Calibration {
   return !!c && [c.mu, c.sd, c.A, c.B].every((v) => typeof v === "number" && Number.isFinite(v)) && c.sd > 0 && c.A > 0;
 }
 
+// ── The 1:1 scale: what a score means ──────────────────────
+// The engine's 1:N confidence above (z against a cohort) answers "is this the
+// best of a crowd", not "is this the same person", and it saturates: a probe
+// whose cohort scores spread little reads 99.5% at a cosine just past the
+// 1-in-100,000 gate, where the SDK itself calls two faces barely alike. So
+// when the engine publishes its 1:1 thresholds (`gates`: false-match rate ->
+// cosine), a score is the SDK's 1:1 confidence instead:
+//
+//     conf = 1 / (1 + FMR(cos) / 1e-5)
+//
+// 50% exactly at the 1e-5 gate, ~91% ten times rarer (1e-6), ~99% at 1e-7,
+// ~9% ten times commoner (1e-4). FMR(cos) is read off the gates: log10 FMR is
+// linear in the cosine between two gates, and beyond the outermost ones it
+// keeps the nearest pair's slope.
+
+/** The point of the scale: the false-match rate that reads 50%, as tens (1e-5 -> 5). */
+const SCALE_DECADES = 5;
+
+/** The engine's 1:1 gates as [cosine, -log10 FMR] points, cosine ascending; null if fewer than two. */
+function gatePoints(c: unknown): [number, number][] | null {
+  const g = (c as { gates?: unknown } | null)?.gates;
+  if (!g || typeof g !== "object") return null;
+  const pts: [number, number][] = [];
+  for (const [k, v] of Object.entries(g as Record<string, unknown>)) {
+    const cos = Number(v);
+    const d = -Math.log10(Number(k));
+    if (Number.isFinite(cos) && cos > 0 && cos < 1 && Number.isFinite(d) && d > 0) pts.push([cos, d]);
+  }
+  pts.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < pts.length; i++) if (!(pts[i][0] > pts[i - 1][0] && pts[i][1] > pts[i - 1][1])) return null;
+  return pts.length >= 2 ? pts : null;
+}
+
+/** -log10 of the false-match rate at `cos`. */
+function decadesAt(pts: [number, number][], cos: number): number {
+  let i = 1;
+  while (i < pts.length - 1 && cos > pts[i][0]) i++;
+  const [c0, d0] = pts[i - 1];
+  const [c1, d1] = pts[i];
+  return d0 + ((cos - c0) * (d1 - d0)) / (c1 - c0);
+}
+
+/** The cosine whose false-match rate is 10^-d. */
+function cosineAtDecades(pts: [number, number][], d: number): number {
+  let i = 1;
+  while (i < pts.length - 1 && d > pts[i][1]) i++;
+  const [c0, d0] = pts[i - 1];
+  const [c1, d1] = pts[i];
+  return c0 + ((d - d0) * (c1 - c0)) / (d1 - d0);
+}
+
 /** Calibrated confidence (0..1) of a raw cosine against the probe `c` describes. */
 export function calibratedConfidence(c: Calibration, cosine: number): number {
+  const pts = gatePoints(c);
+  if (pts) return 1 / (1 + 10 ** (SCALE_DECADES - decadesAt(pts, cosine)));
   const z = (cosine - c.mu) / c.sd;
   return 1 / (1 + Math.exp(-c.A * (z - c.B)));
 }
@@ -50,6 +105,8 @@ export function calibratedConfidence(c: Calibration, cosine: number): number {
  */
 export function cosineForConfidence(c: Calibration, confidence: number): number {
   const p = Math.min(0.999, Math.max(0.001, confidence));
+  const pts = gatePoints(c);
+  if (pts) return cosineAtDecades(pts, SCALE_DECADES + Math.log10(p / (1 - p)));
   const z = c.B + Math.log(p / (1 - p)) / c.A;
   return c.mu + c.sd * z;
 }

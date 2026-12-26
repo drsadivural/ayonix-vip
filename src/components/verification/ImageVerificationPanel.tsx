@@ -30,8 +30,22 @@ import { ChoiceRow } from "@/components/ChoiceRow";
 const MAX_SIDE = 2000;
 /** Faces read at once. */
 const AT_ONCE = 2;
-/** Events listed per face. */
-const EVENTS_PER_FACE = 12;
+/**
+ * Events searched per face: every event of the period the face is in (the
+ * server's most). Fewer, taken closest first, made a longer period show
+ * other events than a shorter one, not more: 7 and 30 days both stopped at
+ * the same count with different photos.
+ */
+const EVENTS_PER_FACE = 500;
+/** Events shown per face before "Show all". */
+const EVENTS_SHOWN = 24;
+
+type Probe = NonNullable<Awaited<ReturnType<typeof identifyCrop>>["probe"]>;
+
+/** Newest first, so a longer period lists the shorter one's events first. */
+function newestFirst(events: RealEvent[]): RealEvent[] {
+  return [...events].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+}
 
 interface ImageFace {
   id: number;
@@ -39,6 +53,8 @@ interface ImageFace {
   box: { x: number; y: number; width: number; height: number };
   thumb: string;
   outcome: VerifyOutcome | null;
+  /** The face's template, kept so another period searches events again without reading the face again. */
+  probe?: Probe | null;
   events: RealEvent[] | null;
   /** Events of the period, and those searched (with a face of the server's engine). */
   coverage?: { total: number; indexed: number };
@@ -102,23 +118,33 @@ export default function ImageVerificationPanel() {
     setFaces((all) => all.map((f) => (f.id === id ? { ...f, ...change } : f)));
   };
 
-  /** Read one face: who it is, then the events it appears in. */
-  const readFace = useCallback(async (run: number, picture: HTMLCanvasElement, f: ImageFace, when: PeriodKey) => {
-    const { dataUrl, face } = crop(picture, f.box);
-    const outcome = await identifyCrop(dataUrl, tenantId, settings.matchThreshold, face);
-    const { probe, ...shown } = outcome;
-    update(run, f.id, { outcome: shown });
+  /** The events a face appears in, over a period. */
+  const searchEvents = useCallback(async (run: number, id: number, probe: Probe | null | undefined, when: PeriodKey) => {
     if (!probe || isOfflineMode) {
-      update(run, f.id, { events: [] });
+      update(run, id, { events: [] });
       return;
     }
     try {
       const found = await searchByTemplate(tenantId, probe, { period: when, closeness: "close", limit: EVENTS_PER_FACE });
-      update(run, f.id, { events: found.events.map(mapRow), coverage: { total: found.total, indexed: found.indexed } });
+      update(run, id, { events: newestFirst(found.events.map(mapRow)), coverage: { total: found.total, indexed: found.indexed } });
     } catch (e) {
-      update(run, f.id, { events: [], eventsError: e instanceof Error ? e.message : String(e) });
+      update(run, id, { events: [], eventsError: e instanceof Error ? e.message : String(e) });
     }
-  }, [tenantId, settings.matchThreshold]);
+  }, [tenantId]);
+
+  /** Read one face: who it is, then the events it appears in. */
+  const readFace = useCallback(async (run: number, picture: HTMLCanvasElement, f: ImageFace, when: PeriodKey) => {
+    if (f.outcome) {
+      // Read already: only the period changed, and who it is does not.
+      await searchEvents(run, f.id, f.probe, when);
+      return;
+    }
+    const { dataUrl, face } = crop(picture, f.box);
+    const outcome = await identifyCrop(dataUrl, tenantId, settings.matchThreshold, face);
+    const { probe, ...shown } = outcome;
+    update(run, f.id, { outcome: shown, probe: probe ?? null });
+    await searchEvents(run, f.id, probe, when);
+  }, [tenantId, settings.matchThreshold, searchEvents]);
 
   const readAll = useCallback(async (picture: HTMLCanvasElement, list: ImageFace[], when: PeriodKey) => {
     const run = ++runRef.current;
@@ -185,7 +211,7 @@ export default function ImageVerificationPanel() {
     setPeriod(p);
     const picture = canvasRef.current;
     if (!picture || faces.length === 0) return;
-    const again = faces.map((f) => ({ ...f, outcome: null, events: null, coverage: undefined, eventsError: undefined }));
+    const again = faces.map((f) => ({ ...f, events: null, coverage: undefined, eventsError: undefined }));
     setFaces(again);
     void readAll(picture, again, p);
   };
@@ -344,6 +370,8 @@ function FaceResult({ face, selected, onSelect, onOpenEvent, t }: {
   const o = face.outcome;
   const match = o?.status === "match" ? o.match : undefined;
   const { data: enrolled } = usePersonThumbnail(match?.personId ?? null);
+  const [all, setAll] = useState(false);
+  const shown = face.events ? (all ? face.events : face.events.slice(0, EVENTS_SHOWN)) : [];
   return (
     <li
       className={`rounded border p-3 bg-card/40 ${selected ? "border-primary" : "border-border"}`}
@@ -366,7 +394,6 @@ function FaceResult({ face, selected, onSelect, onOpenEvent, t }: {
                 </div>
                 <div className="text-xs text-muted-foreground">
                   {t("verifyImage.enrolledMatch")} · <span className="text-success">{Math.round(match.confidence * 100)}%</span>
-                  {match.cosine != null && <span className="ml-2 font-mono">cos {match.cosine.toFixed(3)}</span>}
                 </div>
               </div>
             </div>
@@ -393,7 +420,7 @@ function FaceResult({ face, selected, onSelect, onOpenEvent, t }: {
           {face.events && face.events.length === 0 && !face.eventsError && <p className="text-xs text-muted-foreground/70">{t("verifyImage.noEvents")}</p>}
           {face.events && face.events.length > 0 && (
             <div className="flex flex-wrap gap-2" data-testid="verify-image-events">
-              {face.events.map((ev, i) => (
+              {shown.map((ev, i) => (
                 <button
                   key={ev.id}
                   type="button"
@@ -407,6 +434,16 @@ function FaceResult({ face, selected, onSelect, onOpenEvent, t }: {
                   {typeof ev.similarity === "number" && <span className="text-10 text-success">{Math.round(ev.similarity * 100)}%</span>}
                 </button>
               ))}
+              {face.events.length > shown.length && (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); setAll(true); }}
+                  className="self-center text-xs text-primary hover:underline px-1"
+                  data-testid="verify-image-events-all"
+                >
+                  {t("verifyImage.showAll").replace("{n}", String(face.events.length))}
+                </button>
+              )}
             </div>
           )}
         </div>

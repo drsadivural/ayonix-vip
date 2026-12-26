@@ -1,10 +1,11 @@
 import { memo, useState, useEffect, useRef, type KeyboardEvent } from "react";
 import {
-  Bell, Search, Shield, Settings2, Cctv, FileVideo, ImageIcon, Lock,
+  Bell, Search, Settings2, Cctv, FileVideo, ImageIcon, Lock, ChevronRight, CalendarDays,
 } from "lucide-react";
-import GridPresetSelector from "./GridPresetSelector";
 import type { GridPreset } from "@/types/verification";
 import { useI18n } from "@/contexts/I18nContext";
+import { useNavigate } from "react-router-dom";
+import { dayKey } from "./RecognitionTimeline";
 
 /** What the console verifies: its live cameras, or a video file or a photo from this computer. */
 export type VerificationSource = "live" | "video" | "image";
@@ -24,6 +25,12 @@ interface VerificationTopBarProps {
   onSettings?: () => void;
   source: VerificationSource;
   onSourceChange: (source: VerificationSource) => void;
+  /** Live cameras: following the present (Live), or looking back (Playback). */
+  live?: boolean;
+  onLiveChange?: (live: boolean) => void;
+  /** The time looked at, and a day chosen to look at. */
+  playhead?: number;
+  onDayChange?: (day: string) => void;
 }
 
 const VerificationTopBar = memo(function VerificationTopBar({
@@ -35,8 +42,15 @@ const VerificationTopBar = memo(function VerificationTopBar({
   onSettings,
   source,
   onSourceChange,
+  live = true,
+  onLiveChange,
+  playhead,
+  onDayChange,
 }: VerificationTopBarProps) {
+  void gridPreset;
+  void onGridPresetChange;
   const { t } = useI18n();
+  const navigate = useNavigate();
   const [time, setTime] = useState(new Date());
   const tabRefs = useRef<Partial<Record<VerificationSource, HTMLButtonElement | null>>>({});
 
@@ -58,15 +72,14 @@ const VerificationTopBar = memo(function VerificationTopBar({
   }, []);
 
   return (
-    <div className="h-11 bg-card border-b border-border/20 flex items-center justify-between px-4 flex-shrink-0">
-      {/* Left: Title + zone */}
-      <div className="flex items-center gap-4">
+    <div className="h-14 bg-card border-b border-border/40 flex items-center justify-between gap-3 px-4 flex-shrink-0">
+      {/* Left: Title + views */}
+      <div className="flex items-center gap-4 min-w-0">
         <div className="flex items-center gap-2">
-          <Shield className="w-4 h-4 text-primary" strokeWidth={1.5} />
-          <span className="text-13 font-display text-foreground tracking-wider">{source === "video" ? t("verifyVideo.inspection") : source === "image" ? t("verifyImage.title") : "Surveillance Console"}</span>
+          <span className="text-lg text-foreground whitespace-nowrap">{source === "video" ? t("verifyVideo.inspection") : source === "image" ? t("verifyImage.title") : t("liveView.title")}</span>
+          <ChevronRight className="w-4 h-4 text-muted-foreground" />
         </div>
-        <div className="h-4 w-px bg-border/30" />
-        <div role="tablist" aria-label={t("verifyVideo.sourceLabel")} className="flex items-center gap-0.5 rounded border border-border/30 p-0.5">
+        <div role="tablist" aria-label={t("verifyVideo.sourceLabel")} className="flex items-center gap-1">
           {SOURCES.map(({ id, labelKey, icon: Icon }) => {
             const selected = source === id;
             return (
@@ -80,21 +93,20 @@ const VerificationTopBar = memo(function VerificationTopBar({
                 tabIndex={selected ? 0 : -1}
                 onClick={() => onSourceChange(id)}
                 onKeyDown={onTabKey}
-                className={`flex items-center gap-1.5 rounded px-2 py-1 text-11 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${
+                className={`flex items-center gap-2 rounded border px-3 h-9 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                   selected
-                    ? "text-primary bg-primary/10"
-                    : "text-muted-foreground/70 hover:text-foreground hover:bg-accent/20"
+                    ? "text-foreground bg-primary/15 border-primary/70"
+                    : "border-transparent text-foreground/80 hover:text-foreground hover:bg-accent/30"
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <Icon className="w-4 h-4" strokeWidth={1.75} />
                 {t(labelKey)}
               </button>
             );
           })}
         </div>
-        <div className="h-4 w-px bg-border/30" />
         {source === "live" ? (
-          <span className="text-10 text-muted-foreground/80 tracking-widest uppercase">
+          <span className="sr-only">
             {activeCameraCount} stream{activeCameraCount !== 1 ? "s" : ""} active
           </span>
         ) : (
@@ -109,19 +121,39 @@ const VerificationTopBar = memo(function VerificationTopBar({
         )}
       </div>
 
-      {/* Center: Grid presets (they arrange the live tiles) */}
+      {/* Right: Live | Playback and its day, time, search, alerts, settings */}
       <div className="flex items-center gap-3">
-        {source === "live" && (
-          <GridPresetSelector
-            value={gridPreset}
-            onChange={onGridPresetChange}
-            maxCameras={activeCameraCount}
-          />
+        {source === "live" && onLiveChange && (
+          <>
+            <div className="flex items-center rounded border border-border/60 overflow-hidden" role="group" aria-label={t("liveView.mode")} data-testid="live-mode">
+              {[true, false].map((isLive) => (
+                <button
+                  key={String(isLive)}
+                  type="button"
+                  aria-pressed={live === isLive}
+                  onClick={() => onLiveChange(isLive)}
+                  className={`h-9 px-4 text-sm transition-colors ${live === isLive ? "bg-primary text-primary-foreground" : "text-foreground/80 hover:bg-accent/30"}`}
+                >
+                  {isLive ? t("liveView.live") : t("liveView.playback")}
+                </button>
+              ))}
+            </div>
+            {playhead !== undefined && onDayChange && (
+              <label className="h-9 inline-flex items-center gap-2 rounded border border-border/60 px-3 text-sm cursor-pointer">
+                <CalendarDays className="w-4 h-4 text-muted-foreground" />
+                <input
+                  type="date"
+                  className="bg-transparent outline-none [color-scheme:light] dark:[color-scheme:dark]"
+                  value={dayKey(playhead)}
+                  max={dayKey(Date.now())}
+                  onChange={(e) => e.target.value && onDayChange(e.target.value)}
+                  aria-label={t("liveView.date")}
+                  data-testid="live-day"
+                />
+              </label>
+            )}
+          </>
         )}
-      </div>
-
-      {/* Right: Time, search, alerts, settings */}
-      <div className="flex items-center gap-3">
         <span className="text-11 text-muted-foreground/75 font-mono tracking-wider tabular-nums">
           {time.toLocaleTimeString("en-US", { hour12: false })}
         </span>
@@ -161,10 +193,12 @@ const VerificationTopBar = memo(function VerificationTopBar({
 
         {/* Settings */}
         <button
-          onClick={onSettings}
+          onClick={onSettings ?? (() => navigate("/settings"))}
+          title={t("liveView.settings")}
+          aria-label={t("liveView.settings")}
           className="p-1.5 rounded text-muted-foreground/70 hover:text-muted-foreground hover:bg-accent/20 transition-colors"
         >
-          <Settings2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+          <Settings2 className="w-5 h-5" strokeWidth={1.5} />
         </button>
       </div>
     </div>
