@@ -17,6 +17,7 @@ const detection = vi.hoisted(() => ({ next: [] as FaceBox[], levels: [] as numbe
 const recognise = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/offlineMode", () => ({ isOfflineMode: false }));
+vi.mock("@/hooks/usePersonThumbnail", () => ({ usePersonThumbnail: (id: string | null) => ({ data: id ? "blob:enrolled-photo" : null }) }));
 vi.mock("@/contexts/TenantContext", () => ({ useTenant: () => ({ currentTenant: { id: "t1" } }) }));
 vi.mock("@/lib/preloader", () => ({
   warmupRecognitionPipeline: vi.fn(),
@@ -121,7 +122,8 @@ describe("Video check: every face, each once", () => {
     await clip.showFrame(1.5, [face(110, 202), face(395, 215)]);
     expect(results()).toHaveLength(2);
     expect(recognise).toHaveBeenCalledTimes(2);
-    expect(screen.getAllByText("×2")).toHaveLength(2);
+    // Seen twice, half a second apart: one appearance each.
+    expect(screen.getAllByText("1 occurrence")).toHaveLength(2);
   });
 
   it("recognises a newcomer who walks in", async () => {
@@ -170,7 +172,8 @@ describe("Video check: every face, each once", () => {
     await clip.showFrame(12, [face(900, 100, 90)]);
     expect(recognise).toHaveBeenCalledTimes(3);
     expect(results()).toHaveLength(2);
-    expect(screen.getByText("×2")).toBeInTheDocument();
+    // The same face ten seconds apart: one result, two appearances.
+    expect(screen.getByText("2 occurrences")).toBeInTheDocument();
   });
 
   it("does not list what the server found no face in", async () => {
@@ -194,7 +197,7 @@ describe("Video check: every face, each once", () => {
     Object.defineProperty(canvas, "clientHeight", { configurable: true, value: 360 });
     await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
     expect(strokes).toHaveLength(0);
-    expect(screen.getByText(/Faces seen: 0/)).toBeTruthy();
+    expect(screen.getByTestId("verify-video-status").textContent).toMatch(/Faces seen\s*0/);
   });
 
   it("goes to the moment a result was first seen when it is clicked", async () => {

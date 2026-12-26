@@ -20,7 +20,7 @@
  * playing or sending faces.
  */
 import { useState, useRef, useCallback, useEffect, useMemo, type DragEvent } from "react";
-import { AlertCircle, Loader2, Camera, Play, Pause, SkipForward, SkipBack, Upload, Video, Zap, ZapOff, UserCheck, UserX, ScanFace, FileVideo } from "lucide-react";
+import { AlertCircle, Loader2, Camera, Play, Pause, SkipForward, SkipBack, Upload, Video, Zap, ZapOff, UserX, ScanFace, Clock, Repeat, Maximize, CheckCircle2, UserRound, Users, Film } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/contexts/I18nContext";
 import { useTenant } from "@/contexts/TenantContext";
@@ -37,6 +37,9 @@ import { categoryOf } from "@/lib/matchAlerts";
 import { CATEGORY_COLORS } from "@/types/verification";
 import { VideoPeople } from "@/lib/videoPeople";
 import VideoTimeline from "@/components/verification/VideoTimeline";
+import VideoTimelinePanel from "@/components/verification/VideoTimelinePanel";
+import { usePersonThumbnail } from "@/hooks/usePersonThumbnail";
+import { appearanceAt, appearancesOf, clock, type Appearance } from "@/lib/videoAppearances";
 import { lookBelowFace, lookOfBody, personBoxes, snapshotOf, type NBox } from "@/lib/personAppearance";
 import type { BodySighting } from "@/lib/personTracker";
 import type { ObjectDetector } from "@mediapipe/tasks-vision";
@@ -580,58 +583,117 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     return { matched, none, pending, total: rows.length };
   }, [rows]);
 
+  // The result whose appearances are listed (Detections): the one chosen, or
+  // else the first person recognised, or the first face.
+  const [chosenKey, setChosenKey] = useState<string | null>(null);
+  const selected = rows.find((r) => r.key === chosenKey) ?? rows.find((r) => r.outcome?.status === "match") ?? rows[0] ?? null;
+  const appearanceMap = useMemo(() => {
+    const byId = new Map(tracks.map((tr) => [tr.id, tr]));
+    const out = new Map<string, Appearance[]>();
+    for (const r of rows) out.set(r.key, appearancesOf(r.trackIds.map((id) => byId.get(id)).filter((tr): tr is FaceTrack => !!tr)));
+    return out;
+  }, [rows, tracks]);
+  const detections = selected ? appearanceMap.get(selected.key) ?? [] : [];
+  const detectionNow = appearanceAt(detections, currentTime);
+
+  const [rate, setRate] = useState(1);
+  const playerRef = useRef<HTMLDivElement>(null);
+  const changeRate = (r: number) => {
+    setRate(r);
+    if (videoRef.current) videoRef.current.playbackRate = r;
+  };
+  const fullscreen = () => {
+    const el = playerRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) void document.exitFullscreen?.();
+    else void el.requestFullscreen?.();
+  };
+
+  /** A result chosen: its appearances listed, the video at its first. */
+  const choose = useCallback((row: FaceRow) => {
+    setChosenKey(row.key);
+    showRow(row);
+  }, [showRow]);
+
+  /** A detection chosen: the video paused at the start of that appearance. */
+  const showAt = useCallback((t: number) => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.pause();
+    el.currentTime = t;
+    setCurrentTime(t);
+  }, []);
+
+  const dropZone = (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => fileRef.current?.click()}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          fileRef.current?.click();
+        }
+      }}
+      className={`flex aspect-video flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-6 text-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+        dragging ? "border-primary bg-primary/5" : "border-border hover:border-primary/50"
+      }`}
+      data-testid="verify-video-drop"
+    >
+      <Upload className="w-8 h-8 text-muted-foreground" />
+      <p className="text-sm text-foreground">{t("verifyVideo.dropHere")}</p>
+      <p className="text-xs text-muted-foreground">{t("verifyVideo.formatHint")}</p>
+    </div>
+  );
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-lg font-display tracking-wide text-foreground flex items-center gap-2">
-          <FileVideo className="w-5 h-5 text-primary" strokeWidth={1.5} />
-          {t("verifyVideo.title")}
-        </h2>
-        <p className="text-muted-foreground text-sm mt-1 tracking-wide">{t("verifyVideo.subtitle")}</p>
+    <div
+      className="space-y-4"
+      onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
+      onDrop={onDrop}
+    >
+      {/* Title, the file and its length, and Replace video. */}
+      <div className="flex items-start justify-between gap-4 flex-wrap">
+        <div className="space-y-1.5 min-w-0">
+          <h2 className="text-xl font-display tracking-wide text-foreground flex items-center gap-2.5">
+            <span className="flex h-7 w-7 items-center justify-center rounded border-2 border-primary text-primary">
+              <Play className="w-3.5 h-3.5" fill="currentColor" />
+            </span>
+            {t("verifyVideo.inspection")}
+          </h2>
+          {video ? (
+            <div className="flex items-center gap-3 text-sm text-foreground/90 flex-wrap">
+              <span className="flex items-center gap-1.5 min-w-0"><Video className="w-4 h-4 text-muted-foreground flex-shrink-0" /><span className="truncate font-medium">{video.name}</span></span>
+              <span className="h-4 w-px bg-border" />
+              <span className="flex items-center gap-1.5"><Clock className="w-4 h-4 text-muted-foreground" />{t("verifyVideo.duration")} {clock(duration)}</span>
+            </div>
+          ) : (
+            <p className="text-muted-foreground text-sm">{t("verifyVideo.subtitle")}</p>
+          )}
+        </div>
+        {video && (
+          <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()} className="gap-2" data-testid="verify-video-replace">
+            <Repeat className="w-4 h-4" /> {t("verifyVideo.replace")}
+          </Button>
+        )}
       </div>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="video/mp4,video/quicktime,video/webm,video/*"
+        className="hidden"
+        data-testid="verify-video-file"
+        onChange={(e) => { openFile(e.target.files); e.target.value = ""; }}
+      />
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Left: upload + player */}
-        <div className="space-y-4">
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() => fileRef.current?.click()}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                fileRef.current?.click();
-              }
-            }}
-            onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={onDrop}
-            className={`flex flex-col items-center justify-center gap-2 rounded border-2 border-dashed px-4 py-6 text-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-              dragging ? "border-primary bg-primary/5" : "border-border hover:border-primary/50"
-            }`}
-            data-testid="verify-video-drop"
-          >
-            {video ? <Video className="w-6 h-6 text-primary" /> : <Upload className="w-6 h-6 text-muted-foreground" />}
-            <p className="text-sm text-foreground">
-              {video ? <span className="font-medium">{video.name}</span> : t("verifyVideo.dropHere")}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {video ? t("verifyVideo.replaceHint") : t("verifyVideo.formatHint")}
-            </p>
-          </div>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="video/mp4,video/quicktime,video/webm,video/*"
-            className="hidden"
-            data-testid="verify-video-file"
-            onChange={(e) => { openFile(e.target.files); e.target.value = ""; }}
-          />
-
-          {video && (
-            <div className="space-y-3">
-              <div className="relative aspect-video bg-black rounded overflow-hidden">
-                <video ref={videoRef} src={video.url} className="w-full h-full object-contain" playsInline />
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,36%)] gap-4">
+        {/* Left: the player and its timeline */}
+        <div className="space-y-4 min-w-0">
+          {!video ? dropZone : (
+            <div className="rounded-lg border border-border bg-card p-3 space-y-3">
+              <div ref={playerRef} className={`relative aspect-video bg-black rounded overflow-hidden ${dragging ? "ring-2 ring-primary" : ""}`}>
+                <video ref={videoRef} src={video.url} className="w-full h-full object-contain" playsInline onClick={togglePlay} />
                 {/* The faces found, and who each is, over the picture. */}
                 <canvas ref={overlayRef} className="absolute inset-0 w-full h-full pointer-events-none" data-testid="verify-video-overlay" aria-hidden="true" />
               </div>
@@ -647,45 +709,44 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
                 }}
               />
 
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
-                  <Button variant="outline" size="sm" onClick={() => seek(-10)} className="h-7 px-1.5" aria-label="Back 10 seconds"><SkipBack className="w-3 h-3" /></Button>
-                  <Button variant="outline" size="sm" onClick={() => seek(-5)} className="h-7 px-1.5 text-xs">-5s</Button>
-                  <Button variant="outline" size="sm" onClick={togglePlay} className="h-7 px-2 gap-1" aria-label={isPlaying ? "Pause" : "Play"}>
-                    {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  <Button variant="outline" size="icon" onClick={() => seekTo(0)} className="h-9 w-9" aria-label={t("verifyVideo.toStart")}><SkipBack className="w-4 h-4" /></Button>
+                  <Button variant="outline" size="sm" onClick={() => seek(-5)} className="h-9 px-3">-5s</Button>
+                  <Button size="icon" onClick={togglePlay} className="h-9 w-11" aria-label={isPlaying ? "Pause" : "Play"}>
+                    {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                   </Button>
-                  <Button variant="outline" size="sm" onClick={() => seek(5)} className="h-7 px-1.5 text-xs">+5s</Button>
-                  <Button variant="outline" size="sm" onClick={() => seek(10)} className="h-7 px-1.5" aria-label="Forward 10 seconds"><SkipForward className="w-3 h-3" /></Button>
+                  <Button variant="outline" size="sm" onClick={() => seek(5)} className="h-9 px-3">+5s</Button>
+                  <Button variant="outline" size="icon" onClick={() => seekTo(Math.max(0, duration - 0.05))} className="h-9 w-9" aria-label={t("verifyVideo.toEnd")}><SkipForward className="w-4 h-4" /></Button>
                 </div>
-                <span className="text-xs text-muted-foreground font-mono">
-                  {currentTime.toFixed(1)}s / {duration.toFixed(1)}s
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Button variant={autoCapture ? "default" : "outline"} size="sm" onClick={() => setAutoCapture(!autoCapture)} className="gap-1.5 text-xs h-8">
-                  {autoCapture ? <Zap className="w-3 h-3" /> : <ZapOff className="w-3 h-3" />}
-                  {t("verifyVideo.autoDetect")} {autoCapture ? t("verifyVideo.on") : t("verifyVideo.off")}
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => void captureFrame()} disabled={capturing} className="gap-1.5 text-xs h-8 flex-1">
-                  {capturing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
-                  {t("verifyVideo.captureFrame")}
-                </Button>
-              </div>
-
-              {autoCapture && isPlaying && (
-                <div className="flex items-center gap-2 text-xs text-primary/70 bg-primary/5 px-3 py-1.5 rounded border border-primary/10">
-                  <Zap className="w-3 h-3 animate-pulse" />
-                  {t("verifyVideo.findingWhilePlaying")}
+                <div className="flex items-center gap-3">
+                  <select
+                    value={rate}
+                    onChange={(e) => changeRate(Number(e.target.value))}
+                    aria-label={t("verifyVideo.speed")}
+                    className="h-9 rounded-md border border-input bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {[0.25, 0.5, 1, 1.5, 2].map((r) => <option key={r} value={r}>{r}×</option>)}
+                  </select>
+                  <span className="text-sm text-foreground font-mono tabular-nums">{clock(currentTime)} / {clock(duration)}</span>
+                  <Button variant="outline" size="icon" onClick={fullscreen} className="h-9 w-9" aria-label={t("verifyVideo.fullscreen")}><Maximize className="w-4 h-4" /></Button>
                 </div>
-              )}
-
-              <div className="flex items-center gap-4 text-xs text-muted-foreground/70 px-1">
-                <span>{t("verifyVideo.frames")}: {stats.framesProcessed}</span>
-                <span>{t("verifyVideo.facesSeen")}: {facesSeen}</span>
-                <span>{t("verifyVideo.distinctFaces")}: {rows.length}</span>
               </div>
             </div>
+          )}
+
+          {video && (
+            <VideoTimelinePanel
+              url={video.url}
+              duration={duration}
+              currentTime={currentTime}
+              tracks={tracks}
+              onSeek={seekTo}
+              labels={{
+                lane: t("verifyVideo.recognitions"),
+                faceAt: (at, n) => t("verifyVideo.facesAt").replace("{t}", at).replace("{n}", String(n)),
+              }}
+            />
           )}
 
           {error && (
@@ -695,90 +756,180 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
           )}
         </div>
 
-        {/* Right: recognition results */}
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-medium text-foreground flex items-center gap-2">
-              <ScanFace className="w-4 h-4 text-primary" strokeWidth={1.5} />
-              {t("verifyVideo.results")}
-            </h2>
-            {rows.length > 0 && (
-              <div className="flex items-center gap-3 text-xs">
-                <span className="text-success flex items-center gap-1"><UserCheck className="w-3.5 h-3.5" /> {summary.matched}</span>
-                <span className="text-muted-foreground flex items-center gap-1"><UserX className="w-3.5 h-3.5" /> {summary.none}</span>
+        {/* Right: recognition results, and the selected one's detections */}
+        <div className="space-y-4 min-w-0">
+          <section className="rounded-lg border border-border bg-card p-4 space-y-3">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <h3 className="text-lg font-medium text-foreground">{t("verifyVideo.results")}</h3>
+              <div className="flex items-center gap-3 text-sm">
+                <span className="flex items-center gap-1.5 text-foreground"><CheckCircle2 className="w-4 h-4 text-success" /> {t("verifyVideo.matched")} {summary.matched}</span>
+                <span className="h-4 w-px bg-border" />
+                <span className="flex items-center gap-1.5 text-foreground"><UserRound className="w-4 h-4 text-muted-foreground" /> {t("verifyVideo.unknown")} {summary.none}</span>
                 {summary.pending > 0 && <span className="text-primary flex items-center gap-1"><Loader2 className="w-3.5 h-3.5 animate-spin" /> {summary.pending}</span>}
-                <button onClick={clearFaces} className="text-muted-foreground hover:text-foreground underline underline-offset-2">{t("verifyVideo.clear")}</button>
+                {rows.length > 0 && <button onClick={clearFaces} className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-2">{t("verifyVideo.clear")}</button>}
               </div>
-            )}
-          </div>
-
-          {rows.length === 0 ? (
-            <div className="rounded border border-dashed border-border px-4 py-12 text-center text-sm text-muted-foreground">
-              {t("verifyVideo.noResultsYet")}
             </div>
-          ) : (
-            <>
-              <p className="text-xs text-muted-foreground/80">{t("verifyVideo.rowHint")}</p>
-              <ul className="space-y-2 max-h-[70vh] overflow-y-auto pr-1" data-testid="verify-results">
+            {rows.length === 0 ? (
+              <div className="rounded border border-dashed border-border px-4 py-10 text-center text-sm text-muted-foreground">
+                {t("verifyVideo.noResultsYet")}
+              </div>
+            ) : (
+              <ul className="space-y-2 max-h-[45vh] overflow-y-auto pr-1" data-testid="verify-results">
                 {rows.map((row) => (
-                  <ResultRow key={row.key} row={row} t={t} onShow={showRow} />
+                  <ResultCard
+                    key={row.key}
+                    row={row}
+                    occurrences={appearanceMap.get(row.key)?.length ?? 1}
+                    selected={selected?.key === row.key}
+                    t={t}
+                    onChoose={choose}
+                  />
                 ))}
               </ul>
-            </>
-          )}
+            )}
+          </section>
+
+          <section className="rounded-lg border border-border bg-card overflow-hidden">
+            <h3 className="px-4 py-3 text-lg font-medium text-foreground border-b border-border">{t("verifyVideo.detections")}</h3>
+            {detections.length === 0 ? (
+              <p className="px-4 py-6 text-sm text-muted-foreground">{t("verifyVideo.noDetections")}</p>
+            ) : (
+              <ol className="max-h-[40vh] overflow-y-auto" data-testid="verify-detections">
+                {detections.map((d, i) => (
+                  <li key={`${d.start}-${i}`}>
+                    <button
+                      type="button"
+                      onClick={() => showAt(d.start)}
+                      aria-current={i === detectionNow ? "true" : undefined}
+                      className={`flex w-full items-center gap-4 border-b border-border/60 px-4 py-2.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                        i === detectionNow ? "bg-primary/10 ring-1 ring-inset ring-primary text-foreground" : "text-foreground/90 hover:bg-accent/30"
+                      }`}
+                      data-testid="verify-detection"
+                    >
+                      <span className="w-6 text-right text-muted-foreground tabular-nums">{i + 1}</span>
+                      <Play className="w-4 h-4 text-muted-foreground" />
+                      <span className="font-mono tabular-nums">{clock(d.start)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
         </div>
       </div>
+
+      {/* Status bar */}
+      {video && (
+        <div className="flex items-center gap-4 flex-wrap rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground" data-testid="verify-video-status">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setAutoCapture(!autoCapture)}
+            aria-pressed={autoCapture}
+            className={`gap-2 ${autoCapture ? "border-primary text-primary bg-primary/10 hover:bg-primary/15 hover:text-primary" : ""}`}
+          >
+            {autoCapture ? <ScanFace className="w-4 h-4" /> : <ZapOff className="w-4 h-4" />}
+            {t("verifyVideo.autoDetect")} {autoCapture ? t("verifyVideo.on") : t("verifyVideo.off")}
+          </Button>
+          <span className="h-5 w-px bg-border" />
+          <Button variant="ghost" size="sm" onClick={() => void captureFrame()} disabled={capturing} className="gap-2">
+            {capturing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+            {t("verifyVideo.captureFrame")}
+          </Button>
+          <span className="h-5 w-px bg-border" />
+          <span className="flex items-center gap-2"><Film className="w-4 h-4 text-muted-foreground" />{t("verifyVideo.frames")} <span className="font-medium tabular-nums">{stats.framesProcessed}</span></span>
+          <span className="h-5 w-px bg-border" />
+          <span className="flex items-center gap-2"><UserRound className="w-4 h-4 text-muted-foreground" />{t("verifyVideo.facesSeen")} <span className="font-medium tabular-nums">{facesSeen}</span></span>
+          <span className="h-5 w-px bg-border" />
+          <span className="flex items-center gap-2"><Users className="w-4 h-4 text-muted-foreground" />{t("verifyVideo.distinctFaces")} <span className="font-medium tabular-nums">{rows.length}</span></span>
+          {autoCapture && isPlaying && (
+            <span className="ml-auto flex items-center gap-1.5 text-xs text-primary/80"><Zap className="w-3.5 h-3.5 animate-pulse" />{t("verifyVideo.findingWhilePlaying")}</span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
 
-function ResultRow({ row, t, onShow }: { row: FaceRow; t: (k: string) => string; onShow: (row: FaceRow) => void }) {
+/**
+ * One result: the face from the video and, for someone recognised, their
+ * enrolled photo beside it, with who it is, how sure, how often they appear
+ * and when first.
+ */
+function ResultCard({ row, occurrences, selected, t, onChoose }: {
+  row: FaceRow;
+  occurrences: number;
+  selected: boolean;
+  t: (k: string) => string;
+  onChoose: (row: FaceRow) => void;
+}) {
   const o = row.outcome;
-  const conf = o?.match ? Math.round(o.match.confidence * 100) : 0;
+  const match = o?.status === "match" ? o.match : undefined;
+  const { data: enrolled } = usePersonThumbnail(match?.personId ?? null);
+  const conf = match ? Math.round(match.confidence * 100) : 0;
   const confClass = conf >= 70 ? "text-success" : conf >= 50 ? "text-primary" : "text-muted-foreground";
 
-  let label: React.ReactNode;
   let who: string;
+  let detail: React.ReactNode = null;
   if (!o) {
     who = t("verifyVideo.verifying");
-    label = <span className="flex items-center gap-1.5 text-xs text-primary"><Loader2 className="w-3.5 h-3.5 animate-spin" /> {who}</span>;
-  } else if (o.status === "match" && o.match) {
-    who = o.match.name;
-    label = (
-      <div className="min-w-0">
-        <div className="flex items-center gap-1.5 text-sm font-medium text-foreground truncate">
-          <UserCheck className="w-4 h-4 text-success flex-shrink-0" /> <span className="truncate">{o.match.name}</span>
-        </div>
-        <div className="text-xs text-muted-foreground">
-          <span className={confClass}>{conf}% {t("verifyVideo.confidence")}</span>
-          {o.match.cosine != null && <span className="ml-2 font-mono">cos {o.match.cosine.toFixed(3)}</span>}
-        </div>
-      </div>
+  } else if (match) {
+    who = match.name;
+    detail = (
+      <span>
+        <span className={`whitespace-nowrap ${confClass}`}>{conf}% {t("verifyVideo.confidence")}</span>
+        {match.cosine != null && <span className="whitespace-nowrap text-muted-foreground"> · cos {match.cosine.toFixed(3)}</span>}
+      </span>
     );
   } else if (o.status === "nomatch") {
     who = t("verifyVideo.noMatch");
-    label = <span className="flex items-center gap-1.5 text-sm text-muted-foreground"><UserX className="w-4 h-4" /> {who}</span>;
   } else if (o.status === "noface") {
     who = t("verifyVideo.noFace");
-    label = <span className="flex items-center gap-1.5 text-sm text-muted-foreground"><ScanFace className="w-4 h-4" /> {who}</span>;
   } else {
     who = t("verifyVideo.error");
-    label = <span className="flex items-center gap-1.5 text-sm text-destructive"><AlertCircle className="w-4 h-4" /> {who}</span>;
   }
+
+  const tone = match
+    ? selected ? "border-success bg-success/10 ring-1 ring-success" : "border-success/40 bg-success/5"
+    : selected ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-border";
 
   return (
     <li>
       <button
         type="button"
-        onClick={() => onShow(row)}
+        onClick={() => onChoose(row)}
         aria-label={`${who}, ${row.firstT.toFixed(1)}s`}
-        className="w-full flex items-center gap-3 rounded border border-border p-2 bg-card/40 text-left transition-colors hover:border-primary/40 hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-pressed={selected}
+        className={`w-full flex items-center gap-3 rounded-lg border p-2.5 text-left transition-colors hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${tone}`}
       >
-        <img src={row.thumbnail} alt="" className="w-14 h-14 rounded object-cover flex-shrink-0 bg-black" />
-        <div className="flex-1 min-w-0">{label}</div>
-        <div className="text-right text-xs text-muted-foreground/70 flex-shrink-0">
-          <div className="font-mono">{row.firstT.toFixed(1)}s</div>
-          {row.seen > 1 && <div>×{row.seen}</div>}
+        <div className="flex flex-shrink-0 gap-1.5">
+          <figure className="relative">
+            <img src={row.thumbnail} alt="" className="w-16 h-16 rounded object-cover bg-black" />
+            <figcaption className="absolute bottom-0 inset-x-0 rounded-b bg-black/60 text-center text-10 leading-4 text-white">{t("verifyVideo.inVideo")}</figcaption>
+          </figure>
+          {match && (
+            <figure className="relative" data-testid="verify-result-enrolled">
+              {enrolled ? (
+                <img src={enrolled} alt="" className="w-16 h-16 rounded object-cover bg-muted" />
+              ) : (
+                <div className="w-16 h-16 rounded bg-muted flex items-center justify-center"><UserRound className="w-6 h-6 text-muted-foreground" /></div>
+              )}
+              <figcaption className="absolute bottom-0 inset-x-0 rounded-b bg-success/80 text-center text-10 leading-4 text-white">{t("verifyVideo.enrolled")}</figcaption>
+            </figure>
+          )}
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className={`flex items-center gap-1.5 text-base font-medium truncate ${match ? "text-foreground" : o?.status === "error" ? "text-destructive" : "text-muted-foreground"}`}>
+            {!o && <Loader2 className="w-4 h-4 animate-spin text-primary flex-shrink-0" />}
+            {o?.status === "nomatch" && <UserX className="w-4 h-4 flex-shrink-0" />}
+            {o?.status === "error" && <AlertCircle className="w-4 h-4 flex-shrink-0" />}
+            <span className="truncate">{who}</span>
+          </div>
+          {detail && <div className="text-sm mt-0.5">{detail}</div>}
+        </div>
+        <div className="flex-shrink-0 border-l border-border/70 pl-3 text-right text-xs text-muted-foreground space-y-1">
+          <div>{(occurrences === 1 ? t("verifyVideo.occurrence") : t("verifyVideo.occurrences")).replace("{n}", String(occurrences))}</div>
+          <div>{t("verifyVideo.firstSeen")} <span className="font-mono">{row.firstT.toFixed(1)}s</span></div>
         </div>
       </button>
     </li>
