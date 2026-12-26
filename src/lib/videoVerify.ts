@@ -46,7 +46,7 @@ export interface VerifyOutcome {
    * The face's template and the engine's calibration for it, when the server
    * read one: lets the video check tell whether two faces are one person.
    */
-  probe?: { embedding: number[]; calibration: Calibration | null };
+  probe?: { embedding: number[]; calibration: Calibration | null; modelVersion?: string | null };
   /**
    * "noface" because the face the engine read in the picture is beside the
    * box asked about, not in it (see faceAgreement): the box is not on a face.
@@ -86,6 +86,8 @@ interface ExtractResponse {
   no_face?: boolean;
   /** where in the picture the face it read is: x1, y1, x2, y2 */
   bbox?: unknown;
+  /** the engine's template version */
+  model_version?: string;
   calibration?: unknown;
   /** how occluded the face looks (a mask, a visor), from engines that measure it */
   occlusion?: unknown;
@@ -218,7 +220,7 @@ export async function identifyCrop(
       }),
     })) as IdentifyResponse;
     const outcome = outcomeFromIdentify(ex, idres, ctx);
-    return outcome.status === "noface" ? outcome : { ...outcome, probe: { embedding: ex.embedding, calibration: ctx.cal } };
+    return outcome.status === "noface" ? outcome : { ...outcome, probe: { embedding: ex.embedding, calibration: ctx.cal, modelVersion: ex.model_version ?? null } };
   } catch (err) {
     return { status: "error", error: err instanceof Error ? err.message : String(err) };
   }

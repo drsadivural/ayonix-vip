@@ -152,6 +152,37 @@ export async function searchByPhoto(
   };
 }
 
+/**
+ * The events a face appears in, from its template (read already, as
+ * Verification's Image check does: one engine pass per face, for people and
+ * events alike).
+ */
+export async function searchByTemplate(
+  tenantId: string,
+  probe: { embedding: number[]; calibration: unknown; modelVersion?: string | null },
+  opts: { period: PeriodKey; closeness: Closeness; limit?: number },
+  now = Date.now(),
+): Promise<PhotoSearch> {
+  const out = await api("/events/search", {
+    method: "POST",
+    body: JSON.stringify({
+      tenant_id: tenantId,
+      embedding: probe.embedding,
+      calibration: probe.calibration,
+      ...(probe.modelVersion ? { model_version: probe.modelVersion } : {}),
+      since: periodSince(opts.period, now),
+      closeness: opts.closeness,
+      ...(opts.limit ? { limit: opts.limit } : {}),
+    }),
+  });
+  return {
+    face: out?.face !== false,
+    events: Array.isArray(out?.events) ? out.events : [],
+    total: Number(out?.total) || 0,
+    indexed: Number(out?.indexed) || 0,
+  };
+}
+
 /** The largest side a photo is sent at: the engine finds faces well below it. */
 export const SEARCH_PHOTO_SIDE = 1600;
 

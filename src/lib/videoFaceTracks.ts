@@ -344,8 +344,9 @@ export function timelineMarks(tracks: readonly FaceTrack[], duration: number, bu
   const byBucket = new Map<number, TimelineMark>();
   for (const tr of tracks) {
     const o = tr.outcome;
-    if (o?.status === "noface" || o?.status === "error") continue;
-    const tone: MarkTone = !o ? "pending" : o.status === "match" ? "match" : "nomatch";
+    // Only faces the server confirmed are marked (see the video check's overlay).
+    if (!o || o.status === "noface" || o.status === "error") continue;
+    const tone: MarkTone = o.status === "match" ? "match" : "nomatch";
     const seen = new Set<number>();
     for (const s of tr.seenAt) {
       const b = Math.min(buckets - 1, Math.max(0, Math.floor((s.t / duration) * buckets)));

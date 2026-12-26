@@ -32,7 +32,8 @@ describe("the timeline's marks", () => {
       track("d", [30], { status: "noface" }),
     ], 40, 100);
     expect(marks.map((m) => [m.t, m.tone, m.faces])).toEqual([
-      [1, "match", 2], [5, "match", 1], [9, "nomatch", 1], [20, "pending", 1],
+      // A face still being recognised (20 s) is not marked: it may be no face.
+      [1, "match", 2], [5, "match", 1], [9, "nomatch", 1],
     ]);
     expect(timelineMarks([track("a", [1], ada)], 0)).toEqual([]);
   });

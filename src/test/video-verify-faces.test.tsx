@@ -181,6 +181,22 @@ describe("Video check: every face, each once", () => {
     expect(results()).toHaveLength(0);
   });
 
+  it("draws and counts only faces the server confirmed, never a box it found no face in", async () => {
+    // Reported: boxes over shelves and a sign, and "Faces seen: 36" for one
+    // person walking away from the camera.
+    recognise.mockImplementation(async () => ({ status: "noface" }));
+    const clip = await loadClip();
+    await clip.showFrame(1, [face(100, 200), face(600, 100)]);
+    const strokes: unknown[][] = [];
+    ctx2d.strokeRect = (...a: unknown[]) => { strokes.push(a); };
+    const canvas = screen.getByTestId("verify-video-overlay") as HTMLCanvasElement;
+    Object.defineProperty(canvas, "clientWidth", { configurable: true, value: 640 });
+    Object.defineProperty(canvas, "clientHeight", { configurable: true, value: 360 });
+    await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+    expect(strokes).toHaveLength(0);
+    expect(screen.getByText(/Faces seen: 0/)).toBeTruthy();
+  });
+
   it("goes to the moment a result was first seen when it is clicked", async () => {
     const clip = await loadClip();
     await clip.showFrame(2.5, [face(100, 200)]);

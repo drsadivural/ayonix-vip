@@ -1,7 +1,7 @@
 /**
  * The video check's timeline: a bar to slide back and forward through the
  * video, with a mark wherever a face was found (green: someone recognised;
- * grey: no match; blue: still being recognised). Dragging the handle moves
+ * grey: not enrolled; only faces the server confirmed). Dragging the handle moves
  * the video; each stop is looked at closely, so the faces of that moment are
  * drawn on it. A click on a mark goes to it.
  */

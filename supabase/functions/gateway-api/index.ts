@@ -2077,18 +2077,30 @@ Deno.serve(async (req) => {
       if ("error" in ask) return err(ask.error);
       const tErr = enforceUiTenant(ask.tenantId);
       if (tErr) return tErr;
-      const photo = imageB64((body as Record<string, unknown>).image);
-      if (!photo) return err("image (a photo, base64) required");
+      // A photo, or the template of a face the console has read already
+      // (Verification's Image check reads each face once, for people and events).
+      const raw = body as Record<string, unknown>;
+      const given = parseEmbedding(raw.embedding);
+      const photo = given ? null : imageB64(raw.image);
+      if (!given && !photo) return err("image (a photo, base64) or embedding required");
       const licErr = await companyLicensed(ask.tenantId);
       if (licErr) return licErr;
-      if (!INFERENCE_SERVER_URL) return err("No recognition engine configured on the server", 503);
-      let face;
-      try {
-        face = await extractFace(photo);
-      } catch (e) {
-        const status = (e as { status?: number }).status ?? 502;
-        if (status >= 400 && status < 500) return err("The photo could not be read as an image: choose a JPEG or PNG photo", 400);
-        return err(e instanceof Error ? e.message : String(e), 502);
+      let face: { embedding: number[] | null; calibration: unknown; modelVersion: string | null };
+      if (given) {
+        face = {
+          embedding: given,
+          calibration: raw.calibration ?? null,
+          modelVersion: typeof raw.model_version === "string" && raw.model_version ? raw.model_version : null,
+        };
+      } else {
+        if (!INFERENCE_SERVER_URL) return err("No recognition engine configured on the server", 503);
+        try {
+          face = await extractFace(photo!);
+        } catch (e) {
+          const status = (e as { status?: number }).status ?? 502;
+          if (status >= 400 && status < 500) return err("The photo could not be read as an image: choose a JPEG or PNG photo", 400);
+          return err(e instanceof Error ? e.message : String(e), 502);
+        }
       }
       if (!face.embedding) return json({ face: false, events: [], indexed: 0, total: 0 });
       const modelVersion = face.modelVersion ?? (await serverEngine()).model_version;
