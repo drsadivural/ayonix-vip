@@ -346,6 +346,7 @@ const en: Record<string, string> = {
   "verifyImage.noEvents": "In no event of this period.",
   "verifyImage.coverage": "{indexed} of {total} events searchable",
   "verifyImage.eventsFrom": "Events from",
+  "verifyImage.showAll": "Show all {n}",
   "verifyImage.period24h": "24 hours",
   "verifyImage.period7d": "7 days",
   "verifyImage.period30d": "30 days",
