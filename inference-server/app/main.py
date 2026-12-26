@@ -24,6 +24,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import ayonix_engine, enrollment_files, fusion, reembed
+from .face_boxes import asked_faces, clamp as clamp_box, parse_box, same_face
 from .ayonix_engine import EngineUnavailable
 from .auth import ApiKeyMiddleware
 from . import licence
@@ -58,14 +59,22 @@ def _get_offline_db():
     return _offline_db
 
 
-def _detect(image, max_faces=20, threshold=None):
-    """Unified detection — routes to offline or online engine."""
+def _detect(image, max_faces=20, threshold=None, prefer_box=None):
+    """
+    Unified detection — routes to offline or online engine. With
+    `prefer_box` (where the caller's face is), only that face is read (see
+    face_boxes): not a stronger one in the margin beside it.
+    """
     thresh = threshold or settings.detection_threshold
     # The Ayonix engine always runs from local files, whatever OFFLINE_MODE
     # says, so it always takes the local pipeline.
     if settings.offline_mode or ayonix_engine.selected() == "ayonix":
-        return detect_faces_offline(image, settings.models_dir, settings.gpu_enabled, max_faces, thresh)
-    return detect_faces(image, max_faces, thresh)
+        return detect_faces_offline(image, settings.models_dir, settings.gpu_enabled, max_faces, thresh,
+                                    prefer_box=prefer_box)
+    if prefer_box is None:
+        return detect_faces(image, max_faces, thresh)
+    faces = detect_faces(image, 20, thresh)
+    return [faces[i] for i in asked_faces(prefer_box, [f["bbox"] for f in faces])][:max_faces]
 
 
 async def _detect_async(image, max_faces=20, threshold=None):
@@ -80,19 +89,39 @@ async def _detect_async(image, max_faces=20, threshold=None):
     return await asyncio.to_thread(_detect, image, max_faces, threshold)
 
 
-def _detect_enrolment_photo(image):
+def _detect_enrolment_photo(image, prefer_box=None):
     """
     The main face of an enrolment photo. A close-up whose face runs off the
     photo's edges is looked at again with a margin (detect_with_closeup_retry).
+    With `prefer_box`, the face there rather than the main one.
     """
-    return detect_with_closeup_retry(lambda im: _detect(im, max_faces=1), image)
+    if prefer_box is None:
+        return detect_with_closeup_retry(lambda im: _detect(im, max_faces=1), image)
+    return detect_with_closeup_retry(lambda im, box: _detect(im, max_faces=1, prefer_box=box), image, prefer_box)
 
 
-async def _detect_one_async(image, closeup_retry: bool = False):
-    """The main face, on a worker thread; with the close-up retry if asked."""
+async def _detect_one_async(image, closeup_retry: bool = False, prefer_box=None):
+    """
+    The main face, on a worker thread; with the close-up retry if asked. With
+    `prefer_box` (where the caller's face is in the image), that face, or none.
+    """
     if closeup_retry:
-        return await asyncio.to_thread(_detect_enrolment_photo, image)
-    return await _detect_async(image, max_faces=1)
+        return await asyncio.to_thread(_detect_enrolment_photo, image, prefer_box)
+    if prefer_box is None:
+        return await _detect_async(image, max_faces=1)
+    return await asyncio.to_thread(_detect, image, 1, None, prefer_box)
+
+
+async def _detect_asked_async(image, closeup_retry: bool, face_box) -> list:
+    """
+    The face the caller asked about (`face_box`: x1 y1 x2 y2 in the image's
+    pixels, or nothing for the main face). A box that is not one asks for the
+    main face, as before the box was sent.
+    """
+    prefer = parse_box(face_box)
+    if prefer is None:
+        return await _detect_one_async(image, closeup_retry)
+    return await _detect_one_async(image, closeup_retry, prefer_box=prefer)
 
 
 def _model_version() -> str:
@@ -118,6 +147,10 @@ def _engine_meta(embedding: Optional[list] = None) -> dict:
                 # How a template divides between the engine's networks: what
                 # fusing templates (views, learned captures) goes by.
                 meta["segments"] = [[size, weight] for size, weight in segs]
+            q = eng.quality([embedding])
+            if q is not None:
+                # How usable the face is (the engine's frame-quality model).
+                meta["quality"] = round(float(q[0]), 4)
             occ = eng.occlusion(embedding)
             if occ is not None:
                 # How occluded the face looks (a mask, a visor or cap cutting
@@ -236,6 +269,21 @@ def _face_box_match_score(face: dict, box: Optional[dict[str, Any]], frame_w: in
         return iou * 1000.0 + center_score
     except Exception:
         return _face_area(face)
+
+
+def _asked_frame_box(box: Optional[dict[str, Any]], frame_w: int, frame_h: int):
+    """The browser's normalised face box ({x, y, w, h}) in the frame's pixels
+    (x1, y1, x2, y2, cut to the frame), or None when it sent none."""
+    if not box or frame_w <= 0 or frame_h <= 0 or not all(k in box for k in ("x", "y", "w", "h")):
+        return None
+    try:
+        x, y = float(box.get("x") or 0.0) * frame_w, float(box.get("y") or 0.0) * frame_h
+        w, h = float(box.get("w") or 0.0) * frame_w, float(box.get("h") or 0.0) * frame_h
+    except (TypeError, ValueError):
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    return clamp_box((x, y, x + w, y + h), frame_w, frame_h)
 
 
 def _face_box_iou(face: dict, box: Optional[dict[str, Any]], frame_w: int, frame_h: int) -> float:
@@ -2344,6 +2392,10 @@ class EmbeddingRequest(BaseModel):
     # An enrolment photo: if no face is found, look again with a margin added
     # (see detect_with_closeup_retry). Off for live frames.
     closeup_retry: bool = False
+    # Where in `image` the caller's face is (x1, y1, x2, y2, its pixels): that
+    # face is read, not a stronger one in the margin beside it; with no face
+    # there, none (see face_boxes).
+    face_box: Optional[list[float]] = None
     # Several views of one face (a camera track's best few, the first being
     # `image` again), and how good each is: fused into one template.
     images: Optional[list[str]] = None
@@ -2403,7 +2455,7 @@ async def extract_embedding_offline(req: EmbeddingRequest):
     if not settings.offline_mode:
         raise HTTPException(404, "Offline-only endpoint")
     img = image_from_base64(req.image)
-    faces = await _detect_one_async(img, req.closeup_retry)
+    faces = await _detect_asked_async(img, req.closeup_retry, req.face_box)
     if not faces:
         return {"embedding": None, "no_face": True}
     embedding = faces[0].get("embedding")
@@ -2426,9 +2478,9 @@ async def extract(req: EmbeddingRequest):
     """
     sources = [x for x in (req.images or []) if isinstance(x, str) and x][:EXTRACT_MAX_VIEWS]
     if len(sources) > 1:
-        return await _extract_views(sources, req.weights or [], req.closeup_retry)
+        return await _extract_views(sources, req.weights or [], req.closeup_retry, req.face_box)
     img = image_from_base64(req.image)
-    faces = await _detect_one_async(img, req.closeup_retry)
+    faces = await _detect_asked_async(img, req.closeup_retry, req.face_box)
     embedding = faces[0].get("embedding") if faces else None
     if not embedding:
         return {"embedding": None, "no_face": True, **_engine_meta()}
@@ -2475,6 +2527,11 @@ async def variants(req: EmbeddingRequest):
             "bbox": faces[0].get("bbox"), **_engine_meta()}
 
 
+# Of a track's views that agree, the best this many by the engine's frame
+# quality are fused (the SDK's track_embedding: best 3 of a track, FNMR on
+# held-out video 7.5% -> 4.8% against one frame).
+BEST_VIEWS = 3
+
 # Several views of one face, fused (/extract with `images`): at most this many;
 # the faces found in the last few hundred images are remembered, since a
 # camera track's best views come again with each of its reports.
@@ -2483,9 +2540,11 @@ VIEW_CACHE_SIZE = 256
 _view_faces: "OrderedDict[str, Optional[dict]]" = OrderedDict()
 
 
-async def _view_face(source: str, closeup: bool) -> Optional[dict]:
-    """The main face of one view (its template and where it is), or None."""
-    key = hashlib.sha1(f"{_model_version()}|{int(closeup)}|{source}".encode("utf-8", "ignore")).hexdigest()
+async def _view_face(source: str, closeup: bool, face_box=None) -> Optional[dict]:
+    """The main face of one view (its template and where it is), or None; with
+    `face_box`, the face there (see face_boxes)."""
+    asked = parse_box(face_box)
+    key = hashlib.sha1(f"{_model_version()}|{int(closeup)}|{asked}|{source}".encode("utf-8", "ignore")).hexdigest()
     if key in _view_faces:
         _view_faces.move_to_end(key)
         return _view_faces[key]
@@ -2493,7 +2552,7 @@ async def _view_face(source: str, closeup: bool) -> Optional[dict]:
         img = image_from_base64(source)
     except ImageDecodeError:
         return None
-    faces = await _detect_one_async(img, closeup)
+    faces = await _detect_asked_async(img, closeup, asked)
     face = faces[0] if faces and faces[0].get("embedding") else None
     found = None if face is None else {
         "embedding": face["embedding"], "confidence": face.get("confidence", 0),
@@ -2505,19 +2564,30 @@ async def _view_face(source: str, closeup: bool) -> Optional[dict]:
     return found
 
 
-async def _extract_views(sources: list, weights: list, closeup: bool) -> dict:
+async def _extract_views(sources: list, weights: list, closeup: bool, face_box=None) -> dict:
     """
     One template from several views of a face: each view's own, those that
-    agree with the others fused (fusion.py: per network, weighted by how
-    good each view is), and the calibration of the fused template, so it is
-    matched exactly as a single view's would be. `views` says, per view,
-    whether a face was found, whether it was fused, and how alike it is with
-    the fused template.
+    agree with the others fused (fusion.py: per network), and the calibration
+    of the fused template, so it is matched exactly as a single view's would
+    be. With the engine's frame-quality model, the best BEST_VIEWS of the
+    agreeing views by that quality are fused, equally (the SDK's
+    track_embedding): a turned or blurred view the caller sent among them
+    is left out rather than averaged in. Without it, all agreeing views are
+    fused, weighted by the caller's quality. `views` says, per view, whether
+    a face was found, its engine quality, whether it was fused, and how alike
+    it is with the fused template.
+
+    `face_box` is where the face is in the first view (the photo): that face
+    is read there, and the box returned is the photo's own face, or none when
+    no face was read in the photo. With a box and no face there, there is no
+    face at all: the other views, whose boxes are not known, would be read for
+    their main face, which for a box on a pattern beside someone is that
+    someone.
     """
-    faces = [await _view_face(src, closeup) for src in sources]
+    faces = [await _view_face(src, closeup, face_box if i == 0 else None) for i, src in enumerate(sources)]
     found = [(i, f) for i, f in enumerate(faces) if f is not None]
     summary = {"views": len(sources), "faces": len(found), "used": 0}
-    if not found:
+    if not found or (parse_box(face_box) is not None and faces[0] is None):
         return {"embedding": None, "no_face": True, "fused": summary, **_engine_meta()}
     eng = ayonix_engine.active()
     segments = eng.segments() if eng is not None else None
@@ -2536,15 +2606,31 @@ async def _extract_views(sources: list, weights: list, closeup: bool) -> dict:
     vecs = [f["embedding"] for _i, f in found]
     ws = [weight(i) for i, _f in found]
     keep = fusion.agreeing(vecs, ws, min_cosine=same_person, segments=segments)
-    used = [k for k, ok in enumerate(keep) if ok]
-    fused = fusion.fuse([vecs[k] for k in used], [ws[k] for k in used], segments)
+    quality = eng.quality(vecs) if eng is not None else None
+    if quality is not None:
+        agreeing = [k for k, ok in enumerate(keep) if ok]
+        best = sorted(agreeing, key=lambda k: -quality[k])[:BEST_VIEWS]
+        keep = [k in best for k in range(len(vecs))]
+        used = sorted(best, key=lambda k: -quality[k])
+        fused = fusion.fuse([vecs[k] for k in used], None, segments)
+        summary["best_of"] = BEST_VIEWS
+    else:
+        used = [k for k, ok in enumerate(keep) if ok]
+        fused = fusion.fuse([vecs[k] for k in used], [ws[k] for k in used], segments)
     embedding = [float(v) for v in fused]
     summary["used"] = len(used)
     per_view: list = [{"face": False, "used": False} for _ in sources]
     for k, (i, _f) in enumerate(found):
         per_view[i] = {"face": True, "used": keep[k], "cosine": round(fusion.cosine(vecs[k], fused), 4)}
+        if quality is not None:
+            per_view[i]["quality"] = round(float(quality[k]), 4)
     first = found[0][1]
-    return {"embedding": embedding, "no_face": False, "confidence": first["confidence"], "bbox": first["bbox"],
+    # The photo's own face (the first view) gives the box. When the photo had
+    # none, there is no box: another view's is in that view's pixels, and a
+    # caller would take it for where the face is in the photo.
+    photo = faces[0]
+    return {"embedding": embedding, "no_face": False, "confidence": first["confidence"],
+            "bbox": photo["bbox"] if photo is not None else None,
             "closeup_margin": first["closeup_margin"], "fused": summary, "views": per_view,
             **_engine_meta(embedding)}
 
@@ -2768,9 +2854,16 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
     except Exception:
         logger.exception("[identify-frame] enrollment diagnostics failed")
 
-    if faces:
+    # Of the faces found, the browser's: only one that is the face in its box
+    # (see face_boxes). The nearest face beside the box is not that face: a
+    # box the browser put on a pattern next to someone's head took their name.
+    candidates = faces
+    asked = _asked_frame_box(req.detectedFaceBox, frame_w, frame_h)
+    if faces and asked is not None:
+        candidates = [f for f in faces if len(f.get("bbox") or []) >= 4 and same_face(asked, f["bbox"])]
+    if candidates:
         selected_face = max(
-            faces,
+            candidates,
             key=lambda f: _face_box_match_score(f, req.detectedFaceBox, frame_w, frame_h),
         )
         embedding = selected_face.get("embedding") or []
@@ -2782,6 +2875,7 @@ async def identify_frame_offline(req: FrameIdentifyRequest):
     final_decision = (
         "Match found" if top_match else
         "No valid face detected" if not faces else
+        "No face where the browser's box is" if not candidates else
         "Face detected, but embedding failed" if not embedding_stats["valid"] else
         "No enrollments loaded" if enrollment_count == 0 else
         "No match above threshold"

@@ -12,6 +12,8 @@ export interface FaceTileItem {
   confidence?: number;
   frameTimestamp?: number;
   seenCount?: number;
+  /** a short caption, such as which way the face was turned */
+  label?: string;
 }
 
 interface FaceTileGridProps {
@@ -185,6 +187,13 @@ export default function FaceTileGrid({
               {showTimestamp && face.frameTimestamp !== undefined && (
                 <div className="absolute bottom-0.5 left-0.5 text-7 bg-background/80 px-1 rounded text-muted-foreground">
                   {face.frameTimestamp.toFixed(1)}s
+                </div>
+              )}
+
+              {/* Caption badge (e.g. a guided capture's view) */}
+              {face.label && !(showTimestamp && face.frameTimestamp !== undefined) && (
+                <div className="absolute bottom-0.5 left-0.5 text-7 bg-background/80 px-1 rounded text-foreground">
+                  {face.label}
                 </div>
               )}
 

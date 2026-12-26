@@ -618,7 +618,7 @@ def face_like_landmarks(kps, x1: float, y1: float, x2: float, y2: float) -> bool
 
 def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
                          max_faces: int = 20, threshold: float = 0.5, source: str = "offline",
-                         include_debug_images: bool = False) -> list:
+                         include_debug_images: bool = False, prefer_box=None) -> list:
     """
     Detect faces and extract embeddings using individual ONNX models (offline mode).
     Uses one shared FD/LM/FR pipeline for all sources (webcam + ONVIF).
@@ -628,6 +628,11 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
     embedded by the engine instead of the ArcFace session. Every caller of
     this function (the HTTP routes, the RTSP pipeline, the debug tools)
     switches engines here, in one place.
+
+    `prefer_box` (x1, y1, x2, y2 in the image's pixels): where the caller's
+    face is. Only faces that are that face are read, the best overlap first
+    (see face_boxes): a stronger face in the margin beside it is not, and
+    with none there the result is empty.
     """
     from app import ayonix_engine
 
@@ -702,6 +707,18 @@ def detect_faces_offline(image: np.ndarray, models_dir: str, gpu: bool = False,
         return []
 
     keep = _nms(bboxes, scores, thresh=0.35)
+    if prefer_box is not None:
+        from app.face_boxes import asked_faces
+
+        order = asked_faces(prefer_box, [bboxes[i] for i in keep])
+        if not order:
+            debug_info["lastFacesCount"] = 0
+            debug_info["lastModelStage"] = "NONE"
+            debug_info["notAskedFace"] = int(len(keep))
+            logger.info(f"[FD] source={source} {len(keep)} face(s), none where the caller's face is")
+            _record_inference_debug(source, debug_info)
+            return []
+        keep = [keep[i] for i in order]
     have_kps = len(kpss) == len(bboxes)
     bboxes = bboxes[keep][:max_faces]
     scores = scores[keep][:max_faces]
@@ -843,21 +860,30 @@ def add_closeup_margin(image: np.ndarray, fraction: float = CLOSEUP_MARGIN) -> t
     return cv2.copyMakeBorder(image, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=fill), pad
 
 
-def detect_with_closeup_retry(detect, image: np.ndarray) -> list:
+def detect_with_closeup_retry(detect, image: np.ndarray, prefer_box=None) -> list:
     """
     `detect(image)`; when it finds no face, `detect` again on the photo with a
     margin (see add_closeup_margin). Faces found the second time are given in
     the photo's own coordinates: boxes clamped to it, landmarks as they fall
     (a cut-off chin's landmarks may lie outside it), and `closeup_margin` set.
 
+    With `prefer_box` (where the caller's face is, x1 y1 x2 y2), `detect` is
+    called as `detect(image, box)` with that box, moved by the margin the
+    second time.
+
     For enrolment photos only: on a live frame with nobody in it, the second
     pass would double the cost of finding nothing.
     """
-    faces = detect(image)
+    from app.face_boxes import shifted
+
+    def run(img, pad: float):
+        return detect(img) if prefer_box is None else detect(img, shifted(prefer_box, pad))
+
+    faces = run(image, 0)
     if faces:
         return faces
     padded, pad = add_closeup_margin(image)
-    faces = detect(padded)
+    faces = run(padded, pad)
     h, w = image.shape[:2]
     for face in faces:
         x1, y1, x2, y2 = face["bbox"]

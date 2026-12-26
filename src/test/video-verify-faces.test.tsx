@@ -33,7 +33,10 @@ vi.mock("@/lib/tiledFaceDetection", async (importOriginal) => {
     },
   };
 });
-vi.mock("@/lib/videoVerify", () => ({ identifyCrop: recognise }));
+vi.mock("@/lib/videoVerify", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/videoVerify")>()),
+  identifyCrop: recognise,
+}));
 
 import VideoVerificationPanel from "@/components/verification/VideoVerificationPanel";
 

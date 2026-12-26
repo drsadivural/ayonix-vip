@@ -100,16 +100,8 @@ class AyonixEngine:
             return None
         return self.frs.emb.embed_array(np.ascontiguousarray(bgr))
 
-    def face_crop(self, image: np.ndarray, bbox) -> Optional[np.ndarray]:
-        """
-        What the engine is given for the face inside `bbox` (x1, y1, x2, y2 in
-        image pixels): a square crop with context around the face rather than a
-        tight box, since the engine detects, selects and aligns on its own and
-        tight crops starve its detector of the forehead and chin it aligns on.
-        In a crowded frame the margin can take in part of a neighbour; the
-        engine's main-face rule (area, centrality, confidence) keeps the
-        centred face. None when the box is too small to embed.
-        """
+    def _crop_box(self, image: np.ndarray, bbox) -> Optional[Tuple[int, int, int, int]]:
+        """Where face_crop cuts the image (left, top, right, bottom), or None."""
         h, w = image.shape[:2]
         x1, y1, x2, y2 = (float(v) for v in bbox)
         side = max(x2 - x1, y2 - y1)
@@ -121,12 +113,57 @@ class AyonixEngine:
         r, b = int(min(w, round(cx + half))), int(min(h, round(cy + half)))
         if r - l < 16 or b - t < 16:
             return None
+        return l, t, r, b
+
+    def face_crop(self, image: np.ndarray, bbox) -> Optional[np.ndarray]:
+        """
+        What the engine is given for the face inside `bbox` (x1, y1, x2, y2 in
+        image pixels): a square crop with context around the face rather than a
+        tight box, since the engine detects, selects and aligns on its own and
+        tight crops starve its detector of the forehead and chin it aligns on.
+        In a crowded frame the margin can take in part of a neighbour; the
+        engine's main-face rule (area, centrality, confidence) keeps the
+        centred face, and embed_face checks it did. None when the box is too
+        small to embed.
+        """
+        box = self._crop_box(image, bbox)
+        if box is None:
+            return None
+        l, t, r, b = box
         return image[t:b, l:r]
 
     def embed_face(self, image: np.ndarray, bbox) -> Optional[np.ndarray]:
-        """Template of the face inside `bbox` (x1, y1, x2, y2 in image pixels); see face_crop."""
-        crop = self.face_crop(image, bbox)
-        return None if crop is None else self.embed_image(crop)
+        """
+        Template of the face inside `bbox` (x1, y1, x2, y2 in image pixels);
+        see face_crop. None when there is none, or when the face the engine
+        read in the crop is not that one: the engine finds the face in the
+        crop itself, and when `bbox` is on something that is not a face (the
+        detector here took a pattern for one) with a real face in the margin,
+        it read that face, whose name then came back for a box not on it.
+        The engine's own eye centres (SDK 1.6.0+, from the same pass) must lie
+        in `bbox`.
+        """
+        from .face_boxes import eyes_inside
+
+        box = self._crop_box(image, bbox)
+        if box is None:
+            return None
+        l, t, r, b = box
+        crop = image[t:b, l:r]
+        embed_eyes = getattr(self.frs.emb, "embed_eyes", None)
+        if embed_eyes is None:
+            return self.embed_image(crop)
+        with _png(crop) as path:
+            vec, eyes = embed_eyes(path)
+        if vec is None:
+            return None
+        if eyes is not None:
+            x1, y1, x2, y2 = (float(v) for v in bbox)
+            centres = [float(v) for v in np.asarray(eyes, dtype=np.float64).ravel()[:4]]
+            if len(centres) == 4 and not eyes_inside(centres, (x1 - l, y1 - t, x2 - l, y2 - t)):
+                logger.info("[Engine] the face read is beside the face detected, not it: no template")
+                return None
+        return np.asarray(vec, dtype=np.float32)
 
     # ── scoring ───────────────────────────────────────────────
 
@@ -275,6 +312,21 @@ class AyonixEngine:
             if vec is not None:
                 out[str(kind)] = np.asarray(vec, dtype=np.float32)
         return np.asarray(base, dtype=np.float32), out
+
+    # ── frame quality (the SDK's quality model, 1.12.0) ─────────
+
+    def quality(self, raws) -> Optional[np.ndarray]:
+        """
+        The SDK's frame quality of each raw template: the cosine the face is
+        expected to have with other faces of the same person (a small model on
+        the template itself, calib/quality.npz). Higher is more usable; on the
+        vendor's held-out video 0.52 / 0.57 / 0.60 are the 10th / 20th / 30th
+        percentiles. None when the package has no quality model.
+        """
+        if getattr(self.frs, "_qm", None) is None or raws is None or len(raws) == 0:
+            return None
+        R = np.atleast_2d(np.asarray(raws, dtype=np.float64))
+        return np.asarray(self.frs._quality(R), dtype=np.float64).ravel()
 
     def update_rule(self) -> Optional[Dict[str, Any]]:
         """The SDK's template-updating rule, when the profile has one: keep the

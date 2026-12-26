@@ -184,6 +184,38 @@ class TestVariants:
         assert eng.variants(np.zeros((64, 64, 3), np.uint8)) == (None, {})
 
 
+class TestTheFaceReadIsTheFaceDetected:
+    """embed_face: the engine finds the face in the crop it is given itself;
+    its eyes must be in the box the detector found, or there is no template
+    (a box on a pattern with a real face in the margin read that face)."""
+
+    def test_a_face_whose_eyes_are_in_the_box_is_read(self, fake_home):
+        eng = engine(fake_home)
+        photo = np.random.default_rng(5).integers(40, 220, size=(300, 260, 3), dtype=np.uint8)
+        vec = eng.embed_face(photo, (80, 70, 180, 190))
+        assert vec is not None and vec.shape == (D,)
+
+    def test_a_face_read_beside_the_box_gives_no_template(self, fake_home, monkeypatch):
+        eng = engine(fake_home)
+        photo = np.random.default_rng(5).integers(40, 220, size=(300, 260, 3), dtype=np.uint8)
+        real = eng.frs.emb.embed_eyes
+
+        def beside(path):
+            vec, _eyes = real(path)
+            h, w = cv2.imread(path).shape[:2]
+            return vec, np.array([w * 0.85, h * 0.9, w * 0.97, h * 0.9], np.float32)   # in the crop's corner
+
+        monkeypatch.setattr(eng.frs.emb, "embed_eyes", beside)
+        assert eng.embed_face(photo, (80, 70, 180, 190)) is None
+
+    def test_an_engine_without_eye_centres_reads_as_before(self, fake_home, monkeypatch):
+        eng = engine(fake_home)
+        photo = np.random.default_rng(5).integers(40, 220, size=(300, 260, 3), dtype=np.uint8)
+        monkeypatch.delattr(type(eng.frs.emb), "embed_eyes")
+        crop = eng.face_crop(photo, (80, 70, 180, 190))
+        assert np.allclose(eng.embed_face(photo, (80, 70, 180, 190)), eng.frs.emb.embed_array(crop))
+
+
 # ── the routes ─────────────────────────────────────────────────
 
 class StubEngine:
@@ -208,6 +240,9 @@ class StubEngine:
         return out
 
     def segments(self):
+        return None
+
+    def quality(self, raws):
         return None
 
     def face_crop(self, image, bbox):
@@ -294,3 +329,13 @@ def test_extract_reports_how_occluded_the_face_looks(client):
     client.state.engine = StubEngine(supported=False)
     body = client.post("/extract", json={"image": image((120, 130, 140))}).json()
     assert "occlusion" not in body and "occ" not in body["calibration"]
+
+
+class TestFrameQuality:
+    def test_the_sdks_quality_model_scores_each_template(self, fake_home):
+        eng = engine(fake_home)
+        assert eng.quality([np.ones(D)]) is None                   # a package without calib/quality.npz
+        eng.frs._qm = ("W1", "b1", "W2", "b2")
+        eng.frs._quality = lambda R: np.asarray(R)[:, 0] * 10       # stand-in for the SDK's MLP
+        q = eng.quality([np.full(D, 0.05), np.full(D, 0.07)])
+        assert q.shape == (2,) and q == pytest.approx([0.5, 0.7])

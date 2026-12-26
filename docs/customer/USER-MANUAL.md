@@ -229,6 +229,13 @@ the alerts.
 
 Removing a photo removes the face template made from it.
 
+**Guided capture (webcam).** In the webcam method, **Guided capture** takes
+three photos as the person turns: looking straight at the camera, then with
+the head turned a little to their left and to their right. Each is taken once
+the head has held that pose for a moment, and is labelled Front, Left or
+Right. A face seen from the side is then compared with a photo turned the same
+way, so people are recognised more often when they do not face the camera.
+
 **Masked faces.** For each photo the recognition engine also makes a masked
 and a visor-cut version (a face with a cap, visor or window edge across the
 eyes). A face that looks masked or covered is compared with those versions
@@ -256,6 +263,12 @@ of the page:
   moment in the video. The video stays on this computer: only the faces are
   sent to the server, and nothing is added to Event History. It pauses while
   you are on another page or the live cameras.
+
+A name is only ever shown on a box that is on that person's face. The picture
+sent for a box has some room around the face, and the server reads the face it
+finds in that picture; when that face is beside the box rather than in it (the
+box is on shelves, a sign or a pattern next to someone), the box gets no name,
+and a live face that had one loses it at once.
 
 ### 5.5 Event History
 

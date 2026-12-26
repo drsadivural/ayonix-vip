@@ -6,6 +6,7 @@ import {
   occludedSearch,
   parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, recognitionAllowed, reportedConfidence, scrubSecrets,
 } from "../_shared/edge.ts";
+import { cornersOf, deviceBox, engineReadThisFace } from "../_shared/face-boxes.ts";
 import { companyLicence, engineLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
 import {
   EVENT_HISTORY_SELECT, MAX_PHOTO_BYTES, PHOTO_BUCKET, base64ToBytes, bytesToBase64, enrolledPhotoPath, enrolledQuality,
@@ -1741,12 +1742,17 @@ Deno.serve(async (req) => {
       // fuses them into one template, far surer than one blurred or turned view.
       const views = faceViews(body, imageB64);
       const many = views.images.length > 1;
+      // Where the device's face is in its photo (x, y, width, height): the
+      // face the engine reads must be that one, not one in the margin beside
+      // it (a box the device put on a pattern next to someone's head).
+      const asked = deviceBox(body.bbox);
       const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
         method: "POST",
         headers: inferenceHeaders(licenceKey),
         body: JSON.stringify({
           image: `data:image/jpeg;base64,${photo}`,
           closeup_retry: true,
+          ...(asked ? { face_box: cornersOf(asked) } : {}),
           ...(many ? { images: views.images.map((b) => `data:image/jpeg;base64,${b}`), weights: views.weights } : {}),
         }),
         signal: AbortSignal.timeout(60_000),
@@ -1758,6 +1764,7 @@ Deno.serve(async (req) => {
       const extracted = await res.json();
       const embedding = parseEmbedding(extracted?.embedding);
       if (!embedding) return json({ no_face: true });
+      if (!engineReadThisFace(asked, extracted?.bbox)) return json({ no_face: true, elsewhere: true });
 
       const { top, floor, occluded, confidence } = await identifyTemplate(
         dev.tenant_id, embedding, extracted.calibration, undefined, extracted.occlusion,

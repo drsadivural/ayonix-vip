@@ -326,6 +326,16 @@ describe("TrackIdentities", () => {
     expect(ids.get("t1")).toBeNull();
     expect(ids.get("t2")?.personId).toBe("b");
   });
+
+  it("drops a track's name at once when its box is not on the face", () => {
+    const ids = new TrackIdentities();
+    ids.matched("t1", person("a", 0.99));
+    ids.matched("t2", person("b", 0.8));
+    ids.forget("t1");
+    expect(ids.get("t1")).toBeNull();
+    expect(ids.unmatched("t1", 0)).toBeNull();
+    expect(ids.get("t2")?.personId).toBe("b");
+  });
 });
 
 describe("renderableMesh", () => {

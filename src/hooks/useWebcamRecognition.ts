@@ -11,6 +11,7 @@ import { useSettings } from "@/stores/settingsStore";
 import { fetchPersonThumbnailUrl, peekPersonThumbnailUrl } from "@/hooks/usePersonThumbnail";
 import { calibratedConfidence, isCalibration, matchFloor, type Calibration } from "@/lib/calibration";
 import { occludedSearch } from "@/lib/occludedFaces";
+import { engineBox, engineReadThisFace, type PixelBox } from "@/lib/faceAgreement";
 import { generateIdentityThumbnail, identityShot } from "@/lib/identityThumbnail";
 import { supabase } from "@/integrations/supabase/client";
 import { getAuthHeadersOrPublic } from "@/lib/apiAuth";
@@ -248,14 +249,44 @@ export function faceCropBox(frameW: number, frameH: number, bbox: { x: number; y
   return { x, y, side, outSide };
 }
 
+/** The face's box in the crop faceCropBox gives for it, in the crop's pixels. */
+export function faceInCrop(frameW: number, frameH: number, bbox: { x: number; y: number; w: number; h: number }, box: CropBox): PixelBox {
+  const k = box.outSide / box.side;
+  return {
+    x: (bbox.x * frameW - box.x) * k,
+    y: (bbox.y * frameH - box.y) * k,
+    width: bbox.w * frameW * k,
+    height: bbox.h * frameH * k,
+  };
+}
+
+/** Size of the aligned crop tried when the engine finds no face in the first. */
+const ALIGNED_PX = 160;
+/** Where alignFaceCrop puts the eyes in it (faceProcessing: 0.3 and 0.7 across, 0.35 down). */
+const ALIGNED_EYES = [
+  { x: ALIGNED_PX * 0.3, y: ALIGNED_PX * 0.35 },
+  { x: ALIGNED_PX * 0.7, y: ALIGNED_PX * 0.35 },
+];
+
 /**
- * The face crop the engine gets, and, only if it is needed, the aligned and
- * light-normalised version tried when the engine finds no face in the first.
+ * Whether the face the engine read in the aligned crop is the one it was
+ * aligned on: both eyes, where the alignment put them, inside its box.
+ */
+export function alignedFaceRead(bbox: unknown): boolean {
+  const found = engineBox(bbox);
+  if (!found) return true;
+  return ALIGNED_EYES.every((e) => e.x >= found.x && e.x <= found.x + found.width && e.y >= found.y && e.y <= found.y + found.height);
+}
+
+/**
+ * The face crop the engine gets, where the face is in it, and, only if it is
+ * needed, the aligned and light-normalised version tried when the engine
+ * finds no face in the first.
  */
 function cropFace(
   video: HTMLVideoElement,
   face: DetectedFace,
-): { raw: string; processed: () => string | null } | null {
+): { raw: string; face: { box: PixelBox; width: number; height: number }; processed: () => string | null } | null {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   const box = faceCropBox(vw, vh, face.bbox);
@@ -274,8 +305,9 @@ function cropFace(
 
   return {
     raw: canvas.toDataURL("image/jpeg", 0.85),
+    face: { box: faceInCrop(vw, vh, face.bbox, box), width: box.outSide, height: box.outSide },
     processed: () => {
-      let aligned = alignFaceCrop(canvas, toCrop(lm.leftEye), toCrop(lm.rightEye), 160);
+      let aligned = alignFaceCrop(canvas, toCrop(lm.leftEye), toCrop(lm.rightEye), ALIGNED_PX);
       aligned = normalizeLighting(aligned, 0.8);
       return aligned.toDataURL("image/jpeg", 0.92);
     },
@@ -588,6 +620,16 @@ export function useWebcamRecognition(
 
       const data = await res.json();
       const diagnostics = data.diagnostics as WebcamVerificationDiagnostics | undefined;
+      // The face the server read must be the one in the browser's box, not
+      // one beside it: else there is no face in the box, and no name for it.
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const asked = { x: face.bbox.x * vw, y: face.bbox.y * vh, width: face.bbox.w * vw, height: face.bbox.h * vh };
+      if (data.face && !engineReadThisFace(asked, data.face.bbox, { width: vw, height: vh })) {
+        identities?.forget(face.trackId);
+        face.recognition = null;
+        return { detection: null, match: null, diagnostics, debugImages: data.debugImages };
+      }
       const top = data.top_match;
       const backendFace = faceFromIdentifyFramePayload(data.face, face, video.videoWidth, video.videoHeight, face.trackId);
       // Build a clean identity-style thumbnail (head + shoulders) from the
@@ -677,12 +719,16 @@ export function useWebcamRecognition(
     let embedding: number[] | null = null;
     let usedFallback = false;
 
-    const tryExtractEmbedding = async (imageData: string): Promise<{ embedding: number[] | null; noFace: boolean; calibration?: Calibration; occlusion?: unknown; bbox?: number[]; confidence?: number }> => {
+    const tryExtractEmbedding = async (imageData: string, faceBox?: PixelBox): Promise<{ embedding: number[] | null; noFace: boolean; calibration?: Calibration; occlusion?: unknown; bbox?: number[]; confidence?: number }> => {
       const authHeaders = await getAuthHeaders();
+      // Where the face is in the crop: the engine reads that face, not one beside it.
+      const face_box = faceBox
+        ? [faceBox.x, faceBox.y, faceBox.x + faceBox.width, faceBox.y + faceBox.height].map((v) => Math.round(v * 10) / 10)
+        : undefined;
       const res = await fetch(`${FUNC_URL}/extract-embedding`, {
         method: "POST",
         headers: authHeaders,
-        body: JSON.stringify({ image: imageData }),
+        body: JSON.stringify({ image: imageData, ...(face_box ? { face_box } : {}) }),
       });
 
       if (!res.ok) {
@@ -711,9 +757,19 @@ export function useWebcamRecognition(
     };
 
     // Attempt 1: the face crop (best for normal conditions), or the whole frame
-    const attempt1 = await tryExtractEmbedding(rawImage);
+    const attempt1 = await tryExtractEmbedding(rawImage, crop?.face.box);
     let calibration: Calibration | undefined;
     let occlusion: unknown;
+    // The face the engine read is beside the browser's box, not in it: the box
+    // is not on a face (a pattern, the shelf beside someone's head), and the
+    // name of the person beside it must not come back for it. The track loses
+    // any name it had at once.
+    if (attempt1.embedding && crop && !engineReadThisFace(crop.face.box, attempt1.bbox, crop.face)) {
+      console.log(`[Recognition] The face read is beside track ${trackId}'s box, not in it: no face there`);
+      if (identities && givenFace) identities.forget(trackId);
+      if (givenFace) givenFace.recognition = null;
+      return { detection: null, match: null };
+    }
     if (attempt1.embedding) {
       embedding = attempt1.embedding;
       calibration = attempt1.calibration;
@@ -723,7 +779,8 @@ export function useWebcamRecognition(
       console.log(`[Recognition] Raw crop no-face for track ${trackId}, retrying with processed crop`);
       const processedImage = crop.processed();
       const attempt2 = processedImage ? await tryExtractEmbedding(processedImage) : { embedding: null, noFace: true };
-      if (attempt2.embedding) {
+      // Read on the face it was aligned on, or not at all.
+      if (attempt2.embedding && alignedFaceRead(attempt2.bbox)) {
         embedding = attempt2.embedding;
         calibration = attempt2.calibration;
         occlusion = "occlusion" in attempt2 ? attempt2.occlusion : undefined;
@@ -734,6 +791,9 @@ export function useWebcamRecognition(
 
     if (!embedding) {
       console.log(`[Recognition] No embedding for track ${trackId} (both attempts failed)`);
+      // No face in the box: as a no-match, a name held for a turned head
+      // lasts a few tries, not for as long as the box is followed.
+      if (identities && givenFace) givenFace.recognition = identities.unmatched(trackId, Date.now());
       return { detection: null, match: null };
     }
 

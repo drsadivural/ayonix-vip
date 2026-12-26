@@ -21,6 +21,7 @@ cv2 = pytest.importorskip("cv2")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import ayonix_engine, fusion, main  # noqa: E402
+from app.face_boxes import same_face  # noqa: E402
 
 KEY = "test-key"
 D = 1536
@@ -47,6 +48,7 @@ class StubEngine:
 
     def __init__(self):
         self.calibrated = []
+        self.qualities = None                         # an engine without the frame-quality model
 
     def calibration(self, emb):
         self.calibrated.append(list(emb))
@@ -62,6 +64,9 @@ class StubEngine:
 
     def occlusion(self, emb):
         return None                                   # a profile without the occluded-face rule
+
+    def quality(self, raws):
+        return None if self.qualities is None else np.array([self.qualities(np.asarray(r)) for r in raws])
 
 
 def image(colour):
@@ -90,11 +95,14 @@ def client(monkeypatch, tmp_path):
     }
     seen = []
 
-    async def detect(img, closeup_retry=False):
+    async def detect(img, closeup_retry=False, prefer_box=None):
         colour = tuple(int(c) for c in img[0, 0])
         seen.append(colour)
         emb = faces.get(colour)
-        return [] if emb is None else [{"embedding": emb.tolist(), "confidence": 0.8, "bbox": [1, 1, 10, 10]}]
+        # Each view's face is at 1,1-10,10; asked about elsewhere, there is none.
+        if emb is None or (prefer_box is not None and not same_face(prefer_box, (1, 1, 10, 10))):
+            return []
+        return [{"embedding": emb.tolist(), "confidence": 0.8, "bbox": [1, 1, 10, 10]}]
 
     monkeypatch.setattr(main, "_detect_one_async", detect)
     c = TestClient(main.app, headers={"X-Ayonix-Token": KEY})
@@ -127,6 +135,28 @@ def test_the_views_that_agree_are_fused_and_the_fused_template_is_calibrated(cli
     assert body["model_version"] == ayonix_engine.ENGINE_ID
 
 
+def test_the_photos_face_is_read_where_the_device_says_it_is(client):
+    views = [image((200, 10, 10)), image((190, 20, 10)), image((210, 5, 15))]
+    body = client.post("/extract", json={"image": views[0], "images": views, "face_box": [0, 0, 11, 11]}).json()
+    assert body["no_face"] is False and body["fused"]["used"] == 3
+    assert body["bbox"] == [1, 1, 10, 10]
+
+
+def test_no_face_where_the_device_says_is_no_face_whatever_the_other_views_hold(client):
+    # The device's box is on a pattern beside the face in its photo: the other
+    # views, read for their main face, would give that face's template.
+    views = [image((200, 10, 10)), image((190, 20, 10)), image((210, 5, 15))]
+    body = client.post("/extract", json={"image": views[0], "images": views, "face_box": [11, 11, 16, 16]}).json()
+    assert body["no_face"] is True and body["embedding"] is None
+
+
+def test_without_a_face_in_the_photo_the_box_returned_is_none_not_another_views(client):
+    views = [image((0, 0, 0)), image((190, 20, 10)), image((210, 5, 15))]
+    body = client.post("/extract", json={"image": views[0], "images": views}).json()
+    assert body["no_face"] is False
+    assert body["bbox"] is None                       # another view's box is in that view's pixels
+
+
 def test_views_seen_before_are_not_embedded_again(client):
     views = [image((200, 10, 10)), image((190, 20, 10))]
     client.post("/extract", json={"image": views[0], "images": views})
@@ -154,3 +184,27 @@ def test_an_unreadable_view_among_others_is_no_face_not_an_error(client):
     r = client.post("/extract", json={"image": image((200, 10, 10)),
                                       "images": [image((200, 10, 10)), "data:image/png;base64,bm9wZQ=="]})
     assert r.status_code == 200 and r.json()["fused"] == {"views": 2, "faces": 1, "used": 1}
+
+
+def test_with_the_quality_model_the_best_three_agreeing_views_are_fused_equally(client):
+    """The SDK's track fusion: by the engine's own frame quality, a turned or blurred view is left out."""
+    colours = [(200, 10, 10), (190, 20, 10), (210, 5, 15), (205, 15, 12), (10, 10, 200)]
+    extra = template(5, near=client.person)
+    client.faces[(205, 15, 12)] = extra
+    by_bytes = {client.faces[c].tobytes(): v for c, v in zip(colours, [0.55, 0.71, 0.66, 0.62, 0.9])}
+    client.stub.qualities = lambda r: by_bytes.get(np.asarray(r, np.float32).tobytes(), 0.5)
+    views = [image(c) for c in colours]
+    body = client.post("/extract", json={"image": views[0], "images": views[:5], "weights": [1, 0.1, 0.1, 0.1, 1]}).json()
+    assert body["fused"]["used"] == 3 and body["fused"]["best_of"] == 3
+    # The stranger (best quality, but disagrees) and the worst view stay out.
+    assert [v["used"] for v in body["views"]] == [False, True, True, True, False]
+    assert body["views"][1]["quality"] == 0.71
+    expected = fusion.fuse([client.faces[c] for c in [(190, 20, 10), (210, 5, 15), (205, 15, 12)]], None,
+                           [(512, float(w)) for w in SW])
+    assert np.allclose(body["embedding"], expected, atol=1e-6)
+
+
+def test_one_view_reports_its_quality(client):
+    client.stub.qualities = lambda r: 0.64
+    body = client.post("/extract", json={"image": image((200, 10, 10))}).json()
+    assert body["quality"] == 0.64

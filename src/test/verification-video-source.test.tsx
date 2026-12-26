@@ -50,7 +50,10 @@ vi.mock("@/lib/preloader", () => ({
   getOrCreateImageDetector: vi.fn(),
   getOrCreateImageLandmarker: vi.fn(),
 }));
-vi.mock("@/lib/videoVerify", () => ({ identifyCrop: vi.fn() }));
+vi.mock("@/lib/videoVerify", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/videoVerify")>()),
+  identifyCrop: vi.fn(),
+}));
 vi.mock("@/components/verification/CameraSidebar", () => ({
   default: () => <aside aria-label="camera list" />,
 }));

@@ -609,7 +609,9 @@ Deno.serve(async (req) => {
       // looks again with a margin added (a face that fills the photo and runs
       // off its edges is often missed). The live view leaves it off: the retry
       // costs a second detection pass on every frame without a face.
-      const { image, closeup_retry } = await req.json();
+      // images / weights: several views of one face (a live track's latest
+      // few, `image` first), which the engine fuses, best views first.
+      const { image, closeup_retry, images, weights, face_box } = await req.json();
       if (!image) return err("image (base64 JPEG) required");
 
       if (provider === "azure") {
@@ -761,10 +763,26 @@ Deno.serve(async (req) => {
 
       if (provider === "fastapi") {
         const t0 = performance.now();
+        const views = Array.isArray(images)
+          ? images.filter((x: unknown) => typeof x === "string" && x.length > 0).slice(0, 6)
+          : [];
+        const viewWeights = Array.isArray(weights)
+          ? weights.slice(0, views.length).map((w: unknown) => (typeof w === "number" && Number.isFinite(w) ? w : 1))
+          : undefined;
+        // Where in the picture the face asked about is (x1, y1, x2, y2): the
+        // engine reads that face, not a stronger one in the margin beside it.
+        const faceBox = Array.isArray(face_box) && face_box.length === 4 && face_box.every((v: unknown) => typeof v === "number" && Number.isFinite(v))
+          ? face_box
+          : null;
         const res = await fetch(`${INFERENCE_SERVER_URL}/extract`, {
           method: "POST",
           headers: inferenceHeaders(licenceKey),
-          body: JSON.stringify({ image, closeup_retry: closeup_retry === true }),
+          body: JSON.stringify({
+            image,
+            closeup_retry: closeup_retry === true,
+            ...(faceBox ? { face_box: faceBox } : {}),
+            ...(views.length > 1 ? { images: views, ...(viewWeights ? { weights: viewWeights } : {}) } : {}),
+          }),
         });
         if (!res.ok) {
           const text = await res.text();

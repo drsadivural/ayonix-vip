@@ -56,6 +56,14 @@ export class TrackIdentities {
     return held.recognition;
   }
 
+  /**
+   * The track is not on the face it was named for (the engine read the face
+   * beside its box, not in it): it loses its name at once.
+   */
+  forget(trackId: string): void {
+    this.entries.delete(trackId);
+  }
+
   /** The name a track carries now, if any. */
   get(trackId: string): FaceRecognitionResult | null {
     return this.entries.get(trackId)?.recognition ?? null;
