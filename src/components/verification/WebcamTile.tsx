@@ -22,9 +22,11 @@ interface WebcamTileProps {
   onRecognitionUpdate?: (state: RecognitionState) => void;
   webcamDetectionsRef?: React.MutableRefObject<LiveDetection[]>;
   webcamUnknownRecordsRef?: React.MutableRefObject<UnknownRecord[]>;
+  /** In a TileFrame, whose header names the camera: the tile does not name it again. */
+  framed?: boolean;
 }
 
-const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot, onRecognitionUpdate, webcamDetectionsRef, webcamUnknownRecordsRef }: WebcamTileProps) {
+const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSnapshot, onRecognitionUpdate, webcamDetectionsRef, webcamUnknownRecordsRef, framed = false }: WebcamTileProps) {
   // Whether the webcam was on last time, and which camera (lib/verificationSession).
   const [remembered] = useState(loadWebcam);
   const {
@@ -191,7 +193,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
       // A screen in both themes: `dark` scopes the dark palette to the tile, so
       // its overlays (drawn over footage) and theme-token text stay legible
       // when the console around it is light.
-      className="dark relative w-full h-full bg-[hsl(0,0%,6%)] text-foreground rounded overflow-hidden group border border-border/30"
+      className={`dark relative w-full h-full bg-[hsl(0,0%,6%)] text-foreground overflow-hidden group ${framed ? "" : "rounded border border-border/30"}`}
     >
       <video
         ref={videoRef}
@@ -268,17 +270,19 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
 
       {/* Top info bar */}
       <div className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between px-3 py-2 bg-gradient-to-b from-black/60 to-transparent">
-        <div className="flex items-center gap-2">
-          <Circle
-            className={`w-2 h-2 ${active ? "text-[hsl(var(--success))] fill-[hsl(var(--success))]" : "text-muted-foreground fill-muted-foreground"}`}
-          />
-          <span className="text-11 text-white/90 font-medium tracking-wide">
-            {activeDeviceLabel}
-          </span>
-          {mpReady && active && (
-            <span className="text-9 text-white/40 tracking-wider uppercase">MP</span>
-          )}
-        </div>
+        {framed ? <span /> : (
+          <div className="flex items-center gap-2">
+            <Circle
+              className={`w-2 h-2 ${active ? "text-[hsl(var(--success))] fill-[hsl(var(--success))]" : "text-muted-foreground fill-muted-foreground"}`}
+            />
+            <span className="text-11 text-white/90 font-medium tracking-wide">
+              {activeDeviceLabel}
+            </span>
+            {mpReady && active && (
+              <span className="text-9 text-white/40 tracking-wider uppercase">MP</span>
+            )}
+          </div>
+        )}
         <div className="flex items-center gap-1.5">
           {active && devices.length > 0 && (
             <div className="relative">

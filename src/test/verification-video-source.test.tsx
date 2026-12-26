@@ -57,6 +57,10 @@ vi.mock("@/lib/videoVerify", async (importOriginal) => ({
 vi.mock("@/components/verification/CameraSidebar", () => ({
   default: () => <aside aria-label="camera list" />,
 }));
+vi.mock("@/hooks/useTimelineEvents", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useTimelineEvents")>()),
+  useTimelineEvents: () => ({ events: [], loading: false }),
+}));
 vi.mock("@/components/verification/LiveMatchesPanel", () => ({
   default: () => <section aria-label="live matches" />,
 }));
@@ -204,11 +208,15 @@ describe("Verification: video file", () => {
     expect(tab("Live cameras")).toHaveAttribute("aria-selected", "true");
   });
 
-  it("shows the grid layouts only with the live cameras", async () => {
+  it("shows the camera toolbar, layouts and timeline only with the live cameras", async () => {
     renderAt("/verification");
     await screen.findByRole("tab", { name: "Live cameras" });
-    expect(screen.getByTitle("Single")).toBeInTheDocument();
+    expect(screen.getByTestId("live-camera-toolbar")).toBeVisible();
+    expect(screen.getByRole("button", { name: "2×2" })).toBeVisible();
+    expect(screen.getByTestId("recognition-timeline")).toBeVisible();
+    expect(screen.getByTestId("live-mode")).toBeVisible();
     act(() => tab("Video file").click());
-    expect(screen.queryByTitle("Single")).toBeNull();
+    expect(screen.getByTestId("live-camera-toolbar")).not.toBeVisible();
+    expect(screen.queryByTestId("live-mode")).toBeNull();
   });
 });

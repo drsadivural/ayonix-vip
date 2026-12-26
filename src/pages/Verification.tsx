@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from "react";
-import type { GridPreset, PersonCategory, LiveDetection } from "@/types/verification";
+import type { GridPreset, LiveDetection } from "@/types/verification";
 import type { RecognitionState } from "@/hooks/useWebcamRecognition";
 import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
 import { isOfflineMode } from "@/lib/offlineMode";
@@ -12,7 +12,9 @@ import { warmupRecognitionPipeline } from "@/lib/preloader";
 import VerificationTopBar, { type VerificationSource } from "@/components/verification/VerificationTopBar";
 import VideoVerificationPanel from "@/components/verification/VideoVerificationPanel";
 import ImageVerificationPanel from "@/components/verification/ImageVerificationPanel";
-import CameraSidebar from "@/components/verification/CameraSidebar";
+import LiveCameraToolbar, { MAX_TILES, type ToolbarCamera } from "@/components/verification/LiveCameraToolbar";
+import RecognitionTimeline, { type TimelineCamera } from "@/components/verification/RecognitionTimeline";
+import { captureFrame } from "@/lib/captureFrame";
 import CameraGrid from "@/components/verification/CameraGrid";
 import LiveMatchesPanel from "@/components/verification/LiveMatchesPanel";
 import { loadOpenCameras, saveOpenCameras } from "@/lib/verificationSession";
@@ -24,7 +26,7 @@ import {
 } from "@/components/ui/resizable";
 
 const LAYOUT_STORAGE_KEY = "verification-panel-layout";
-const DEFAULT_LAYOUT = [65, 35]; // camera 65%, live feed 35%
+const DEFAULT_LAYOUT = [72, 28]; // cameras and timeline 72%, recognition feed 28%
 
 interface VerificationProps {
   /**
@@ -50,8 +52,14 @@ const Verification = ({ visible = true }: VerificationProps) => {
   // The tiles that were open last time come back open (lib/verificationSession).
   const [selectedCameraIds, setSelectedCameraIds] = useState<string[]>(loadOpenCameras);
   useEffect(() => saveOpenCameras(selectedCameraIds), [selectedCameraIds]);
-  const [gridPreset, setGridPreset] = useState<GridPreset>("1x1");
-  const [categoryFilter, setCategoryFilter] = useState<PersonCategory | null>(null);
+  const [gridPreset, setGridPreset] = useState<GridPreset>(() => (loadOpenCameras().length > 2 ? "2x2" : loadOpenCameras().length === 2 ? "2x1" : "1x1"));
+  // The chosen tile (blue border): Capture frame takes its picture.
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  // Live follows the present; Playback looks back over the events of a day.
+  const [live, setLive] = useState(true);
+  const [playhead, setPlayhead] = useState(() => Date.now());
+  const gridRef = useRef<HTMLDivElement>(null);
   const [alertCount, setAlertCount] = useState(0);
   const [webcamRecState, setWebcamRecState] = useState<RecognitionState | undefined>();
   const webcamDetectionsRef = useRef<LiveDetection[]>([]);
@@ -65,7 +73,8 @@ const Verification = ({ visible = true }: VerificationProps) => {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed) && parsed.length === 2) return parsed;
       }
-    } catch {}
+    } catch { // A layout that does not read falls back to the default.
+    }
     return DEFAULT_LAYOUT;
   });
 
@@ -181,17 +190,57 @@ const Verification = ({ visible = true }: VerificationProps) => {
   const handleToggleCamera = useCallback((camId: string) => {
     setSelectedCameraIds((prev) => {
       if (prev.includes(camId)) return prev.filter((id) => id !== camId);
-      if (prev.length >= 4) return prev;
-      return [...prev, camId];
+      if (prev.length >= MAX_TILES) return prev;
+      const next = [...prev, camId];
+      // A camera added is shown: the layout grows to hold it.
+      setGridPreset((p) => (next.length > 2 ? "2x2" : next.length === 2 && p === "1x1" ? "2x1" : p));
+      return next;
     });
+  }, []);
+
+  const handleRemoveCamera = useCallback((camId: string) => {
+    setSelectedCameraIds((prev) => prev.filter((id) => id !== camId));
+  }, []);
+
+  const handleCapture = useCallback((camId?: string | null) => {
+    const id = camId ?? focusedId ?? selectedCameraIds[0];
+    if (!id) {
+      toast.info("Open a camera first");
+      return;
+    }
+    const tile = gridRef.current?.querySelector(`[data-tile-id="${CSS.escape(id)}"] [data-tile-picture]`) ?? null;
+    if (!captureFrame(tile, cameraNames[id] ?? id)) toast.info("No picture to capture yet");
+  }, [focusedId, selectedCameraIds, cameraNames]);
+
+  const handleGridFullscreen = useCallback(() => {
+    const el = gridRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void el.requestFullscreen?.().catch(() => toast.info("Full screen is not available here"));
+  }, []);
+
+  const handleLiveChange = useCallback((next: boolean) => {
+    setLive(next);
+    if (next) setPlayhead(Date.now());
+  }, []);
+
+  const handleDayChange = useCallback((day: string) => {
+    const [y, m, d] = day.split("-").map(Number);
+    setPlayhead((prev) => {
+      const at = new Date(prev);
+      at.setFullYear(y, m - 1, d);
+      return Math.min(at.getTime(), Date.now());
+    });
+    setLive(false);
   }, []);
 
   const handlePresetChange = useCallback((p: GridPreset) => {
     setGridPreset(p);
   }, []);
 
+  // One camera alone in view; the others stay open, one click from coming back.
   const handleFullscreen = useCallback((cameraId: string) => {
-    setSelectedCameraIds([cameraId]);
+    setFocusedId(cameraId);
     setGridPreset("1x1");
   }, []);
 
@@ -205,6 +254,21 @@ const Verification = ({ visible = true }: VerificationProps) => {
   }, [selectedCameraIds]);
 
   const hasWebcam = selectedCameraIds.includes("webcam");
+
+  const toolbarCameras: ToolbarCamera[] = useMemo(
+    () => [
+      { id: "webcam", name: "Local Webcam", online: true, location: "This computer" },
+      ...sidebarCameras.map((c) => ({ id: c.id, name: c.name, online: c.status === "ONLINE", location: c.location })),
+    ],
+    [sidebarCameras],
+  );
+  const timelineCameras: TimelineCamera[] = useMemo(
+    () => selectedCameraIds
+      .map((id) => toolbarCameras.find((c) => c.id === id))
+      .filter((c): c is ToolbarCamera => !!c)
+      .map(({ id, name, online }) => ({ id, name, online })),
+    [selectedCameraIds, toolbarCameras],
+  );
   const { width: sidebarWidth } = useSidebarCollapsed();
 
   // The console follows the app's theme. Only the video tiles stay dark in
@@ -219,6 +283,10 @@ const Verification = ({ visible = true }: VerificationProps) => {
         alertCount={alertCount}
         source={source}
         onSourceChange={chooseSource}
+        live={live}
+        onLiveChange={handleLiveChange}
+        playhead={playhead}
+        onDayChange={handleDayChange}
       />
 
       {/* `hidden` and the display class change together: a display utility
@@ -227,29 +295,33 @@ const Verification = ({ visible = true }: VerificationProps) => {
         role="tabpanel"
         aria-labelledby="verification-source-live"
         hidden={source !== "live"}
-        className={source === "live" ? "flex-1 flex min-h-0" : "hidden"}
+        className={source === "live" ? "flex-1 flex flex-col min-h-0" : "hidden"}
       >
-        <CameraSidebar
-          cameras={sidebarCameras}
-          loading={camerasLoading}
+        <LiveCameraToolbar
+          cameras={toolbarCameras}
           selectedIds={selectedCameraIds}
           onToggle={handleToggleCamera}
-          categoryFilter={categoryFilter}
-          onCategoryFilter={setCategoryFilter}
+          preset={gridPreset}
+          onPresetChange={handlePresetChange}
+          onFullscreen={handleGridFullscreen}
+          pickerOpen={pickerOpen}
+          onPickerOpenChange={setPickerOpen}
         />
+        {camerasLoading && <span className="sr-only">Loading cameras…</span>}
 
         {/* Resizable split: Camera Grid | Live Feed */}
         <ResizablePanelGroup
           direction="horizontal"
           onLayout={handleLayoutChange}
-          className="flex-1"
+          className="flex-1 min-h-0"
         >
           <ResizablePanel
             defaultSize={defaultLayout[0]}
             minSize={30}
             maxSize={80}
           >
-            <div className="h-full flex flex-col">
+            <div className="h-full flex flex-col min-h-0">
+              <div ref={gridRef} className="flex-1 min-h-0 flex bg-background">
               <CameraGrid
                 selectedCameraIds={selectedCameraIds}
                 cameras={sidebarCameras}
@@ -261,6 +333,20 @@ const Verification = ({ visible = true }: VerificationProps) => {
                 webcamUnknownRecordsRef={hasWebcam ? webcamUnknownRecordsRef : undefined}
                 cameraHealth={cameraHealth}
                 wsDebugRef={wsDebugRef}
+                focusedId={focusedId}
+                onFocus={setFocusedId}
+                onCapture={handleCapture}
+                onRemove={handleRemoveCamera}
+                onAddCamera={() => setPickerOpen(true)}
+              />
+              </div>
+              <RecognitionTimeline
+                cameras={timelineCameras}
+                live={live}
+                playhead={playhead}
+                onPlayheadChange={setPlayhead}
+                onLiveChange={handleLiveChange}
+                onCaptureFrame={() => handleCapture()}
               />
             </div>
           </ResizablePanel>

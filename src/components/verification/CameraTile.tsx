@@ -19,6 +19,8 @@ interface CameraTileProps {
   framesRef: React.MutableRefObject<Map<string, AnalyticsFrame>>;
   onFullscreen?: (cameraId: string) => void;
   onSnapshot?: (cameraId: string) => void;
+  /** In a TileFrame, whose header names the camera: the tile does not name it again. */
+  framed?: boolean;
   streamHealth?: CameraStreamHealth;
   wsDebug?: OfflineWsDebug;
 }
@@ -41,6 +43,7 @@ const CameraTile = memo(function CameraTile({
   framesRef,
   onFullscreen,
   onSnapshot,
+  framed = false,
   streamHealth,
   wsDebug,
 }: CameraTileProps) {
@@ -138,7 +141,7 @@ const CameraTile = memo(function CameraTile({
       // A screen in both themes: `dark` scopes the dark palette to the tile, so
       // its overlays (drawn over footage) and theme-token text stay legible
       // when the console around it is light.
-      className="dark relative w-full h-full bg-[hsl(0,0%,6%)] text-foreground rounded overflow-hidden group border border-border/30"
+      className={`dark relative w-full h-full bg-[hsl(0,0%,6%)] text-foreground overflow-hidden group ${framed ? "" : "rounded border border-border/30"}`}
     >
       {/* Video feed background — use object-cover to match computeCoverMapping */}
       {isOfflineMode && (isOnline || isReconnecting) ? (
@@ -165,14 +168,16 @@ const CameraTile = memo(function CameraTile({
 
       {/* Top info bar */}
       <div className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between px-3 py-2 bg-gradient-to-b from-black/60 to-transparent">
-        <div className="flex items-center gap-2">
-          <Circle
-            className="w-2 h-2"
-            style={{ color: stateInfo.color, fill: stateInfo.color }}
-          />
-          <span className="text-11 text-white/90 font-medium tracking-wide">{cameraName}</span>
-          {location && <span className="text-9 text-white/40 tracking-wider uppercase">{location}</span>}
-        </div>
+        {framed ? <span /> : (
+          <div className="flex items-center gap-2">
+            <Circle
+              className="w-2 h-2"
+              style={{ color: stateInfo.color, fill: stateInfo.color }}
+            />
+            <span className="text-11 text-white/90 font-medium tracking-wide">{cameraName}</span>
+            {location && <span className="text-9 text-white/40 tracking-wider uppercase">{location}</span>}
+          </div>
+        )}
         <div className="flex items-center gap-3 text-9 text-white/40 tracking-wider uppercase">
           {streamHealth?.fpsIn ? (
             <span>{streamHealth.fpsIn.toFixed(0)} FPS</span>
