@@ -90,6 +90,8 @@ async function loadClip(t = 1) {
       <VideoVerificationPanel active />
     </I18nProvider>,
   );
+  // These are about finding faces as the video plays: Pre-process off.
+  fireEvent.click(screen.getByTestId("verify-video-preprocess"));
   const input = screen.getByTestId("verify-video-file");
   fireEvent.change(input, { target: { files: [new File(["x"], "street.mp4", { type: "video/mp4" })] } });
   const video = document.querySelector("video") as HTMLVideoElement;
@@ -240,5 +242,77 @@ describe("Video check: every face, each once", () => {
     clip.video.currentTime = 7;
     act(() => results()[0].click());
     expect(clip.video.currentTime).toBe(2.5);
+  });
+});
+
+describe("Video check: processed before it plays", () => {
+  /** A clip whose player goes where it is told, `duration` seconds long. */
+  async function openClip(duration = 1) {
+    render(
+      <I18nProvider>
+        <VideoVerificationPanel active />
+      </I18nProvider>,
+    );
+    const seeks: number[] = [];
+    let now = 0;
+    const define = (o: object, k: string, d: PropertyDescriptor) => Object.defineProperty(o, k, { configurable: true, ...d });
+    fireEvent.change(screen.getByTestId("verify-video-file"), { target: { files: [new File(["x"], "street.mp4", { type: "video/mp4" })] } });
+    const video = document.querySelector("video") as HTMLVideoElement;
+    define(video, "videoWidth", { value: 1280 });
+    define(video, "videoHeight", { value: 720 });
+    define(video, "duration", { value: duration });
+    define(video, "paused", { get: () => true });
+    define(video, "currentTime", {
+      get: () => now,
+      set: (v: number) => { now = v; seeks.push(v); setTimeout(() => video.dispatchEvent(new Event("seeked")), 20); },
+    });
+    define(video, "readyState", { value: 4 });
+    await act(async () => { video.dispatchEvent(new Event("loadeddata")); });
+    return { video, seeks };
+  }
+  const settle = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+
+  it("has the switch on by default", () => {
+    render(<I18nProvider><VideoVerificationPanel active /></I18nProvider>);
+    expect(screen.getByRole("switch", { name: "Pre-process" })).toBeChecked();
+  });
+
+  it("goes through the whole video, then is ready to play from the start", async () => {
+    detection.next = [face(100, 200)];
+    const { video, seeks } = await openClip(1);
+    expect(screen.getByTestId("verify-video-preparing")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Play" })).toBeDisabled();
+    await settle(700);
+    expect(screen.getByTestId("verify-video-ready")).toHaveTextContent("Ready to play");
+    expect(screen.queryByTestId("verify-video-preparing")).toBeNull();
+    expect(seeks.slice(0, 6).map((t) => +t.toFixed(2))).toEqual([0, 0.2, 0.4, 0.6, 0.8, 0.95]);
+    expect(video.currentTime).toBe(0);
+    expect(screen.getByRole("button", { name: "Play" })).toBeEnabled();
+    expect(screen.getByText("Ada Lovelace")).toBeInTheDocument();
+    expect(recognise).toHaveBeenCalledTimes(1);
+    // Moving about in it afterwards looks for nothing: its faces are known.
+    const looks = detection.sides.length;
+    await act(async () => { video.currentTime = 0.5; await new Promise((r) => setTimeout(r, 60)); });
+    expect(detection.sides).toHaveLength(looks);
+  });
+
+  it("waits for the server's answers before it is ready, and Play now does not", async () => {
+    detection.next = [face(100, 200)];
+    recognise.mockImplementation(() => new Promise(() => {}));
+    await openClip(0.4);
+    await settle(400);
+    expect(screen.getByRole("status")).toHaveTextContent("Recognising faces: 1 left");
+    expect(screen.queryByTestId("verify-video-ready")).toBeNull();
+    fireEvent.click(screen.getByTestId("verify-video-play-now"));
+    await settle(20);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    expect(screen.getByTestId("verify-video-ready")).toBeInTheDocument();
+  });
+
+  it("plays as before when its length is unknown, and says so", async () => {
+    await openClip(Number.POSITIVE_INFINITY);
+    await settle(20);
+    expect(screen.getByRole("alert")).toHaveTextContent("could not be processed beforehand");
+    expect(screen.getByRole("button", { name: "Play" })).toBeEnabled();
   });
 });

@@ -64,8 +64,8 @@ export const MAX_REACH = 1.5;
  * their name with it.
  */
 export const NAMED_REACH = 0.75;
-/** Sightings kept per face: minutes of video at a couple of looks a second. */
-export const MAX_SIGHTINGS = 600;
+/** Sightings kept per face: over 20 minutes of a face always in view, at five looks a second. */
+export const MAX_SIGHTINGS = 7200;
 
 const centre = (b: Box) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
 
@@ -197,9 +197,28 @@ export function shownAt(track: TrackPosition, now: number, hold = HOLD_S): boole
   return !!near && Math.abs(now - near.t) <= hold;
 }
 
+/** Sightings this close (video seconds) are one stretch: the face was there between them. */
+const BRIDGE_S = 1.2;
+
 /**
- * Where to draw a face at video time `now`: where it was last seen at or
- * before `now`, carried on along its motion since the look before (for up to
+ * Whether a face is on a video processed beforehand, looked at every `step`
+ * seconds: from when it was first seen to when it was last, so a box neither
+ * comes before its face nor stays behind it.
+ */
+export function shownInPrepared(track: TrackPosition, now: number, step: number): boolean {
+  const near = nearestSighting(track, now);
+  if (!near) return false;
+  if (Math.abs(now - near.t) <= step / 2) return true;
+  const s = track.seenAt;
+  const i = s.indexOf(near);
+  const other = near.t < now ? s[i + 1] : s[i - 1];
+  return !!other && Math.abs(other.t - near.t) <= Math.max(BRIDGE_S, 2.5 * step);
+}
+
+/**
+ * Where to draw a face at video time `now`: on its way between the moments it
+ * was seen before and after `now`, where both are known (a part of the video
+ * already looked at). Else where it was last seen at or before `now`, carried on along its motion since the look before (for up to
  * LEAD_S), so the box keeps up with a moving face between looks.
  */
 export function boxAt(track: TrackPosition, now: number): Box {
@@ -209,6 +228,17 @@ export function boxAt(track: TrackPosition, now: number): Box {
   const at = s[i];
   const before = i > 0 ? s[i - 1] : null;
   if (!at) return { x: 0, y: 0, width: 0, height: 0 };
+  const after = s[i + 1];
+  if (after && now > at.t && after.t - at.t <= BRIDGE_S * 1.5) {
+    const k = (now - at.t) / (after.t - at.t);
+    const mix = (p: number, q: number) => p + (q - p) * k;
+    return {
+      x: mix(at.box.x, after.box.x),
+      y: mix(at.box.y, after.box.y),
+      width: mix(at.box.width, after.box.width),
+      height: mix(at.box.height, after.box.height),
+    };
+  }
   const span = before ? at.t - before.t : 0;
   const ahead = Math.min(LEAD_S, now - at.t);
   if (!before || span <= 0 || span > LONGEST_GAP_S || ahead <= 0) return at.box;
