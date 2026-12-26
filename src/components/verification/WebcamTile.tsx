@@ -142,7 +142,7 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
     }
 
     const s = getSettings();
-    const overlayOpts = { showLandmarks: true, showBbox: s.showBbox, showMesh: true, showLandmarkPoints: true };
+    const overlayOpts = { showLandmarks: true, showBbox: s.showBbox, showMesh: true, showLandmarkPoints: true, mirrored: true };
     // Only show raw/rejected detections when the user explicitly toggles the
     // debug bug button on this tile. The global `showRejectedDetections`
     // setting is intentionally ignored here so the live webcam matches the
@@ -207,7 +207,6 @@ const WebcamTile = memo(function WebcamTile({ tileId, label, onFullscreen, onSna
         <canvas
           ref={canvasRef}
           className="absolute inset-0 z-10 pointer-events-none"
-          style={{ transform: "scaleX(-1)" }}
         />
       )}
 

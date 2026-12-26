@@ -52,9 +52,15 @@ export function drawFaceOverlays(
   flashBlacklist: boolean,
   rawFaces?: DetectedFace[],
   debug?: OverlayDebugInfo | null,
-  options?: { showLandmarks?: boolean; showBbox?: boolean; showMesh?: boolean; showLandmarkPoints?: boolean }
+  options?: { showLandmarks?: boolean; showBbox?: boolean; showMesh?: boolean; showLandmarkPoints?: boolean; mirrored?: boolean }
 ) {
   ctx.clearRect(0, 0, containerW, containerH);
+  // A mirrored picture (a webcam shown as a mirror) gets its faces mirrored
+  // here, not the canvas: a flipped canvas would show names back to front.
+  if (options?.mirrored) {
+    faces = faces.map(mirrorFace);
+    rawFaces = rawFaces?.map(mirrorFace);
+  }
 
   // Nothing to draw if video dimensions unknown
   if (!videoWidth || !videoHeight) return;
@@ -94,6 +100,28 @@ export function drawFaceOverlays(
     }
     drawSingleFace(ctx, face, videoWidth, videoHeight, mapping, flashBlacklist, drawOpts);
   }
+}
+
+/**
+ * The face as it appears in the picture flipped left to right: its box and
+ * points mirrored, left and right swapped, its turn and tilt reversed.
+ */
+export function mirrorFace(face: DetectedFace): DetectedFace {
+  const pt = <P extends { x: number }>(p: P): P => ({ ...p, x: 1 - p.x });
+  const lm = face.landmarks;
+  return {
+    ...face,
+    bbox: { ...face.bbox, x: 1 - face.bbox.x - face.bbox.w },
+    landmarks: {
+      leftEye: pt(lm.rightEye),
+      rightEye: pt(lm.leftEye),
+      noseTip: pt(lm.noseTip),
+      mouthLeft: pt(lm.mouthRight),
+      mouthRight: pt(lm.mouthLeft),
+      ...(lm.dense ? { dense: lm.dense.map(pt) } : {}),
+    },
+    ...(face.pose ? { pose: { ...face.pose, yaw: -face.pose.yaw, roll: -face.pose.roll } } : {}),
+  };
 }
 
 // ─── Internal helpers ──────────────────────────────────────────
