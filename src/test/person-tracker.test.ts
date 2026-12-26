@@ -22,6 +22,7 @@ import {
 } from "@/lib/personAppearance";
 import { faceOnBody, PersonTracker } from "@/lib/personTracker";
 import { TrackIdentities } from "@/lib/trackIdentities";
+import { VideoPeople } from "@/lib/videoPeople";
 
 type RGB = [number, number, number];
 
@@ -310,5 +311,32 @@ describe("a name after the person is found again by looks", () => {
     ids.suspend("pt_2");
     expect(ids.unmatched("pt_2", 0)).toBeNull();
     expect(ids.get("pt_2")).toBeNull();
+  });
+});
+
+describe("the video check's people", () => {
+  const bob = bodyBox(0.2);
+  const face = (trackId: string, box: NBox, isNew: boolean) => ({ trackId, box, isNew });
+
+  it("links a new face back on the body followed all along to the person's earlier face", () => {
+    const v = new VideoPeople();
+    v.look(1, [{ box: bob }], [face("vf_a", faceOf(bob), true)]);
+    // Turned away for three seconds: no face, the body still seen.
+    for (let t = 1.5; t <= 4; t += 0.5) expect(v.look(t, [{ box: bob }], []).size).toBe(0);
+    const back = v.look(4.5, [{ box: bob }], [face("vf_b", faceOf(bob), true)]);
+    expect(back.get("vf_b")).toEqual({ trackId: "vf_a", kind: "body" });
+  });
+
+  it("says nothing of faces it keeps following, or of someone new", () => {
+    const v = new VideoPeople();
+    v.look(1, null, [face("vf_a", faceOf(bob), true)]);
+    expect(v.look(1.5, null, [face("vf_a", faceOf(bob), false)]).size).toBe(0);
+    expect(v.look(2, null, [face("vf_c", faceOf(bodyBox(0.7)), true)]).size).toBe(0);
+  });
+
+  it("forgets everyone when the video is played back from earlier", () => {
+    const v = new VideoPeople();
+    v.look(10, [{ box: bob }], [face("vf_a", faceOf(bob), true)]);
+    expect(v.look(2, [{ box: bob }], [face("vf_b", faceOf(bob), true)]).size).toBe(0);
   });
 });

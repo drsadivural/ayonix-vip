@@ -35,6 +35,10 @@ import { drawVideoFaces, type OverlayFace } from "@/lib/videoFaceOverlay";
 import { computeContainMapping } from "@/lib/videoCoordMapper";
 import { categoryOf } from "@/lib/matchAlerts";
 import { CATEGORY_COLORS } from "@/types/verification";
+import { VideoPeople } from "@/lib/videoPeople";
+import { lookBelowFace, lookOfBody, personBoxes, snapshotOf, type NBox } from "@/lib/personAppearance";
+import type { BodySighting } from "@/lib/personTracker";
+import type { ObjectDetector } from "@mediapipe/tasks-vision";
 
 const getDetector = () => getOrCreateImageDetector(0.3);
 
@@ -154,6 +158,10 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   /** Each face's template (unit length) and which faces are one person. */
   const probesRef = useRef(new Map<string, { vec: Float32Array; cal: Calibration | null }>());
   const groupsRef = useRef(new FaceGroups());
+  /** People followed through their faces being lost (see VideoPeople). */
+  const peopleRef = useRef(new VideoPeople());
+  /** The person detector: null before it is asked for, false while loading (or when it could not be). */
+  const personDetectorRef = useRef<ObjectDetector | false | null>(null);
   /** Faces waiting to be recognised, and how many are being recognised now. */
   const queueRef = useRef<Array<{ id: string; tries: number; image: string; face: CropFace }>>([]);
   const inFlightRef = useRef(0);
@@ -195,6 +203,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     queueRef.current = [];
     probesRef.current.clear();
     groupsRef.current.clear();
+    peopleRef.current.clear();
     commit([]);
     setStats({ framesProcessed: 0, facesSeen: 0 });
   }, [commit]);
@@ -245,7 +254,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
    * One look's faces, found at video time `t`: continue the faces being
    * followed, start the new ones, and send what needs recognising.
    */
-  const absorb = useCallback((frame: HTMLCanvasElement, found: readonly FaceBox[], t: number) => {
+  const absorb = useCallback((frame: HTMLCanvasElement, found: readonly FaceBox[], t: number, bodies: BodySighting[] | null = null) => {
     const before = tracksRef.current;
     const boxes: Box[] = found.map((f) => ({ x: f.x, y: f.y, width: f.width, height: f.height }));
     const assignment = assignFaces(before, boxes, t, lookGap(lookEveryS(lookMsRef.current, videoRef.current?.playbackRate ?? 1)));
@@ -271,6 +280,28 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
         sends.push({ id, tries: 1, image: pic.dataUrl, face: pic.face });
       }
     });
+    // A new face that is someone followed before (back on the body followed
+    // all along, or where a face was lost a moment ago) is that person: one
+    // line in the results, and their name meanwhile. It is recognised again
+    // all the same, and that answer replaces the name.
+    const W = frame.width || 1;
+    const H = frame.height || 1;
+    const snap = snapshotOf(frame, W, H);
+    const asNBox = (b: Box): NBox => ({ x: b.x / W, y: b.y / H, w: b.width / W, h: b.height / H });
+    const newIds = new Set(sends.filter((s) => s.tries === 1).map((s) => s.id));
+    const faces = boxes.map((box, i) => {
+      const trackId = assignment[i] >= 0 ? next[assignment[i]].id : next[before.length + boxes.slice(0, i).filter((_, k) => assignment[k] < 0).length].id;
+      const nbox = asNBox(box);
+      return { trackId, box: nbox, look: snap ? lookBelowFace(snap, nbox) : null, isNew: newIds.has(trackId) };
+    });
+    const earlier = peopleRef.current.look(t, bodies?.map((b) => ({ ...b, look: snap ? lookOfBody(snap, b.box) : null })) ?? null, faces);
+    for (const [id, link] of earlier) {
+      if (link.kind === "look") continue; // looks alone: a lead, not this person for sure
+      groupsRef.current.join(link.trackId, id);
+      const was = next.find((tr) => tr.id === link.trackId)?.outcome;
+      const i = next.findIndex((tr) => tr.id === id);
+      if (i >= 0 && was?.status === "match") next[i] = { ...next[i], outcome: was };
+    }
     commit(next);
     replaced.forEach((url) => URL.revokeObjectURL(url));
     if (sends.length > 0) {
@@ -302,6 +333,26 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       const levels = still ? STILL_LEVELS : [...affordableLevels(frame.width, frame.height, msPerViewRef.current, PLAYING_LOOK_MS, PLAYING_CHOICES)];
       const started = performance.now();
       const { faces, views } = detectFacesTiled(frame, detector, { findFace, levels });
+      // People's bodies, to follow them while their faces are lost. The
+      // person detector loads in the background; looks go on without it.
+      if (personDetectorRef.current === null) {
+        personDetectorRef.current = false;
+        void import("@/lib/personDetector")
+          .then((m) => m.getPersonDetector("IMAGE"))
+          .then((d) => {
+            personDetectorRef.current = d;
+          })
+          .catch((e) => console.warn("[VideoCheck] person detector unavailable; following faces only:", e));
+      }
+      const pd = personDetectorRef.current;
+      let bodies: BodySighting[] | null = null;
+      if (pd) {
+        try {
+          bodies = personBoxes(pd.detect(frame), frame.width, frame.height).map((box) => ({ box }));
+        } catch {
+          bodies = null;
+        }
+      }
       const ms = performance.now() - started;
       const smooth = (was: number, now: number) => (was ? was * 0.5 + now * 0.5 : now);
       if (warmedRef.current) {
@@ -310,7 +361,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       }
       warmedRef.current = true;
       setStats((s) => ({ framesProcessed: s.framesProcessed + 1, facesSeen: s.facesSeen + faces.length }));
-      absorb(frame, faces, t);
+      absorb(frame, faces, t, bodies);
       return faces.length;
     } finally {
       busyRef.current = false;
