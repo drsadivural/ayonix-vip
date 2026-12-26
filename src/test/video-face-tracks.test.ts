@@ -140,7 +140,7 @@ describe("drawing a face", () => {
     expect(boxAt(tr, 1.75).x).toBeCloseTo(175);
     expect(boxAt(tr, 9).x).toBeLessThanOrEqual(150 + 0.5 * box(0, 0).width + 1e-9); // never off the face
     expect(boxAt(tr, 9).x).toBeGreaterThan(150);
-    expect(boxAt(tr, 1.2).x).toBe(100); // between looks, from the earlier one
+    expect(boxAt(tr, 1.2).x).toBeCloseTo(120); // between two looks: on its way from one to the other
     expect(boxAt(at(1, box(7, 7)), 3).x).toBe(7); // seen once: where it was
   });
 
