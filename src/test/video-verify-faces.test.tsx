@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/contexts/I18nContext";
 import type { FaceBox } from "@/lib/tiledFaceDetection";
 
-const detection = vi.hoisted(() => ({ next: [] as FaceBox[], levels: [] as number[][] }));
+const detection = vi.hoisted(() => ({ next: [] as FaceBox[], levels: [] as number[][], crowd: true, sides: [] as number[] }));
 const recognise = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/offlineMode", () => ({ isOfflineMode: false }));
@@ -34,6 +34,13 @@ vi.mock("@/lib/tiledFaceDetection", async (importOriginal) => {
     },
   };
 });
+vi.mock("@/lib/crowdFaces", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/crowdFaces")>()),
+  getCrowdDetector: async () => {
+    if (!detection.crowd) throw new Error("no WebAssembly");
+    return { detect: async (_f: unknown, side: number) => { detection.sides.push(side); return detection.next; } };
+  },
+}));
 vi.mock("@/lib/videoVerify", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/videoVerify")>()),
   identifyCrop: recognise,
@@ -48,6 +55,8 @@ let ctx2d: Record<string, unknown>;
 beforeEach(() => {
   detection.next = [];
   detection.levels = [];
+  detection.crowd = true;
+  detection.sides = [];
   recognise.mockReset();
   let n = 0;
   recognise.mockImplementation(async () => {
@@ -134,10 +143,35 @@ describe("Video check: every face, each once", () => {
     expect(recognise).toHaveBeenCalledTimes(2);
   });
 
-  it("looks closely at a still frame, at every zoom level", async () => {
+  it("looks at a still frame as closely as the crowd detector can", async () => {
+    const clip = await loadClip();
+    await clip.showFrame(1, [face(100, 200)]);
+    expect(detection.sides.at(-1)).toBe(1920);
+    expect(detection.levels).toHaveLength(0);
+  });
+
+  it("falls back to the close-up looks, at every zoom level, where the crowd detector cannot load", async () => {
+    detection.crowd = false;
     const clip = await loadClip();
     await clip.showFrame(1, [face(100, 200)]);
     expect(detection.levels.at(-1)).toEqual([2, 3, 4, 6, 8]);
+    expect(results()).toHaveLength(1);
+  });
+
+  it("draws a face it is sure of before the server answers, and no doubtful one", async () => {
+    // Reported: "majority of faces not found in video": a crowd takes the
+    // server a second a face, and no box was drawn until it had answered.
+    recognise.mockImplementation(() => new Promise(() => {}));
+    const clip = await loadClip();
+    await clip.showFrame(1, [{ ...face(100, 200), score: 0.9 }, { ...face(600, 100), score: 0.65 }]);
+    const strokes: unknown[][] = [];
+    ctx2d.strokeRect = (...a: unknown[]) => { strokes.push(a); };
+    const canvas = screen.getByTestId("verify-video-overlay") as HTMLCanvasElement;
+    Object.defineProperty(canvas, "clientWidth", { configurable: true, value: 640 });
+    Object.defineProperty(canvas, "clientHeight", { configurable: true, value: 360 });
+    await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+    expect(strokes.length).toBeGreaterThan(0);
+    expect(new Set(strokes.map((s) => s.join()))).toEqual(new Set(["50,100,60,60"]));
   });
 
   it("draws the faces over the video", async () => {

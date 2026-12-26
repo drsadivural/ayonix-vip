@@ -97,10 +97,29 @@ export function withSighting(seenAt: readonly Sighting[], sighting: Sighting): S
   return out.length > MAX_SIGHTINGS ? out.slice(out.length - MAX_SIGHTINGS) : out;
 }
 
+/** Furthest a face's motion is followed ahead of where it was last seen, in face widths. */
+const MAX_AHEAD = 1;
+
+/** How far a face's motion between its last two looks takes it by `t` (none before then, or when they were far apart). */
+function motionTo(track: TrackPosition, t: number): { x: number; y: number } {
+  const last = track.seenAt[track.seenAt.length - 1];
+  const before = track.seenAt[track.seenAt.length - 2];
+  if (!last || !before || t <= last.t) return { x: 0, y: 0 };
+  const span = last.t - before.t;
+  if (span <= 0 || span > LONGEST_GAP_S) return { x: 0, y: 0 };
+  const a = centre(before.box);
+  const b = centre(last.box);
+  const k = (t - last.t) / span;
+  const x = (b.x - a.x) * k;
+  const y = (b.y - a.y) * k;
+  const cut = Math.min(1, (MAX_AHEAD * last.box.width) / Math.max(1e-6, Math.hypot(x, y)));
+  return { x: x * cut, y: y * cut };
+}
+
 /**
- * How well `box`, seen at `t`, continues a face: 0 is exactly where it was at
- * the nearest moment it was seen, up to 1 at the furthest it could have moved
- * since (never more than `maxReach` face widths); null when it cannot be that
+ * How well `box`, seen at `t`, continues a face: 0 is exactly where its
+ * motion since the nearest moment it was seen takes it, more the further from
+ * there, as a share of the furthest it could have moved (never more than `maxReach` face widths); null when it cannot be that
  * face (unseen too long around `t`, too different in size, too far away).
  */
 export function continuation(track: TrackPosition, box: Box, t: number, maxGap = MAX_GAP_S, maxReach = MAX_REACH): number | null {
@@ -114,10 +133,17 @@ export function continuation(track: TrackPosition, box: Box, t: number, maxGap =
   // How far a face can move between two looks, in face widths: a little
   // between looks at the same moment, more the longer it was unseen.
   const reach = Math.min(maxReach, 0.5 + 0.8 * dt);
+  // Where it was, or where its motion takes it (a small face in a crowd walks
+  // past its own width between looks): near either is near enough. How well it
+  // fits is measured from its motion, so of two people walking in line neither
+  // takes the other's place, and name.
   const ca = centre(a);
   const cb = centre(box);
-  const d = Math.hypot(ca.x - cb.x, ca.y - cb.y) / Math.max(a.width, box.width);
-  return d <= reach ? d / reach : null;
+  const m = motionTo(track, t);
+  const size = Math.max(a.width, box.width);
+  const stayed = Math.hypot(ca.x - cb.x, ca.y - cb.y) / size;
+  const moved = Math.hypot(ca.x + m.x - cb.x, ca.y + m.y - cb.y) / size;
+  return Math.min(stayed, moved) <= reach ? moved / reach : null;
 }
 
 /**
@@ -213,6 +239,42 @@ export interface FaceTrack extends TrackPosition {
   tries: number;
   /** The reply, or null while it is being recognised. */
   outcome: VerifyOutcome | null;
+  /** The detector was sure of it at least once: drawn while the server's reply is awaited. */
+  sure?: boolean;
+}
+
+/**
+ * Whether a face is drawn on the video: once the server has read a face in
+ * it, or, until it answers, when the detector is sure of it. A crowd takes
+ * the server a second a face, and people would have walked past before a box
+ * appeared. Never once the server found no face there.
+ */
+export function isDrawn(tr: Pick<FaceTrack, "outcome" | "sure">): boolean {
+  if (tr.outcome === null) return tr.sure === true;
+  return tr.outcome.status === "match" || tr.outcome.status === "nomatch";
+}
+
+/**
+ * Which waiting face to recognise next (an index into `waiting`): one on the
+ * video now before one that has gone, and of those the biggest, whose reply is
+ * the surest. -1 when none waits.
+ */
+export function nextToRecognise(waiting: readonly { id: string }[], tracks: readonly FaceTrack[], now: number, hold = HOLD_S): number {
+  const byId = new Map(tracks.map((tr) => [tr.id, tr]));
+  let best = -1;
+  let bestShown = false;
+  let bestWidth = -1;
+  waiting.forEach((job, i) => {
+    const tr = byId.get(job.id);
+    const shown = !!tr && shownAt(tr, now, hold);
+    const width = tr?.sentWidth ?? 0;
+    if (best === -1 || (shown && !bestShown) || (shown === bestShown && width > bestWidth)) {
+      best = i;
+      bestShown = shown;
+      bestWidth = width;
+    }
+  });
+  return best;
 }
 
 /** An inconclusive face is sent again when it is seen this much bigger. */
