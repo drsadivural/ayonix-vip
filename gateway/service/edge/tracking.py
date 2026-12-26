@@ -35,6 +35,14 @@ different moment and pose: the server fuses them into one template, which
 matches far more surely than any single view of a face that is blurred, turned
 or badly lit (see edge/vision.py for how a view is measured).
 
+A face that comes back is the same track (`relink_*`): when a face that
+starts a new track is where a track ended a moment ago ("near"), or looks like
+the person of a track that ended a while ago by what they wear ("look": hair
+or hat and clothes, see vision.person_look; clearly more like that one than
+any other), it takes that track's id again. A "near" return is the person for
+sure and keeps their name; a "look" return is only a lead, so the caller is
+told (`relinked`) and drops the name until the face is recognised again.
+
 No OpenCV or numpy here: the caller passes in how good a view is and how to
 capture it, so this is plain logic and tested as such.
 """
@@ -48,6 +56,44 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 # x, y, width, height in frame pixels
 Box = Tuple[float, float, float, float]
 Point = Tuple[float, float]
+# A person's looks: colour histograms of the regions seen ("head", "torso"),
+# each 16 shares summing to 1 (vision.person_look).
+Look = Dict[str, List[float]]
+
+LOOK_WEIGHT = {"head": 0.2, "torso": 0.55, "legs": 0.25}
+
+
+def look_similarity(a: Optional[Look], b: Optional[Look]) -> Optional[float]:
+    """How alike two people look, 0 to 1 (Bhattacharyya coefficient per region,
+    the upper body counting most); None without both upper bodies."""
+    if not a or not b or "torso" not in a or "torso" not in b:
+        return None
+    total = weight = 0.0
+    for region, w in LOOK_WEIGHT.items():
+        pa, pb = a.get(region), b.get(region)
+        if not pa or not pb:
+            continue
+        total += w * min(1.0, sum(math.sqrt(max(0.0, x) * max(0.0, y)) for x, y in zip(pa, pb)))
+        weight += w
+    return total / weight if weight else None
+
+
+def blend_looks(old: Optional[Look], new: Optional[Look], rate: float = 0.3) -> Optional[Look]:
+    """`old` moved towards `new` by `rate`."""
+    if not old:
+        return new
+    if not new:
+        return old
+    out: Look = {}
+    for region in set(old) | set(new):
+        a, b = old.get(region), new.get(region)
+        if a and b:
+            m = [x * (1 - rate) + y * rate for x, y in zip(a, b)]
+            s = sum(m) or 1.0
+            out[region] = [v / s for v in m]
+        else:
+            out[region] = list(a or b or [])
+    return out
 
 
 @dataclass
@@ -363,10 +409,24 @@ class Track:
     views: List["View"] = field(default_factory=list)
     new_views: int = 0
     motion: Optional[Motion] = field(default=None, repr=False, compare=False)
+    # What the person looks like (their clothes), and how the track was found
+    # again when it took an ended track's id ("near" or "look").
+    look: Optional[Look] = field(default=None, repr=False, compare=False)
+    relinked: Optional[str] = None
 
     def box_at(self, at: float, horizon: float = 0.5) -> Box:
         """Where the face is expected at `at` (live view draws it there)."""
         return self.motion.box_at(at, horizon) if self.motion is not None else self.box
+
+
+@dataclass
+class Lost:
+    """A confirmed track that ended: its id may be taken up again."""
+
+    id: int
+    box: Box
+    at: float
+    look: Optional[Look]
 
 
 @dataclass
@@ -446,7 +506,21 @@ class FaceTracker:
     # Where a track is looked for: carried along its motion this long at
     # most past its last sighting (live view draws it for less, PREVIEW_FACE_AGE).
     predict_horizon: float = 1.0
+    # A face starting a new track takes an ended track's id again: "near",
+    # ended at most `relink_near_s` ago (counted from its last sighting) and
+    # within `relink_near_distance` face sizes of where it was; "look", ended
+    # at most `relink_memory_s` ago and looking at least `same_look` alike,
+    # `look_margin` more than any other. Looks less alike than
+    # `different_look` are two people, however near.
+    relink_near_s: float = 4.0
+    relink_near_distance: float = 1.0
+    relink_memory_s: float = 300.0
+    same_look: float = 0.84
+    look_margin: float = 0.05
+    different_look: float = 0.5
+    max_lost: int = 64
     tracks: List[Track] = field(default_factory=list)
+    lost: List[Lost] = field(default_factory=list)
 
     def update(
         self,
@@ -455,6 +529,8 @@ class FaceTracker:
         capture: Callable[[FaceDet], Any],
         quality: Callable[[FaceDet], float] = view_quality,
         identified: Optional[Callable[[int], bool]] = None,
+        look: Optional[Callable[[FaceDet], Optional[Look]]] = None,
+        relinked: Optional[Callable[[int, str], None]] = None,
     ) -> List[Report]:
         """Take one frame's faces; return the views due to be reported now.
 
@@ -462,6 +538,9 @@ class FaceTracker:
         so far, so the costly crop and encode runs a handful of times per
         track. `identified(track id)` says whether the face has been
         recognised; while it has not, better views are reported again.
+        `look(face)` says what the person looks like (asked once per new
+        track); `relinked(track id, "near" | "look")` is told when a new face
+        took an ended track's id again.
         """
         high = [d for d in dets if d.score >= self.high_score]
         low = [d for d in dets if d.score < self.high_score]
@@ -491,12 +570,18 @@ class FaceTracker:
             if ti not in matched:
                 t.missed += 1
 
-        # 3. New tracks from the sure detections left.
+        # 3. New tracks from the sure detections left: someone who came back
+        # takes their ended track's id again.
         for di, d in enumerate(high):
             if di not in used_high:
-                t = Track(id=next(_ids), box=d.box, first_seen=now, last_seen=now, motion=Motion(d.box, now))
+                seen = look(d) if look is not None else None
+                tid, how = self._relink(d.box, seen, now)
+                t = Track(id=tid, box=d.box, first_seen=now, last_seen=now, motion=Motion(d.box, now),
+                          look=seen, relinked=how)
                 self.tracks.append(t)
                 self._see(t, d, now, capture, quality, sure=True, new=True)
+                if how and relinked is not None:
+                    relinked(tid, how)
 
         reports: List[Report] = []
         alive: List[Track] = []
@@ -509,8 +594,40 @@ class FaceTracker:
                     reports.append(report)
             if not ended:
                 alive.append(t)
+            elif t.confirmed:
+                self.lost.append(Lost(t.id, t.box, t.last_seen, t.look))
         self.tracks = alive
+        self.lost = [l for l in self.lost if now - l.at <= self.relink_memory_s][-self.max_lost:]
         return reports
+
+    def _relink(self, box: Box, seen: Optional[Look], now: float) -> Tuple[int, Optional[str]]:
+        """The id for a new track: an ended track's, when this is its face
+        back ("near" or "look"), else a new one."""
+        best: Optional[Tuple[float, Lost]] = None
+        for l in self.lost:
+            if now - l.at > self.relink_near_s:
+                continue
+            size = max(l.box[2], l.box[3], box[2], box[3], 1.0)
+            ratio = max(l.box[2], box[2], 1.0) / max(min(l.box[2], box[2]), 1.0)
+            d = math.hypot((l.box[0] + l.box[2] / 2) - (box[0] + box[2] / 2),
+                           (l.box[1] + l.box[3] / 2) - (box[1] + box[3] / 2)) / size
+            if d > self.relink_near_distance or ratio > 1.6:
+                continue
+            sim = look_similarity(seen, l.look)
+            if sim is not None and sim < self.different_look:
+                continue
+            if best is None or d < best[0]:
+                best = (d, l)
+        if best is not None:
+            self.lost.remove(best[1])
+            return best[1].id, "near"
+        if seen:
+            scored = sorted(((look_similarity(seen, l.look), l) for l in self.lost), key=lambda x: -(x[0] or 0.0))
+            scored = [(sim, l) for sim, l in scored if sim is not None]
+            if scored and scored[0][0] >= self.same_look and (len(scored) < 2 or scored[0][0] - scored[1][0] >= self.look_margin):
+                self.lost.remove(scored[0][1])
+                return scored[0][1].id, "look"
+        return next(_ids), None
 
     def flush(self, now: float) -> List[Report]:
         """End every track (the stream stopped): their unreported best views."""
@@ -520,6 +637,7 @@ class FaceTracker:
             if t.confirmed and t.best is not None
         ]
         self.tracks = []
+        self.lost = []
         return out
 
     def _cost(self, t: Track, expected: Box, box: Box, now: float) -> float:

@@ -158,12 +158,19 @@ class FaceSearch:
         name: str = "edge-search",
         identified: Optional[Callable[[int], bool]] = None,
         measure: Optional[Callable[[Any, FaceDet], Dict[str, float]]] = None,
+        look: Optional[Callable[[Any, FaceDet], Any]] = None,
+        relinked: Optional[Callable[[int, str], None]] = None,
     ):
         self._detector = detector
         self._crop = crop
         # `measure(frame, face)`: what the face's pixels say (vision.face_metrics),
         # for how good a view it is; without it only the landmarks count.
         self._measure = measure
+        # `look(frame, face)`: what the person wears (vision.person_look), so a
+        # face that comes back takes its ended track's id again;
+        # `relinked(track id, how)` is told when one does.
+        self._look = look
+        self._relinked = relinked
         self._emit = emit
         self._stats = stats
         self._on_error = on_error
@@ -258,8 +265,16 @@ class FaceSearch:
             return view_quality(d)
 
         with self._lock:
+            def look(d: FaceDet):
+                try:
+                    return self._look(frame, d) if self._look is not None else None
+                except Exception:  # a face at the frame's edge, an odd frame: no looks
+                    return None
+
             reports = self.tracker.update(dets, at, capture=lambda d: self._crop(frame, d),
-                                          quality=quality, identified=self._identified)
+                                          quality=quality, identified=self._identified,
+                                          look=look if self._look is not None else None,
+                                          relinked=self._relinked)
         for r in reports:
             self._emit(r)
 
@@ -356,11 +371,15 @@ class CameraWorker(threading.Thread):
         label_for: Optional[Callable[[int], Any]] = None,
         measure: Optional[Callable[[Any, Any], Dict[str, float]]] = None,
         source: Optional[Callable[[float], Any]] = None,
+        look: Optional[Callable[[Any, Any], Any]] = None,
+        relinked: Optional[Callable[[int, str], None]] = None,
         preview_fps: Optional[float] = None,
         gate: Optional[Any] = None,
     ):
         super().__init__(daemon=True, name=f"edge-camera-{camera_id[:8]}")
         self._measure = measure
+        self._look = look
+        self._relinked = relinked
         # `source(rate)` -> a started capture.FfmpegSource for the stream, or
         # None for OpenCV's own reading; `gate` a capture.MotionGate.
         self._source_factory = source
@@ -463,7 +482,7 @@ class CameraWorker(threading.Thread):
         search = FaceSearch(detector, self._crop, self._emit, self.stats,
                             on_error=lambda m: self._set(last_error=m),
                             name=f"edge-search-{self.camera_id[:8]}", identified=identified,
-                            measure=self._measure)
+                            measure=self._measure, look=self._look, relinked=self._relinked)
         encoder = PreviewEncoder(lambda frame, at: self.publish_preview(frame, search.tracks(), at),
                                  max_fps=self.preview_fps, name=f"edge-preview-{self.camera_id[:8]}")
         try:

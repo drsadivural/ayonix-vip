@@ -416,6 +416,14 @@ class EdgeManager:
             hosted=lambda cid: cid in self.cameras,
         )
 
+    def relinked(self, track_id: int, how: str) -> None:
+        """A face that came back took its ended track's id again (FaceTracker
+        relink_*). Back "near" where it was lost, it is that person: the name
+        stays. Back only by what they wear ("look"), it is a lead: the name
+        goes until the server recognises the face again."""
+        if how == "look":
+            self.labels.pop(track_id, None)
+
     def label_for(self, track_id: int) -> Optional[Tuple[str, Optional[str], Optional[float]]]:
         """What the face of this track was recognised as: ("match", name,
         confidence) or ("unknown", None, None); None while nobody has said."""
@@ -828,7 +836,7 @@ class EdgeManager:
         return open_source
 
     def _default_worker(self, camera_id: str, url: str, fps: float, label: str):  # pragma: no cover - device
-        from .vision import YuNet, crop_face, detect_side, detector_source, encode_preview, face_metrics
+        from .vision import YuNet, crop_face, detect_side, detector_source, encode_preview, face_metrics, person_look
         from .worker import CameraWorker
 
         device = self.device
@@ -849,5 +857,6 @@ class EdgeManager:
         return CameraWorker(camera_id, url, on_report=self.enqueue, detector_factory=detector,
                             crop=crop_face, fps=fps, label=label,
                             encode=encode_preview, label_for=self.label_for, measure=face_metrics,
+                            look=person_look, relinked=self.relinked,
                             source=source, preview_fps=preview_fps,
                             gate=capture.MotionGate() if source is not None else None)
