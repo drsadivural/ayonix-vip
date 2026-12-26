@@ -535,15 +535,17 @@ export interface FaceRow {
  * a face's group); in the order they first appeared. Faces the server found
  * no face in (the back of a head, a pattern) are not listed.
  */
-export function rowsFrom(tracks: readonly FaceTrack[], groupOf: (id: string) => string = (id) => id): FaceRow[] {
+export function rowsFrom(tracks: readonly FaceTrack[], groupOf: (id: string) => string = (id) => id, alikeOf: (id: string) => string = groupOf): FaceRow[] {
   const rows = new Map<string, FaceRow>();
   const surest = new Map<string, number>();
   const widest = new Map<string, number>();
-  // A group with a recognised face is that person: its other faces join them.
+  // Faces alike (`alikeOf`: by their templates) one of which is recognised are
+  // that person. Being followed as one (`groupOf`) is not enough for a name:
+  // in a crowd the next face where one was lost can be someone else's.
   const personOf = new Map<string, string>();
   for (const tr of tracks) {
     const o = tr.outcome;
-    if (o?.status === "match" && o.match && !personOf.has(groupOf(tr.id))) personOf.set(groupOf(tr.id), o.match.personId);
+    if (o?.status === "match" && o.match && !personOf.has(alikeOf(tr.id))) personOf.set(alikeOf(tr.id), o.match.personId);
   }
   const add = (key: string, tr: FaceTrack, o: VerifyOutcome | null) => {
     const firstT = firstSeen(tr);
@@ -575,7 +577,7 @@ export function rowsFrom(tracks: readonly FaceTrack[], groupOf: (id: string) => 
       continue;
     }
     const group = groupOf(tr.id);
-    const person = o?.status === "nomatch" ? personOf.get(group) : undefined;
+    const person = o?.status === "nomatch" ? personOf.get(alikeOf(tr.id)) : undefined;
     if (person) {
       add(`person:${person}`, tr, o);
       continue;

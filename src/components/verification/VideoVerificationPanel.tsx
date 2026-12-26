@@ -258,6 +258,8 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   /** Each face's template (unit length) and which faces are one person. */
   const probesRef = useRef(new Map<string, { vec: Float32Array; cal: Calibration | null }>());
   const groupsRef = useRef(new FaceGroups());
+  /** Those of them that are one person by their templates: only these share a name. */
+  const alikeRef = useRef(new FaceGroups());
   /** People followed through their faces being lost (see VideoPeople). */
   const peopleRef = useRef(new VideoPeople());
   /** The person detector: null before it is asked for, false while loading (or when it could not be). */
@@ -309,6 +311,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     looksRef.current = [];
     probesRef.current.clear();
     groupsRef.current.clear();
+    alikeRef.current.clear();
     peopleRef.current.clear();
     commit([]);
     setStats({ framesProcessed: 0 });
@@ -326,7 +329,10 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     const bar = probe.calibration ? matchFloor(probe.calibration, confidence) : null;
     if (bar !== null) {
       for (const [other, seen] of probesRef.current) {
-        if (other !== id && cosine(vec, seen.vec) >= bar) groupsRef.current.join(other, id);
+        if (other !== id && cosine(vec, seen.vec) >= bar) {
+          groupsRef.current.join(other, id);
+          alikeRef.current.join(other, id);
+        }
       }
     }
     probesRef.current.set(id, { vec, cal: probe.calibration });
@@ -399,9 +405,10 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       }
     });
     // A new face that is someone followed before (back on the body followed
-    // all along, or where a face was lost a moment ago) is that person: one
-    // line in the results, and their name meanwhile. It is recognised again
-    // all the same, and that answer replaces the name.
+    // all along, or where a face was lost a moment ago) is one line in the
+    // results while nobody is recognised. Never a name: in a crowd the next
+    // face there can be someone else's, so a name comes only from the
+    // server reading this very face.
     const W = frame.width || 1;
     const H = frame.height || 1;
     const snap = snapshotOf(frame, W, H);
@@ -416,9 +423,6 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     for (const [id, link] of earlier) {
       if (link.kind === "look") continue; // looks alone: a lead, not this person for sure
       groupsRef.current.join(link.trackId, id);
-      const was = next.find((tr) => tr.id === link.trackId)?.outcome;
-      const i = next.findIndex((tr) => tr.id === id);
-      if (i >= 0 && was?.status === "match") next[i] = { ...next[i], outcome: was };
     }
     commit(next);
     replaced.forEach((url) => URL.revokeObjectURL(url));
@@ -810,7 +814,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   const facesSeen = useMemo(() => tracks.reduce((n, tr) => n + (isConfirmedFace(tr) ? tr.seen : 0), 0), [tracks]);
 
   // Groups change only with a reply, which commits new tracks: one memo key.
-  const rows = useMemo(() => rowsFrom(tracks, (id) => groupsRef.current.root(id)), [tracks]);
+  const rows = useMemo(() => rowsFrom(tracks, (id) => groupsRef.current.root(id), (id) => alikeRef.current.root(id)), [tracks]);
   // Who is on the video now, first: the list follows it as it plays.
   const { inView, others } = useMemo(
     () => (preparing ? { inView: [] as FaceRow[], others: rows } : rowsInView(rows, tracks, (tr) => isOnVideo(tr, currentTime))),
@@ -1215,11 +1219,12 @@ function ResultCard({ row, onNow, occurrences, selected, t, onChoose }: {
           )}
         </div>
         <div className="flex-1 min-w-0">
-          <div className={`flex items-center gap-1.5 text-base font-medium truncate ${match ? "text-foreground" : o?.status === "error" ? "text-destructive" : "text-muted-foreground"}`}>
+          {match && <div className="text-xs text-muted-foreground" data-testid="verify-result-matched-with">{t("verifyVideo.matchedWith")}</div>}
+          <div className={`flex items-center gap-1.5 text-base font-medium ${match ? "text-foreground" : o?.status === "error" ? "text-destructive" : "text-muted-foreground"}`}>
             {!o && <Loader2 className="w-4 h-4 animate-spin text-primary flex-shrink-0" />}
             {o?.status === "nomatch" && <UserX className="w-4 h-4 flex-shrink-0" />}
             {o?.status === "error" && <AlertCircle className="w-4 h-4 flex-shrink-0" />}
-            <span className="truncate">{who}</span>
+            <span className={match ? "break-words line-clamp-2" : "truncate"} title={who}>{who}</span>
           </div>
           {detail && <div className="text-sm mt-0.5">{detail}</div>}
         </div>

@@ -330,6 +330,7 @@ const en: Record<string, string> = {
   "verifyVideo.noDetections": "Choose a result to list when it appears in the video.",
   "verifyVideo.inVideo": "Video",
   "verifyVideo.enrolled": "Enrolled",
+  "verifyVideo.matchedWith": "Matched with",
   "verifyVideo.occurrence": "{n} occurrence",
   "verifyVideo.occurrences": "{n} occurrences",
   "verifyVideo.firstSeen": "First seen",

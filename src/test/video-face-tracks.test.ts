@@ -234,6 +234,19 @@ describe("the results list", () => {
     expect(rows[0].lastT).toBe(8);
   });
 
+  it("gives nobody a name for having been followed from someone recognised", () => {
+    // In a crowd the next face where one was lost can be someone else's.
+    const followed = new FaceGroups();
+    followed.join("a", "u");
+    const alike = new FaceGroups();
+    const rows = rowsFrom(
+      [track("a", [[1, box(0, 0)]], match("p1", "Ada", 0.9)), track("u", [[2, box(0, 0)]], { status: "nomatch" })],
+      (id) => followed.root(id),
+      (id) => alike.root(id),
+    );
+    expect(rows.map((r) => [r.trackIds, r.outcome?.status])).toEqual([[["a"], "match"], [["u"], "nomatch"]]);
+  });
+
   it("joins a face not recognised to the person it was found to be", () => {
     const groups = new FaceGroups();
     groups.join("a", "u");
