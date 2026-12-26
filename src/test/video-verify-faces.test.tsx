@@ -160,8 +160,9 @@ describe("Video check: every face, each once", () => {
     expect(results()).toHaveLength(1);
   });
 
-  it("draws nothing before the server has read a face, however sure the detector is", async () => {
-    // Reported: "show only real face drawing (what is blue?)".
+  it("draws a sure face plainly, without a label, until the server answers; one it is unsure of not at all", async () => {
+    // Reported: "show only real face drawing (what is blue?)", then "many
+    // faces are missed out": the server takes a second for each.
     recognise.mockImplementation(() => new Promise(() => {}));
     const clip = await loadClip();
     await clip.showFrame(1, [{ ...face(100, 200), score: 0.9 }, { ...face(600, 100), score: 0.65 }]);
@@ -171,7 +172,12 @@ describe("Video check: every face, each once", () => {
     Object.defineProperty(canvas, "clientWidth", { configurable: true, value: 640 });
     Object.defineProperty(canvas, "clientHeight", { configurable: true, value: 360 });
     await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
-    expect(strokes).toEqual([]);
+    const labels: unknown[][] = [];
+    ctx2d.fillText = (...a: unknown[]) => { labels.push(a); };
+    await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+    expect(strokes.at(-1)).toEqual([50, 100, 60, 60]);
+    expect(new Set(strokes.map((s) => s[0]))).toEqual(new Set([50]));
+    expect(labels).toEqual([]);
   });
 
   it("draws the faces over the video", async () => {
@@ -283,7 +289,7 @@ describe("Video check: processed before it plays", () => {
     await settle(700);
     expect(screen.getByTestId("verify-video-ready")).toHaveTextContent("Ready to play");
     expect(screen.queryByTestId("verify-video-preparing")).toBeNull();
-    expect(seeks.slice(0, 6).map((t) => +t.toFixed(2))).toEqual([0, 0.2, 0.4, 0.6, 0.8, 0.95]);
+    expect(seeks.slice(0, 6).map((t) => +t.toFixed(2))).toEqual([0, 0.1, 0.2, 0.3, 0.4, 0.5]);
     expect(video.currentTime).toBe(0);
     expect(screen.getByRole("button", { name: "Play" })).toBeEnabled();
     expect(screen.getByText("Ada Lovelace")).toBeInTheDocument();

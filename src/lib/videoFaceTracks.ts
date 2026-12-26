@@ -54,6 +54,10 @@ export function lookGap(everyS: number): number {
 }
 /** A face this many times bigger or smaller than it was is someone else. */
 export const MAX_SIZE_RATIO = 1.8;
+/** Its size changes no more than this from one look straight to the next. */
+const SIZE_AT_ONCE = 1.35;
+/** How much a face of another size counts against it being the same one, next to its distance. */
+const SIZE_COST = 1.5;
 /** Furthest a face can have moved (face widths), however long it was unseen. */
 export const MAX_REACH = 1.5;
 /**
@@ -64,7 +68,7 @@ export const MAX_REACH = 1.5;
  * their name with it.
  */
 export const NAMED_REACH = 0.75;
-/** Sightings kept per face: over 20 minutes of a face always in view, at five looks a second. */
+/** Sightings kept per face: 12 minutes of a face always in view, at ten looks a second. */
 export const MAX_SIGHTINGS = 7200;
 
 const centre = (b: Box) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
@@ -129,10 +133,10 @@ export function continuation(track: TrackPosition, box: Box, t: number, maxGap =
   if (dt > maxGap) return null;
   const a = near.box;
   const ratio = Math.max(a.width, box.width) / Math.max(1, Math.min(a.width, box.width));
-  if (ratio > MAX_SIZE_RATIO) return null;
+  if (ratio > Math.min(MAX_SIZE_RATIO, SIZE_AT_ONCE + dt)) return null;
   // How far a face can move between two looks, in face widths: a little
   // between looks at the same moment, more the longer it was unseen.
-  const reach = Math.min(maxReach, 0.5 + 0.8 * dt);
+  const reach = Math.min(maxReach, 0.65 + 0.8 * dt);
   // Where it was, or where its motion takes it (a small face in a crowd walks
   // past its own width between looks): near either is near enough. How well it
   // fits is measured from its motion, so of two people walking in line neither
@@ -143,7 +147,7 @@ export function continuation(track: TrackPosition, box: Box, t: number, maxGap =
   const size = Math.max(a.width, box.width);
   const stayed = Math.hypot(ca.x - cb.x, ca.y - cb.y) / size;
   const moved = Math.hypot(ca.x + m.x - cb.x, ca.y + m.y - cb.y) / size;
-  return Math.min(stayed, moved) <= reach ? moved / reach : null;
+  return Math.min(stayed, moved) <= reach ? (moved + SIZE_COST * (ratio - 1)) / reach : null;
 }
 
 /**
@@ -179,6 +183,27 @@ export function assignFaces(tracks: readonly TrackPosition[], boxes: readonly Bo
     taken.add(p.track);
   }
   return result;
+}
+
+/** How recently a face must have been seen for a faint box to continue it (video seconds). */
+const FAINT_GAP_S = 1;
+
+/**
+ * One look's boxes joined to the faces followed: the sure ones first, then
+ * the faint ones, each only to a face followed until just now and not seen
+ * among the sure (turned, or half covered, for a moment). What a faint box
+ * does not continue is dropped. For each box kept: its index among `sure`
+ * then `faint`, and the track it continues (-1: a new face).
+ */
+export function assignLook(tracks: readonly TrackPosition[], sure: readonly Box[], faint: readonly Box[], t: number, maxGap = MAX_GAP_S): Array<{ box: number; track: number }> {
+  const out = assignFaces(tracks, sure, t, maxGap).map((track, box) => ({ box, track }));
+  if (faint.length === 0) return out;
+  const taken = new Set(out.map((a) => a.track));
+  const left = tracks.map((_, i) => i).filter((i) => !taken.has(i));
+  assignFaces(left.map((i) => tracks[i]), faint, t, Math.min(maxGap, FAINT_GAP_S)).forEach((k, i) => {
+    if (k >= 0) out.push({ box: sure.length + i, track: left[k] });
+  });
+  return out;
 }
 
 /**
@@ -251,46 +276,95 @@ export function onVideoAt(track: TrackPosition, now: number, looks: readonly num
   return false;
 }
 
+/** The sightings that say where a face is at a moment: this far either side of it (video seconds). */
+const CURVE_S = 0.8;
+/** How much of its neighbours each point of the curve takes in, as a share of the time between looks. */
+const CURVE_SHARE = 1.0;
+
 /**
- * Where to draw a face at video time `now`: on its way between the moments it
- * was seen before and after `now`, where both are known (a part of the video
- * already looked at). Else where it was last seen at or before `now`, carried
- * on along its motion since the look before (for up to LEAD_S), so the box
- * keeps up with a moving face between looks.
+ * Where to draw a face at video time `now`: on a smooth curve through the
+ * moments it was seen (a straight line fitted to the sightings around `now`,
+ * the nearest counting most). The detector's box jitters by a few pixels
+ * from look to look, and joining its boxes one by one shook the box on the
+ * video and turned it sharply at every look. Past the last sighting the box
+ * goes on along the curve (for up to LEAD_S), so it keeps up with a moving
+ * face between looks.
  */
 export function boxAt(track: TrackPosition, now: number): Box {
   const s = track.seenAt;
+  if (s.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
   let i = s.length - 1;
   while (i > 0 && s[i].t > now) i--;
   const at = s[i];
-  const before = i > 0 ? s[i - 1] : null;
-  if (!at) return { x: 0, y: 0, width: 0, height: 0 };
-  const after = s[i + 1];
-  if (after && now > at.t && after.t - at.t <= BRIDGE_S * 1.5) {
-    const k = (now - at.t) / (after.t - at.t);
-    const mix = (p: number, q: number) => p + (q - p) * k;
-    return {
-      x: mix(at.box.x, after.box.x),
-      y: mix(at.box.y, after.box.y),
-      width: mix(at.box.width, after.box.width),
-      height: mix(at.box.height, after.box.height),
-    };
+  // The sightings around it, up to a gap in which the face was away.
+  let lo = i;
+  let hi = i;
+  while (lo > 0 && s[lo].t - s[lo - 1].t <= BRIDGE_S * 1.5 && at.t - s[lo - 1].t <= Math.max(CURVE_S, at.t - s[i - 1].t)) lo--;
+  while (hi < s.length - 1 && s[hi + 1].t - s[hi].t <= BRIDGE_S * 1.5 && s[hi + 1].t - now <= Math.max(CURVE_S, s[i + 1].t - now)) hi++;
+  if (lo === hi) return at.box;
+  const t = Math.min(now, s[hi].t + LEAD_S);
+  const centreT = Math.max(s[lo].t, Math.min(t, s[hi].t));
+  // One width for the whole track, or the curve would jump where it changed.
+  const width = Math.min(0.4, Math.max(0.05, CURVE_SHARE * ((s[s.length - 1].t - s[0].t) / (s.length - 1))));
+  let sw = 0;
+  let st = 0;
+  const w: number[] = [];
+  for (let k = lo; k <= hi; k++) {
+    const d = (s[k].t - centreT) / width;
+    // Never quite nothing: a face seen twice, far apart, still has a line.
+    const v = Math.exp(-0.5 * d * d) + 1e-6;
+    w.push(v);
+    sw += v;
+    st += v * s[k].t;
   }
-  const span = before ? at.t - before.t : 0;
-  const ahead = Math.min(LEAD_S, now - at.t);
-  if (!before || span <= 0 || span > LONGEST_GAP_S || ahead <= 0) return at.box;
-  let k = ahead / span;
-  const dx = at.box.x - before.box.x;
-  const dy = at.box.y - before.box.y;
-  const moved = Math.hypot(dx, dy) * k;
-  const most = MAX_LEAD_SHIFT * at.box.width;
-  if (moved > most) k *= most / moved;
-  return {
-    x: at.box.x + dx * k,
-    y: at.box.y + dy * k,
-    width: at.box.width,
-    height: at.box.height,
+  const mt = st / sw;
+  const fit = (of: (b: Box) => number, ahead: number): number => {
+    let sy = 0;
+    let stt = 0;
+    let sty = 0;
+    for (let k = lo; k <= hi; k++) {
+      const v = w[k - lo];
+      const y = of(s[k].box);
+      sy += v * y;
+      stt += v * (s[k].t - mt) * (s[k].t - mt);
+      sty += v * (s[k].t - mt) * y;
+    }
+    return sy / sw + (stt > 1e-9 ? (sty / stt) * (ahead - mt) : 0);
   };
+  // Its size is not carried past where it was seen: only where it is.
+  const size = { width: fit((b) => b.width, centreT), height: fit((b) => b.height, centreT) };
+  const from = { x: fit((b) => b.x, centreT), y: fit((b) => b.y, centreT) };
+  if (t === centreT) return { ...from, ...size };
+  const dx = fit((b) => b.x, t) - from.x;
+  const dy = fit((b) => b.y, t) - from.y;
+  const cut = Math.min(1, (MAX_LEAD_SHIFT * size.width) / Math.max(1e-6, Math.hypot(dx, dy)));
+  return { x: from.x + dx * cut, y: from.y + dy * cut, ...size };
+}
+
+/** Time a drawn box takes to close most of the way to where a new look puts it (seconds). */
+const SETTLE_S = 0.18;
+
+/** What was last drawn of a face: where, and at which moments of the video and of the clock (ms). */
+export interface Drawn {
+  box: Box;
+  now: number;
+  clock: number;
+}
+
+/**
+ * Where to draw a face while the video plays, given what was last drawn of
+ * it: with its motion, and gliding to where the latest look puts it rather
+ * than jumping there.
+ */
+export function glide(track: TrackPosition, now: number, clock: number, last: Drawn | undefined): Box {
+  const to = boxAt(track, now);
+  const step = last ? now - last.now : 0;
+  // Sought, paused, or not drawn a moment ago: straight there.
+  if (!last || step < 0 || step > 0.25 || clock - last.clock > 250) return to;
+  const was = boxAt(track, last.now);
+  const left = Math.exp(-(clock - last.clock) / 1000 / SETTLE_S);
+  const mix = (k: keyof Box) => to[k] + (last.box[k] - was[k]) * left;
+  return { x: mix("x"), y: mix("y"), width: mix("width"), height: mix("height") };
 }
 
 /** A face being followed, with what recognition said about it. */
@@ -306,52 +380,100 @@ export interface FaceTrack extends TrackPosition {
   tries: number;
   /** The reply, or null while it is being recognised. */
   outcome: VerifyOutcome | null;
-  /** The server has read a face in it: still drawn while a clearer picture of it is recognised. */
-  confirmed?: boolean;
+  /** How good the picture sent was (pictureQuality). */
+  sentQuality?: number;
+  /** The surest the browser's detector was of it, 0..1. */
+  score?: number;
 }
 
 /**
- * Whether a face may be drawn on the video: only once the server has read a
- * face in it. What the browser's detector proposes is never drawn on its own.
+ * The browser's detector alone is sure of a face this far: of 72 such faces
+ * in a station crowd the server read a face in 70.
  */
-export function isDrawn(tr: Pick<FaceTrack, "outcome" | "confirmed">): boolean {
-  if (tr.outcome === null) return tr.confirmed === true;
-  return tr.outcome.status === "match" || tr.outcome.status === "nomatch";
+export const SURE_SCORE = 0.75;
+/** So sure that one look is enough. */
+export const CERTAIN_SCORE = 0.85;
+
+/** Whether the detector saw this face surely, more than once (or most surely): not a pattern it took for a face for a moment. */
+export function isSureFace(tr: Pick<FaceTrack, "seen" | "score">): boolean {
+  return (tr.score ?? 0) >= (tr.seen >= 2 ? SURE_SCORE : CERTAIN_SCORE);
+}
+
+/** How good a picture of a face is to recognise it by, 0..1: big enough, and facing the camera. */
+export function pictureQuality(face: { width: number; keypoints?: readonly { x: number; y: number }[] }): number {
+  const size = Math.min(1, face.width / 112);
+  const [eye, other, nose] = face.keypoints ?? [];
+  if (!eye || !other || !nose) return size;
+  // Turned away, the nose comes nearer to one eye than to the other.
+  const a = Math.hypot(nose.x - eye.x, nose.y - eye.y);
+  const b = Math.hypot(nose.x - other.x, nose.y - other.y);
+  return size * (0.5 + 0.5 * (Math.min(a, b) / Math.max(1e-6, a, b)));
 }
 
 /**
- * Which waiting face to recognise next (an index into `waiting`): one on the
- * video now before one that has gone, and of those the biggest, whose reply is
- * the surest. -1 when none waits.
+ * Whether a face may be drawn on the video: once the server has read a face
+ * in it, or while it has not answered yet (or could not) and the detector is
+ * sure of it. Never one the server found no face in.
  */
-export function nextToRecognise(waiting: readonly { id: string }[], tracks: readonly FaceTrack[], now: number, hold = HOLD_S): number {
+export function isDrawn(tr: Pick<FaceTrack, "outcome" | "seen" | "score">): boolean {
+  const status = tr.outcome?.status;
+  if (status === "match" || status === "nomatch") return true;
+  return status !== "noface" && isSureFace(tr);
+}
+
+/** Going through a video beforehand, a face still in view is sent already when its picture is this good. */
+const GOOD_ENOUGH = 0.7;
+
+/**
+ * Which waiting face to recognise next (an index into `waiting`), the server
+ * reading about one a second: a face never answered before one sent again; a
+ * sure face before a glimpse; one on the video now, then those about to come
+ * on, soonest first, before those that have gone; then the best picture. -1
+ * when none waits.
+ *
+ * While the video is gone through beforehand (`scanning`) a face in view
+ * waits until it has gone or its picture is a good one: its best is likely
+ * still to come.
+ */
+export function nextToRecognise(waiting: readonly { id: string }[], tracks: readonly FaceTrack[], now: number, hold = HOLD_S, scanning = false): number {
   const byId = new Map(tracks.map((tr) => [tr.id, tr]));
   let best = -1;
-  let bestShown = false;
-  let bestWidth = -1;
+  let bestRank: number[] = [];
   waiting.forEach((job, i) => {
     const tr = byId.get(job.id);
     const shown = !!tr && shownAt(tr, now, hold);
-    const width = tr?.sentWidth ?? 0;
-    if (best === -1 || (shown && !bestShown) || (shown === bestShown && width > bestWidth)) {
+    if (scanning && tr && ((shown && (tr.sentQuality ?? 0) < GOOD_ENOUGH) || !isSureFace(tr))) return;
+    const ahead = tr && !shown && firstSeen(tr) > now ? now - firstSeen(tr) : Number.NEGATIVE_INFINITY;
+    const rank = [tr && !tr.outcome ? 1 : 0, tr && isSureFace(tr) ? 1 : 0, shown ? 1 : 0, shown ? 0 : ahead, tr?.sentQuality ?? 0, tr?.sentWidth ?? 0];
+    const k = rank.findIndex((v, at) => v !== bestRank[at]);
+    if (best === -1 || (k !== -1 && rank[k] > bestRank[k])) {
       best = i;
-      bestShown = shown;
-      bestWidth = width;
+      bestRank = rank;
     }
   });
   return best;
 }
 
-/** An inconclusive face is sent again when it is seen this much bigger. */
-export const RETRY_GROWTH = 1.4;
+/** A face waiting its turn, or answered inconclusively, is worth a new picture this much better. */
+export const BETTER_WAITING = 1.15;
+export const BETTER_SENT = 1.4;
 /** At most this many sends per face. */
 export const MAX_TRIES = 3;
 
-/** Whether a face just seen at `width` should be recognised again. */
-export function worthRetrying(track: Pick<FaceTrack, "outcome" | "sentWidth" | "tries">, width: number): boolean {
+/** Whether a face just seen at this picture quality should be recognised again. */
+export function worthRetrying(track: Pick<FaceTrack, "outcome" | "sentQuality" | "tries">, quality: number): boolean {
   const o = track.outcome;
   if (!o || o.status === "match") return false;
-  return track.tries < MAX_TRIES && width >= track.sentWidth * RETRY_GROWTH;
+  return track.tries < MAX_TRIES && quality >= (track.sentQuality ?? 0) * BETTER_SENT;
+}
+
+/**
+ * What a face is after the server's answer: a clearer-looking picture in
+ * which it read nothing takes nothing away from the face it read before.
+ */
+export function settle(was: VerifyOutcome | null, answer: VerifyOutcome): VerifyOutcome {
+  const read = was?.status === "match" || was?.status === "nomatch";
+  return read && (answer.status === "noface" || answer.status === "error") ? was : answer;
 }
 
 /** Cosine similarity of two templates. */
@@ -440,6 +562,8 @@ export function rowsFrom(tracks: readonly FaceTrack[], groupOf: (id: string) => 
   for (const tr of tracks) {
     const o = tr.outcome;
     if (o?.status === "noface") continue;
+    // Waiting, or unanswered: listed once it is surely a face.
+    if ((!o || o.status === "error") && !isSureFace(tr)) continue;
     if (o?.status === "match" && o.match) {
       const key = `person:${o.match.personId}`;
       const row = add(key, tr, o);
@@ -465,6 +589,20 @@ export function rowsFrom(tracks: readonly FaceTrack[], groupOf: (id: string) => 
     }
   }
   return [...rows.values()].sort((a, b) => a.firstT - b.firstT);
+}
+
+/**
+ * The results as the video plays: the people on it at `now` first (those
+ * recognised, then by when they came in), then everyone else in the list's
+ * own order.
+ */
+export function rowsInView(rows: readonly FaceRow[], tracks: readonly FaceTrack[], isOn: (tr: FaceTrack) => boolean): { inView: FaceRow[]; others: FaceRow[] } {
+  const on = new Set(tracks.filter(isOn).map((tr) => tr.id));
+  const inView: FaceRow[] = [];
+  const others: FaceRow[] = [];
+  for (const r of rows) (r.trackIds.some((id) => on.has(id)) ? inView : others).push(r);
+  const known = (r: FaceRow) => (r.outcome?.status === "match" ? 0 : 1);
+  return { inView: inView.sort((a, b) => known(a) - known(b)), others };
 }
 
 /** A mark on the video check's timeline: faces seen around a moment, and what recognition said. */

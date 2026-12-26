@@ -35,10 +35,10 @@ import { useSettings } from "@/stores/settingsStore";
 import { getOrCreateImageDetector, getOrCreateImageLandmarker, warmupRecognitionPipeline } from "@/lib/preloader";
 import { affordableLevels, detectFacesTiled, landmarksBox, ZOOM_LEVELS, type FaceBox } from "@/lib/tiledFaceDetection";
 import { identifyCrop, pictureOf, type CropFace, type VerifyOutcome } from "@/lib/videoVerify";
-import { affordableSide, getCrowdDetector, lookSize, PLAYING_SIDES, STILL_SIDE, type CrowdDetector } from "@/lib/crowdFaces";
+import { affordableSide, CROWD_THRESHOLD, FAINT_THRESHOLD, getCrowdDetector, lookSize, PLAYING_SIDES, STILL_SIDE, type CrowdDetector } from "@/lib/crowdFaces";
 import { matchFloor, type Calibration } from "@/lib/calibration";
-import { assignFaces, boxAt, cosine, FaceGroups, isDrawn, lookGap, nextToRecognise, onVideoAt, rowsFrom, withLook, withSighting, worthRetrying, type Box, type FaceRow, type FaceTrack } from "@/lib/videoFaceTracks";
-import { prepareMoments, seekFrame, videoLoaded } from "@/lib/videoPrepare";
+import { assignLook, BETTER_WAITING, boxAt, cosine, FaceGroups, glide, isDrawn, isSureFace, lookGap, nextToRecognise, onVideoAt, pictureQuality, rowsFrom, rowsInView, settle, withLook, withSighting, worthRetrying, type Box, type Drawn, type FaceRow, type FaceTrack } from "@/lib/videoFaceTracks";
+import { canPlayThrough, playThrough, prepareMoments, seekFrame, videoLoaded } from "@/lib/videoPrepare";
 import { drawVideoFaces, type OverlayFace } from "@/lib/videoFaceOverlay";
 import { computeContainMapping } from "@/lib/videoCoordMapper";
 import { categoryOf } from "@/lib/matchAlerts";
@@ -55,14 +55,17 @@ import type { ObjectDetector } from "@mediapipe/tasks-vision";
 const getDetector = () => getOrCreateImageDetector(0.3);
 
 /**
- * How often faces are looked for while the video plays: about four times a
- * second (small faces in a crowd move past their own width in half a second),
- * or less often where a look takes long, so looking takes at most about a
- * third of the page's time and the player stays smooth.
+ * How often faces are looked for while the video plays: as often as this
+ * computer can, up to about seven times a second (small faces in a crowd move
+ * past their own width in half a second). The looking is done off the page's
+ * thread, so the player stays smooth; a pause between looks leaves the
+ * computer time for the rest.
  */
-const LOOK_EVERY_MS = 200;
+const LOOK_EVERY_MS = 80;
 const MAX_LOOK_GAP_MS = 2000;
-const LOOK_SHARE = 2;
+const LOOK_SHARE = 0.3;
+/** Except on a still frame, bodies are looked for this far apart (video seconds): that is done on the page's thread. */
+const BODIES_EVERY_S = 0.5;
 
 /** The wait between looks while playing, for looks that take `lookMs`. */
 const lookWait = (lookMs: number) => Math.min(MAX_LOOK_GAP_MS, Math.max(LOOK_EVERY_MS, lookMs * LOOK_SHARE));
@@ -72,6 +75,11 @@ const LONGEST_HOLD_S = 0.8;
 const STILL_HOLD_S = 0.1;
 /** Video seconds from one look to the next while playing. */
 const lookEveryS = (lookMs: number, rate: number) => ((lookWait(lookMs) + lookMs) / 1000) * Math.max(1, rate);
+/** How long a box lasts past the look that saw it: until the next look's answer is in, and a little more. */
+const playingHoldS = (lookMs: number, rate: number) =>
+  Math.min(LONGEST_HOLD_S, Math.max(SHORTEST_HOLD_S, 1.3 * (lookEveryS(lookMs, rate) + (lookMs / 1000) * Math.max(1, rate))));
+/** Its faces found, a video is ready to play once they are recognised, or after this long: the rest are recognised as it plays, those on it first. */
+const RECOGNISE_WAIT_S = 30;
 /**
  * How closely MediaPipe's detector looks at a frame (the tiles its long side is cut into). A
  * still frame (paused, sought, Capture Frame) at every level, for the
@@ -85,6 +93,8 @@ const PLAYING_LOOK_MS = 250;
 /** One look's faces, how long it took, and what that is per unit of work. */
 interface Looked {
   faces: FaceBox[];
+  /** What it is not sure of: only ever a face already followed. */
+  faint?: FaceBox[];
   ms: number;
   views?: number;
   megapixels?: number;
@@ -98,8 +108,10 @@ async function lookAtCrowd(crowd: CrowdDetector, frame: HTMLCanvasElement, mode:
   const side = mode === "still" ? STILL_SIDE : mode === "prepare" ? PLAYING_SIDES[0] : affordableSide(frame.width, frame.height, msPerMp, PLAYING_LOOK_MS);
   const { width, height } = lookSize(frame.width, frame.height, side);
   const started = performance.now();
-  const faces = await crowd.detect(frame, side);
-  return { faces, ms: performance.now() - started, megapixels: (width * height) / 1e6 };
+  const found = await crowd.detect(frame, side, FAINT_THRESHOLD);
+  const faces = found.filter((f) => f.score >= CROWD_THRESHOLD);
+  const faint = found.filter((f) => f.score < CROWD_THRESHOLD);
+  return { faces, faint, ms: performance.now() - started, megapixels: (width * height) / 1e6 };
 }
 
 /** A look with MediaPipe's detector, in closer and closer tiles. */
@@ -117,8 +129,12 @@ async function lookInTiles(frame: HTMLCanvasElement, still: boolean, msPerView: 
   return { faces, ms: performance.now() - started, views };
 }
 
-/** Faces being recognised at once; the rest wait their turn. */
-const MAX_IN_FLIGHT = 3;
+/**
+ * Faces being recognised at once; the rest wait their turn. The server reads
+ * one at a time (about one a second without a graphics card): more at once
+ * only makes each answer later, for faces chosen too long ago.
+ */
+const MAX_IN_FLIGHT = 2;
 
 function isVideoFile(file: Pick<File, "type" | "name">): boolean {
   if (file.type) return file.type.startsWith("video/");
@@ -143,6 +159,14 @@ function facePicture(frame: HTMLCanvasElement, bb: Box): { dataUrl: string; url:
   return { dataUrl, url: URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })), face };
 }
 
+/** A face's picture waiting to be recognised. */
+interface Job {
+  id: string;
+  tries: number;
+  image: string;
+  face: CropFace;
+}
+
 interface OverlayLabels {
   nomatch: string;
   error: string;
@@ -153,12 +177,11 @@ function isConfirmedFace(tr: FaceTrack): boolean {
   return tr.outcome?.status === "match" || tr.outcome?.status === "nomatch";
 }
 
-/** How a face is drawn on the video: its box now, and what recognition said. */
-function overlayFace(tr: FaceTrack, now: number, labels: OverlayLabels): OverlayFace {
-  const box = boxAt(tr, now);
+/** How a face is drawn on the video: in `box`, with what recognition said. */
+function overlayFace(tr: FaceTrack, box: Box, labels: OverlayLabels): OverlayFace {
   const o = tr.outcome;
-  // Drawn while waiting only when already read once, as nobody enrolled (a clearer picture was sent).
-  if (!o) return { box, tone: "nomatch", label: labels.nomatch };
+  // Surely a face, the server's answer still to come: a plain box, no label.
+  if (!o) return { box, tone: "pending", label: "" };
   if (o.status === "match" && o.match) {
     const category = categoryOf(o.match.tags);
     return {
@@ -202,7 +225,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   // ─── Processing the video before it plays ───
   const [preprocess, setPreprocess] = useState(true);
   /** How far it has got: looks taken, then faces waiting for the server. Null when not running. */
-  const [prep, setPrep] = useState<{ stage: "scan" | "recognise"; done: number; total: number } | null>(null);
+  const [prep, setPrep] = useState<{ stage: "scan" | "recognise"; done: number; total: number; secondsLeft?: number } | null>(null);
   /** The video processed (its URL), and the one whose processing was skipped. */
   const [prepared, setPrepared] = useState<{ url: string } | null>(null);
   const [skipped, setSkipped] = useState<string | null>(null);
@@ -210,6 +233,8 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   preparedRef.current = prepared;
   /** While it runs, the player is moved by it alone. */
   const preparingRef = useRef(false);
+  /** While its looks are being taken. */
+  const scanningRef = useRef(false);
   /** The next look to take, to go on where it stopped (another view was open meanwhile). */
   const prepAtRef = useRef<{ url: string; next: number }>({ url: "", next: 0 });
 
@@ -237,8 +262,10 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   const peopleRef = useRef(new VideoPeople());
   /** The person detector: null before it is asked for, false while loading (or when it could not be). */
   const personDetectorRef = useRef<ObjectDetector | false | null>(null);
+  /** The moment of the video bodies were last looked for. */
+  const bodiesAtRef = useRef(-1);
   /** Faces waiting to be recognised, and how many are being recognised now. */
-  const queueRef = useRef<Array<{ id: string; tries: number; image: string; face: CropFace }>>([]);
+  const queueRef = useRef<Job[]>([]);
   const inFlightRef = useRef(0);
   const matcherRef = useRef({ tenantId, matchThreshold });
 
@@ -308,7 +335,8 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   // ─── Recognition, a few faces at a time ───
   const pump = useCallback(() => {
     while (inFlightRef.current < MAX_IN_FLIGHT && queueRef.current.length > 0) {
-      const next = nextToRecognise(queueRef.current, tracksRef.current, videoRef.current?.currentTime ?? 0);
+      const next = nextToRecognise(queueRef.current, tracksRef.current, videoRef.current?.currentTime ?? 0, undefined, scanningRef.current);
+      if (next === -1) break; // each waits for its best picture
       const [job] = queueRef.current.splice(next, 1);
       inFlightRef.current += 1;
       const { tenantId: tid, matchThreshold: threshold } = matcherRef.current;
@@ -320,7 +348,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
           if (i === -1) return;
           if (probe) sameAs(job.id, probe, threshold);
           const after = current.slice();
-          after[i] = { ...current[i], outcome };
+          after[i] = { ...current[i], outcome: settle(current[i].outcome, outcome) };
           commit(after);
         })
         .finally(() => {
@@ -334,30 +362,39 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
    * One look's faces, found at video time `t`: continue the faces being
    * followed, start the new ones, and send what needs recognising.
    */
-  const absorb = useCallback((frame: HTMLCanvasElement, found: readonly FaceBox[], t: number, bodies: BodySighting[] | null = null) => {
+  const absorb = useCallback((frame: HTMLCanvasElement, sure: readonly FaceBox[], faint: readonly FaceBox[], t: number, bodies: BodySighting[] | null = null) => {
     looksRef.current = withLook(looksRef.current, t);
     const before = tracksRef.current;
-    const boxes: Box[] = found.map((f) => ({ x: f.x, y: f.y, width: f.width, height: f.height }));
-    const assignment = assignFaces(before, boxes, t, lookGap(lookEveryS(lookMsRef.current, videoRef.current?.playbackRate ?? 1)));
+    const asBox = (f: FaceBox): Box => ({ x: f.x, y: f.y, width: f.width, height: f.height });
+    const kept = assignLook(before, sure.map(asBox), faint.map(asBox), t, lookGap(lookEveryS(lookMsRef.current, videoRef.current?.playbackRate ?? 1)));
+    const found = kept.map((k) => (k.box < sure.length ? sure[k.box] : faint[k.box - sure.length]));
+    const boxes = found.map(asBox);
+    const assignment = kept.map((k) => k.track);
     const next = before.slice();
-    const sends: Array<{ id: string; tries: number; image: string; face: CropFace }> = [];
+    const sends: Job[] = [];
     const replaced: string[] = [];
     boxes.forEach((box, i) => {
       const ti = assignment[i];
+      const quality = pictureQuality(found[i]);
       if (ti >= 0) {
         const tr = next[ti];
-        let updated: FaceTrack = { ...tr, seenAt: withSighting(tr.seenAt, { t, box }), seen: tr.seen + 1 };
-        if (worthRetrying(tr, box.width)) {
+        let updated: FaceTrack = { ...tr, seenAt: withSighting(tr.seenAt, { t, box }), seen: tr.seen + 1, score: Math.max(tr.score ?? 0, found[i].score) };
+        // Still waiting its turn: it goes with the best picture seen so far.
+        // Answered inconclusively: again, with a clearly better one.
+        const job = queueRef.current.find((q) => q.id === tr.id);
+        const better = kept[i].box < sure.length && quality >= (tr.sentQuality ?? 0) * BETTER_WAITING;
+        if (better && (job || worthRetrying(tr, quality))) {
           const pic = facePicture(frame, box);
           replaced.push(tr.thumbnail);
-          updated = { ...updated, thumbnail: pic.url, sentWidth: box.width, tries: tr.tries + 1, outcome: null, confirmed: tr.confirmed || isConfirmedFace(tr) };
-          sends.push({ id: tr.id, tries: updated.tries, image: pic.dataUrl, face: pic.face });
+          updated = { ...updated, thumbnail: pic.url, sentWidth: box.width, sentQuality: quality, tries: job ? tr.tries : tr.tries + 1 };
+          if (job) Object.assign(job, { image: pic.dataUrl, face: pic.face });
+          else sends.push({ id: tr.id, tries: updated.tries, image: pic.dataUrl, face: pic.face });
         }
         next[ti] = updated;
       } else {
         const pic = facePicture(frame, box);
         const id = `vf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-        next.push({ id, seenAt: [{ t, box }], seen: 1, thumbnail: pic.url, sentWidth: box.width, tries: 1, outcome: null });
+        next.push({ id, seenAt: [{ t, box }], seen: 1, score: found[i].score, thumbnail: pic.url, sentWidth: box.width, sentQuality: quality, tries: 1, outcome: null });
         sends.push({ id, tries: 1, image: pic.dataUrl, face: pic.face });
       }
     });
@@ -369,11 +406,11 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     const H = frame.height || 1;
     const snap = snapshotOf(frame, W, H);
     const asNBox = (b: Box): NBox => ({ x: b.x / W, y: b.y / H, w: b.width / W, h: b.height / H });
-    const newIds = new Set(sends.filter((s) => s.tries === 1).map((s) => s.id));
+    const known = new Set(before.map((tr) => tr.id));
     const faces = boxes.map((box, i) => {
       const trackId = assignment[i] >= 0 ? next[assignment[i]].id : next[before.length + boxes.slice(0, i).filter((_, k) => assignment[k] < 0).length].id;
       const nbox = asNBox(box);
-      return { trackId, box: nbox, look: snap ? lookBelowFace(snap, nbox) : null, isNew: newIds.has(trackId) };
+      return { trackId, box: nbox, look: snap ? lookBelowFace(snap, nbox) : null, isNew: !known.has(trackId) };
     });
     const earlier = peopleRef.current.look(t, bodies?.map((b) => ({ ...b, look: snap ? lookOfBody(snap, b.box) : null })) ?? null, faces);
     for (const [id, link] of earlier) {
@@ -385,18 +422,17 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     }
     commit(next);
     replaced.forEach((url) => URL.revokeObjectURL(url));
-    if (sends.length > 0) {
-      queueRef.current.push(...sends);
-      pump();
-    }
+    queueRef.current.push(...sends);
+    pump();
   }, [commit, pump]);
 
   /**
    * Look for faces in the frame shown: still frames (paused, sought,
    * Capture Frame) most closely. Resolves to how many were found, or null
-   * when it could not look (another look running, video not ready).
+   * when it could not look (another look running, video not ready). `at`: the
+   * moment of the frame shown, where the player's clock has already gone on.
    */
-  const look = useCallback(async (mode: LookFor): Promise<number | null> => {
+  const look = useCallback(async (mode: LookFor, at?: number): Promise<number | null> => {
     const el = videoRef.current;
     if (busyRef.current || !el || el.readyState < 2 || !el.videoWidth) return null;
     busyRef.current = true;
@@ -405,7 +441,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       frame.width = el.videoWidth;
       frame.height = el.videoHeight;
       frame.getContext("2d")!.drawImage(el, 0, 0);
-      const t = el.currentTime;
+      const t = at ?? el.currentTime;
       const clip = videoUrlRef.current;
       const crowd = await getCrowdDetector().catch((e) => {
         console.warn("[VideoCheck] crowd detector unavailable; using the close-up looks:", e);
@@ -429,7 +465,8 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       }
       const pd = personDetectorRef.current;
       let bodies: BodySighting[] | null = null;
-      if (pd) {
+      if (pd && (mode === "still" || Math.abs(t - bodiesAtRef.current) >= BODIES_EVERY_S)) {
+        bodiesAtRef.current = t;
         try {
           bodies = personBoxes(pd.detect(frame), frame.width, frame.height).map((box) => ({ box }));
         } catch {
@@ -445,7 +482,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       }
       warmedRef.current = true;
       setStats((s) => ({ ...s, framesProcessed: s.framesProcessed + 1 }));
-      absorb(frame, faces, t, bodies);
+      absorb(frame, faces, looked.faint ?? [], t, bodies);
       return faces.length;
     } finally {
       busyRef.current = false;
@@ -513,23 +550,51 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       const moments = loaded ? prepareMoments(el.duration) : [];
       if (moments.length === 0) throw new Error("the video did not load, or its length is unknown");
       let failures = 0;
-      for (let i = prepAtRef.current.url === url ? prepAtRef.current.next : 0; i < moments.length; i++) {
+      scanningRef.current = true;
+      const carefully = (at?: number) => look("prepare", at).catch((e) => { console.warn("[VideoCheck] a look failed:", e); return null; });
+      let first = prepAtRef.current.url === url ? prepAtRef.current.next : 0;
+      if (canPlayThrough(el)) {
+        while (busyRef.current && !stopped) await pause(20);
+        if (first > 0 || el.currentTime > 0.01) await seekFrame(el, moments[first] ?? 0);
+        if (stopped) return;
+        first = await playThrough(el, moments, first, async (i, at) => {
+          setPrep({ stage: "scan", done: i, total: moments.length });
+          prepAtRef.current = { url, next: i + 1 };
+          await carefully(at);
+        }, () => stopped);
+        if (stopped) return;
+      }
+      // What was not gone through that way: the player is moved to each moment.
+      let coming: Promise<boolean> | null = null;
+      for (let i = first; i < moments.length; i++) {
         setPrep({ stage: "scan", done: i, total: moments.length });
         // A look already running (the video was playing) finishes first.
         while (busyRef.current && !stopped) await pause(20);
         if (stopped) return;
-        const there = await seekFrame(el, moments[i]);
+        const there: boolean = await (coming ?? seekFrame(el, moments[i]));
         if (stopped) return;
-        const found = there ? await look("prepare").catch((e) => { console.warn("[VideoCheck] a look failed:", e); return null; }) : null;
+        const looking = there ? carefully() : null;
+        // The look has its own copy of the frame: the player goes on to the next meanwhile.
+        coming = i + 1 < moments.length ? seekFrame(el, moments[i + 1]) : null;
+        const found = await looking;
         if (stopped) return;
         // A frame that cannot be shown or looked at is passed over; several in a row are not.
         failures = found === null ? failures + 1 : 0;
         if (failures >= 5) throw new Error("several frames in a row could not be looked at");
         prepAtRef.current = { url, next: i + 1 };
       }
+      // Glimpses that never became sure faces are not worth the server's time.
+      const sure = new Set(tracksRef.current.filter(isSureFace).map((tr) => tr.id));
+      queueRef.current = queueRef.current.filter((q) => sure.has(q.id));
+      scanningRef.current = false;
+      pump();
       const total = queueRef.current.length + inFlightRef.current;
-      for (let left = total; left > 0; left = queueRef.current.length + inFlightRef.current) {
-        setPrep({ stage: "recognise", done: total - left, total });
+      const began = performance.now();
+      for (let left = total; left > 0 && performance.now() - began < RECOGNISE_WAIT_S * 1000; left = queueRef.current.length + inFlightRef.current) {
+        const done = total - left;
+        // At the pace of the answers so far, once there are a few to go by.
+        const secondsLeft = done >= 3 ? ((performance.now() - began) / 1000 / done) * left : undefined;
+        setPrep({ stage: "recognise", done, total, secondsLeft });
         await pause(100);
         if (stopped) return;
       }
@@ -547,6 +612,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       // (Only hidden: it goes on from here when shown again.)
       stopped = true;
       preparingRef.current = false;
+      scanningRef.current = false;
       setPrep(null);
       if (activeRef.current && videoUrlRef.current === url) {
         el.currentTime = 0;
@@ -554,7 +620,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a new language does not start it again
-  }, [preparing, video, look]);
+  }, [preparing, video, look, pump]);
 
   /** Play without waiting for the rest: what is not processed yet is found while it plays. */
   const playNow = () => {
@@ -589,7 +655,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   useEffect(() => {
     const el = videoRef.current;
     if (!video || !el) return;
-    const onPlay = () => setIsPlaying(true);
+    const onPlay = () => setIsPlaying(!preparingRef.current);
     const onPause = () => setIsPlaying(false);
     const onTime = () => {
       setCurrentTime(el.currentTime);
@@ -664,10 +730,21 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
     error: t("verifyVideo.error"),
   }), [t]);
 
+  /** Whether a face is on the video at `now`: while the looks see it there, and it may be drawn. */
+  const isOnVideo = useCallback((tr: FaceTrack, now: number) => {
+    const el = videoRef.current;
+    if (!el || !isDrawn(tr)) return false;
+    // A box stays until the next look, which moves it or takes it away; on a
+    // still frame, only the faces seen in that very frame.
+    const hold = preparingRef.current ? 0 : el.paused ? STILL_HOLD_S : playingHoldS(lookMsRef.current, el.playbackRate);
+    return onVideoAt(tr, now, looksRef.current, hold);
+  }, []);
+
   useEffect(() => {
     if (!video || !active) return;
     let raf = 0;
-    const draw = () => {
+    let drawn = new Map<string, Drawn>();
+    const draw = (clock: number) => {
       raf = requestAnimationFrame(draw);
       const el = videoRef.current;
       const canvas = overlayRef.current;
@@ -688,17 +765,18 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
       ctx.clearRect(0, 0, cw, ch);
       if (!el.videoWidth || !el.videoHeight) return;
       const now = el.currentTime;
-      // A box stays until the next look, which moves it or takes it away; on a
-      // still frame, only the faces seen in that very frame.
-      const hold = preparingRef.current ? 0 : el.paused ? STILL_HOLD_S : Math.min(LONGEST_HOLD_S, Math.max(SHORTEST_HOLD_S, 1.2 * lookEveryS(lookMsRef.current, el.playbackRate)));
-      // Only real faces are drawn: those the server read a face in (isDrawn),
-      // while the looks still see them there (onVideoAt).
-      const faces = tracksRef.current.filter((tr) => isDrawn(tr) && onVideoAt(tr, now, looksRef.current, hold)).map((tr) => overlayFace(tr, now, labels));
+      const next = new Map<string, Drawn>();
+      const faces = tracksRef.current.filter((tr) => isOnVideo(tr, now)).map((tr) => {
+        const box = el.paused ? boxAt(tr, now) : glide(tr, now, clock, drawn.get(tr.id));
+        next.set(tr.id, { box, now, clock });
+        return overlayFace(tr, box, labels);
+      });
+      drawn = next;
       if (faces.length > 0) drawVideoFaces(ctx, faces, computeContainMapping(el.videoWidth, el.videoHeight, cw, ch), cw, ch);
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [video, active, labels]);
+  }, [video, active, labels, isOnVideo]);
 
   const seek = useCallback((delta: number) => {
     if (videoRef.current && !preparingRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime + delta);
@@ -733,6 +811,11 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
 
   // Groups change only with a reply, which commits new tracks: one memo key.
   const rows = useMemo(() => rowsFrom(tracks, (id) => groupsRef.current.root(id)), [tracks]);
+  // Who is on the video now, first: the list follows it as it plays.
+  const { inView, others } = useMemo(
+    () => (preparing ? { inView: [] as FaceRow[], others: rows } : rowsInView(rows, tracks, (tr) => isOnVideo(tr, currentTime))),
+    [rows, tracks, currentTime, preparing, isOnVideo],
+  );
 
   const summary = useMemo(() => {
     let matched = 0, none = 0, pending = 0;
@@ -747,7 +830,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
   // The result whose appearances are listed (Detections): the one chosen, or
   // else the first person recognised, or the first face.
   const [chosenKey, setChosenKey] = useState<string | null>(null);
-  const selected = rows.find((r) => r.key === chosenKey) ?? rows.find((r) => r.outcome?.status === "match") ?? rows[0] ?? null;
+  const selected = rows.find((r) => r.key === chosenKey) ?? inView[0] ?? rows.find((r) => r.outcome?.status === "match") ?? rows[0] ?? null;
   const appearanceMap = useMemo(() => {
     const byId = new Map(tracks.map((tr) => [tr.id, tr]));
     const out = new Map<string, Appearance[]>();
@@ -888,6 +971,7 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
                         <Loader2 className="w-4 h-4 animate-spin flex-shrink-0" />
                         <span className="truncate">
                           {prep?.stage === "recognise" ? t("verifyVideo.recognisingLeft").replace("{n}", String(prep.total - prep.done)) : t("verifyVideo.scanning")}
+                          {prep?.secondsLeft !== undefined && ` · ${t("verifyVideo.timeLeft").replace("{n}", String(Math.ceil(Math.min(RECOGNISE_WAIT_S, prep.secondsLeft) / 5) * 5))}`}
                         </span>
                         <span className="ml-auto tabular-nums" aria-hidden="true">{percent}%</span>
                       </div>
@@ -979,9 +1063,10 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
               </div>
             ) : (
               <ul className="space-y-2 max-h-[45vh] overflow-y-auto pr-1" data-testid="verify-results">
-                {rows.map((row) => (
+                {[...inView, ...others].map((row, i) => (
                   <ResultCard
                     key={row.key}
+                    onNow={i < inView.length}
                     row={row}
                     occurrences={appearanceMap.get(row.key)?.length ?? 1}
                     selected={selected?.key === row.key}
@@ -1066,8 +1151,10 @@ export default function VideoVerificationPanel({ active = true }: VideoVerificat
  * enrolled photo beside it, with who it is, how sure, how often they appear
  * and when first.
  */
-function ResultCard({ row, occurrences, selected, t, onChoose }: {
+function ResultCard({ row, onNow, occurrences, selected, t, onChoose }: {
   row: FaceRow;
+  /** On the video at this moment. */
+  onNow: boolean;
   occurrences: number;
   selected: boolean;
   t: (k: string) => string;
@@ -1137,6 +1224,11 @@ function ResultCard({ row, occurrences, selected, t, onChoose }: {
           {detail && <div className="text-sm mt-0.5">{detail}</div>}
         </div>
         <div className="flex-shrink-0 border-l border-border/70 pl-3 text-right text-xs text-muted-foreground space-y-1">
+          {onNow && (
+            <div className="flex items-center justify-end gap-1.5 font-medium text-foreground" data-testid="verify-result-now">
+              <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden="true" /> {t("verifyVideo.onNow")}
+            </div>
+          )}
           <div>{(occurrences === 1 ? t("verifyVideo.occurrence") : t("verifyVideo.occurrences")).replace("{n}", String(occurrences))}</div>
           <div>{t("verifyVideo.firstSeen")} <span className="font-mono">{row.firstT.toFixed(1)}s</span></div>
         </div>

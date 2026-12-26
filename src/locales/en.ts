@@ -303,6 +303,8 @@ const en: Record<string, string> = {
   "verifyVideo.preprocessHint": "Finds and recognises every face first, so names are on the video from the first frame when it plays. Off: faces are recognised while it plays.",
   "verifyVideo.scanning": "Finding faces in the video…",
   "verifyVideo.recognisingLeft": "Recognising faces: {n} left",
+  "verifyVideo.timeLeft": "about {n} s",
+  "verifyVideo.onNow": "On screen",
   "verifyVideo.playNow": "Play now",
   "verifyVideo.ready": "Ready to play",
   "verifyVideo.readyHint": "Every face was found before playing.",
