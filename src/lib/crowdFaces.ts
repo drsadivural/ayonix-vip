@@ -13,8 +13,6 @@ import { mergeFaces, type FaceBox } from "@/lib/tiledFaceDetection";
 
 /** Below this, a detection is not taken for a face. */
 export const CROWD_THRESHOLD = 0.6;
-/** From here up it is surely a face: drawn at once, before the server has read it. */
-export const SURE_FACE_SCORE = 0.8;
 const STRIDES = [8, 16, 32] as const;
 /** The frame's longer side as the detector sees it: a still frame, and while playing (the first this computer can afford). */
 export const STILL_SIDE = 1920;

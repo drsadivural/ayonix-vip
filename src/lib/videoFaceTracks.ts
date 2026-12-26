@@ -200,26 +200,63 @@ export function shownAt(track: TrackPosition, now: number, hold = HOLD_S): boole
 /** Sightings this close (video seconds) are one stretch: the face was there between them. */
 const BRIDGE_S = 1.2;
 
+/** `looks` (moments of the video looked at, in order) with `t` added. */
+export function withLook(looks: readonly number[], t: number): number[] {
+  const i = firstAfter(looks, t - 1e-3);
+  if (i < looks.length && looks[i] <= t + 1e-3) return looks.slice();
+  return [...looks.slice(0, i), t, ...looks.slice(i)];
+}
+
+/** Index of the first look after `t`. */
+function firstAfter(looks: readonly number[], t: number): number {
+  let lo = 0;
+  let hi = looks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (looks[mid] <= t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /**
- * Whether a face is on a video processed beforehand, looked at every `step`
- * seconds: from when it was first seen to when it was last, so a box neither
- * comes before its face nor stays behind it.
+ * Whether a face is drawn on the video at `now`, given every moment looked
+ * at: only while the looks say it is there. The first look that does not see
+ * it takes its box away, so no box stays where a person has walked on from.
+ * One look missing it between two that saw it is a blink of the detector, not
+ * the face leaving. Past the last look, for `hold` seconds at most.
  */
-export function shownInPrepared(track: TrackPosition, now: number, step: number): boolean {
-  const near = nearestSighting(track, now);
-  if (!near) return false;
-  if (Math.abs(now - near.t) <= step / 2) return true;
+export function onVideoAt(track: TrackPosition, now: number, looks: readonly number[], hold: number): boolean {
   const s = track.seenAt;
-  const i = s.indexOf(near);
-  const other = near.t < now ? s[i + 1] : s[i - 1];
-  return !!other && Math.abs(other.t - near.t) <= Math.max(BRIDGE_S, 2.5 * step);
+  let i = s.length - 1;
+  while (i >= 0 && s[i].t > now + 1e-3) i--;
+  const before = s[i];
+  const after = s[i + 1];
+  if (before && after && after.t - before.t <= BRIDGE_S) {
+    const missed = firstAfter(looks, after.t - 1e-3) - firstAfter(looks, before.t + 1e-3);
+    if (missed <= 1) return true;
+  }
+  const n = firstAfter(looks, now + 1e-3);
+  const last = looks[n - 1];
+  const next = looks[n];
+  // Between a look that saw it and one that did not, it is drawn up to halfway.
+  if (before && (last === undefined || before.t >= last - 1e-3)) {
+    const until = next !== undefined ? Math.min(hold, (next - before.t) / 2) : hold;
+    if (now - before.t <= until + 1e-3) return true;
+  }
+  if (after && next !== undefined && after.t <= next + 1e-3) {
+    const from = last !== undefined ? Math.min(hold, (after.t - last) / 2) : hold;
+    return after.t - now < from;
+  }
+  return false;
 }
 
 /**
  * Where to draw a face at video time `now`: on its way between the moments it
  * was seen before and after `now`, where both are known (a part of the video
- * already looked at). Else where it was last seen at or before `now`, carried on along its motion since the look before (for up to
- * LEAD_S), so the box keeps up with a moving face between looks.
+ * already looked at). Else where it was last seen at or before `now`, carried
+ * on along its motion since the look before (for up to LEAD_S), so the box
+ * keeps up with a moving face between looks.
  */
 export function boxAt(track: TrackPosition, now: number): Box {
   const s = track.seenAt;
@@ -269,18 +306,16 @@ export interface FaceTrack extends TrackPosition {
   tries: number;
   /** The reply, or null while it is being recognised. */
   outcome: VerifyOutcome | null;
-  /** The detector was sure of it at least once: drawn while the server's reply is awaited. */
-  sure?: boolean;
+  /** The server has read a face in it: still drawn while a clearer picture of it is recognised. */
+  confirmed?: boolean;
 }
 
 /**
- * Whether a face is drawn on the video: once the server has read a face in
- * it, or, until it answers, when the detector is sure of it. A crowd takes
- * the server a second a face, and people would have walked past before a box
- * appeared. Never once the server found no face there.
+ * Whether a face may be drawn on the video: only once the server has read a
+ * face in it. What the browser's detector proposes is never drawn on its own.
  */
-export function isDrawn(tr: Pick<FaceTrack, "outcome" | "sure">): boolean {
-  if (tr.outcome === null) return tr.sure === true;
+export function isDrawn(tr: Pick<FaceTrack, "outcome" | "confirmed">): boolean {
+  if (tr.outcome === null) return tr.confirmed === true;
   return tr.outcome.status === "match" || tr.outcome.status === "nomatch";
 }
 
