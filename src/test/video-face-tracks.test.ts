@@ -180,14 +180,14 @@ describe("drawing a face", () => {
 });
 
 describe("recognising a face again", () => {
-  const sent = { sentWidth: 100, tries: 1 };
-  it("only after an inconclusive answer, seen clearly bigger, a few times at most", () => {
-    expect(worthRetrying({ ...sent, outcome: null }, 200)).toBe(false); // still waiting
-    expect(worthRetrying({ ...sent, outcome: match("p", "Ada", 0.9) }, 200)).toBe(false);
-    expect(worthRetrying({ ...sent, outcome: { status: "nomatch" } }, 120)).toBe(false);
-    expect(worthRetrying({ ...sent, outcome: { status: "nomatch" } }, 140)).toBe(true);
-    expect(worthRetrying({ ...sent, outcome: { status: "noface" } }, 150)).toBe(true);
-    expect(worthRetrying({ sentWidth: 100, tries: 3, outcome: { status: "noface" } }, 300)).toBe(false);
+  const sent = { sentQuality: 0.4, tries: 1 };
+  it("only after an inconclusive answer, with a clearly better picture, a few times at most", () => {
+    expect(worthRetrying({ ...sent, outcome: null }, 0.9)).toBe(false); // still waiting
+    expect(worthRetrying({ ...sent, outcome: match("p", "Ada", 0.9) }, 0.9)).toBe(false);
+    expect(worthRetrying({ ...sent, outcome: { status: "nomatch" } }, 0.5)).toBe(false);
+    expect(worthRetrying({ ...sent, outcome: { status: "nomatch" } }, 0.6)).toBe(true);
+    expect(worthRetrying({ ...sent, outcome: { status: "noface" } }, 0.6)).toBe(true);
+    expect(worthRetrying({ sentQuality: 0.4, tries: 3, outcome: { status: "noface" } }, 1)).toBe(false);
   });
 });
 
@@ -198,7 +198,8 @@ describe("the results list", () => {
       track("u1", [[2, box(500, 0)]], { status: "nomatch" }),
       track("a2", [[9, box(0, 0)], [9.5, box(0, 0)], [10, box(0, 0)]], match("p1", "Ada", 0.93)),
       track("u2", [[0.5, box(900, 0)]], { status: "nomatch" }),
-      track("w", [[3, box(300, 0)]], null),
+      track("w", [[3, box(300, 0)]], null, { score: 0.9 }),
+      track("glimpse", [[4, box(300, 0)]], null, { score: 0.62 }),
     ]);
     expect(rows.map((r) => r.key)).toEqual(["face:u2", "person:p1", "face:u1", "face:w"]);
     const ada = rows[1];
@@ -231,6 +232,19 @@ describe("the results list", () => {
     expect(rows[0].thumbnail).toBe("blob:u3");
     expect(rows[0].firstT).toBe(1);
     expect(rows[0].lastT).toBe(8);
+  });
+
+  it("gives nobody a name for having been followed from someone recognised", () => {
+    // In a crowd the next face where one was lost can be someone else's.
+    const followed = new FaceGroups();
+    followed.join("a", "u");
+    const alike = new FaceGroups();
+    const rows = rowsFrom(
+      [track("a", [[1, box(0, 0)]], match("p1", "Ada", 0.9)), track("u", [[2, box(0, 0)]], { status: "nomatch" })],
+      (id) => followed.root(id),
+      (id) => alike.root(id),
+    );
+    expect(rows.map((r) => [r.trackIds, r.outcome?.status])).toEqual([[["a"], "match"], [["u"], "nomatch"]]);
   });
 
   it("joins a face not recognised to the person it was found to be", () => {

@@ -1,7 +1,7 @@
 /** The crowd detector's arithmetic (lib/crowdFaces), and which faces are recognised first. */
 import { describe, expect, it } from "vitest";
 import { affordableSide, decodeYuNet, lookSize, toPlanes } from "@/lib/crowdFaces";
-import { assignFaces, isDrawn, nextToRecognise, type FaceTrack } from "@/lib/videoFaceTracks";
+import { assignFaces, assignLook, glide, isDrawn, nextToRecognise, pictureQuality, rowsInView, settle, type FaceRow, type FaceTrack } from "@/lib/videoFaceTracks";
 
 describe("Crowd detector", () => {
   it("reads a face out of the network's output, in the frame's pixels", () => {
@@ -61,10 +61,30 @@ describe("Faces waiting for the server", () => {
     expect(nextToRecognise([], tracks, 10)).toBe(-1);
   });
 
-  it("draws a sure face until the server says there is none", () => {
-    expect(isDrawn(track("a", 1, 40, { confirmed: true }))).toBe(true); // read before; a clearer picture is being read
-    expect(isDrawn(track("a", 1, 40))).toBe(false);
-    expect(isDrawn(track("a", 1, 40, { confirmed: true, outcome: { status: "noface" } }))).toBe(false);
+  it("then those about to come on, soonest first, before those that have gone", () => {
+    const tracks = [track("gone", 1, 200), track("later", 30, 90), track("soon", 14, 40), track("retry", 10, 90, { outcome: { status: "nomatch" } })];
+    const waiting = tracks.map(({ id }) => ({ id }));
+    expect(nextToRecognise(waiting, tracks, 10)).toBe(2);
+    expect(nextToRecognise([waiting[0], waiting[1]], tracks, 10)).toBe(1);
+    expect(nextToRecognise([waiting[0], waiting[3]], tracks, 10)).toBe(0); // one answered already waits for the others
+  });
+
+  it("going through a video beforehand, leaves a face in view until its picture is good or it has gone, and never sends a glimpse", () => {
+    const sure = { seen: 5, score: 0.9 };
+    const tracks = [track("in", 10, 40, { ...sure, sentQuality: 0.3 }), track("glimpse", 2, 40, { score: 0.65 })];
+    const waiting = tracks.map(({ id }) => ({ id }));
+    expect(nextToRecognise(waiting, tracks, 10, undefined, true)).toBe(-1);
+    expect(nextToRecognise(waiting, tracks, 12, undefined, true)).toBe(0);
+    expect(nextToRecognise(waiting, [{ ...tracks[0], sentQuality: 0.8 }, tracks[1]], 10, undefined, true)).toBe(0);
+  });
+
+  it("draws a sure face until the server says there is none, and never one the detector is unsure of", () => {
+    expect(isDrawn(track("a", 1, 40, { seen: 2, score: 0.8 }))).toBe(true); // the answer is still to come
+    expect(isDrawn(track("a", 1, 40, { score: 0.8 }))).toBe(false); // a glimpse
+    expect(isDrawn(track("a", 1, 40, { score: 0.9 }))).toBe(true); // a most sure one
+    expect(isDrawn(track("a", 1, 40, { seen: 9, score: 0.65 }))).toBe(false);
+    expect(isDrawn(track("a", 1, 40, { seen: 9, score: 0.95, outcome: { status: "noface" } }))).toBe(false);
+    expect(isDrawn(track("a", 1, 40, { seen: 9, score: 0.8, outcome: { status: "error" } }))).toBe(true); // not answered: still a face
     expect(isDrawn(track("a", 1, 40, { outcome: { status: "nomatch" } }))).toBe(true);
   });
 });
@@ -82,5 +102,59 @@ describe("Following small faces in a crowd", () => {
   it("does not carry a face more than its own width ahead", () => {
     const fast = { seenAt: [at(1, 100), at(1.2, 140)], outcome: null };
     expect(assignFaces([fast], [at(2, 300).box], 2)).toEqual([-1]);
+  });
+});
+
+describe("Keeping the box on the face", () => {
+  const b = (x: number, w = 40) => ({ x, y: 0, width: w, height: w });
+  const followed = { seenAt: [{ t: 1, box: b(100) }, { t: 1.1, box: b(110) }] };
+
+  it("continues a face by a box the detector is unsure of, and starts none from one", () => {
+    expect(assignLook([followed], [], [b(121), b(600)], 1.2)).toEqual([{ box: 0, track: 0 }]);
+    // Seen among the sure boxes: the faint one beside it is nobody's.
+    expect(assignLook([followed], [b(120)], [b(122)], 1.2)).toEqual([{ box: 0, track: 0 }]);
+    // Not seen for a while: a faint box is not proof that they are back.
+    expect(assignLook([followed], [], [b(120)], 2.5)).toEqual([]);
+  });
+
+  it("does not take a much bigger face beside it for the same one a moment later", () => {
+    expect(assignFaces([followed], [b(115, 60)], 1.2)).toEqual([-1]);
+  });
+
+  it("glides to where a new look puts it, and is there at once when the video is moved", () => {
+    const track = { seenAt: [{ t: 1, box: b(100) }] };
+    const last = { box: b(80), now: 1, clock: 1000 };
+    const x = glide(track, 1.016, 1016, last).x;
+    expect(x).toBeGreaterThan(80);
+    expect(x).toBeLessThan(85);
+    expect(glide(track, 5, 1016, last).x).toBe(100);
+    expect(glide(track, 1.016, 1016, undefined).x).toBe(100);
+  });
+});
+
+describe("What is sent, and what is kept", () => {
+  it("prefers a bigger face, and one facing the camera", () => {
+    const eyes = [{ x: 30, y: 30 }, { x: 70, y: 30 }];
+    const front = pictureQuality({ width: 100, keypoints: [...eyes, { x: 50, y: 50 }] });
+    const turned = pictureQuality({ width: 100, keypoints: [...eyes, { x: 68, y: 50 }] });
+    expect(front).toBeGreaterThan(turned);
+    expect(pictureQuality({ width: 40 })).toBeLessThan(pictureQuality({ width: 90 }));
+    expect(pictureQuality({ width: 400 })).toBe(1);
+  });
+
+  it("keeps the face read before when a later picture of it could not be read", () => {
+    expect(settle({ status: "nomatch" }, { status: "noface" })).toEqual({ status: "nomatch" });
+    expect(settle({ status: "nomatch" }, { status: "match" })).toEqual({ status: "match" });
+    expect(settle({ status: "noface" }, { status: "error" })).toEqual({ status: "error" });
+    expect(settle(null, { status: "noface" })).toEqual({ status: "noface" });
+  });
+
+  it("lists who is on the video now first, those recognised before the others", () => {
+    const row = (id: string, status: "match" | "nomatch") => ({ key: id, trackIds: [id], outcome: { status } }) as FaceRow;
+    const rows = [row("a", "nomatch"), row("b", "nomatch"), row("c", "match"), row("d", "match")];
+    const tracks = rows.map((r) => ({ id: r.key }) as FaceTrack);
+    const { inView, others } = rowsInView(rows, tracks, (tr) => tr.id === "b" || tr.id === "c");
+    expect(inView.map((r) => r.key)).toEqual(["c", "b"]);
+    expect(others.map((r) => r.key)).toEqual(["a", "d"]);
   });
 });

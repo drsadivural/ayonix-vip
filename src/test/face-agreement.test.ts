@@ -79,16 +79,17 @@ describe("the video check's picture of a face", () => {
   });
 
   it("knows where the face is when the frame's edge cuts the margin", () => {
-    const { face } = pictureOf(1280, 720, px(10, 650, 100));
-    expect(face.box).toEqual(px(10, 50, 100));
-    expect([face.width, face.height]).toEqual([200, 120]);
+    const { face } = pictureOf(2560, 1440, px(20, 1200, 200));
+    expect(face.box).toEqual(px(20, 100, 200));
+    expect([face.width, face.height]).toEqual([400, 340]);
   });
 
-  it("knows where the face is when a tiny picture is drawn bigger", () => {
-    const { face } = pictureOf(1280, 720, px(100, 100, 10));
-    expect([face.width, face.height]).toEqual([32, 32]);
-    expect(face.box.x).toBeCloseTo(5 * 1.6);
-    expect(face.box.width).toBeCloseTo(16);
+  it("enlarges a small face to what the engine can read, and knows where it is", () => {
+    // The engine read none of 12 faces sent 24 pixels wide, and all 12 enlarged.
+    const { face } = pictureOf(1280, 720, px(100, 100, 28));
+    expect([face.width, face.height]).toEqual([224, 224]);
+    expect(face.box.x).toBeCloseTo(56);
+    expect(face.box.width).toBeCloseTo(112);
   });
 });
 

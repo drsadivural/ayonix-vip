@@ -62,10 +62,18 @@ export interface CropFace {
 }
 
 /**
+ * A face smaller than this is enlarged to it before it is sent. The engine's
+ * detector sees nothing in a small picture: of 12 enrolled faces drawn 24 or
+ * 32 pixels wide it read 0 and 2 as they were, and all 12 enlarged (and none
+ * of them came near someone else's template).
+ */
+export const FACE_SIDE = 112;
+
+/**
  * The picture of a face the video check sends (`bb`, in the frame's pixels):
  * the face with a margin of half its size on each side, cut to the frame,
- * drawn at least 32 pixels a side. The frame's part to draw (x, y, w, h), and
- * where the face is in the picture.
+ * and a small face enlarged to FACE_SIDE. The frame's part to draw (x, y, w,
+ * h), and where the face is in the picture.
  */
 export function pictureOf(frameW: number, frameH: number, bb: PixelBox): { x: number; y: number; w: number; h: number; face: CropFace } {
   const pad = Math.max(bb.width, bb.height) * 0.5;
@@ -73,8 +81,9 @@ export function pictureOf(frameW: number, frameH: number, bb: PixelBox): { x: nu
   const y = Math.max(0, bb.y - pad);
   const w = Math.min(frameW - x, bb.width + pad * 2);
   const h = Math.min(frameH - y, bb.height + pad * 2);
-  const width = Math.max(32, Math.round(w));
-  const height = Math.max(32, Math.round(h));
+  const enlarge = Math.max(1, FACE_SIDE / Math.max(1, bb.width, bb.height));
+  const width = Math.max(1, Math.round(w * enlarge));
+  const height = Math.max(1, Math.round(h * enlarge));
   const kx = width / Math.max(1, w);
   const ky = height / Math.max(1, h);
   const box = { x: (bb.x - x) * kx, y: (bb.y - y) * ky, width: bb.width * kx, height: bb.height * ky };
