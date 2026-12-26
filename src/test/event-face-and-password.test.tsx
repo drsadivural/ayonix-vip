@@ -13,10 +13,16 @@ const h = vi.hoisted(() => ({
   updates: [] as unknown[],
   signInError: null as null | { message: string },
   updateError: null as null | { message: string; code?: string },
+  canEnrol: false,
 }));
 
 vi.mock("@/contexts/I18nContext", () => ({ useI18n: () => ({ t: (k: string) => en[k] ?? k }) }));
-vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", email: "tushar@example.com" }, hasPermission: () => false }) }));
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", email: "tushar@example.com" }, hasPermission: (p: string) => p === "manage_enrollment" && h.canEnrol }) }));
+vi.mock("@/components/cameras/EnrolFaceDialog", () => ({
+  EnrolFaceDialog: ({ face, tenantId }: { face: { id: string; personId: string | null }; tenantId: string }) => (
+    <div data-testid="enrol-dialog">{`${face.id} ${face.personId} ${tenantId}`}</div>
+  ),
+}));
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     auth: {
@@ -58,11 +64,25 @@ class NoObserver {
 }
 
 beforeEach(() => {
-  Object.assign(h, { signIn: [], updates: [], signInError: null, updateError: null });
+  Object.assign(h, { signIn: [], updates: [], signInError: null, updateError: null, canEnrol: false });
   vi.stubGlobal("IntersectionObserver", NoObserver);
 });
 
 describe("an event, large", () => {
+  it("adds the event's face to the enrolment, for whoever manages enrolment", () => {
+    h.canEnrol = true;
+    render(<MemoryRouter><EventHistory /></MemoryRouter>);
+    fireEvent.click(screen.getAllByTestId("event-row")[0]);
+    fireEvent.click(screen.getByTestId("event-enrol"));
+    expect(screen.getByTestId("enrol-dialog")).toHaveTextContent("e1 p-ada t1");
+  });
+
+  it("offers no enrolment to others", () => {
+    render(<MemoryRouter><EventHistory /></MemoryRouter>);
+    fireEvent.click(screen.getAllByTestId("event-row")[0]);
+    expect(screen.queryByTestId("event-enrol")).toBeNull();
+  });
+
   it("opens on a click, with the face beside the enrolment photo, and nothing opens under the row", () => {
     render(<MemoryRouter><EventHistory /></MemoryRouter>);
     fireEvent.click(screen.getAllByTestId("event-row")[0]);

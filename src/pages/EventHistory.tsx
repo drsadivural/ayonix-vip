@@ -1,5 +1,7 @@
 import { useState, useRef, useCallback, useMemo, type KeyboardEvent } from "react";
-import { Search, Radio, Loader2, Maximize2, RefreshCw, ScanSearch, X } from "lucide-react";
+import { Search, Radio, Loader2, Maximize2, RefreshCw, ScanSearch, X, UserPlus } from "lucide-react";
+import { EnrolFaceDialog } from "@/components/cameras/EnrolFaceDialog";
+import type { CameraFace } from "@/hooks/useCameraFaces";
 import { EventFaceDialog } from "@/components/events/EventFaceDialog";
 import { RescanDialog } from "@/components/events/RescanDialog";
 import { PhotoSearchDialog, type PhotoSearchResult } from "@/components/events/PhotoSearchDialog";
@@ -40,6 +42,14 @@ type FilterType = "all" | "RECOGNIZED" | "UNKNOWN" | "DETECTED";
 /** Face, time, camera, identity, category, confidence, type, and the "see it larger" mark. */
 const COLUMNS = "grid-cols-[60px_140px_1fr_1fr_110px_120px_80px_40px]";
 
+/** An event as the enrol dialog takes a face. */
+function faceOf(e: RealEvent): CameraFace {
+  return {
+    id: e.id, at: e.timestamp, personId: e.personId, name: e.personName, matched: e.matched,
+    confidence: e.confidence, photo: e.thumbnailUrl, event: e,
+  };
+}
+
 const EventHistory = () => {
   const [filter, setFilter] = useState<FilterType>("all");
   const [search, setSearch] = useState("");
@@ -55,6 +65,11 @@ const EventHistory = () => {
   // The events a searched face appears in; null: all events.
   const [found, setFound] = useState<FoundByPhoto | null>(null);
   const canRescan = !isOfflineMode && hasPermission("manage_settings");
+  // An event's face can be added to someone's enrolment (or as a new person)
+  // by whoever manages enrolment: the same as a face on the Cameras page.
+  const canEnrol = !isOfflineMode && hasPermission("manage_enrollment") && !!tenantId;
+  const [enrolling, setEnrolling] = useState<CameraFace | null>(null);
+  const enrolEvent = useCallback((e: RealEvent) => setEnrolling(faceOf(e)), []);
 
   const onRescanPage = useCallback((page: RescanFound[]) => {
     applyRescan(page);
@@ -347,7 +362,14 @@ const EventHistory = () => {
         index={viewingIndex >= 0 ? viewingIndex : null}
         onIndexChange={showEvent}
         scope={personEvents && personEvents[0] ? `matches of ${personEvents[0].personName || "this person"}` : undefined}
+        actions={canEnrol ? (event) => (
+          <button type="button" onClick={() => enrolEvent(event)} data-testid="event-enrol"
+            className="flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-sm text-primary-foreground hover:opacity-90 transition-opacity">
+            <UserPlus className="h-4 w-4" strokeWidth={1.5} /> Add to enrollment
+          </button>
+        ) : undefined}
       />
+      {enrolling && canEnrol && <EnrolFaceDialog face={enrolling} tenantId={tenantId} onClose={() => setEnrolling(null)} />}
     </div>
   );
 };
