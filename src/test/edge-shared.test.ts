@@ -9,6 +9,7 @@ import {
   DEVICE_KEY_RE,
   base64ToFloat32,
   edgeCameraStatuses,
+  enrolmentAgreement,
   faceViews,
   float32ToBase64,
   formatCode,
@@ -26,7 +27,7 @@ import {
   reportedConfidence,
   updateRule,
 } from "../../supabase/functions/_shared/edge";
-import { matchFloor as consoleFloor, type Calibration } from "@/lib/calibration";
+import { calibratedConfidence as consoleConfidence, matchFloor as consoleFloor, type Calibration } from "@/lib/calibration";
 
 const CAL = { mu: 0.02, sd: 0.04, A: 4.2184, B: 6.1676, gate: 0.3391 };
 
@@ -156,14 +157,21 @@ describe("learning from sure matches", () => {
   });
 
   it("learns a match past the stricter gate, sure and clear of everyone else, anchored to the enrolment photo", () => {
-    expect(learnDecision(ENGINE, 0.45, null, POLICY)).toEqual({ learn: true, keep: 3, shift: 0.0524, minCard: 0.2424 });
+    expect(learnDecision(ENGINE, 0.45, null, POLICY)).toEqual({ learn: true, keep: 3, shift: 0.0524, minCard: 0.3764 });
     expect(learnDecision(ENGINE, 0.45, 0.30, POLICY).learn).toBe(true);
   });
 
   it("does not learn what only just matched, what is not sure, or what another person came close to", () => {
     expect(learnDecision(ENGINE, 0.36, null, POLICY)).toEqual({ learn: false, reason: "not past the stricter gate" });
-    expect(learnDecision({ ...ENGINE, mu: 0.1 }, 0.40, null, POLICY)).toEqual({ learn: false, reason: "not sure enough" });
+    expect(learnDecision(ENGINE, 0.38, null, { ...POLICY, confidence: 0.95 })).toEqual({ learn: false, reason: "not sure enough" });
     expect(learnDecision(ENGINE, 0.45, 0.41, POLICY)).toEqual({ learn: false, reason: "another person is too close" });
+  });
+
+  it("asks the enrolment photo itself to pass the strict gate, so look-alikes cannot walk a template to someone else", () => {
+    // Seen: a child's camera face learned into another child's template at
+    // the loose 1e-3 gate (0.2424) moved the template 0.41 -> 0.78 towards them.
+    const d = learnDecision(ENGINE, 0.45, null, POLICY);
+    expect(d.learn && d.minCard).toBe(gateAt(ENGINE, "1e-6"));
   });
 
   it("never learns for an engine without the rule (ArcFace, the video profile)", () => {
@@ -176,5 +184,63 @@ describe("learning from sure matches", () => {
     expect(networkWeights(undefined, "ayonix-frs-003", 1536)).toEqual([1]);     // none published: one whole
     expect(networkWeights(undefined, "arcface-v1.0", 512)).toEqual([1]);
     expect(networkWeights([[500, 0.7], [1036, 0.7]], "x", 1536)).toBeNull();
+  });
+});
+
+describe("scores on the engine's 1:1 scale", () => {
+  // The engine's published gates and a probe whose cohort scores spread little
+  // (sd 0.048): on the 1:N scale a cosine just past the 1e-5 gate read 99.5%.
+  const PROBE = {
+    mu: -0.007, sd: 0.048, A: 1.5, B: 3, gate: 0.3391,
+    gates: { "1e-3": 0.2424, "1e-4": 0.2939, "1e-5": 0.3391, "1e-6": 0.3764 },
+  };
+
+  it("reads 50% at the 1-in-100,000 gate and about 91% ten times rarer", () => {
+    expect(reportedConfidence(PROBE, 0.3391)).toBeCloseTo(0.5, 6);
+    expect(reportedConfidence(PROBE, 0.3764)).toBeCloseTo(10 / 11, 6);
+    expect(reportedConfidence(PROBE, 0.2939)).toBeCloseTo(1 / 11, 6);
+  });
+
+  it("no longer calls a cosine just past the gate a sure match", () => {
+    expect(reportedConfidence(PROBE, 0.347)).toBeGreaterThan(0.55);
+    expect(reportedConfidence(PROBE, 0.347)).toBeLessThan(0.7);
+  });
+
+  it("keeps the threshold and the score in step, as the console does", () => {
+    for (const cos of [0.2, 0.31, 0.35, 0.4, 0.45]) {
+      expect(reportedConfidence(PROBE, cos)).toBeCloseTo(consoleConfidence(PROBE as Calibration, cos), 10);
+    }
+    for (const p of [0.48, 0.5, 0.9, 0.99]) {
+      expect(matchFloor(PROBE, p, 0.48)).toBeCloseTo(consoleFloor(PROBE as Calibration, p), 10);
+      expect(reportedConfidence(PROBE, Math.max(matchFloor(PROBE, p, 0.48), 0))).toBeGreaterThanOrEqual(Math.min(p, 0.5) - 1e-9);
+    }
+    expect(matchFloor(PROBE, 0.9, 0.48)).toBeCloseTo(0.3747, 3);
+  });
+});
+
+describe("adding a face to someone enrolled", () => {
+  const CAL_G = { mu: 0, sd: 0.05, A: 1.5, B: 3, gates: { "1e-3": 0.2424, "1e-5": 0.3391, "1e-6": 0.3764 } };
+  const unit = (angle: number) => {
+    const v = new Array(64).fill(0);
+    v[0] = Math.cos(angle);
+    v[1] = Math.sin(angle);
+    return v;
+  };
+
+  it("accepts the face when it reaches the 1:1 gate against one of their photos", () => {
+    const a = enrolmentAgreement(CAL_G, unit(0), [unit(Math.acos(0.12)), unit(Math.acos(0.5))]);
+    expect(a?.agrees).toBe(true);
+    expect(a?.best).toBeCloseTo(0.5, 6);
+  });
+
+  it("refuses a different person: Atlas's camera photo was 0.12 alike with his own", () => {
+    const a = enrolmentAgreement(CAL_G, unit(0), [unit(Math.acos(0.121))]);
+    expect(a).toEqual({ best: expect.closeTo(0.121, 6), gate: 0.3391, agrees: false });
+  });
+
+  it("has nothing to say without photos of the same engine or without a gate", () => {
+    expect(enrolmentAgreement(CAL_G, unit(0), [])).toBeNull();
+    expect(enrolmentAgreement(CAL_G, unit(0), [[1, 0, 0]])).toBeNull();
+    expect(enrolmentAgreement(null, unit(0), [unit(0)])).toBeNull();
   });
 });

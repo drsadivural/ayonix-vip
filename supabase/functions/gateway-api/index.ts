@@ -2,7 +2,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { bearerToken, timingSafeEqual } from "../_shared/timing-safe-equal.ts";
 import {
   DEVICE_KEY_RE, deviceEngineOffer, EDGE_RECOGNITION_LIMIT_DEFAULT, edgeCameraStatuses, faceViews, float32ToBase64,
-  formatCode, galleryEngines, generateDeviceKey, learnDecision, matchFloor, networkWeights, normalizeCode, occludedFloor,
+  enrolmentAgreement, formatCode, galleryEngines, generateDeviceKey, learnDecision, matchFloor, networkWeights, normalizeCode, occludedFloor,
   occludedSearch,
   parseEmbedding, pickKind, pickPlatform, pickRole, randomCode, recognitionAllowed, reportedConfidence, scrubSecrets,
 } from "../_shared/edge.ts";
@@ -2188,6 +2188,27 @@ Deno.serve(async (req) => {
           .eq("id", ask.personId).eq("tenant_id", ask.tenantId).maybeSingle();
         if (!data) return err("No such person in this company", 404);
         person = data;
+        // The face must be this person: compared with their enrolment photos
+        // (as enrolled, not as learned since) at the engine's 1:1 gate. A
+        // stranger's face added to someone makes every later sighting of the
+        // stranger match them, surely, since it is their own photo.
+        const { data: tpls, error: tplErr } = await sb.from("face_embeddings")
+          .select("embedding, card_embedding").eq("tenant_id", ask.tenantId).eq("person_id", person.id)
+          .eq("model_version", engine.model_version);
+        if (tplErr) return err(tplErr.message, 500);
+        const photos = ((tpls ?? []) as { embedding: unknown; card_embedding: unknown }[])
+          .map((t) => parseEmbedding(t.card_embedding) ?? parseEmbedding(t.embedding))
+          .filter((e): e is number[] => !!e);
+        const agreement = enrolmentAgreement(calibration, embedding, photos);
+        if (agreement && !agreement.agrees) {
+          const pct = Math.round(reportedConfidence(calibration, agreement.best) * 100);
+          return json({
+            error: `This face does not look like ${person.display_name} (${pct}% alike; the same person reads 50% or more). ` +
+              "Enrol it as a new person, or choose the person it is.",
+            code: "not_same_person",
+            similarity: reportedConfidence(calibration, agreement.best),
+          }, 409);
+        }
       } else {
         const { data, error } = await sb.from("persons").insert({
           tenant_id: ask.tenantId, display_name: ask.person!.display_name, surname: ask.person!.surname,
