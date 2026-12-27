@@ -60,6 +60,36 @@ jobs:
       - name: Lint (no new errors)
         run: node scripts/lint-ratchet.mjs
 
+  # The database, its policies and its functions, tested on the real services
+  # (PostgreSQL, sign-in, the REST API, storage) with every migration applied:
+  # tenant isolation, permissions, the audit trail, incidents, alert rules.
+  # See tests/integration/README.md.
+  integration:
+    name: Database and API (integration)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Start the stack and apply the migrations
+        run: scripts/dev-stack/stack.sh up
+
+      - name: Test
+        run: npm run test:integration
+
+      - name: Stop the stack
+        if: always()
+        run: scripts/dev-stack/stack.sh down
+
   gateway:
     name: Camera gateway (Python)
     runs-on: ubuntu-latest

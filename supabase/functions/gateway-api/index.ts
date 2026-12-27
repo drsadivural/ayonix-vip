@@ -327,6 +327,10 @@ Deno.serve(async (req) => {
   let uiUserIsPlatformAdmin = false;
   let uiUserIsAdmin = false;
   let uiUserIsOperator = false;
+  // The database as the signed-in person, for what must carry their name
+  // (the audit trail).
+  // deno-lint-ignore no-explicit-any
+  let uiUserDb: any = null;
   // The key of the licence this request runs under, for the engine.
   let licenceKey: string | null = null;
 
@@ -343,6 +347,7 @@ Deno.serve(async (req) => {
     if (authError || !user) {
       return err("Unauthorized — invalid token", 401);
     }
+    uiUserDb = userClient;
     // Resolve caller's tenant
     const { data: profile } = await sb
       .from("profiles")
@@ -2135,6 +2140,24 @@ Deno.serve(async (req) => {
       ]);
       if (hits.error) return err(hits.error.message, 500);
       const found = (hits.data ?? []) as { event_id: string; cosine: number }[];
+      // A search for a face is written to the company's audit trail under the
+      // searcher's name, here where the search runs, so that it is recorded
+      // however the API was called. What is recorded: the period, how close
+      // a likeness was asked for and how many events came back. Never the
+      // photo or the template. A search that cannot be recorded is not
+      // answered; a database from before the audit trail has no such
+      // function and answers as it always did.
+      if (uiUserDb) {
+        const { error: auditErr } = await uiUserDb.rpc("audit_log_action", {
+          p_tenant: ask.tenantId, p_action: "biometric.search", p_entity_type: "search", p_entity_id: null,
+          p_summary: "Search by photo",
+          p_details: { by: given ? "face" : "photo", results: found.length, since: ask.since, until: ask.until, closeness: ask.closeness },
+        });
+        if (auditErr && !["PGRST202", "42883"].includes(auditErr.code ?? "")) {
+          console.error("photo search not recorded:", auditErr.message);
+          return err("The search could not be recorded in the audit trail, so it was not run. Try again.", 500);
+        }
+      }
       const cov = (Array.isArray(coverage.data) ? coverage.data[0] : coverage.data) as { total?: number; indexed?: number } | null;
       let events: Record<string, unknown>[] = [];
       if (found.length) {

@@ -1,0 +1,79 @@
+# Deployment and upgrade
+
+The system runs on one Linux server with Docker Compose. The full guide,
+including the first installation, is
+[deploy/tencent/README.md](deploy/tencent/README.md). This page covers what
+the enterprise release adds and how to upgrade an existing server safely.
+
+Nothing here was run against a production server as part of this work. The
+upgrade was exercised on a local stack built from the same migrations and the
+same functions runtime.
+
+## Before you upgrade
+
+1. **Back up.** On the server:
+
+   ```bash
+   sudo ./server.sh backup
+   ```
+
+   It writes the database, sign-ins, stored files and engine data to
+   `backups/<timestamp>` and prints the path. Copy it off the server.
+
+2. **Know the way back.** `sudo ./server.sh rollback` returns the containers to
+   the previous release. The database keeps its schema: every migration in this
+   release only adds (tables, columns with defaults, functions, policies), so
+   the previous console and functions run against the upgraded database. To
+   return the data itself, use `sudo ./server.sh restore <backup dir>`.
+
+## Upgrade
+
+Deploy as usual (`deploy/tencent/deploy.sh`, or `server.sh pull` then
+`server.sh activate`). The deploy applies new migrations in order and stops if
+one fails.
+
+What the migrations do to an existing database:
+
+| Migration | Adds | Touches existing rows? |
+|---|---|---|
+| `20261229100000_enterprise_foundation` | roles, permission table, sites/buildings/floors, camera groups, site access, entitlements, `floor-plans` bucket | Adds nullable columns to `cameras` and `tenant_licenses`. No row is rewritten. |
+| `20261230100000_audit_trail` | hash-chained audit trail and triggers | No. |
+| `20261231100000_incidents` | incidents, evidence, reviews, `incident-evidence` bucket | No. |
+| `20270101100000_alert_rules` | rules, channels, outbox, in-app notifications | No. No rule exists until someone creates one, so behaviour is unchanged. |
+| `20270102100000_notify_dispatch` | sender trigger and schedule | No. |
+| `20270103100000_overview_investigation` | dashboard and investigation queries | No. |
+
+Existing users keep their role. Existing licences keep working: an
+`Enterprise` or `Local` key has every module.
+
+## After the upgrade
+
+- **Alert emails** need an email provider key. Set `RESEND_API_KEY` and
+  `NOTIFY_EMAIL_FROM` in the server's settings and restart the functions.
+  Without them, email messages are marked failed with that reason; webhooks
+  and Teams work without it.
+- **Webhooks to a private address** (a system on the same network) are refused
+  unless the host is listed in `NOTIFY_ALLOW_PRIVATE_HOSTS`.
+- `server.sh migrate` points the database at the sender
+  (`notify_dispatch_configure`). The Alert Rules page shows "sender not
+  configured" if that did not happen.
+- Check: sign in, open **Audit Trail** and run the integrity check; open
+  **Alert Rules → Channels** and send a test.
+
+## Exposure
+
+Only ports 80 and 443 are public. The database, the recognition engine and
+the internal services have no published port, and each deploy checks that
+from outside. Do not publish them.
+
+## Local stack for trying a release
+
+```bash
+scripts/dev-stack/stack.sh up          # database, sign-in, API, storage; all migrations
+scripts/dev-stack/stack.sh functions   # edge functions in the server's runtime
+scripts/dev-stack/console.sh           # console on http://127.0.0.1:5180
+npm run test:integration
+scripts/dev-stack/stack.sh down
+```
+
+Needs Docker. See [tests/integration/README.md](tests/integration/README.md).

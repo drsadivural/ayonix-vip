@@ -1,0 +1,161 @@
+# Implementation status
+
+One entry per module of the enterprise brief. Statuses: `NOT_STARTED`,
+`IN_PROGRESS`, `IMPLEMENTED` (built, not fully verified), `TESTING`,
+`VERIFIED` (built, automated tests pass, and seen working in the running
+application at desktop and phone size), `BLOCKED` (needs something this
+repository does not have). **Only `VERIFIED` counts as completed.**
+
+Everything here was verified on a local stack built from this repository's
+migrations and functions (real PostgreSQL, sign-in, API, storage and function
+runtime). Nothing was deployed, and nothing was run against production data.
+There is no recognition engine on that stack, so anything that needs live
+recognition was not exercised end to end.
+
+Last updated: 2026-12-27.
+
+## Summary
+
+| | Module | Status | Done |
+|---|---|---|---|
+| A | Security Dashboard | VERIFIED | 90% |
+| B | Live Monitoring | NOT_STARTED (existing page unchanged) | existing |
+| C | Video Playback | BLOCKED | 0% |
+| D | Visual Investigation | VERIFIED (identity); IMPLEMENTED (photo) | 80% |
+| E | Image Search | existing, now audited; see D | existing |
+| F | Enrollment and Watchlists | NOT_STARTED (existing pages unchanged) | existing |
+| G | Events | existing, unchanged | existing |
+| H | Alert Center | existing; "Create incident" added, VERIFIED | existing + |
+| I | Alert Rules | VERIFIED (delivery to a real endpoint not seen) | 85% |
+| J | Incident and Case Management | VERIFIED | 90% |
+| K | Maps and Floor Plans | VERIFIED (indoor); outdoor tiles not built | 80% |
+| L | Security Copilot | NOT_STARTED | 0% |
+| M | Reports and Analytics | NOT_STARTED (dashboard queries reusable) | 0% |
+| N | Camera Management | existing; site/building/floor and groups added | existing + |
+| O | Edge and Server Management | NOT_STARTED (existing Gateway page unchanged) | existing |
+| P | VMS Integrations | BLOCKED (ONVIF/RTSP exist) | existing |
+| Q | User Management | IMPLEMENTED (roles and site access on the server; role picker for new roles not added to the existing page) | 60% |
+| R | License Management | VERIFIED (server, generator); IMPLEMENTED (License page does not list modules yet) | 80% |
+| S | System Health | NOT_STARTED (gateway health card exists) | existing |
+| T | Settings and Audit Logs | Audit trail VERIFIED; Settings unchanged | 80% |
+| — | Foundations: tenancy, roles, sites, entitlements | VERIFIED | 95% |
+| — | Mobile shell (responsive layout) | VERIFIED; installable PWA not built | 60% |
+
+"existing" means the feature was in the application before this work and was
+left as it was; it was covered only by the existing test suite, which passes.
+
+---
+
+## Foundations: tenancy, roles, sites, licence entitlements
+- **Existing:** tenants, three roles, per-table row-level security, signed licences with a camera limit.
+- **Added:** eight roles and one permission table (`role_permissions`, `caller_can`, `my_permissions`); sites → buildings → floors; camera groups; per-site access for a user; editions and modules (`edition_modules`, `tenant_entitlements`, `require_module`); licence keys that carry add-ons, limits and a grace period.
+- **Status:** VERIFIED. **95%.**
+- **Files:** `supabase/migrations/20261229100000_enterprise_foundation.sql`, `src/contexts/AuthContext.tsx`, `src/hooks/useModules.ts`, `src/components/ModuleGate.tsx`, `supabase/functions/_shared/license.ts`, `supabase/functions/license-api/index.ts`, `scripts/generate-license.mjs`.
+- **Database:** new tables `sites`, `buildings`, `floors`, `camera_groups`, `camera_group_members`, `user_site_access`; nullable columns on `cameras`, `gateways`, `tenant_licenses`; bucket `floor-plans`.
+- **Tests:** `tests/integration/foundation.itest.ts` (21), `src/test/licence-entitlements.test.ts` (5). All pass.
+- **Known issues:** user and edge-device limits are in the key but not enforced. MFA and SSO not configured.
+- **Next:** enforce the remaining limits; add the new roles to the User Management role picker.
+
+## A. Security Dashboard
+- **Existing:** a dashboard that counted in the browser with four queries; two tiles were mislabelled; no filters.
+- **Added:** every figure from one server query (`security_overview`) for a chosen site, building, floor, camera group and period, kept in the address; eight tiles each linking to its detail page; events chart by hour or day; busiest cameras; loading, error and stale states. The status strip, gateway card, live activity and quick actions were kept.
+- **Status:** VERIFIED. **90%.**
+- **Files:** `src/pages/Dashboard.tsx`, `src/components/dashboard/*`, `supabase/migrations/20270103100000_overview_investigation.sql`.
+- **Tests:** `tests/integration/overview-investigation.itest.ts`; `src/test/dashboard-*.test.ts(x)` (34) plus the existing dashboard tests. Five figures cross-checked against SQL.
+- **Known issues:** edge-device and incident tiles narrow by site only (labelled as such). Grace/expired licence states and the "could not refresh" banner are unit-tested only. Arabic not checked in a browser for this page.
+- **Next:** link gateways to buildings so every tile can narrow the same way.
+
+## B. Live Monitoring
+- **Existing:** live view page with camera tiles.
+- **Status:** NOT_STARTED. Saved layouts, large grids, drag and drop, and rendering only tiles in view are not built.
+- **Next:** first item of the next stage in `IMPLEMENTATION_PLAN.md`.
+
+## C. Video Playback
+- **Status:** BLOCKED.
+- **Blocker:** the system stores events and snapshots, not continuous video. Playback needs a recorder or a VMS that keeps footage, and its API. None is in this repository or reachable from the development environment.
+
+## D. Visual Investigation / E. Image Search
+- **Existing:** Event History's "search by photo" and rescan, through the gateway API and the existing engine.
+- **Added:** an Investigation page with the workflow search → review → evidence → confirm or reject → add to case → export; search by enrolled person on the server (`investigation_person_events`) with period, site, group, cameras and minimum score; list, timeline and by-camera views; human review; add to a new or existing incident; CSV export; cancel a running search. Photo search reuses the existing client and engine. Every search is recorded in the audit trail: identity searches in the database, photo searches in the gateway API.
+- **Status:** identity search VERIFIED; photo search IMPLEMENTED (only the "engine not reachable" state could be seen locally). **80%.**
+- **Files:** `src/pages/InvestigationPage.tsx`, `src/components/investigation/*`, `supabase/migrations/20270103100000_overview_investigation.sql`, `20270104100000_investigation_rescan_score.sql`, `supabase/functions/gateway-api/index.ts`.
+- **Tests:** integration (9); `src/test/investigation-*.test.ts(x)` (30).
+- **Known issues:** photo-mode filters apply in the browser after the search; period is 24 h / 7 d / 30 d / all; a cancelled identity search may already have been recorded; thumbnails not seen with real photos.
+- **External dependency:** a running recognition engine to verify photo search.
+- **Wording:** scores are "similarity score", never a probability; results are "potential match, unverified" until a person confirms.
+
+## H. Alert Center
+- **Existing:** alert inbox with acknowledge, assign, resolve.
+- **Added:** "Create incident" on an alert (links the alert and its event); alert actions now follow the permission table.
+- **Status:** the addition is VERIFIED. Existing behaviour unchanged.
+
+## I. Alert Rules
+- **Existing:** none (alerts were raised by fixed logic).
+- **Added:** rule engine in the database (twelve triggers, conditions, schedule with time zone, scope, priority, actions, cooldown, hourly ceiling, escalation, one firing per event); notification channels (email, webhook, Microsoft Teams) with write-only secrets; outbox with retry and backoff; a sender function with signing and address checks; in-app notifications and a bell; simulation against past events that sends nothing; actions on other systems held until a person confirms the match.
+- **Status:** VERIFIED for rules, simulation, channels, the outbox and the bell. A delivery that *succeeds* at a real endpoint has not been seen. **85%.**
+- **Files:** `supabase/migrations/20270101100000_alert_rules.sql`, `20270102100000_notify_dispatch.sql`, `supabase/functions/notify-dispatch/`, `supabase/functions/_shared/notify.ts`, `src/pages/AlertRulesPage.tsx`, `src/components/alert-rules/*`, `src/components/NotificationBell.tsx`.
+- **Tests:** integration `alert-rules` (23), `notify-dispatch` (4), `notify-e2e` (2, run when the function runtime is up); unit `notify-sender` (18), `alert-rules-*` (39).
+- **Known issues:** only the webhook channel and the watchlist trigger were driven in a browser; simulation covers five of twelve triggers; server-written message text is English only; a signing secret can be replaced but not cleared; push notifications, VMS events and MQTT actions are not built.
+- **External dependencies:** an email provider key (`RESEND_API_KEY`) for email; a reachable endpoint for webhook or Teams.
+
+## J. Incident and Case Management
+- **Existing:** none.
+- **Added:** incidents with numbers, eight statuses and fixed transitions, priority, assignment, comments, activity history, links to events and alerts with a snapshot, evidence files with SHA-256, human review of matches, export as JSON, timeline CSV and a print-ready report; all changes audited.
+- **Status:** VERIFIED. **90%.**
+- **Files:** `supabase/migrations/20261231100000_incidents.sql`, `20270105100000_incident_export_reviews.sql`, `src/pages/IncidentsPage.tsx`, `src/components/incidents/*`, `src/components/alerts/AlertDetail.tsx`.
+- **Database:** `incidents`, `incident_links`, `incident_evidence`, `incident_activity`, `event_reviews`; bucket `incident-evidence`.
+- **Tests:** integration `audit-incidents` (18); unit `incidents-*` (40).
+- **Known issues:** no filter for unassigned and no total count in the list; no screen to link more events to an existing incident; PDF is the browser's print-to-PDF; large evidence files are hashed in memory (tested with a small file only); no retention policy.
+
+## K. Maps and Floor Plans
+- **Existing:** none.
+- **Added:** site tree with buildings and floors; floor plan upload; cameras placed by drag (mouse and touch) with status colours and an editable field of view; alert and incident badges; a self-drawn site overview from coordinates; camera groups; per-user site access.
+- **Status:** VERIFIED for indoor plans. **80%.**
+- **Files:** `src/pages/SitesPage.tsx`, `src/components/sites/*`.
+- **Tests:** integration (foundation); unit `sites-*` (42).
+- **Known issues:** no outdoor tile map (deliberately: it must work with no internet; an OpenStreetMap layer is an optional later step); "replace plan" and "remove plan" are built but were not driven in a browser; the site licence limit path is unit-tested only.
+
+## L. Security Copilot
+- **Status:** NOT_STARTED.
+- **Plan:** a provider-independent tool-calling layer over the existing queries (overview, incidents, investigation, audit), running as the signed-in user so permissions and tenant isolation hold, with redaction, no images or templates sent out, and every question audited (`copilot.query` is already an accepted audit action).
+- **External dependency:** a model provider key to verify it.
+
+## M. Reports and Analytics
+- **Status:** NOT_STARTED. The dashboard query can feed scheduled summaries.
+
+## N. Camera Management / O. Edge and Server Management / S. System Health
+- **Existing:** camera pages, gateway pairing and the gateway page, gateway health on the dashboard.
+- **Added:** cameras carry site, building, floor, plan position and groups; rules can fire on camera, device and engine going offline.
+- **Status:** fleet page, remote actions and a health page are NOT_STARTED.
+
+## P. VMS Integrations
+- **Existing:** ONVIF discovery and RTSP through the gateway; outbound webhooks (module I).
+- **Status:** BLOCKED for Nx Witness, Milestone and Genetec.
+- **Blocker:** each needs the vendor's SDK or API licence and a test system. No connector is shown in the console, so nothing appears operational that has not been tested. MQTT is not built.
+
+## Q. User Management
+- **Existing:** user list, invite, three roles.
+- **Added (server):** eight roles, permission table, site access (managed on the Sites page).
+- **Status:** IMPLEMENTED. The existing User Management page still offers the original roles; the new ones can be assigned on the server but not yet from that page. MFA and SSO: not configured. **60%.**
+
+## R. License Management
+- **Existing:** signed licences, activation, camera limit.
+- **Added:** editions, add-on modules, limits, grace period, server-side enforcement, generator options.
+- **Status:** server and generator VERIFIED (a development-signed key was activated through the real licence service). The License page shows the edition but not the module list yet. **80%.**
+- **Matrix:** `docs/LICENSE_EDITIONS.md`.
+
+## T. Settings and Audit Logs
+- **Added:** append-only, hash-chained audit trail with a verification function; an Audit Trail page with filters, details, integrity check and export.
+- **Status:** audit trail VERIFIED. Settings unchanged. **80%.**
+- **Files:** `supabase/migrations/20261230100000_audit_trail.sql`, `src/pages/AuditTrailPage.tsx`, `src/components/audit/*`.
+- **Tests:** integration (in `audit-incidents`); unit `audit-trail-*` (18).
+- **Known issues:** the "who" filter lists actors from the newest 1,000 entries; no off-site anchoring of the head hash; no retention policy.
+
+## Mobile
+- **Added:** the side menu is a drawer on small screens; all new pages were checked at 390 px with no page overflow.
+- **Status:** responsive shell VERIFIED. An installable app (manifest, service worker, offline, push) is NOT_STARTED.
+- **Known issue:** the existing Event History page is 4 px wider than a 390 px screen.
+
+## Performance
+- **Status:** NOT_STARTED. No performance target is claimed. No benchmark was run: there is no engine or representative data in the development environment. Recognition thresholds, preprocessing and template format were not touched.
+- **Measured:** the console's first download is 1,024 kB (307 kB compressed), 12 kB more than before this work.

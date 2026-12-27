@@ -1,29 +1,31 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant } from "@/contexts/TenantContext";
 import { useI18n } from "@/contexts/I18nContext";
 import { useSettings } from "@/stores/settingsStore";
-import { useNavigate } from "react-router-dom";
-import {
-  Activity, Camera, ScanFace, ShieldCheck, AlertTriangle,
-  Users, Zap, Video, UserPlus, Download, Upload, Eye, Key, Building2,
-} from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { AlertTriangle, Users, Zap, Video, UserPlus, Key, Building2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { useLicense } from "@/contexts/LicenseContext";
-import { scaledPx } from "@/lib/typography";
 import { getCachedProvider, whenProviderKnown } from "@/lib/preloader";
 import { engineDescription } from "@/lib/engineInfo";
 import { GatewayHealth } from "@/components/dashboard/GatewayHealth";
 import { EventFaceDialog } from "@/components/events/EventFaceDialog";
 import { EventThumb } from "@/components/events/EventThumb";
 import { useLiveActivity } from "@/hooks/useLiveActivity";
-import { useMatchHours, useRefreshSignal } from "@/hooks/useMatchHours";
-import { MatchHourTooltip } from "@/components/dashboard/MatchHourTooltip";
+import { useRefreshSignal } from "@/hooks/useMatchHours";
+import { rangeLabel } from "@/lib/dateRange";
+import { useOverview, usePlaces, useScopeCameras } from "@/components/dashboard/data";
+import { hasPlace, parseFilters, writeFilters, type DashboardFilters } from "@/components/dashboard/present";
+import { useDashboardText } from "@/components/dashboard/strings";
+import { FilterBar } from "@/components/dashboard/FilterBar";
+import { OverviewTiles } from "@/components/dashboard/OverviewTiles";
+import { EventsChart } from "@/components/dashboard/EventsChart";
+import { BusiestCameras } from "@/components/dashboard/BusiestCameras";
 import type { RealEvent } from "@/hooks/useEventHistory";
 
 /** Face, time, who, camera, confidence, type. */
@@ -46,17 +48,10 @@ function saveMatchedOnly(on: boolean): void {
   }
 }
 
-interface KPI {
-  label: string;
-  value: string | number;
-  icon: React.ElementType;
-  sub: string;
-  color?: string;
-}
-
 const Dashboard = () => {
   const { t } = useI18n();
-  const { user, isTrial } = useAuth();
+  const text = useDashboardText();
+  const { isTrial } = useAuth();
   const { currentTenant } = useTenant();
   const tenantId = currentTenant?.id ?? "";
   const { settings } = useSettings();
@@ -86,10 +81,6 @@ const Dashboard = () => {
     return () => { live = false; };
   }, []);
 
-  const [enrolled, setEnrolled] = useState<number | null>(null);
-  const [cameras, setCameras] = useState<number | null>(null);
-  const [matchesToday, setMatchesToday] = useState<number | null>(null);
-  const [unknownToday, setUnknownToday] = useState<number | null>(null);
   // The latest events with their faces, live; a click shows one large (by
   // id, so events arriving at the top do not swap it for another). With
   // "Matched only", the latest matches.
@@ -97,61 +88,34 @@ const Dashboard = () => {
   const activity = useLiveActivity(undefined, { matchedOnly });
   const [viewingId, setViewingId] = useState<string | null>(null);
   const viewingIndex = viewingId ? activity.events.findIndex((e) => e.id === viewingId) : -1;
-  // The numbers below are read again every minute, and as new events come in.
+
+  // Where and when the figures are for: in the address, so a view can be shared and survives a reload.
+  const [params, setParams] = useSearchParams();
+  const filters = useMemo(() => parseFilters(params), [params]);
+  const setFilters = (next: DashboardFilters) => setParams((current) => writeFilters(current, next), { replace: true });
+  const places = usePlaces();
+  const overview = useOverview(filters);
+  const scopeCameras = useScopeCameras(filters);
+  // Read again every minute, and as new events come in.
   const refresh = useRefreshSignal(activity.events[0]?.id);
-  const hours = useMatchHours(tenantId, refresh);
-
+  const refetchOverview = overview.refetch;
   useEffect(() => {
-    if (!tenantId) return;
+    if (refresh > 0) void refetchOverview();
+  }, [refresh, refetchOverview]);
 
-    const fetchData = async () => {
-      // Enrolled count (RLS enforces tenant scoping)
-      const { count: pCount } = await supabase
-        .from("persons")
-        .select("*", { count: "exact", head: true })
-        .eq("tenant_id", tenantId);
-      setEnrolled(pCount ?? 0);
+  // Figures are shown only when they are the database's answer: after a
+  // failure with nothing received for this place and period, none are.
+  const failed = overview.isError && (overview.isPlaceholderData || !overview.data);
+  const figures = failed ? undefined : overview.data;
+  const dimmed = !failed && overview.isPlaceholderData;
+  const stale = overview.isError && !failed;
+  const errorMessage = overview.error instanceof Error ? overview.error.message : "";
+  const periodLabel = filters.period === "custom" && filters.from && filters.to
+    ? rangeLabel({ from: filters.from, to: filters.to })
+    : text(`period.${filters.period}`);
 
-      // Camera count
-      const { count: cCount } = await supabase
-        .from("cameras")
-        .select("*", { count: "exact", head: true })
-        .eq("tenant_id", tenantId);
-      setCameras(cCount ?? 0);
-
-      // Today's matches
-      const todayStart = new Date();
-      todayStart.setHours(0, 0, 0, 0);
-      const { count: mCount } = await supabase
-        .from("verification_logs")
-        .select("*", { count: "exact", head: true })
-        .eq("tenant_id", tenantId)
-        .eq("matched", true)
-        .gte("created_at", todayStart.toISOString());
-      setMatchesToday(mCount ?? 0);
-
-      // Today's unknowns
-      const { count: uCount } = await supabase
-        .from("verification_logs")
-        .select("*", { count: "exact", head: true })
-        .eq("tenant_id", tenantId)
-        .eq("matched", false)
-        .gte("created_at", todayStart.toISOString());
-      setUnknownToday(uCount ?? 0);
-    };
-    fetchData();
-  }, [tenantId, refresh]);
-
-  const recognitionState = !settings.recognitionEnabled
-    ? t("common.disabled")
-    : t("common.active");
-
-  const kpis: KPI[] = [
-    { label: t("dashboard.totalCameras"), value: enrolled ?? "—", icon: Users, sub: t("enrollment.registeredIdentities") },
-    { label: t("dashboard.camerasOnline"), value: cameras ?? "—", icon: Camera, sub: t("cameras.title") },
-    { label: t("dashboard.matchesToday"), value: matchesToday ?? "—", icon: ShieldCheck, sub: t("verification.match"), color: "text-success" },
-    { label: t("dashboard.unknown"), value: unknownToday ?? "—", icon: AlertTriangle, sub: t("dashboard.unknown"), color: "text-warning" },
-  ];
+  const recognitionOn = !!settings.recognitionEnabled;
+  const recognitionState = recognitionOn ? t("common.active") : t("common.disabled");
 
   return (
     <div className="space-y-8">
@@ -192,10 +156,10 @@ const Dashboard = () => {
       {/* System Status */}
       <div className="glass-card rounded p-5 flex items-center justify-between flex-wrap gap-4">
         <div className="flex items-center gap-4">
-          <div className={`w-3 h-3 rounded-full ${recognitionState === "Running" ? "bg-success animate-pulse" : "bg-muted-foreground"}`} />
+          <div className={`w-3 h-3 rounded-full ${recognitionOn ? "bg-success animate-pulse" : "bg-muted-foreground"}`} />
           <div>
-            <p className="text-sm text-foreground">Recognition: <span className="text-primary">{recognitionState}</span></p>
-            <p className="text-10 text-muted-foreground tracking-wide">Threshold: {settings.matchThreshold} · FPS: {settings.recognitionFps}</p>
+            <p className="text-sm text-foreground">{text("recognition")}: <span className="text-primary">{recognitionState}</span></p>
+            <p className="text-10 text-muted-foreground tracking-wide">{text("threshold")}: {settings.matchThreshold} · {text("fps")}: {settings.recognitionFps}</p>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -204,72 +168,77 @@ const Dashboard = () => {
         </div>
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {kpis.map((kpi, i) => (
-          <div key={kpi.label} className="stat-card opacity-0 animate-fade-in" style={{ animationDelay: `${i * 80}ms` }}>
-            <div className="flex items-center justify-between mb-4">
-              <kpi.icon className={`w-5 h-5 ${kpi.color || "text-muted-foreground"}`} strokeWidth={1.5} />
+      {/* Where and when the figures below are for */}
+      <FilterBar
+        filters={filters}
+        places={places.data}
+        onChange={setFilters}
+        covered={figures ? { since: figures.since, until: figures.until } : null}
+      />
+
+      {failed ? (
+        <div role="alert" className="rounded border border-destructive/40 bg-destructive/10 p-5 flex items-center justify-between flex-wrap gap-4" data-testid="dashboard-error">
+          <div className="flex items-start gap-3 min-w-0">
+            <AlertTriangle className="w-5 h-5 text-destructive flex-shrink-0 mt-0.5" strokeWidth={1.5} aria-hidden />
+            <div className="min-w-0">
+              <p className="text-sm text-foreground font-medium">{text("errorTitle")}</p>
+              <p className="text-xs text-muted-foreground mt-1 break-words">{text("errorText", { error: errorMessage })}</p>
             </div>
-            {kpi.value === "—" ? (
-              <Skeleton className="h-8 w-16" />
-            ) : (
-              <p className="text-3xl font-display text-foreground">{kpi.value}</p>
-            )}
-            <p className="text-10 text-muted-foreground mt-2 tracking-wide uppercase">{kpi.sub}</p>
-            <p className="text-xs text-muted-foreground mt-1">{kpi.label}</p>
           </div>
-        ))}
-      </div>
+          <Button variant="outline" size="sm" className="gap-2 h-10" disabled={overview.isFetching} onClick={() => void overview.refetch()} data-testid="dashboard-retry">
+            <RefreshCw className={`w-3.5 h-3.5 ${overview.isFetching ? "animate-spin" : ""}`} aria-hidden />
+            {text("retry")}
+          </Button>
+        </div>
+      ) : (
+        <>
+          {stale && figures && (
+            <div role="status" className="rounded border border-warning/40 bg-warning/10 px-4 py-3 flex items-center justify-between flex-wrap gap-3" data-testid="dashboard-stale">
+              <p className="text-xs text-foreground break-words min-w-0">{text("stale", { time: text.clock(overview.dataUpdatedAt), error: errorMessage })}</p>
+              <Button variant="outline" size="sm" className="gap-2 h-10" disabled={overview.isFetching} onClick={() => void overview.refetch()}>
+                <RefreshCw className={`w-3.5 h-3.5 ${overview.isFetching ? "animate-spin" : ""}`} aria-hidden />
+                {text("retry")}
+              </Button>
+            </div>
+          )}
+
+          {/* Every figure is security_overview's, for the place and period chosen */}
+          <OverviewTiles overview={figures} filters={filters} periodLabel={periodLabel} dimmed={dimmed} />
+
+          {/* Above the cards that follow: the chart's tooltip hangs below its card. */}
+          <div className="relative z-20 grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="relative z-10 lg:col-span-2 min-w-0">
+              <EventsChart
+                overview={figures}
+                tenantId={tenantId}
+                periodLabel={periodLabel}
+                cameraIds={hasPlace(filters) ? scopeCameras : undefined}
+                dimmed={dimmed}
+              />
+            </div>
+            <div className="min-w-0">
+              <BusiestCameras overview={figures} periodLabel={periodLabel} dimmed={dimmed} />
+            </div>
+          </div>
+        </>
+      )}
 
       {/* The gateways: processor, memory, GPU, disk and temperature */}
       <GatewayHealth />
 
-      {/* Chart + Quick Actions */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Chart */}
-        <div className="lg:col-span-2 glass-card rounded p-6">
-          <h2 className="text-lg font-display text-foreground mb-4">{t("dashboard.matchesToday")}</h2>
-          {hours ? (
-            <ResponsiveContainer width="100%" height={200}>
-              <AreaChart data={hours}>
-                <defs>
-                  <linearGradient id="matchGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <XAxis dataKey="time" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: scaledPx(10) }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
-                <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: scaledPx(10) }} axisLine={false} tickLine={false} allowDecimals={false} />
-                <Tooltip
-                  content={<MatchHourTooltip tenantId={tenantId} />}
-                  isAnimationActive={false}
-                  allowEscapeViewBox={{ x: false, y: true }}
-                  wrapperStyle={{ zIndex: 30, outline: "none" }}
-                  cursor={{ stroke: "hsl(var(--border))" }}
-                />
-                <Area type="monotone" dataKey="matches" stroke="hsl(var(--primary))" fill="url(#matchGrad)" strokeWidth={2} />
-              </AreaChart>
-            </ResponsiveContainer>
-          ) : (
-            <div className="h-[200px] flex items-center justify-center text-muted-foreground text-sm">{t("common.noData")}</div>
-          )}
-        </div>
-
-        {/* Quick Actions */}
-        <div className="glass-card rounded p-6 space-y-4">
-          <h2 className="text-lg font-display text-foreground">{t("common.actions")}</h2>
-          <div className="space-y-2">
-            <Button variant="outline" className="w-full justify-start gap-3 text-sm" onClick={() => navigate("/verification")}>
-              <Video className="w-4 h-4" /> {t("verification.title")}
-            </Button>
-            <Button variant="outline" className="w-full justify-start gap-3 text-sm" onClick={() => navigate("/enrollment")}>
-              <UserPlus className="w-4 h-4" /> {t("enrollment.enrollPerson")}
-            </Button>
-            <Button variant="outline" className="w-full justify-start gap-3 text-sm" onClick={() => navigate("/users")}>
-              <Users className="w-4 h-4" /> {t("nav.userManagement")}
-            </Button>
-          </div>
+      {/* Quick Actions */}
+      <div className="glass-card rounded p-4 sm:p-6 space-y-4">
+        <h2 className="text-lg font-display text-foreground">{t("common.actions")}</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <Button variant="outline" className="w-full justify-start gap-3 text-sm h-10" onClick={() => navigate("/verification")}>
+            <Video className="w-4 h-4" /> {t("verification.title")}
+          </Button>
+          <Button variant="outline" className="w-full justify-start gap-3 text-sm h-10" onClick={() => navigate("/enrollment")}>
+            <UserPlus className="w-4 h-4" /> {t("enrollment.enrollPerson")}
+          </Button>
+          <Button variant="outline" className="w-full justify-start gap-3 text-sm h-10" onClick={() => navigate("/users")}>
+            <Users className="w-4 h-4" /> {t("nav.userManagement")}
+          </Button>
         </div>
       </div>
 

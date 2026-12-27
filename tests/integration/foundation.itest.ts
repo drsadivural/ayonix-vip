@@ -108,6 +108,28 @@ describe("placing cameras", () => {
     const bad = await a.admin.client.from("cameras").update({ floor_id: floor.id, map_x: 1.4 }).eq("id", cam).select();
     expect(bad.error?.code).toBe("23514");
   });
+
+  it("deleting a building, or a site, with cameras on its floors takes the cameras off it and keeps them", async () => {
+    const mk = async (table: string, row: Record<string, unknown>) =>
+      ((await must(a.admin.client.from(table).insert({ tenant_id: a.tenantId, ...row }).select("id").single())) as { id: string }).id;
+    const where = async (cam: string) => must(a.admin.client.from("cameras").select("site_id, building_id, floor_id, map_x").eq("id", cam).single());
+    const site = await mk("sites", { name: "Depot" });
+    const building = await mk("buildings", { site_id: site, name: "Shed" });
+    const floor = await mk("floors", { building_id: building, name: "G", level: 0 });
+    const cam = await addCamera(a, "Shed door");
+    await must(a.admin.client.from("cameras").update({ floor_id: floor, map_x: 0.5, map_y: 0.5 }).eq("id", cam).select());
+    await must(a.admin.client.from("buildings").delete().eq("id", building).select());
+    expect(await where(cam)).toEqual({ site_id: site, building_id: null, floor_id: null, map_x: null });
+
+    const b2 = await mk("buildings", { site_id: site, name: "Office" });
+    const f2 = await mk("floors", { building_id: b2, name: "1", level: 1 });
+    await must(a.admin.client.from("cameras").update({ floor_id: f2, map_x: 0.1, map_y: 0.1 }).eq("id", cam).select());
+    await must(a.admin.client.from("sites").delete().eq("id", site).select());
+    expect(await where(cam)).toEqual({ site_id: null, building_id: null, floor_id: null, map_x: null });
+    // A floor that never existed is still refused.
+    const ghost = await a.admin.client.from("cameras").update({ floor_id: "00000000-0000-4000-8000-000000000000" }).eq("id", cam).select();
+    expect(ghost.error).toBeTruthy();
+  });
 });
 
 describe("people limited to sites", () => {

@@ -13,15 +13,40 @@ import { HOUR_MS, hourLabel, type MatchHour } from "@/lib/matchHours";
 
 export const HOUR_FACES = 6;
 
-/** The hour's latest matches, newest first, with photo links that work now. */
-export async function hourMatches(tenantId: string, start: number, limit = HOUR_FACES): Promise<RealEvent[]> {
-  const { data, error } = await supabase
+/**
+ * What the chart hands the tooltip: an hour of Matches Today, or a bucket of
+ * the dashboard's events chart, which may be a day and names itself.
+ */
+export type TooltipBucket = MatchHour & {
+  /** When it ends (ms); an hour after it starts when not given. */
+  end?: number;
+  /** Its name, instead of "23:00 – 00:00". */
+  title?: string;
+  /** A line under the count (the events that were not matches). */
+  detail?: string;
+};
+
+/**
+ * The hour's latest matches, newest first, with photo links that work now.
+ * `end` when it is not an hour; `cameraIds` when only those cameras' matches
+ * are wanted (none of them: none).
+ */
+export async function hourMatches(
+  tenantId: string,
+  start: number,
+  limit = HOUR_FACES,
+  opts: { end?: number; cameraIds?: string[] } = {},
+): Promise<RealEvent[]> {
+  if (opts.cameraIds && opts.cameraIds.length === 0) return [];
+  let query = supabase
     .from("verification_logs")
     .select(EVENT_SELECT)
     .eq("tenant_id", tenantId)
     .eq("matched", true)
     .gte("created_at", new Date(start).toISOString())
-    .lt("created_at", new Date(start + HOUR_MS).toISOString())
+    .lt("created_at", new Date(opts.end ?? start + HOUR_MS).toISOString());
+  if (opts.cameraIds) query = query.in("camera_id", opts.cameraIds);
+  const { data, error } = await query
     .order("created_at", { ascending: false })
     .limit(limit);
   if (error) throw new Error(error.message);
@@ -29,14 +54,18 @@ export async function hourMatches(tenantId: string, start: number, limit = HOUR_
 }
 
 const clock = (at: string) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const moment = (at: string) =>
+  new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
-function HourFaces({ tenantId, hour }: { tenantId: string; hour: MatchHour }) {
+function HourFaces({ tenantId, hour, cameraIds }: { tenantId: string; hour: TooltipBucket; cameraIds?: string[] }) {
   const { t } = useI18n();
   const { data, isPending, isError } = useQuery({
-    queryKey: ["match-hour-faces", tenantId, hour.start, hour.matches],
-    queryFn: () => hourMatches(tenantId, hour.start),
+    queryKey: ["match-hour-faces", tenantId, hour.start, hour.end ?? null, hour.matches, cameraIds ?? null],
+    queryFn: () => hourMatches(tenantId, hour.start, HOUR_FACES, { end: hour.end, cameraIds }),
     staleTime: 60_000,
   });
+  // Longer than an hour: the day says which day each was.
+  const when = (hour.end ?? hour.start + HOUR_MS) - hour.start > HOUR_MS ? moment : clock;
   if (isPending) {
     return (
       <div className="mt-2 grid grid-cols-3 gap-2" aria-hidden>
@@ -57,7 +86,7 @@ function HourFaces({ tenantId, hour }: { tenantId: string; hour: MatchHour }) {
             <span className="text-xs leading-tight text-foreground truncate max-w-[5.5rem]">
               {e.personName ?? t("dashboard.removedPerson")}
             </span>
-            <span className="text-xs leading-tight text-muted-foreground tabular-nums">{clock(e.timestamp)}</span>
+            <span className="text-xs leading-tight text-muted-foreground tabular-nums">{when(e.timestamp)}</span>
           </li>
         ))}
       </ul>
@@ -68,15 +97,22 @@ function HourFaces({ tenantId, hour }: { tenantId: string; hour: MatchHour }) {
   );
 }
 
-/** Recharts hands it the hour pointed at (`payload`), and whether one is (`active`). */
+/**
+ * Recharts hands it the hour pointed at (`payload`), and whether one is
+ * (`active`). `cameraIds`: the faces of those cameras only; null while the
+ * cameras of a chosen place are not known, when no faces are shown rather
+ * than another place's.
+ */
 export function MatchHourTooltip({
   active,
   payload,
   tenantId,
+  cameraIds,
 }: {
   active?: boolean;
-  payload?: { payload?: MatchHour }[];
+  payload?: { payload?: TooltipBucket }[];
   tenantId: string;
+  cameraIds?: string[] | null;
 }) {
   const { t } = useI18n();
   const hour = active ? payload?.[0]?.payload : undefined;
@@ -84,10 +120,11 @@ export function MatchHourTooltip({
   return (
     <div className="rounded border border-border bg-card p-3 shadow-lg min-w-[11rem] max-w-[20rem]" data-testid="match-hour-tooltip">
       <p className="text-xs text-muted-foreground tabular-nums">
-        {hour.time} – {hourLabel(hour.start + HOUR_MS)}
+        {hour.title ?? `${hour.time} – ${hourLabel(hour.start + HOUR_MS)}`}
       </p>
       <p className="text-sm font-medium text-foreground">{t("dashboard.matchesInHour").replace("{n}", String(hour.matches))}</p>
-      {hour.matches > 0 && <HourFaces tenantId={tenantId} hour={hour} />}
+      {hour.detail && <p className="text-xs text-muted-foreground">{hour.detail}</p>}
+      {hour.matches > 0 && cameraIds !== null && <HourFaces tenantId={tenantId} hour={hour} cameraIds={cameraIds} />}
     </div>
   );
 }

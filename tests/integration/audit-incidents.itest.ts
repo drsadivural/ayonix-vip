@@ -227,6 +227,18 @@ describe("incidents", () => {
     expect(trail).toEqual([{ action: "evidence.exported", actor_id: investigator.id }]);
   });
 
+  it("an export says how each linked match stands now, not only how it stood when linked", async () => {
+    type Doc = { reviews: Row[] };
+    await rpc(operator, "event_review_set", { p_event: event, p_status: null });
+    expect((await rpc<Doc>(investigator, "incident_export", { p_incident: incident.id })).reviews).toEqual([]);
+    await rpc(investigator, "event_review_set", { p_event: event, p_status: "rejected", p_note: "a different person" });
+    const doc = await rpc<Doc>(investigator, "incident_export", { p_incident: incident.id });
+    expect(doc.reviews).toHaveLength(1);
+    expect(doc.reviews[0]).toMatchObject({ event_id: event, status: "rejected", note: "a different person" });
+    expect(doc.reviews[0].reviewer_name).toBeTruthy();
+    await rpc(operator, "event_review_set", { p_event: event, p_status: null });
+  });
+
   it("lists with filters and counts, and summarises", async () => {
     const all = await rpc<Row[]>(viewer, "incident_list", { p_tenant: a.tenantId });
     expect(all.length).toBeGreaterThanOrEqual(2);

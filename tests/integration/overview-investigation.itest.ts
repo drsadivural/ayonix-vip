@@ -162,6 +162,20 @@ describe("the dashboard's figures", () => {
       expect(seen.map((r) => r.site_name)).toEqual(["North", "North"]);
       void operator;
     });
+
+    it("a sighting found by a rescan shows the rescan's score for that person, not the event's own", async () => {
+      // An event that recognised nobody when recorded (0.2), which a later
+      // rescan tied to this person with 0.77.
+      const p = await addPerson(c, "Rescanned");
+      const unknown = await event(c, gate, null, 0.2, ago(3));
+      await must(service.from("event_faces").insert({
+        event_id: unknown, tenant_id: c.tenantId, missing: "no_photo", rematch_person_id: p, rematch_confidence: 0.77, rematched_at: new Date().toISOString(),
+      }).select());
+      const rows = await rpc<Row[]>(c.admin, "investigation_person_events", { p_tenant: c.tenantId, p_person: p });
+      expect(rows.map((r) => [r.event_id, r.via])).toEqual([[unknown, "rescan"]]);
+      expect(rows[0].similarity).toBeCloseTo(0.77, 2);
+      expect(await rpc<Row[]>(c.admin, "investigation_person_events", { p_tenant: c.tenantId, p_person: p, p_min_similarity: 0.8 })).toEqual([]);
+    });
   });
 
   describe("acting on alerts", () => {

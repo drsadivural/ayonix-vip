@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, lazy, Suspense } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useNavigate } from "react-router-dom";
 import { useI18n } from "@/contexts/I18nContext";
@@ -7,6 +7,10 @@ import { useMobileNav } from "@/hooks/useMobileNav";
 import { ChangePasswordDialog } from "@/components/ChangePasswordDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { MatchAlertsBell } from "@/components/MatchAlertsBell";
+
+// Loaded after the page: the bell's own text in five languages is not part
+// of the first download.
+const NotificationBell = lazy(() => import("@/components/NotificationBell").then((m) => ({ default: m.NotificationBell })));
 
 export function TopBar() {
   const { user, currentRole, logout } = useAuth();
@@ -32,6 +36,7 @@ export function TopBar() {
       </button>
       <div className="flex items-center gap-4 md:gap-6">
         <MatchAlertsBell />
+        <Suspense fallback={null}><NotificationBell /></Suspense>
         <ThemeToggle />
         <span className="hidden sm:inline text-10 text-muted-foreground tracking-widest uppercase">{currentRole.replace("_", " ")}</span>
 

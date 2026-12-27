@@ -58,10 +58,13 @@ await must(c.admin.client.from("alert_rules").insert([
     schedule: { timezone: "Asia/Tokyo", windows: [{ days: [1, 2, 3, 4, 5], from: "19:00", to: "07:00" }] }, actions: [{ type: "notify" }] },
 ]).select());
 
+// A gateway writes the camera's name into each event, and the console's
+// lists read it from there.
+const camName = new Map<string, string>([[cams.gate, "Main gate"], [cams.lobby, "Lobby"], [cams.lift, "Lift hall"], [cams.dock, "Loading dock"], [cams.yard, "Yard"]]);
 const ev = async (camera: string, person: string | null, confidence: number, min: number, quality = 0.8) =>
   ((await must(service.from("verification_logs").insert({
     tenant_id: t, camera_id: camera, person_id: person, mode: "identify", matched: person !== null, confidence,
-    metadata: { quality }, created_at: ago(min),
+    metadata: { quality, camera_name: camName.get(camera) }, created_at: ago(min),
   }).select("id").single())) as { id: string }).id;
 for (let i = 0; i < 40; i++) {
   const cam = [cams.gate, cams.lobby, cams.lift, cams.dock][i % 4];

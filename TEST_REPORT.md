@@ -1,0 +1,81 @@
+# Test report
+
+What was run, where, and the result. Date of the last full run: 2026-12-27.
+
+## Where
+
+A development container. The server side is a local stack built from this
+repository: PostgreSQL, the sign-in service, PostgREST and storage from the
+same images the deployment uses, all 62 migrations applied from empty, and the
+edge functions in the deployment's function runtime. No recognition engine,
+no cameras, no GPU, no production data. Nothing was deployed.
+
+## Results
+
+| Suite | Command | Before this work | Now |
+|---|---|---|---|
+| Console unit tests | `npm test` | 1104 passed, 4 skipped | **1326 passed, 4 skipped** (111 files) |
+| Database and API, on the real stack | `npm run test:integration` | did not exist | **75 passed, 2 skipped** |
+| Function runtime end to end | same, with the runtime up | did not exist | **2 passed** (the 2 skipped above) |
+| Type check | `npx tsc --noEmit -p tsconfig.app.json` | clean | **clean** |
+| Lint | `node scripts/lint-ratchet.mjs` | 325 errors, 29 warnings | **323 errors, 49 warnings** (no new errors; the new warnings are a hot-reload hint on files that export helpers beside components) |
+| Build | `npm run build` | succeeds | **succeeds** |
+| First download | `node scripts/bundle-budget.mjs` | 1,012 kB (303 kB compressed) | **1,024 kB (307 kB compressed)**; budget raised on purpose |
+| Inference server | `python -m pytest tests` in `inference-server/` | 245 passed, 2 skipped | not re-run (no change to that code) |
+| Camera gateway | `python -m pytest gateway/tests` | 332 passed, 7 skipped with OpenCV installed; one file failed to load without it | not re-run (only its test requirements changed: OpenCV added) |
+
+The CI workflow gained a job that runs the integration suite. No CI run has
+been observed on the pull request, so that job is unproven in CI.
+
+## What the integration suite proves
+
+Each test signs in real users of at least two companies and calls the real API.
+
+| File | Tests | Covers |
+|---|---|---|
+| `foundation.itest.ts` | 21 | Tenant isolation on every new table; the role table; site scope; placing cameras; deleting a building or site that holds cameras; editions, grace and expiry; console/server permission drift |
+| `audit-incidents.itest.ts` | 18 | Audit entries written by themselves; nothing secret recorded; the chain detects an altered or removed entry; concurrency; human review; the incident workflow, evidence hashes, export, licence gating, site scope |
+| `alert-rules.itest.ts` | 23 | Rule validation; channel secrets never read back; held actions on confirm and reject; conditions, schedules, cooldown, hourly ceiling, escalation; outbox retry and concurrent claims; simulation; in-app notifications |
+| `notify-dispatch.itest.ts` | 4 | The trigger that wakes the sender; its key; delivery status |
+| `notify-e2e.itest.ts` | 2 | The real function refuses private and metadata addresses and unconfigured email, and refuses callers without the key |
+| `overview-investigation.itest.ts` | 9 | Dashboard figures with every filter; identity search, its audit entry, rescan scores, permissions, licence and site scope; alert actions by role |
+
+## Checked in a browser
+
+Each new page was driven in Chromium against the local stack at 1440×900 and
+390×844 and the results confirmed in the database. A final pass over all of
+them after the last changes showed no console errors and no page wider than
+the screen. A selection of screenshots is in `docs/screenshots/`.
+
+| Page | Driven end to end | Not seen |
+|---|---|---|
+| Dashboard | filters, tiles, chart, failure and retry; five figures matched SQL | grace/expired licence tile; Arabic |
+| Incidents | create, comment, full status walk, assign, evidence upload and download with matching hash, review, three exports, create from alert, viewer and operator roles, Arabic | large evidence files |
+| Alert Rules | rule with every section, simulate, save, toggle, webhook channel, test message to its recorded outcome, refusal to delete a channel in use, bell | a delivery that succeeds; email and Teams channels; triggers other than watchlist match |
+| Sites & Maps | buildings and floors, plan upload, drag placement with mouse and touch, field of view, reload, groups, site access, viewer role, Arabic | replace and remove plan; the site licence limit |
+| Investigation | identity search, three views, confirm and reject, add to case, export, cancel, Arabic | a photo search that returns results (no engine) |
+| Audit Trail | list, filters, details, integrity check, export, Arabic | paging beyond one page |
+| Licence | a development-signed Professional key with add-ons and an Enterprise key activated through the real licence service | grace and expiry in the console |
+
+## Defects found and fixed during this work
+
+| Defect | Where it was | Fix |
+|---|---|---|
+| A licensed user who reloaded a page was sent to the License page | existing console | the gate waits for the server's answer |
+| Dashboard tiles showed enrolled people as "Total Cameras" and total cameras as "Cameras Online" | existing console | tiles rebuilt from one server query |
+| Dashboard status dot never turned green | existing console | comparison corrected |
+| Gateway tests could not load without OpenCV | existing test requirements | added |
+| Photo searches were not recorded when the API was called directly | new work | recorded in the gateway API |
+| A rescan sighting showed the event's original score | new work | shows the rescan's score |
+| An exported incident showed verdicts as they were when linked | new work | export carries current verdicts |
+| Deleting a building with placed cameras was refused | new work | trigger tolerates a floor that is already gone |
+| Rule messages said "similarity 93%" | new work | "similarity score 0.93" |
+| Notifications linked to the alert instead of the incident a rule opened | new work | incident is opened first |
+
+## Not tested
+
+- Anything needing a recognition engine: live matching, photo search results, enrolment quality.
+- Upgrade of a database that already holds production data. The migrations only add, and were applied to an empty database and to the local one in steps.
+- Load and performance. No benchmark was run and no performance claim is made.
+- Deployment scripts on a real server.
+- Email delivery through the provider; a webhook or Teams message accepted by a real endpoint.

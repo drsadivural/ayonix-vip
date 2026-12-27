@@ -398,7 +398,7 @@ as $$
       p_ctx->>'camera_name',
       p_ctx->>'gateway_name',
       p_ctx->>'site_name',
-      case when p_ctx ? 'similarity' then 'similarity ' || round(((p_ctx->>'similarity')::numeric) * 100) || '%' end,
+      case when p_ctx ? 'similarity' then 'similarity score ' || to_char(round((p_ctx->>'similarity')::numeric, 2), 'FM0.00') end,
       case when p_trigger = 'resource_warning' then (p_ctx->>'metric') || ' ' || round((p_ctx->>'value')::numeric) || '%' end,
       case when p_trigger = 'license_expiring' then (p_ctx->>'days_left') || ' day(s) left' end,
       case when p_trigger = 'incident_status' then replace(coalesce(p_ctx->>'status', ''), '_', ' ') end,

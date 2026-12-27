@@ -251,21 +251,34 @@ begin
     end if;
   elsif tg_table_name in ('cameras', 'gateways') then
     if tg_table_name = 'cameras' then
+      -- A building or site being deleted takes its floors with it and then
+      -- clears itself from its cameras, one column at a time: a camera can
+      -- for a moment still name a floor or building that is already gone.
+      -- That is not somebody placing a camera in another company; the camera
+      -- simply comes off what no longer exists. (A new value that does not
+      -- exist is still refused, by the column's own reference.)
       if new.floor_id is not null then
         select f.tenant_id, f.building_id, b.site_id into v_tenant, v_building, v_site
           from public.floors f join public.buildings b on b.id = f.building_id
          where f.id = new.floor_id;
-        if v_tenant is distinct from new.tenant_id then
+        if not found and tg_op = 'UPDATE' and new.floor_id is not distinct from old.floor_id then
+          new.floor_id := null;
+        elsif v_tenant is distinct from new.tenant_id then
           raise exception 'that floor belongs to another company' using errcode = '23514';
+        else
+          new.building_id := v_building;
+          new.site_id := v_site;
         end if;
-        new.building_id := v_building;
-        new.site_id := v_site;
-      elsif new.building_id is not null then
+      end if;
+      if new.floor_id is null and new.building_id is not null then
         select b.tenant_id, b.site_id into v_tenant, v_site from public.buildings b where b.id = new.building_id;
-        if v_tenant is distinct from new.tenant_id then
+        if not found and tg_op = 'UPDATE' and new.building_id is not distinct from old.building_id then
+          new.building_id := null;
+        elsif v_tenant is distinct from new.tenant_id then
           raise exception 'that building belongs to another company' using errcode = '23514';
+        else
+          new.site_id := v_site;
         end if;
-        new.site_id := v_site;
       end if;
       -- Off the floor, off its plan.
       if new.floor_id is null then
@@ -275,7 +288,9 @@ begin
     end if;
     if new.site_id is not null then
       select tenant_id into v_tenant from public.sites where id = new.site_id;
-      if v_tenant is distinct from new.tenant_id then
+      if not found and tg_op = 'UPDATE' and new.site_id is not distinct from old.site_id then
+        new.site_id := null;
+      elsif v_tenant is distinct from new.tenant_id then
         raise exception 'that site belongs to another company' using errcode = '23514';
       end if;
     end if;
