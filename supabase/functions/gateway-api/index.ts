@@ -15,6 +15,7 @@ import {
 } from "../_shared/events.ts";
 import { maskLogin, parseNvrRequest, streamHost, streamPort } from "../_shared/nvrs.ts";
 import { VMS_NAMES, parseVmsRequest, readVms, type VmsRead } from "../_shared/vms.ts";
+import { secondStep } from "../_shared/mfa.ts";
 
 // This server, for licences bound to one (see _shared/license.ts).
 const SERVER_ID = await serverIdFrom(Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
@@ -351,6 +352,8 @@ Deno.serve(async (req) => {
     if (authError || !user) {
       return err("Unauthorized — invalid token", 401);
     }
+    const second = await secondStep(authHeader);
+    if (second) return err(second.error, second.status);
     uiUserDb = userClient;
     // Resolve caller's tenant
     const { data: profile } = await sb

@@ -8,6 +8,7 @@ import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
+import { checkPassword } from "@/lib/checkPassword";
 import { useAuth } from "@/contexts/AuthContext";
 import { useI18n } from "@/contexts/I18nContext";
 
@@ -42,7 +43,7 @@ export function ChangePasswordDialog({ open, onOpenChange }: { open: boolean; on
     if (!user?.email) return setError(t("password.wrongCurrent"));
     setBusy(true);
     try {
-      const { error: signInError } = await supabase.auth.signInWithPassword({ email: user.email, password: current });
+      const signInError = await checkPassword(user.email, current);
       if (signInError) {
         setError(/invalid login credentials/i.test(signInError.message) ? t("password.wrongCurrent") : signInError.message);
         return;

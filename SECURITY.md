@@ -65,13 +65,24 @@ Reviewed while building, each with an automated test unless noted.
 | 13 | Can someone without the permission change a device or order an update by writing to the tables? | No longer. It was possible for any member of the company; restrictive policies now require `manage_edge`. Tested. |
 | 14 | Do diagnostics or logs from a device carry secrets? | Known secret forms and the device's own keys are removed on the device before sending; requests are audited, and answers readable only with `manage_edge`. Tested with planted secrets; a secret in an unknown form could still pass. |
 | 15 | Can a report show another company's or another site's figures? | No. Counted within the caller's company and sites; a whole-company report is hidden from people limited to sites. Tested. |
+| 16 | Can someone with only the password read data where a code is due? | No, in the console or the API: tables, functions, files, edge functions and live view. Tested with real codes; for live view, the relay was run and refused such a session. |
+| 17 | Could an account that belongs to no company call an administrator's function? | One, `security_overview`, answered it, with counts only. A permission check returned "unknown" where it had to return "no". Corrected for all functions; tested. |
+| 18 | Who can have expired trial companies deleted? | Until now anyone with the console's public key. Now the service key or a platform administrator. Tested. |
+| 19 | Can something under a legal hold be deleted? | Not by the retention job, by a user or through the storage API. Tested. A database superuser can switch the check off. |
 
 ## Known gaps
 
 Stated plainly so they can be planned, not discovered.
 
-- **MFA and SSO are not configured.** The sign-in service (GoTrue) supports
-  TOTP and SAML; neither is switched on or surfaced in the console yet.
+- **SSO is not configured.** The sign-in service (GoTrue) supports SAML; it is
+  not switched on or shown in the console.
+- **The second step** is a code from an authenticator app only: no security
+  keys, and no recovery codes. It is optional until a company requires it. A
+  company's rule does not cover platform administrators, who belong to no
+  company; they should each add an authenticator.
+- **Four switches in Settings do nothing** beyond the browser they are set
+  in: GDPR compliance mode, encrypt stored faces, SSO/SAML and IP allowlist.
+  They were there before this work. Do not rely on them.
 - **The audit chain is self-contained.** Someone with superuser access to the
   database could rewrite all of it. Export the head hash off-site on a
   schedule to close this.
@@ -82,8 +93,9 @@ Stated plainly so they can be planned, not discovered.
   work; restricting it is a one-line change that would take the feature away
   from today's operators and viewers, so it is left as a decision for the
   customer.
-- **Retention.** There is no automatic deletion of old events, evidence or
-  audit entries yet. Retention must be a per-tenant policy with legal hold.
+- **Retention does not cover** enrolled people and their templates (also past
+  their end date), finished reports or the audit trail. Backups keep what was
+  deleted until they are themselves removed.
 - **User and edge-device licence limits** are carried in the key and not yet
   enforced.
 - **Findings in docs/SYSTEM_AUDIT.md** that concern the gateway and the

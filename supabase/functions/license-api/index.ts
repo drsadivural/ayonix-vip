@@ -23,6 +23,7 @@ import {
   serverIdFrom, type CompanyLicence, type LicensePayload,
   licenceEntitlements,
 } from "../_shared/license.ts";
+import { secondStep } from "../_shared/mfa.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -102,6 +103,8 @@ Deno.serve(async (req) => {
   });
   const { data: { user } } = await userClient.auth.getUser();
   if (!user) return err("Unauthorized", 401);
+  const second = await secondStep(authHeader);
+  if (second) return err(second.error, second.status);
   const { data: profile } = await sb.from("profiles").select("tenant_id, is_platform_admin").eq("id", user.id).maybeSingle();
   const { data: roles } = await sb.from("user_roles").select("role").eq("user_id", user.id);
   const platformAdmin = !!profile?.is_platform_admin;

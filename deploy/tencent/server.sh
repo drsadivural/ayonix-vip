@@ -78,6 +78,9 @@
 #   migrate                       apply the database migrations not yet applied
 #   admin [--force]               create the administrator, or reset its
 #                                 password to the one in admin-login
+#   reset-second-step <email>     for someone who lost the phone with their
+#                                 sign-in codes, when no administrator can
+#                                 reset it under Users
 #
 # Layout (everything the deployment owns is under /opt/ayonix-frs):
 #   compose.yml supabase/ bin/       shipped by deploy.sh
@@ -702,6 +705,25 @@ cmd_admin() {
   say "administrator: $email"
 }
 
+# For someone who lost the phone with their codes when no administrator can
+# reset it in the console (Users). They sign in with their password, and set up
+# a new one if their company requires it. The audit trail records it.
+cmd_reset_second_step() {
+  local email="${1:-}" n
+  [ -n "$email" ] || die "reset-second-step <email>"
+  n="$(psql_db -tA -v "email=$email" <<'SQL'
+with gone as (delete from auth.mfa_factors f using auth.users u
+               where u.id = f.user_id and lower(u.email) = lower(:'email') returning 1)
+select case when not exists (select 1 from auth.users where lower(email) = lower(:'email')) then 'none' else (select count(*)::text from gone) end;
+SQL
+)" || die "could not reset it"
+  case "$n" in
+    none) die "nobody signs in as $email";;
+    0) say "$email has no second step";;
+    *) say "$email: the second step is reset; the next sign-in asks for the password only, or for a new authenticator where the company requires one";;
+  esac
+}
+
 # ── checks ───────────────────────────────────────────────────
 # An 8x8 white JPEG: no face in it, but the engine has to look to say so.
 BLANK_JPEG='/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AL+AB//Z'
@@ -756,6 +778,9 @@ check_console() {
     # Up, but the company has no valid licence yet: no face is detected or
     # recognised until an administrator activates one (License page).
     *'"licence"'*) say "recognition: waiting for a licence: activate one under License; until then no face is detected or recognised";;
+    # The administrator has an authenticator, and this check has no code to give.
+    # The function answered; the engine itself is checked by its health.
+    *'"mfa_required"'*) say "recognition: not tried as the administrator, whose account asks for a code; the engine answers: $(health_json)";;
     *)
       say "recognition: the functions could not use the engine: $(printf '%s' "$body" | head -c 300)"
       docker logs --tail 30 ayonix-functions 2>&1 | sed 's/^/  | /'
@@ -1499,6 +1524,7 @@ case "${1:-}" in
   activate) [ -n "${2:-}" ] || die "activate <tag>"; shift; cmd_activate "$@";;
   migrate) cmd_migrate;;
   admin) shift; cmd_admin "$@";;
+  reset-second-step) shift; cmd_reset_second_step "$@";;
   rollback) cmd_rollback;;
   backup) cmd_backup;;
   export) shift; cmd_export "$@";;

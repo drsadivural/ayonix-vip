@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { stripBearerPrefix, timingSafeEqual } from "../_shared/timing-safe-equal.ts";
+import { secondStep } from "../_shared/mfa.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -183,6 +184,8 @@ Deno.serve(async (req) => {
     });
     const { data: u, error: uErr } = await userClient.auth.getUser();
     if (uErr || !u?.user) return err("Unauthorized", 401);
+    const second = await secondStep(`Bearer ${bearer}`);
+    if (second) return err(second.error, second.status);
     userId = u.user.id;
     const { data: prof } = await admin.from("profiles").select("tenant_id").eq("id", userId).maybeSingle();
     tenantId = prof?.tenant_id || null;

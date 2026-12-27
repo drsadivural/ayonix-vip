@@ -68,7 +68,8 @@ and no test that could prove tenant isolation.
     are open.
 11. Reports: periods, comparison, export, print and schedules. **Done.**
 12. Retention policies with legal hold; photo-search audit inside the gateway
-    API; MFA, then SSO.
+    API; MFA. **Done**, except deletion of enrolled people past their end
+    date. SSO is open: it needs a customer's identity provider to test with.
 
 **Stage 4. Extend (needs things this repository does not have).**
 13. Recorded video playback: needs a recorder or VMS that stores video. The

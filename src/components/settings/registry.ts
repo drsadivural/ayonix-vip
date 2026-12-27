@@ -18,6 +18,8 @@ import { useTenant } from "@/contexts/TenantContext";
 import type { Control } from "./controls";
 import { useLicenseSummary } from "./licenseSummary";
 import { useSettingsText } from "./strings";
+import { KINDS } from "@/components/security/data";
+import { useSecurityText } from "@/components/security/strings";
 
 export const SECTION_IDS = ["system", "language", "camera-defaults", "face-recognition", "privacy", "security", "roles"] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
@@ -80,8 +82,6 @@ export const STRICT_VALIDATION: Control[] = [
 ];
 
 export const PRIVACY: Control[] = [
-  { kind: "toggle", key: "autoDelete", label: "settings.autoDelete" },
-  { kind: "slider", key: "retentionPeriod", label: "settings.retentionPeriod", min: 1, max: 365, step: 1, unitKey: "billing.days" },
   { kind: "toggle", key: "gdprCompliance", label: "settings.gdprCompliance" },
   { kind: "toggle", key: "encryptFaces", label: "settings.encryptFaces" },
 ];
@@ -89,7 +89,6 @@ export const PRIVACY: Control[] = [
 export const SECURITY: Control[] = [
   { kind: "toggle", key: "ssoSaml", label: "settings.ssoSaml" },
   { kind: "toggle", key: "ipAllowlist", label: "settings.ipAllowlist" },
-  { kind: "toggle", key: "mfaAll", label: "settings.mfaAll" },
 ];
 /** Settings only an Enterprise plan has. */
 export const ENTERPRISE_ONLY = new Set<string>(["ssoSaml", "ipAllowlist"]);
@@ -158,6 +157,7 @@ export function useEnterprise() {
 export function useSettingsGroups(base: string): SettingsGroup[] {
   const { t, locale } = useI18n();
   const text = useSettingsText();
+  const { text: security } = useSecurityText();
   const { isTrial } = useAuth();
   const enterprise = useEnterprise();
   const { license } = useLicense();
@@ -220,7 +220,7 @@ export function useSettingsGroups(base: string): SettingsGroup[] {
             text("learning"), text("learnFromCameras"), text("matching"), text("display"), text("strictValidation"),
             ...labels(MATCHING, DISPLAY, STRICT_VALIDATION),
           ]),
-          row("privacy", labels(PRIVACY)),
+          row("privacy", [security("ret.title"), security("hold.title"), ...KINDS.map((k) => security(`ret.${k}`)), ...labels(PRIVACY)]),
         ],
       },
       {
@@ -228,12 +228,12 @@ export function useSettingsGroups(base: string): SettingsGroup[] {
         icon: ShieldCheck,
         title: text("groupAccess"),
         rows: [
-          row("security", [...labels(SECURITY), t("settings.viewAuditLogs")], enterprise ? undefined : text("enterprise")),
+          row("security", [security("policy.title"), "MFA 2FA", ...labels(SECURITY), t("settings.viewAuditLogs")], enterprise ? undefined : text("enterprise")),
           row("roles", ROLES.flatMap((r) => [t(r.name), t(r.desc)])),
         ],
       },
     ];
-  }, [t, locale, text, isTrial, enterprise, base, licence]);
+  }, [t, locale, text, security, isTrial, enterprise, base, licence]);
 }
 
 /** The row's title, subtitle and icon, as its own page shows them. */

@@ -26,10 +26,12 @@ vi.mock("@/components/cameras/EnrolFaceDialog", () => ({
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     auth: {
-      signInWithPassword: async (x: unknown) => { h.signIn.push(x); return { error: h.signInError }; },
       updateUser: async (x: unknown) => { h.updates.push(x); return { error: h.updateError }; },
     },
   },
+}));
+vi.mock("@/lib/checkPassword", () => ({
+  checkPassword: async (email: string, password: string) => { h.signIn.push({ email, password }); return h.signInError; },
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@/hooks/usePersonThumbnail", () => ({

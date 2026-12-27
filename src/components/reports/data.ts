@@ -18,6 +18,9 @@ export interface ReportData {
   until: string;
   timezone: string;
   generated_at: string;
+  /** Older events, or alerts, were deleted by the company's retention rule (absent in reports made before it existed). */
+  events_gone_before?: string | null;
+  alerts_gone_before?: string | null;
   events: { total: number; matched: number; unknown: number; people: number };
   previous: { events: number; matched: number; alerts: number };
   days: { day: string; total: number; matched: number }[];

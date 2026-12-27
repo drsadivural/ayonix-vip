@@ -3,6 +3,17 @@ import { csvField } from "@/components/investigation/present";
 import type { ReportData } from "./data";
 import type { ReportKey, ReportText } from "./strings";
 
+/** Whether part of the period before the report's was deleted: nothing to compare with then. */
+export const previousGone = (r: ReportData, kind: "events" | "alerts"): boolean => {
+  const gone = r[`${kind}_gone_before`], since = Date.parse(r.since);
+  return !!gone && Date.parse(gone) > since - (Date.parse(r.until) - since);
+};
+/** Whether part of the report's own period was. */
+export const periodGone = (r: ReportData): string | null => {
+  const gone = [r.events_gone_before, r.alerts_gone_before].filter((g): g is string => !!g && Date.parse(g) > Date.parse(r.since)).sort();
+  return gone.length ? gone[gone.length - 1] : null;
+};
+
 /** Change against the period before, in percent; null when there was nothing to compare with. */
 export const change = (now: number, before: number): number | null => (before > 0 ? Math.round(((now - before) / before) * 100) : null);
 
@@ -48,7 +59,7 @@ export function reportCsv(r: ReportData, text: ReportText, title: string): strin
     [text("csv.section"), text("csv.item"), text("csv.count"), text("csv.matched")]];
   const add = (s: ReportKey, item: string, n: number | null, m?: number) => rows.push([text(s), item, n ?? "", m ?? ""]);
   add("events", text("total"), r.events.total, r.events.matched);
-  add("events", text("previous"), r.previous.events, r.previous.matched);
+  if (!previousGone(r, "events")) add("events", text("previous"), r.previous.events, r.previous.matched);
   add("events", text("people"), r.events.people);
   for (const k of ["confirmed", "rejected", "unsure", "none"] as const) add("reviews", text(`review.${k}`), r.reviews[k]);
   add("alerts", text("raised"), r.alerts.raised);

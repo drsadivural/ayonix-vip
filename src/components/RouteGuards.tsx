@@ -2,6 +2,7 @@ import { Suspense, useEffect, useState } from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLicense } from "@/contexts/LicenseContext";
+import { MfaGate } from "@/components/security/MfaGate";
 import { LicenceBanner } from "@/components/LicenceBanner";
 import { AppLayout } from "@/components/AppLayout";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,7 +19,7 @@ export const GuardFallback = () => (
   </div>
 );
 
-/** Session guard — sends signed-out visitors to /login. */
+/** Session guard — sends signed-out visitors to /login, and asks for the second step where one is due. */
 export function RequireAuth({ children }: { children: React.ReactNode }) {
   const { session, loading } = useAuth();
 
@@ -27,7 +28,7 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
 
   if (loading) return <GuardFallback />;
   if (!session) return <Navigate to="/login" replace />;
-  return <>{children}</>;
+  return <MfaGate fallback={<GuardFallback />}>{children}</MfaGate>;
 }
 
 /** License guard — blocks product pages when unlicensed (skipped for trial users). */

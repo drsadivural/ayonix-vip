@@ -3,6 +3,9 @@
 ## Unreleased: enterprise platform, first stage
 
 ### Added
+- **A code at sign-in (MFA):** anyone can add an authenticator app under the account menu → Sign-in security. An administrator can require it of administrators and support staff, or of everyone, from a chosen day. The database, functions and live-view relay refuse a session that still owes its code. A lost phone is reset under Users, or on the server with `reset-second-step`.
+- **Retention:** a company can have old recognition events, resolved alerts, closed incidents and messages deleted after a number of days, files included. Off until chosen; shows what would go before saving; starts a day later.
+- **Legal holds:** a hold on a person, site, cameras or period stops deletion of what it covers, by anyone, until released with a reason.
 - **Reports:** figures for any period up to a year with the period before, by day, hour, camera and site; CSV and print/PDF; daily, weekly and monthly reports kept in the console and announced on notification channels.
 - **Devices & Health:** every device with its state and why, versions, a week of history, remote diagnostics and log collection with secrets removed, and eight checks of the system.
 - **Enrolment:** approval of new people (optional, per company), an end date per person, company-defined fields, import from a CSV file with a check before anything is written, a photo quality report with advice on which photo to replace, and a history of every change to a person.
@@ -23,6 +26,8 @@
 - **Documentation:** architecture, plan, status, decisions, security, deployment, test report, licence editions.
 
 ### Changed
+- **`trial-cleanup` with `purge_expired` needs the service key or a platform administrator.** It accepted anyone who had the console's public key, and deletes expired trial companies. A scheduled job that calls it with the public key now gets HTTP 403.
+- The settings "Auto-delete after retention period", "Retention period" and "MFA for all users" are gone from the browser's settings. They were stored in one browser and did nothing. Values saved there start no deletion.
 - **Changing devices needs the `manage_edge` permission everywhere** (admin, site admin, support). Until now the database accepted direct changes from any member of the company.
 - The dashboard counts reviews marked "unsure" and no longer counts rejected incidents as open.
 - **Camera faces need approval before a template learns them.** Until now a sure camera match updated the person's template at once. It now waits under Enrolment → Review for someone allowed to approve enrolments. Templates already learned are kept. After upgrading, tell an admin, site admin or supervisor to check the review queue.

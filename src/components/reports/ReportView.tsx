@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import type { ReportData } from "./data";
-import { LEVELS, change, dayLabel, duration, every, kindText, levelText, periodLabel, signed } from "./present";
+import { LEVELS, change, dayLabel, duration, every, kindText, levelText, periodGone, periodLabel, previousGone, signed } from "./present";
 import { useReportText } from "./strings";
 
 const card = "break-inside-avoid rounded-lg border border-border bg-card p-4 shadow-sm sm:p-5";
@@ -10,7 +10,9 @@ const card = "break-inside-avoid rounded-lg border border-border bg-card p-4 sha
 export function ReportView({ r, name, site, saved }: { r: ReportData; name?: string; site?: string | null; saved?: boolean }) {
   const { text, locale } = useReportText();
   const n = (v: number) => v.toLocaleString(locale);
-  const versus = (now: number, before: number) => {
+  const gone = periodGone(r);
+  const versus = (now: number, before: number, kind: "events" | "alerts" = "events") => {
+    if (previousGone(r, kind)) return text("previousDeleted");
     const c = change(now, before);
     return c == null ? text("noPrevious") : text("vsPrevious", { change: signed(c, locale), n: n(before) });
   };
@@ -23,12 +25,13 @@ export function ReportView({ r, name, site, saved }: { r: ReportData; name?: str
           {text("generated", { when: new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(r.generated_at)), tz: r.timezone })}
           {saved ? ` ${text("savedCopy")}` : ""} {text("note.matched")}
         </p>
+        {gone && <p role="note" className="mt-2 text-sm font-medium text-foreground" data-testid="period-gone">{text("periodDeleted", { date: new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: r.timezone }).format(new Date(gone)) })}</p>}
       </header>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Tile title={text("events")} value={n(r.events.total)} notes={[versus(r.events.total, r.previous.events)]} testid="tile-events" />
         <Tile title={text("matched")} value={n(r.events.matched)} notes={[versus(r.events.matched, r.previous.matched), `${text("people")}: ${n(r.events.people)}`]} testid="tile-matched" />
-        <Tile title={text("alerts")} value={n(r.alerts.raised)} testid="tile-alerts" notes={[versus(r.alerts.raised, r.previous.alerts), `${text("stillOpen")}: ${n(r.alerts.still_open)}`,
+        <Tile title={text("alerts")} value={n(r.alerts.raised)} testid="tile-alerts" notes={[versus(r.alerts.raised, r.previous.alerts, "alerts"), `${text("stillOpen")}: ${n(r.alerts.still_open)}`,
           r.alerts.median_minutes == null ? text("handledNone") : text("handledIn", { time: duration(r.alerts.median_minutes), n: n(r.alerts.handled) })]} />
         {r.incidents && <Tile title={text("incidents")} value={n(r.incidents.opened)} testid="tile-incidents" notes={[`${text("closed")}: ${n(r.incidents.closed)}`, `${text("openNow")}: ${n(r.incidents.open_now)}`]} />}
       </div>

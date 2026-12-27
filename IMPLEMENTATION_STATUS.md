@@ -53,7 +53,7 @@ left as it was; it was covered only by the existing test suite, which passes.
 - **Files:** `supabase/migrations/20261229100000_enterprise_foundation.sql`, `src/contexts/AuthContext.tsx`, `src/hooks/useModules.ts`, `src/components/ModuleGate.tsx`, `supabase/functions/_shared/license.ts`, `supabase/functions/license-api/index.ts`, `scripts/generate-license.mjs`.
 - **Database:** new tables `sites`, `buildings`, `floors`, `camera_groups`, `camera_group_members`, `user_site_access`; nullable columns on `cameras`, `gateways`, `tenant_licenses`; bucket `floor-plans`.
 - **Tests:** `tests/integration/foundation.itest.ts` (21), `src/test/licence-entitlements.test.ts` (5). All pass.
-- **Known issues:** user and edge-device limits are in the key but not enforced. MFA and SSO not configured.
+- **Known issues:** user and edge-device limits are in the key but not enforced. SSO not configured.
 - **Next:** enforce the remaining limits; add the new roles to the User Management role picker.
 
 ## A. Security Dashboard
@@ -186,7 +186,10 @@ left as it was; it was covered only by the existing test suite, which passes.
 ## Q. User Management
 - **Existing:** user list, invite, three roles.
 - **Added (server):** eight roles, permission table, site access (managed on the Sites page).
-- **Status:** IMPLEMENTED. The existing User Management page still offers the original roles; the new ones can be assigned on the server but not yet from that page. MFA and SSO: not configured. **60%.**
+- **Status:** IMPLEMENTED. The existing User Management page still offers the original roles; the new ones can be assigned on the server but not yet from that page. SSO: not configured. **70%.**
+- **Second step at sign-in (migration `20270110100000`):** VERIFIED. Set-up with a QR code, the code at sign-in, more than one authenticator, a company rule with a starting day, the state of each user, reset by an administrator or on the server. Enforced in the database, functions and live-view relay.
+- **Evidence:** `tests/integration/sign-in-security.itest.ts` (9), `src/test/security-settings.test.tsx`, `src/test/route-guards.test.tsx`, `src/test/edge-mfa.test.ts`; driven in a browser with real codes at both sizes.
+- **Known issues:** authenticator apps only; no recovery codes; the company's rule does not cover platform administrators.
 
 ## R. License Management
 - **Existing:** signed licences, activation, camera limit.
@@ -196,10 +199,12 @@ left as it was; it was covered only by the existing test suite, which passes.
 
 ## T. Settings and Audit Logs
 - **Added:** append-only, hash-chained audit trail with a verification function; an Audit Trail page with filters, details, integrity check and export.
-- **Status:** audit trail VERIFIED. Settings unchanged. **80%.**
+- **Added (migration `20270111100000`):** retention per kind of record with a preview and a day's wait, legal holds, and deletion of the files.
+- **Status:** audit trail, retention and legal holds VERIFIED. **85%.**
+- **Evidence for retention:** `tests/integration/retention.itest.ts` (10), one of them deleting real files through the sender; `src/test/security-settings.test.tsx`; browser at both sizes.
 - **Files:** `supabase/migrations/20261230100000_audit_trail.sql`, `src/pages/AuditTrailPage.tsx`, `src/components/audit/*`.
 - **Tests:** integration (in `audit-incidents`); unit `audit-trail-*` (18).
-- **Known issues:** the "who" filter lists actors from the newest 1,000 entries; no off-site anchoring of the head hash; no retention policy.
+- **Known issues:** the "who" filter lists actors from the newest 1,000 entries; no off-site anchoring of the head hash. Retention does not cover enrolled people, finished reports or the audit trail. The GDPR, "encrypt stored faces", SSO and IP allowlist switches are browser-only and do nothing.
 
 ## Mobile
 - **Added:** the side menu is a drawer on small screens; all new pages were checked at 390 px with no page overflow.
@@ -208,4 +213,4 @@ left as it was; it was covered only by the existing test suite, which passes.
 
 ## Performance
 - **Status:** NOT_STARTED. No performance target is claimed. No benchmark was run: there is no engine or representative data in the development environment. Recognition thresholds, preprocessing and template format were not touched.
-- **Measured:** the console's first download is 1,024 kB (307 kB compressed), 12 kB more than before this work.
+- **Measured:** the console's first download is 1,028 kB (308 kB compressed), 16 kB more than before this work.

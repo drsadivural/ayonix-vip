@@ -3,6 +3,27 @@
 Short records of choices that shape the system, newest first. Each says what
 was decided, why, and what it costs.
 
+## D18. Nothing is deleted by age until a company says so, and never at once
+Retention is off after the upgrade. Saving first shows how many records would
+go; a stricter rule, or releasing a hold, waits a day before anything is
+deleted. A legal hold is enforced in the database, so it also stops deletion
+by hand. Records of an open case, and events with an alert under review, stay;
+an unopened alert does not keep its event, or matched events would stay for
+ever. **Why:** deletion cannot be undone. **Cost:** a wish to delete today has
+to be done by hand. The audit trail is never deleted by age, because its
+entries are chained; enrolled people and finished reports are not either.
+
+## D17. The second step is checked where data is read, not only on the screen
+The database's functions that say who the caller is answer "nobody" for a
+session that owes its code. The edge functions and the live-view relay, which
+read with the service key, ask the database first. **Why:** a check in the
+console alone is passed by calling the API. **Cost:** every policy that names
+the caller was rewritten to evaluate once per query, or reads would have become
+slow. An administrator must have a second step before requiring it, so nobody
+locks themselves out by accident. The sign-in service has no recovery codes:
+a second authenticator, an administrator or the server command takes their
+place. Until the chosen day, those without one see a notice and can work.
+
 ## D16. A scheduled report is kept, and only announced outside
 The finished report is stored as it was counted and opened in the console;
 email, webhook and Teams get a one-line summary and a link. **Why:** the

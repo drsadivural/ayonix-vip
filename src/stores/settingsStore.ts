@@ -59,8 +59,6 @@ export interface AppSettings {
   livenessDetection: number; // 0-100
 
   // Privacy
-  autoDelete: boolean;
-  retentionPeriod: number; // days
   gdprCompliance: boolean;
   encryptFaces: boolean;
 
@@ -73,7 +71,6 @@ export interface AppSettings {
   // Security
   ssoSaml: boolean;
   ipAllowlist: boolean;
-  mfaAll: boolean;
 }
 
 const STORAGE_KEY = "ayonix_app_settings";
@@ -132,9 +129,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
   antiSpoofing: true,
   livenessDetection: 90,
-
-  autoDelete: true,
-  retentionPeriod: 30,
   gdprCompliance: true,
   encryptFaces: true,
 
@@ -145,7 +139,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
   ssoSaml: false,
   ipAllowlist: false,
-  mfaAll: false,
 };
 
 let _cache: AppSettings | null = null;

@@ -7,6 +7,9 @@
  * how it went; the outbox decides about retries. Nothing here reads a
  * company's data beyond the messages themselves.
  *
+ * It also deletes the files of records that retention deleted
+ * (20270111100000_retention.sql): the database lists them, this removes them.
+ *
  * Only the database may set it running: the call carries a key the database
  * made, which is handed back to be checked. The service key works too, for
  * the server's own tooling.
@@ -49,6 +52,29 @@ Deno.serve(async (req) => {
     allowPrivateHosts: Deno.env.get("NOTIFY_ALLOW_PRIVATE_HOSTS") === "true",
   };
 
+  /** Files whose records are gone. A file that is already missing counts as deleted. */
+  const deleteFiles = async (): Promise<number> => {
+    let gone = 0;
+    while (Date.now() - started < TIME_BUDGET_MS) {
+      const { data, error } = await admin.rpc("file_deletions_claim", { p_limit: 200 });
+      // A database without retention yet has no such list.
+      if (error) {
+        if (error.code !== "PGRST202") console.error(`notify-dispatch: files: ${error.message}`);
+        return gone;
+      }
+      const due = (data ?? []) as { id: number; bucket: string; path: string }[];
+      if (!due.length) return gone;
+      for (const bucket of new Set(due.map((f) => f.bucket))) {
+        const files = due.filter((f) => f.bucket === bucket);
+        const { error: failed } = await admin.storage.from(bucket).remove(files.map((f) => f.path));
+        if (failed) console.error(`notify-dispatch: files in ${bucket}: ${failed.message}`);
+        else gone += files.length;
+        await admin.rpc("file_deletions_done", { p_ids: files.map((f) => f.id), p_error: failed?.message ?? null });
+      }
+    }
+    return gone;
+  };
+
   const started = Date.now();
   const tally = { sent: 0, failed: 0, dead: 0 };
   try {
@@ -70,7 +96,8 @@ Deno.serve(async (req) => {
         else tally.failed++;
       });
     }
-    return json({ ok: true, ...tally });
+    const files = await deleteFiles();
+    return json({ ok: true, ...tally, ...(files ? { files } : {}) });
   } catch (e) {
     console.error("notify-dispatch:", (e as Error).message);
     return json({ ok: false, error: "dispatch_failed", ...tally }, 500);

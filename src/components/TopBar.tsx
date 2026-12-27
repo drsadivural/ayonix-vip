@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, lazy, Suspense } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useNavigate } from "react-router-dom";
 import { useI18n } from "@/contexts/I18nContext";
-import { LogOut, User, Settings, UserCircle, KeyRound, Menu } from "lucide-react";
+import { LogOut, User, Settings, UserCircle, KeyRound, Menu, ShieldCheck } from "lucide-react";
 import { useMobileNav } from "@/hooks/useMobileNav";
 import { ChangePasswordDialog } from "@/components/ChangePasswordDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -83,6 +83,15 @@ export function TopBar() {
                   >
                     <KeyRound className="w-3.5 h-3.5" strokeWidth={1.5} />
                     {t("topbar.changePassword")}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    onClick={() => { setOpen(false); navigate("/account/security"); }}
+                    className="w-full flex items-center gap-2 px-4 py-2 text-xs text-foreground hover:bg-accent/50 transition-colors"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    {t("topbar.signInSecurity")}
                   </button>
                 </li>
                 <li className="border-t border-border">

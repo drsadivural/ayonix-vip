@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { companyLicence, engineLicence, licenceRefusal, serverIdFrom } from "../_shared/license.ts";
+import { secondStep } from "../_shared/mfa.ts";
 
 // This server, for licences bound to one (see _shared/license.ts).
 const SERVER_ID = await serverIdFrom(Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
@@ -388,6 +389,8 @@ Deno.serve(async (req) => {
       if (authError || !user) {
         return err("Unauthorized — invalid token", 401);
       }
+      const second = await secondStep(authHeader);
+      if (second) return err(second.error, second.status);
       authenticatedUserId = user.id;
 
       // Resolve caller's tenant and admin status

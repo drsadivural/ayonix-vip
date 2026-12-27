@@ -40,6 +40,7 @@ export type Permission =
   | "manage_edge"
   | "manage_license"
   | "use_copilot"
+  | "manage_security"
   | "admin_tenants"
   | "admin_platform";
 
@@ -55,7 +56,7 @@ export const ROLE_PERMISSIONS: Record<AppRole, Permission[]> = {
     "manage_integrations", "view_audit", "manage_sites", "manage_watchlists", "biometric_search",
     "review_matches", "act_alerts", "manage_alert_rules", "view_incidents", "manage_incidents",
     "export_evidence", "view_reports", "view_system_health", "manage_edge", "manage_license", "use_copilot",
-    "approve_enrollment", "admin_tenants", "admin_platform",
+    "approve_enrollment", "manage_security", "admin_tenants", "admin_platform",
   ],
   site_admin: [
     "view_dashboard", "view_cameras", "manage_cameras", "view_enrollment", "manage_enrollment",

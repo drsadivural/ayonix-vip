@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { secondStep } from "../_shared/mfa.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -28,6 +29,8 @@ Deno.serve(async (req) => {
   const token = authHeader.replace("Bearer ", "");
   const { data: { user: caller } } = await sb.auth.getUser(token);
   if (!caller) return json({ error: "Invalid token" }, 401);
+  const second = await secondStep(authHeader);
+  if (second) return json({ error: second.error, code: second.code }, second.status);
 
   // Get caller profile
   const { data: callerProfile } = await sb

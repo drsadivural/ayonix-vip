@@ -49,6 +49,7 @@ const SystemDesign     = lazyPage(() => import("./pages/admin/SystemDesign"));
 const MenuVisibility   = lazyPage(() => import("./pages/admin/MenuVisibility"));
 const UserManagement   = lazyPage(() => import("./pages/UserManagement"));
 const LicensePage      = lazyPage(() => import("./pages/LicensePage"));
+const AccountSecurityPage = lazyPage(() => import("@/pages/AccountSecurityPage"));
 const WatchlistPage    = lazyPage(() => import("./pages/Watchlist"));
 const IncidentsPage    = lazyPage(() => import("./pages/IncidentsPage"));
 const AlertRulesPage   = lazyPage(() => import("./pages/AlertRulesPage"));
@@ -87,6 +88,7 @@ const App = () => (
               <Route path="/login" element={<LoginPage />} />
               <Route path="/reset-password" element={<ResetPassword />} />
               <Route path="/license" element={<ProtectedRoute><LicensePage /></ProtectedRoute>} />
+              <Route path="/account/security" element={<ProtectedRoute><AccountSecurityPage /></ProtectedRoute>} />
               <Route path="/onboarding" element={<Onboarding />} />
               {/* Licensed pages share one mounted shell. Verification is rendered
                   by the shell itself and kept alive across navigation — see

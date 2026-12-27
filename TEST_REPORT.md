@@ -6,7 +6,7 @@ What was run, where, and the result. Date of the last full run: 2026-12-27.
 
 A development container. The server side is a local stack built from this
 repository: PostgreSQL, the sign-in service, PostgREST and storage from the
-same images the deployment uses, all 66 migrations applied from empty, and the
+same images the deployment uses, all 68 migrations applied from empty, and the
 edge functions in the deployment's function runtime. No recognition engine,
 no cameras, no GPU, no production data. Nothing was deployed.
 
@@ -14,13 +14,13 @@ no cameras, no GPU, no production data. Nothing was deployed.
 
 | Suite | Command | Before this work | Now |
 |---|---|---|---|
-| Console unit tests | `npm test` | 1104 passed, 4 skipped | **1464 passed, 4 skipped** (117 files) |
-| Database and API, on the real stack | `npm run test:integration` | did not exist | **136 passed, 2 skipped** |
-| Function runtime end to end | same, with the runtime up | did not exist | **2 passed** (the 2 skipped above) |
+| Console unit tests | `npm test` | 1104 passed, 4 skipped | **1484 passed, 4 skipped** (119 files) |
+| Database and API, on the real stack | `npm run test:integration` | did not exist | **157 passed**, with the function runtime up |
+| Function runtime end to end | same, with the runtime up | did not exist | included above |
 | Type check | `npx tsc --noEmit -p tsconfig.app.json` | clean | **clean** |
-| Lint | `node scripts/lint-ratchet.mjs` | 325 errors, 29 warnings | **323 errors, 50 warnings** (no new errors; the new warnings are a hot-reload hint on files that export helpers beside components) |
+| Lint | `node scripts/lint-ratchet.mjs` | 325 errors, 29 warnings | **322 errors, 50 warnings** (no new errors; the new warnings are a hot-reload hint on files that export helpers beside components) |
 | Build | `npm run build` | succeeds | **succeeds** |
-| First download | `node scripts/bundle-budget.mjs` | 1,012 kB (303 kB compressed) | **1,026 kB (307 kB compressed)**; 2 kB over the 1,024 kB target, inside the check's limit of 1,127 kB |
+| First download | `node scripts/bundle-budget.mjs` | 1,012 kB (303 kB compressed) | **1,028 kB (308 kB compressed)**; 4 kB over the 1,024 kB target, inside the check's limit of 1,127 kB |
 | Inference server | `python -m pytest tests` in `inference-server/` | 245 passed, 2 skipped | not re-run (no change to that code) |
 | Camera gateway | `python -m pytest gateway/tests` | 332 passed, 7 skipped with OpenCV installed; one file failed to load without it | **341 passed, 7 skipped** |
 
@@ -42,6 +42,8 @@ Each test signs in real users of at least two companies and calls the real API.
 | `live-layouts.itest.ts` | 7 | Saved layouts: ownership, sharing, site limits, isolation between companies |
 | `fleet-health.itest.ts` | 16 | Device states and reasons; samples and history; who may ask for diagnostics and logs, and read them; placing devices; the system checks; direct writes to device tables refused |
 | `reports.itest.ts` | 11 | Figures against known records; time zones and a clock change; site scope, roles, licence, other companies; one report per period; announcements; deleted schedules keep their reports; two dashboard corrections |
+| `sign-in-security.itest.ts` | 9 | Real codes: a password alone reads nothing, by table, function, file or edge function; the rule and its starting day; who may set and reset it; what is audited; who may purge trial companies |
+| `retention.itest.ts` | 10 | What goes and what stays; the day's wait; holds by person, site, camera and period, also against deletion by hand; files deleted by the real function; other companies and roles |
 | `enrolment-watchlists.itest.ts` | 27 | Approval and who may give it; people awaiting approval, refused or past their end date are not matched; a camera face changes no template until approved, and is deleted when discarded; named lists by site and end date, their alerts and the rule condition; company fields; file import (check, commit, update by ID, refusals); photo quality reports; history; isolation between companies |
 
 ## Checked in a browser
@@ -50,6 +52,14 @@ Each new page was driven in Chromium against the local stack at 1440×900 and
 390×844 and the results confirmed in the database. A final pass over all of
 them after the last changes showed no console errors and no page wider than
 the screen. A selection of screenshots is in `docs/screenshots/`.
+
+**Sign-in security and retention (fifth stage).** With codes computed as an
+authenticator app does: set up, a wrong code refused, the rule required for
+everyone, a second browser stopped at the code and let in with it, an account
+without one made to set it up, and the notice before the starting day. A
+retention rule was previewed and saved; a hold was placed and released; both
+showed in the audit trail. Arabic and 390 px were looked at. No page errors;
+nothing wider than the screen. No phone scanned the QR code.
 
 **Reports (fourth stage).** The 30-day report showed 43 demo events; it was
 printed (A4, no console around it) and a schedule was created, run by the
@@ -113,8 +123,17 @@ video, so no picture, overlay or frame rate was seen.
 
 | The dashboard never counted reviews marked "unsure", and counted rejected incidents as open | `security_overview`, first stage | Corrected in `20270109100000_reports`, tested |
 | Any member of a company could change or delete its devices, or order an update, by writing to the tables directly | existing policies, found by the fleet tests | Restrictive policies: only `manage_edge` |
+| A caller with no company passed one permission check ("unknown" taken for "yes") | permission helpers, first stage | They answer "no"; tested |
+| Anyone with the public key could have expired trial companies deleted | `trial-cleanup`, existing | Service key or platform administrator |
+| "Auto-delete", "Retention period" and "MFA for all users" did nothing | Settings, existing | Replaced by working ones |
+| The live-view relay opened video for a session that still owed its code | relay, found before release | It asks the database; run against the local stack |
+| A deploy's own check would have failed once the administrator used a code | `server.sh`, found before release | It says recognition was not tried as them |
+| Switches slid out of their track in Arabic | existing control | Mirrored |
 
 ## Not tested
+
+- The QR code scanned by a real phone; the new part of `server.sh` in a whole deployment (the reset command alone was run against the local database).
+- Retention over more than 50,000 events. Measured on the local stack: preview of 50,000 in 0.8 s, deletion of 10,000 in 1.7 s.
 
 - A message about a scheduled report accepted by a real endpoint; reports over millions of events.
 - The recognition service check with a running engine; the agent's diagnostics on Windows or an AI box.

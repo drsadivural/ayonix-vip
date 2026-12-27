@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
+import { secondStep } from "../_shared/mfa.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -25,6 +26,8 @@ Deno.serve(async (req) => {
 
     const { data: { user } } = await userClient.auth.getUser();
     if (!user) return jsonResp({ error: "Unauthorized" }, 401);
+    const second = await secondStep(authHeader);
+    if (second) return jsonResp({ error: second.error, code: second.code }, second.status);
 
     const { action, ...params } = await req.json();
 

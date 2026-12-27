@@ -27,17 +27,20 @@ export const KNOWN_ACTIONS = [
   "site.created", "site.changed", "site.deleted",
   "channel.created", "channel.changed", "channel.deleted",
   "alert_rule.created", "alert_rule.changed", "alert_rule.deleted",
+  "retention.changed", "retention.deleted", "legal_hold.placed", "legal_hold.released",
+  "security.mfa_policy", "security.mfa_added", "security.mfa_removed", "security.mfa_reset",
 ] as const;
 
 /** What the action filter offers: a whole family ("match": every verdict), or one action. */
 export const ACTION_FILTERS = [
   "biometric", "match", "incident", "evidence", "events.exported", "report", "device", "audit.exported",
   "enrollment", "watchlist", "role", "site_access", "license", "settings", "camera", "site", "channel", "alert_rule",
-  "recording", "snapshot.exported", "copilot.query",
+  "recording", "snapshot.exported", "copilot.query", "retention", "legal_hold", "security",
 ] as const;
 
 export const ENTITY_TYPES = ["person", "search", "event", "incident", "audit", "enrollment", "watchlist", "role", "site_access",
-  "license", "settings", "camera", "site", "channel", "alert_rule", "events", "device", "report"] as const;
+  "license", "settings", "camera", "site", "channel", "alert_rule", "events", "device", "report",
+  "retention", "legal_hold", "security", "user"] as const;
 
 export const ROLES = ["admin", "supervisor", "operator", "investigator", "viewer", "support", "distributor_admin", "platform_admin", "system"] as const;
 

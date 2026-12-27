@@ -46,7 +46,7 @@ export interface Company {
 
 const PASSWORD = "Integration-test-1!";
 
-async function signIn(email: string): Promise<SupabaseClient> {
+export async function signIn(email: string): Promise<SupabaseClient> {
   const client = createClient(URL_BASE, ANON_KEY, options);
   const { error } = await client.auth.signInWithPassword({ email, password: PASSWORD });
   if (error) throw new Error(`sign in ${email}: ${error.message}`);
