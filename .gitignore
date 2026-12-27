@@ -66,3 +66,4 @@ ayonix-license-keys*.json
 
 # Customer packages (packaging/build-package.sh)
 dist-package/
+.dev-stack/

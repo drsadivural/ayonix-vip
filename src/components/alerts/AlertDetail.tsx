@@ -1,6 +1,6 @@
 import { useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import {
-  CalendarDays, Check, CheckCheck, CircleCheck, EllipsisVertical, History, Info, Link2, Loader2, MapPin, RotateCcw, ScanFace,
+  CalendarDays, Check, CheckCheck, CircleCheck, EllipsisVertical, FolderPlus, History, Info, Link2, Loader2, MapPin, RotateCcw, ScanFace,
   Server, StickyNote, TriangleAlert, UserRound, Video, X,
 } from "lucide-react";
 import {
@@ -12,6 +12,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { usePersonThumbnail } from "@/hooks/usePersonThumbnail";
 import { storagePathOf, useStoredPhoto } from "@/lib/eventPhotos";
 import { cn } from "@/lib/utils";
+import { useCreateIncidentFromAlert } from "@/components/incidents/fromAlert";
 import { useAlertAction, useAlertActivity, useAlertAssignees, type AlertActivity, type AlertAction, type AlertRow } from "./data";
 import { alertPlace, alertTitle, isMatch } from "./present";
 import { AlertPicture, SeverityBadge, StatusBadge } from "./parts";
@@ -79,6 +80,7 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
   const act = useAlertAction();
   const activity = useAlertActivity(alert.id);
   const assignees = useAlertAssignees();
+  const incident = useCreateIncidentFromAlert();
   const watchlist = alert.kind === "watchlist_match";
   // Someone recognised: on the watchlist (to verify) or anyone else (their visit).
   const match = isMatch(alert.kind);
@@ -190,7 +192,17 @@ export function AlertDetail({ alert, canAct }: { alert: AlertRow; canAct: boolea
                   {text("reopen")}
                 </DropdownMenuItem>
               )}
-              {canAct && <DropdownMenuSeparator />}
+              {incident.allowed && (
+                <DropdownMenuItem
+                  data-testid="alert-create-incident"
+                  disabled={incident.pending}
+                  onClick={() => incident.run(alert, [alertTitle(alert, text), place].filter(Boolean).join(" · "))}
+                >
+                  <FolderPlus className="me-2 h-4 w-4" aria-hidden />
+                  {incident.label}
+                </DropdownMenuItem>
+              )}
+              {(canAct || incident.allowed) && <DropdownMenuSeparator />}
               <DropdownMenuItem
                 onClick={() => {
                   const link = `${window.location.origin}/alerts?alert=${alert.id}`;

@@ -12,6 +12,8 @@ import { Check, ChevronRight, Lock, ShieldCheck, Users, type LucideIcon } from "
 import { useAuth } from "@/contexts/AuthContext";
 import { useI18n } from "@/contexts/I18nContext";
 import { cn } from "@/lib/utils";
+import { MfaPolicyPanel } from "@/components/security/MfaPolicyPanel";
+import { RetentionPanel } from "@/components/security/RetentionPanel";
 import { ControlRows, SettingsPanel, type Control } from "./controls";
 import {
   CAMERA_DEFAULTS, DISPLAY, ENTERPRISE_ONLY, LANGUAGES, MATCHING, PRIVACY, ROLES, SECURITY, STRICT_VALIDATION, SYSTEM,
@@ -64,6 +66,7 @@ function SecurityBody() {
   );
   return (
     <>
+      <MfaPolicyPanel />
       <SettingsPanel>
         <ControlRows controls={controls} />
       </SettingsPanel>
@@ -231,7 +234,12 @@ export function SectionBody({ id }: { id: SectionId }) {
         </>
       );
     case "privacy":
-      return <Panel controls={PRIVACY} />;
+      return (
+        <>
+          <RetentionPanel />
+          <Panel controls={PRIVACY} />
+        </>
+      );
     case "security":
       return <SecurityBody />;
     case "roles":

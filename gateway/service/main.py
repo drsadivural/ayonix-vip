@@ -55,6 +55,7 @@ from .cloud_client import CloudClient
 from .edge.engine_client import EngineClient
 from . import pairing
 from . import self_update
+from . import remote_support
 from . import onvif_handler, rtsp_handler, camera_registry
 from . import windows_service_manager as wsm
 from .discovery import engine as discovery_engine
@@ -206,6 +207,8 @@ def _device_status() -> Dict[str, Any]:
     # Whether the console's update button can update it, and how an update it
     # asked for is going (self_update.py).
     out["capabilities"]["self_update"] = self_update.supported()
+    # What the console may ask of it (remote_support.py).
+    out["capabilities"]["remote"] = list(remote_support.SUPPORTED)
     try:
         update = self_update.status()
     except Exception as exc:  # never let it stop the heartbeat
@@ -301,10 +304,28 @@ async def handle_command(command_type: str, params: Dict[str, Any]) -> Dict[str,
         return await handle_stream_stop(params, config=config)
     if command_type == "AGENT_UPDATE":
         return await _agent_update(params)
+    if command_type == "DIAGNOSTICS":
+        return _diagnostics()
+    if command_type == "COLLECT_LOGS":
+        return await remote_support.collect_logs(params)
     handler = COMMAND_HANDLERS.get(command_type)
     if not handler:
         return {"error": f"Unknown command type: {command_type}"}
     return await handler(params)
+
+
+def _diagnostics() -> Dict[str, Any]:
+    """DIAGNOSTICS, from the console's Devices & Health page (remote_support.py)."""
+    return remote_support.diagnostics(
+        version=VERSION,
+        paired=config.is_paired,
+        server=config.cloud_api_base,
+        relay=bool(config.relay_worker_url),
+        system=_sysmon.snapshot if _sysmon is not None else None,
+        stats=edge.stats if edge is not None else None,
+        edge_missing=None if edge is not None else _edge_missing,
+        data_dir=CONFIG_DIR,
+    )
 
 
 async def _agent_update(params: Dict[str, Any]) -> Dict[str, Any]:

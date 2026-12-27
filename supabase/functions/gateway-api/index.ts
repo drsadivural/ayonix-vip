@@ -15,6 +15,7 @@ import {
 } from "../_shared/events.ts";
 import { maskLogin, parseNvrRequest, streamHost, streamPort } from "../_shared/nvrs.ts";
 import { VMS_NAMES, parseVmsRequest, readVms, type VmsRead } from "../_shared/vms.ts";
+import { secondStep } from "../_shared/mfa.ts";
 
 // This server, for licences bound to one (see _shared/license.ts).
 const SERVER_ID = await serverIdFrom(Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
@@ -224,11 +225,15 @@ async function watchEngine(sb: RpcClient, tenantId: string): Promise<void> {
   const down = up ? 0 : (last?.down ?? 0) + 1;
   engineChecks.set(tenantId, { at: Date.now(), down });
   if (!up && down < 2) return;
-  const { error } = await sb.rpc("alert_engine_state", {
+  const args = {
     p_tenant: tenantId,
     p_up: up,
     p_detail: up ? null : "The face engine did not answer its health check.",
-  });
+  };
+  // engine_state_report also notes when the check was made (System health);
+  // a database from before 20270108100000_fleet_health has only the alert.
+  let { error } = await sb.rpc("engine_state_report", args);
+  if (error && /engine_state_report/.test(error.message)) ({ error } = await sb.rpc("alert_engine_state", args));
   if (error) console.warn("[engine watch]", error.message);
 }
 
@@ -327,6 +332,10 @@ Deno.serve(async (req) => {
   let uiUserIsPlatformAdmin = false;
   let uiUserIsAdmin = false;
   let uiUserIsOperator = false;
+  // The database as the signed-in person, for what must carry their name
+  // (the audit trail).
+  // deno-lint-ignore no-explicit-any
+  let uiUserDb: any = null;
   // The key of the licence this request runs under, for the engine.
   let licenceKey: string | null = null;
 
@@ -343,6 +352,9 @@ Deno.serve(async (req) => {
     if (authError || !user) {
       return err("Unauthorized — invalid token", 401);
     }
+    const second = await secondStep(authHeader);
+    if (second) return err(second.error, second.status);
+    uiUserDb = userClient;
     // Resolve caller's tenant
     const { data: profile } = await sb
       .from("profiles")
@@ -708,6 +720,9 @@ Deno.serve(async (req) => {
       if (tErr) return tErr;
       // An update restarts the device: an administrator's, through its own route.
       if (command_type === "AGENT_UPDATE") return err("Update a device with POST /gateways/:id/agent-update", 400);
+      // Diagnostics and logs: asked through device_command_request(), which
+      // checks the permission and records who asked.
+      if (command_type === "DIAGNOSTICS" || command_type === "COLLECT_LOGS") return err("Ask a device for diagnostics or logs from the Devices & Health page", 400);
       // The device must be this company's: its results come back to the caller.
       const { data: cmdGw } = await sb.from("gateways").select("tenant_id").eq("id", gateway_id).maybeSingle();
       if (!cmdGw || cmdGw.tenant_id !== tenant_id) return err("No such device", 404);
@@ -2135,6 +2150,24 @@ Deno.serve(async (req) => {
       ]);
       if (hits.error) return err(hits.error.message, 500);
       const found = (hits.data ?? []) as { event_id: string; cosine: number }[];
+      // A search for a face is written to the company's audit trail under the
+      // searcher's name, here where the search runs, so that it is recorded
+      // however the API was called. What is recorded: the period, how close
+      // a likeness was asked for and how many events came back. Never the
+      // photo or the template. A search that cannot be recorded is not
+      // answered; a database from before the audit trail has no such
+      // function and answers as it always did.
+      if (uiUserDb) {
+        const { error: auditErr } = await uiUserDb.rpc("audit_log_action", {
+          p_tenant: ask.tenantId, p_action: "biometric.search", p_entity_type: "search", p_entity_id: null,
+          p_summary: "Search by photo",
+          p_details: { by: given ? "face" : "photo", results: found.length, since: ask.since, until: ask.until, closeness: ask.closeness },
+        });
+        if (auditErr && !["PGRST202", "42883"].includes(auditErr.code ?? "")) {
+          console.error("photo search not recorded:", auditErr.message);
+          return err("The search could not be recorded in the audit trail, so it was not run. Try again.", 500);
+        }
+      }
       const cov = (Array.isArray(coverage.data) ? coverage.data[0] : coverage.data) as { total?: number; indexed?: number } | null;
       let events: Record<string, unknown>[] = [];
       if (found.length) {

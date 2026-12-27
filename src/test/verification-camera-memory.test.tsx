@@ -44,7 +44,7 @@ vi.mock("@/hooks/useWebcamRecognition", () => ({
 vi.mock("@/lib/drawOverlay", () => ({ drawFaceOverlays: vi.fn() }));
 
 import WebcamTile from "@/components/verification/WebcamTile";
-import { loadOpenCameras, loadWebcam, saveOpenCameras, saveWebcam } from "@/lib/verificationSession";
+import { loadLayout, loadOpenCameras, loadTiles, loadWebcam, saveLayout, saveOpenCameras, saveTiles, saveWebcam } from "@/lib/verificationSession";
 
 const KEY = "ayonix.verification.webcam";
 
@@ -98,9 +98,23 @@ describe("what is remembered", () => {
     expect(loadOpenCameras()).toEqual(["webcam", "cam-1"]);
   });
 
-  it("keeps at most the four tiles the grid shows", () => {
+  it("keeps as many tiles as the biggest grid holds, and no more", () => {
     saveOpenCameras(["a", "b", "c", "d", "e"]);
-    expect(loadOpenCameras()).toEqual(["a", "b", "c", "d"]);
+    expect(loadOpenCameras()).toEqual(["a", "b", "c", "d", "e"]);
+    saveOpenCameras(Array.from({ length: 1100 }, (_, i) => `c${i}`));
+    expect(loadOpenCameras()).toHaveLength(1024);
+  });
+
+  it("remembers which camera was in which place, and the layout", () => {
+    saveTiles(["a", null, "b"]);
+    expect(loadTiles()).toEqual(["a", null, "b"]);
+    expect(loadLayout()).toBe("2x1");
+    saveLayout("4x4");
+    expect(loadLayout()).toBe("4x4");
+    localStorage.setItem("ayonix.verification.layout", JSON.stringify("9x9"));
+    expect(loadLayout()).toBe("2x1");
+    localStorage.setItem("ayonix.verification.cameras", JSON.stringify(["a", "a", 7, "b"]));
+    expect(loadTiles()).toEqual(["a", null, null, "b"]);
   });
 
   it("does not break when storage is unavailable", () => {

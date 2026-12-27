@@ -84,6 +84,24 @@ async function device(token: string): Promise<Device | null> {
   return found;
 }
 
+/**
+ * Whether the session passed the second step at sign-in, where it owes one.
+ * Asked as the user: the look-ups here go around the database's own check. A
+ * database from before that check has no such function and asks for nothing.
+ */
+async function passedSecondStep(token: string): Promise<boolean> {
+  const r = await fetch(`${API}/rest/v1/rpc/mfa_ok`, {
+    method: "POST",
+    headers: { apikey: ANON, Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: "{}",
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (r.ok) return await r.json() === true;
+  await r.body?.cancel();
+  if (r.status === 404) return true;
+  throw new Error(`second step: HTTP ${r.status}`);
+}
+
 const users = new Cache<User | null>(30_000);
 /** The signed-in user (the auth service checks the token), and their company. */
 async function user(token: string): Promise<User | null> {
@@ -97,7 +115,7 @@ async function user(token: string): Promise<User | null> {
   let found: User | null = null;
   if (r.ok) {
     const u = await r.json() as { id?: string };
-    if (u?.id && UUID_RE.test(u.id)) {
+    if (u?.id && UUID_RE.test(u.id) && await passedSecondStep(token)) {
       const p = await rows<{ tenant_id: string | null; is_platform_admin: boolean | null }>(
         `profiles?select=tenant_id,is_platform_admin&id=eq.${u.id}&limit=1`,
       );

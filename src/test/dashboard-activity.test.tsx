@@ -17,7 +17,13 @@ const h = vi.hoisted(() => ({
 vi.mock("@/hooks/useLiveActivity", () => ({
   useLiveActivity: (_limit?: number, opts?: unknown) => (h.asked.push(opts), h.activity),
 }));
-vi.mock("@/contexts/I18nContext", () => ({ useI18n: () => ({ t: (k: string) => en[k] ?? k }) }));
+vi.mock("@/contexts/I18nContext", () => ({ useI18n: () => ({ t: (k: string) => en[k] ?? k, locale: "en", dir: "ltr" }) }));
+// The figures above the list have their own tests (dashboard-overview.test.tsx): here they are still being read.
+vi.mock("@/components/dashboard/data", () => ({
+  useOverview: () => ({ data: undefined, isError: false, isPlaceholderData: false, isFetching: true, error: null, dataUpdatedAt: 0, refetch: () => Promise.resolve() }),
+  usePlaces: () => ({ data: undefined }),
+  useScopeCameras: () => null,
+}));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1" }, isTrial: false }) }));
 vi.mock("@/contexts/TenantContext", () => ({ useTenant: () => ({ currentTenant: { id: "t1", company_name: "Acme" } }) }));
 vi.mock("@/contexts/LicenseContext", () => ({ useLicense: () => ({ isLicensed: true, license: { status: "active" } }) }));

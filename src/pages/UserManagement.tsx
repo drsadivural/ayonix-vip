@@ -25,6 +25,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/hooks/use-toast";
+import { ShieldOff } from "lucide-react";
+import { message, useResetMfa, useSignInSecurity } from "@/components/security/data";
+import { useSecurityText } from "@/components/security/strings";
 
 interface UserRow {
   id: string;
@@ -200,6 +203,13 @@ export default function UserManagement() {
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<string>("all");
 
+  // Who has a second step at sign-in; empty on a server that does not know yet.
+  const { text } = useSecurityText();
+  const signIn = useSignInSecurity(currentRole === "admin" || isPlatformAdmin);
+  const members = new Map((signIn.data?.members ?? []).map((m) => [m.user_id, m]));
+  const missing = (id: string) => !!members.get(id)?.required && !members.get(id)?.enrolled;
+  const resetMfa = useResetMfa();
+
   // Dialog states
   const [createOpen, setCreateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -340,6 +350,14 @@ export default function UserManagement() {
     setBusy(false);
   }, [editUserId, editName, editEmail, editPassword, editStatus, editRole, editTenantId, isPlatformAdmin, users, fetchUsers]);
 
+  const resetSecondStep = (u: UserRow) => {
+    if (!window.confirm(text("users.resetAsk", { name: u.full_name || u.email }))) return;
+    resetMfa.mutate(u.id, {
+      onSuccess: () => toast({ title: text("users.resetDone") }),
+      onError: (e) => toast({ title: "Error", description: message(e), variant: "destructive" }),
+    });
+  };
+
   const handleDelete = useCallback(async () => {
     if (!deleteUser) return;
     await supabase.from("profiles").update({ status: "disabled" }).eq("id", deleteUser.id);
@@ -410,6 +428,7 @@ export default function UserManagement() {
                 <TableHead className="text-xs tracking-widest uppercase text-muted-foreground">Role</TableHead>
                 {isPlatformAdmin && <TableHead className="text-xs tracking-widest uppercase text-muted-foreground">Tenant</TableHead>}
                 <TableHead className="text-xs tracking-widest uppercase text-muted-foreground">Status</TableHead>
+                {members.size > 0 && <TableHead className="text-xs tracking-widest uppercase text-muted-foreground">{text("users.column")}</TableHead>}
                 <TableHead className="text-xs tracking-widest uppercase text-muted-foreground">Created</TableHead>
                 <TableHead className="text-xs tracking-widest uppercase text-muted-foreground w-12"></TableHead>
               </TableRow>
@@ -434,6 +453,11 @@ export default function UserManagement() {
                         {u.status}
                       </span>
                     </TableCell>
+                    {members.size > 0 && (
+                      <TableCell className={`text-xs ${missing(u.id) ? "text-destructive" : "text-muted-foreground"}`} data-testid="mfa-state">
+                        {!members.has(u.id) ? "—" : text(members.get(u.id)!.enrolled ? "users.on" : missing(u.id) ? "users.missing" : "users.off")}
+                      </TableCell>
+                    )}
                     <TableCell className="text-xs text-muted-foreground">
                       {new Date(u.created_at).toLocaleDateString()}
                     </TableCell>
@@ -448,6 +472,11 @@ export default function UserManagement() {
                           <DropdownMenuItem onClick={() => openEdit(u)}>
                             <Pencil className="w-4 h-4 mr-1" /> Edit User
                           </DropdownMenuItem>
+                          {members.get(u.id)?.enrolled && u.id !== user?.id && (
+                            <DropdownMenuItem onClick={() => resetSecondStep(u)}>
+                              <ShieldOff className="w-4 h-4 mr-1" /> {text("users.reset")}
+                            </DropdownMenuItem>
+                          )}
                           <DropdownMenuItem onClick={() => setDeleteUser(u)} className="text-destructive">
                             <Trash2 className="w-4 h-4 mr-1" /> Deactivate
                           </DropdownMenuItem>

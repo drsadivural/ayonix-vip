@@ -63,6 +63,70 @@ export interface LicensePayload {
     rtsp?: boolean;
     faceRecognition?: boolean;
   };
+  /**
+   * What the edition does not say by itself: extra modules, limits, and how
+   * long the licence keeps working after it runs out. A key without this
+   * (every key issued before it existed) is its edition and nothing more.
+   */
+  entitlements?: LicenceEntitlements;
+}
+
+/** The modules a licence can add to its edition (edition_modules in the database). */
+export const LICENCE_MODULES = [
+  "live", "image_match", "video_match", "enrollment", "events", "alerts",
+  "investigation", "watchlists_advanced", "alert_rules", "incidents", "reports", "mobile",
+  "multi_site", "edge_fleet", "maps", "integrations_enterprise", "copilot", "audit",
+] as const;
+
+export const LICENCE_TYPES = ["perpetual", "subscription", "trial", "poc", "site", "enterprise"] as const;
+
+export interface LicenceEntitlements {
+  /** Modules on top of the edition's own. */
+  addons?: string[];
+  /** Instead of the edition's modules: exactly these (and the Standard ones, which every licence has). */
+  modules?: string[];
+  maxSites?: number;
+  maxUsers?: number;
+  maxEdgeDevices?: number;
+  /** Days the licence keeps its modules after it expires (14 when left out, 90 at most). */
+  graceDays?: number;
+  licenceType?: string;
+  /** Maintenance and updates end; the licence itself does not. */
+  maintenanceUntil?: string;
+}
+
+const wholeNumber = (v: unknown, max: number): number | undefined =>
+  typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= max ? v : undefined;
+
+/**
+ * A licence's entitlements as the database keeps them: only what is known,
+ * and only values that make sense, whatever the key holds. The key is
+ * signed, so this is not about trust but about never storing a surprise.
+ */
+export function licenceEntitlements(payload: LicensePayload | null | undefined): LicenceEntitlements {
+  const e = payload?.entitlements;
+  if (!e || typeof e !== "object") return {};
+  const out: LicenceEntitlements = {};
+  for (const list of ["addons", "modules"] as const) {
+    const given = e[list];
+    if (!Array.isArray(given)) continue;
+    const known = given.filter((m): m is string => typeof m === "string" && (LICENCE_MODULES as readonly string[]).includes(m));
+    // An exact list is kept even when empty: it means "Standard only".
+    if (known.length || list === "modules") out[list] = [...new Set(known)].sort();
+  }
+  const sites = wholeNumber(e.maxSites, 100_000);
+  if (sites !== undefined) out.maxSites = sites;
+  const users = wholeNumber(e.maxUsers, 1_000_000);
+  if (users !== undefined) out.maxUsers = users;
+  const edge = wholeNumber(e.maxEdgeDevices, 100_000);
+  if (edge !== undefined) out.maxEdgeDevices = edge;
+  const grace = wholeNumber(e.graceDays, 90);
+  if (grace !== undefined) out.graceDays = grace;
+  if (typeof e.licenceType === "string" && (LICENCE_TYPES as readonly string[]).includes(e.licenceType)) out.licenceType = e.licenceType;
+  if (typeof e.maintenanceUntil === "string" && Number.isFinite(Date.parse(e.maintenanceUntil))) {
+    out.maintenanceUntil = new Date(e.maintenanceUntil).toISOString();
+  }
+  return out;
 }
 
 export type LicenseProblem = "malformed" | "signature" | "product" | "expired" | "server" | "machine" | "clock" | "strict";

@@ -45,6 +45,10 @@ vi.mock("@/hooks/useMaskedFaces", () => ({
   usePrepareMaskedFaces: () => ({ start: h.prepare, cancel: vi.fn(), running: false, progress: null, error: null }),
 }));
 
+// Retention, holds and the sign-in rule are on the server too; they have their own test (security-settings.test.tsx).
+vi.mock("@/components/security/RetentionPanel", () => ({ RetentionPanel: () => <div data-testid="retention" /> }));
+vi.mock("@/components/security/MfaPolicyPanel", () => ({ MfaPolicyPanel: () => <div data-testid="mfa" /> }));
+
 import SettingsPage from "@/pages/SettingsPage";
 import { filterGroups } from "@/components/settings/search";
 import { I18nProvider } from "@/contexts/I18nContext";
@@ -215,7 +219,7 @@ describe("searching settings", () => {
     expect(row("privacy")).toBeInTheDocument();
     expect(screen.queryByTestId("settings-group-system")).not.toBeInTheDocument();
 
-    fireEvent.change(search(), { target: { value: "mfa users" } });
+    fireEvent.change(search(), { target: { value: "mfa sso" } });
     expect(row("security")).toBeInTheDocument();
     expect(screen.queryByTestId("settings-row-roles")).not.toBeInTheDocument();
   });
@@ -275,13 +279,13 @@ describe("a section's settings", () => {
   it("switches learning from cameras for the whole company, an administrator only", () => {
     h.learning = true;
     renderAt("/settings/face-recognition");
-    const sw = screen.getByLabelText("Learn faces from sure camera matches");
+    const sw = screen.getByLabelText("Collect faces from sure camera matches for review");
     expect(sw).toBeChecked();
     fireEvent.click(sw);
     expect(h.setLearning).toHaveBeenCalledWith(false);
     h.auth = { ...h.auth, currentRole: "operator" };
     renderAt("/settings/face-recognition");
-    expect(screen.getAllByLabelText("Learn faces from sure camera matches").at(-1)).toBeDisabled();
+    expect(screen.getAllByLabelText("Collect faces from sure camera matches for review").at(-1)).toBeDisabled();
     expect(screen.getByText("Only an administrator can change this.")).toBeInTheDocument();
   });
 
@@ -335,9 +339,18 @@ describe("a section's settings", () => {
     renderAt("/settings/security");
     expect(screen.getByLabelText("SSO / SAML")).toBeDisabled();
     expect(screen.getByLabelText("IP Allowlist")).toBeDisabled();
-    expect(screen.getByLabelText("MFA for all users")).toBeEnabled();
     expect(screen.getByText("SSO and IP Allowlist require Enterprise plan.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "View Audit Logs" })).toHaveAttribute("href", "/admin/audit");
+  });
+
+  it("offers the rules the server keeps, and no switch that would only pretend to", () => {
+    const first = renderAt("/settings/privacy");
+    expect(screen.getByTestId("retention")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Auto-delete after retention period")).not.toBeInTheDocument();
+    first.unmount();
+    renderAt("/settings/security");
+    expect(screen.getByTestId("mfa")).toBeInTheDocument();
+    expect(screen.queryByLabelText("MFA for all users")).not.toBeInTheDocument();
   });
 
   it("lets an Enterprise company use them, without the badge", () => {

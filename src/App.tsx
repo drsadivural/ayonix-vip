@@ -49,7 +49,15 @@ const SystemDesign     = lazyPage(() => import("./pages/admin/SystemDesign"));
 const MenuVisibility   = lazyPage(() => import("./pages/admin/MenuVisibility"));
 const UserManagement   = lazyPage(() => import("./pages/UserManagement"));
 const LicensePage      = lazyPage(() => import("./pages/LicensePage"));
+const AccountSecurityPage = lazyPage(() => import("@/pages/AccountSecurityPage"));
 const WatchlistPage    = lazyPage(() => import("./pages/Watchlist"));
+const IncidentsPage    = lazyPage(() => import("./pages/IncidentsPage"));
+const AlertRulesPage   = lazyPage(() => import("./pages/AlertRulesPage"));
+const SitesPage        = lazyPage(() => import("./pages/SitesPage"));
+const InvestigationPage = lazyPage(() => import("./pages/InvestigationPage"));
+const AuditTrailPage   = lazyPage(() => import("./pages/AuditTrailPage"));
+const FleetPage        = lazyPage(() => import("./pages/FleetPage"));
+const ReportsPage      = lazyPage(() => import("./pages/ReportsPage"));
 
 const RouteFallback = () => (
   <div className="min-h-screen bg-background" aria-label="Loading" role="status" />
@@ -80,6 +88,7 @@ const App = () => (
               <Route path="/login" element={<LoginPage />} />
               <Route path="/reset-password" element={<ResetPassword />} />
               <Route path="/license" element={<ProtectedRoute><LicensePage /></ProtectedRoute>} />
+              <Route path="/account/security" element={<ProtectedRoute><AccountSecurityPage /></ProtectedRoute>} />
               <Route path="/onboarding" element={<Onboarding />} />
               {/* Licensed pages share one mounted shell. Verification is rendered
                   by the shell itself and kept alive across navigation — see
@@ -105,6 +114,13 @@ const App = () => (
                 <Route path="/pipeline-audit" element={<PipelineAudit />} />
                 <Route path="/users" element={<UserManagement />} />
                 <Route path="/watchlist" element={<WatchlistPage />} />
+                <Route path="/incidents" element={<IncidentsPage />} />
+                <Route path="/alert-rules" element={<AlertRulesPage />} />
+                <Route path="/sites" element={<SitesPage />} />
+                <Route path="/investigation" element={<InvestigationPage />} />
+                <Route path="/audit" element={<AuditTrailPage />} />
+                <Route path="/fleet" element={<FleetPage />} />
+                <Route path="/reports" element={<ReportsPage />} />
                 <Route path="/admin/tenants" element={<AdminTenants />} />
                 <Route path="/admin/health" element={<PlatformHealth />} />
                 <Route path="/admin/audit" element={<AdminAuditLogs />} />

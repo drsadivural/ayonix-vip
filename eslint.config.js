@@ -7,7 +7,8 @@ import tseslint from "typescript-eslint";
 export default tseslint.config(
   // deploy/tencent/supabase: Supabase's own files, vendored unchanged but for
   // one (its NOTICE.md); kept as upstream wrote them.
-  { ignores: ["dist", "deploy/tencent/supabase"] },
+  // .dev-stack holds the local stack's working copies (scripts/dev-stack), not source.
+  { ignores: ["dist", "deploy/tencent/supabase", ".dev-stack"] },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     files: ["**/*.{ts,tsx}"],

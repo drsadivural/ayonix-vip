@@ -1,4 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { timingSafeEqual } from "../_shared/timing-safe-equal.ts";
+import { secondStep } from "../_shared/mfa.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -44,6 +46,14 @@ Deno.serve(async (req) => {
         });
       }
 
+      const second = await secondStep(authHeader);
+      if (second) {
+        return new Response(JSON.stringify({ error: second.error, code: second.code }), {
+          status: second.status,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
       const { data: profile } = await admin
         .from("profiles")
         .select("tenant_id")
@@ -72,7 +82,24 @@ Deno.serve(async (req) => {
     }
 
     if (action === "purge_expired") {
-      // Called by cron or super admin - delete trial data older than 30 days
+      // Called by cron (with the service key) or a super admin - delete trial
+      // data older than 30 days. Nobody else: it deletes whole companies.
+      const token = (authHeader ?? "").replace(/^Bearer\s+/i, "");
+      let allowed = token !== "" && (await timingSafeEqual(token, serviceRoleKey));
+      if (!allowed && token) {
+        const { data: { user } } = await admin.auth.getUser(token);
+        if (user && !(await secondStep(authHeader))) {
+          const { data: p } = await admin.from("profiles").select("is_platform_admin").eq("id", user.id).maybeSingle();
+          allowed = p?.is_platform_admin === true;
+        }
+      }
+      if (!allowed) {
+        return new Response(JSON.stringify({ error: "Forbidden" }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
       const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
 
       const { data: expiredTenants } = await admin
@@ -87,7 +114,11 @@ Deno.serve(async (req) => {
         });
       }
 
-      const tenantIds = expiredTenants.map((t: any) => t.id);
+      // A company under a legal hold is left whole.
+      const { data: holds } = await admin.from("legal_holds").select("tenant_id")
+        .in("tenant_id", expiredTenants.map((t: { id: string }) => t.id)).is("released_at", null);
+      const held = new Set((holds ?? []).map((h: { tenant_id: string }) => h.tenant_id));
+      const tenantIds = expiredTenants.map((t: { id: string }) => t.id).filter((id: string) => !held.has(id));
 
       for (const tid of tenantIds) {
         // Delete in order: embeddings, images, persons, cameras, events, verification_logs

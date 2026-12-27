@@ -1,11 +1,14 @@
-import { useState, type FormEvent } from "react";
+import { Suspense, lazy, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useI18n } from "@/contexts/I18nContext";
 import { LoginLayout } from "@/components/login/LoginLayout";
 import { Heading, Message, PasswordField, PrimaryButton } from "@/components/login/parts";
+import { passedSecondStep } from "@/components/security/session";
 import { supabase } from "@/integrations/supabase/client";
 import { isServiceUnreachable } from "@/lib/authErrors";
+
+const CodeForm = lazy(() => import("@/components/security/SecondStep").then((m) => ({ default: m.CodeForm })));
 
 /**
  * Where the link in a password reset email lands. The link signs its owner in
@@ -21,6 +24,8 @@ export default function ResetPasswordPage() {
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const owesCode = !!session?.user?.factors?.some((f) => f.status === "verified") && !passedSecondStep(session);
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -54,6 +59,9 @@ export default function ResetPasswordPage() {
             </Link>
           </p>
         </div>
+      ) : owesCode ? (
+        // The sign-in service changes a password only after the second step.
+        <Suspense fallback={<p className="text-center text-sm">{t("common.loading")}</p>}><CodeForm onDone={() => undefined} /></Suspense>
       ) : (
         <form onSubmit={save} className="space-y-5">
           <PasswordField id="new-password" name="new-password" autoComplete="new-password" label={t("login.newPassword")}

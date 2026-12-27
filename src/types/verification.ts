@@ -107,7 +107,7 @@ export interface CameraStream {
   location?: string;
 }
 
-export type GridPreset = "1x1" | "2x1" | "2x2" | "1+2" | "1+3";
+export type GridPreset = "1x1" | "2x1" | "2x2" | "1+2" | "1+3" | "3x3" | "4x4" | "8x8" | "16x16" | "32x32";
 
 export interface LiveDetection {
   id: string;

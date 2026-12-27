@@ -9,13 +9,20 @@
  * with the same tiles and turns the webcam back on by itself. Only pressing
  * Stop forgets the webcam.
  *
+ * The arrangement is kept too: which camera is in which place of the grid, and
+ * which layout (lib/liveLayout).
+ *
  * Per browser (localStorage). Storage can be unavailable (private windows,
  * blocked site data); then nothing is remembered and nothing breaks.
  */
 
+import type { GridPreset } from "@/types/verification";
+import { cleanTiles, GRID_SHAPES, layoutFor, MAX_PLACES, openIds, type Tiles } from "@/lib/liveLayout";
+
 const CAMERAS_KEY = "ayonix.verification.cameras";
+const LAYOUT_KEY = "ayonix.verification.layout";
 const WEBCAM_KEY = "ayonix.verification.webcam";
-const MAX_TILES = 4;
+const MAX_TILES = MAX_PLACES;
 
 export interface WebcamMemory {
   on: boolean;
@@ -48,6 +55,26 @@ export function loadOpenCameras(): string[] {
 
 export function saveOpenCameras(ids: string[]): void {
   write(CAMERAS_KEY, ids.slice(0, MAX_TILES));
+}
+
+/** The arrangement that was open: one entry per place, null for an empty one. */
+export function loadTiles(): Tiles {
+  return cleanTiles(read(CAMERAS_KEY));
+}
+
+export function saveTiles(tiles: Tiles): void {
+  write(CAMERAS_KEY, tiles.slice(0, MAX_PLACES));
+}
+
+/** The layout that was in use, or the smallest that holds the cameras that were open. */
+export function loadLayout(): GridPreset {
+  const value = read(LAYOUT_KEY);
+  if (typeof value === "string" && value in GRID_SHAPES) return value as GridPreset;
+  return layoutFor(Math.max(1, openIds(loadTiles()).length));
+}
+
+export function saveLayout(preset: GridPreset): void {
+  write(LAYOUT_KEY, preset);
 }
 
 export function loadWebcam(): WebcamMemory {

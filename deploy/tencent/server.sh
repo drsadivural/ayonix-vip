@@ -78,6 +78,9 @@
 #   migrate                       apply the database migrations not yet applied
 #   admin [--force]               create the administrator, or reset its
 #                                 password to the one in admin-login
+#   reset-second-step <email>     for someone who lost the phone with their
+#                                 sign-in codes, when no administrator can
+#                                 reset it under Users
 #
 # Layout (everything the deployment owns is under /opt/ayonix-frs):
 #   compose.yml supabase/ bin/       shipped by deploy.sh
@@ -635,6 +638,11 @@ cmd_migrate() {
     say "  applied $name"
     applied=$((applied + 1))
   done
+  # Alert rules queue their messages in the database, which wakes the
+  # function that sends them (notify-dispatch) at this address.
+  if [ -n "$(psql_db -tAc "select 1 from pg_proc where proname = 'notify_dispatch_configure'")" ]; then
+    psql_db -c "select public.notify_dispatch_configure('http://functions:9000/notify-dispatch')" >/dev/null
+  fi
   # The database API reads the schema once; tell it the schema changed.
   psql_db -c "notify pgrst, 'reload schema'" >/dev/null
   say "database: $applied migration(s) applied, $(psql_db -tAc 'select count(*) from supabase_migrations.schema_migrations') in all"
@@ -697,6 +705,25 @@ cmd_admin() {
   say "administrator: $email"
 }
 
+# For someone who lost the phone with their codes when no administrator can
+# reset it in the console (Users). They sign in with their password, and set up
+# a new one if their company requires it. The audit trail records it.
+cmd_reset_second_step() {
+  local email="${1:-}" n
+  [ -n "$email" ] || die "reset-second-step <email>"
+  n="$(psql_db -tA -v "email=$email" <<'SQL'
+with gone as (delete from auth.mfa_factors f using auth.users u
+               where u.id = f.user_id and lower(u.email) = lower(:'email') returning 1)
+select case when not exists (select 1 from auth.users where lower(email) = lower(:'email')) then 'none' else (select count(*)::text from gone) end;
+SQL
+)" || die "could not reset it"
+  case "$n" in
+    none) die "nobody signs in as $email";;
+    0) say "$email has no second step";;
+    *) say "$email: the second step is reset; the next sign-in asks for the password only, or for a new authenticator where the company requires one";;
+  esac
+}
+
 # ── checks ───────────────────────────────────────────────────
 # An 8x8 white JPEG: no face in it, but the engine has to look to say so.
 BLANK_JPEG='/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAAIAAgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AL+AB//Z'
@@ -751,6 +778,9 @@ check_console() {
     # Up, but the company has no valid licence yet: no face is detected or
     # recognised until an administrator activates one (License page).
     *'"licence"'*) say "recognition: waiting for a licence: activate one under License; until then no face is detected or recognised";;
+    # The administrator has an authenticator, and this check has no code to give.
+    # The function answered; the engine itself is checked by its health.
+    *'"mfa_required"'*) say "recognition: not tried as the administrator, whose account asks for a code; the engine answers: $(health_json)";;
     *)
       say "recognition: the functions could not use the engine: $(printf '%s' "$body" | head -c 300)"
       docker logs --tail 30 ayonix-functions 2>&1 | sed 's/^/  | /'
@@ -1197,7 +1227,7 @@ cmd_restore() {
 # (FACE_ENGINE), which is installed per machine.
 PORTABLE_SETTINGS='JWT_SECRET ANON_KEY SERVICE_ROLE_KEY JWT_EXPIRY AYONIX_API_KEY AYONIX_COMPANY
   DISABLE_SIGNUP ENABLE_EMAIL_AUTOCONFIRM SMTP_ADMIN_EMAIL SMTP_HOST SMTP_PORT SMTP_USER SMTP_PASS SMTP_SENDER_NAME
-  RESEND_API_KEY TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN TWILIO_WHATSAPP_FROM META_WHATSAPP_PHONE_ID META_WHATSAPP_TOKEN
+  RESEND_API_KEY NOTIFY_EMAIL_FROM NOTIFY_ALLOW_PRIVATE_HOSTS TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN TWILIO_WHATSAPP_FROM META_WHATSAPP_PHONE_ID META_WHATSAPP_TOKEN
   STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET GATEWAY_RELEASE_PUBLISH_TOKEN FUNCTIONS_MEMORY_LIMIT AYONIX_PROFILE AYONIX_DEVICE'
 
 need_gpg() {
@@ -1494,6 +1524,7 @@ case "${1:-}" in
   activate) [ -n "${2:-}" ] || die "activate <tag>"; shift; cmd_activate "$@";;
   migrate) cmd_migrate;;
   admin) shift; cmd_admin "$@";;
+  reset-second-step) shift; cmd_reset_second_step "$@";;
   rollback) cmd_rollback;;
   backup) cmd_backup;;
   export) shift; cmd_export "$@";;
