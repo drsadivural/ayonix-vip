@@ -288,16 +288,20 @@ revoke all on function public.incident_for_change(uuid) from public, anon, authe
 -- ── What people do ───────────────────────────────────────────────────────────
 -- Opens an incident, with the events and alerts it starts from. Its site and
 -- camera default to the first event's or alert's.
-create or replace function public.incident_create(
+-- The opening itself, without asking who is asking: for incident_create
+-- below, and for the alert rules, which open incidents on nobody's behalf.
+-- Not callable through the API.
+create or replace function public.incident_open(
   p_tenant text,
   p_title text,
-  p_description text default '',
-  p_priority text default 'medium',
-  p_site uuid default null,
-  p_camera uuid default null,
-  p_event_ids uuid[] default null,
-  p_alert_ids uuid[] default null,
-  p_source text default 'manual'
+  p_description text,
+  p_priority text,
+  p_site uuid,
+  p_camera uuid,
+  p_event_ids uuid[],
+  p_alert_ids uuid[],
+  p_source text,
+  p_enforce_scope boolean
 ) returns public.incidents
 language plpgsql security definer
 set search_path = public
@@ -312,10 +316,6 @@ declare
   v_site uuid := p_site;
   v_id uuid;
 begin
-  if not public.caller_can(p_tenant, 'manage_incidents') then
-    raise exception 'your role cannot open incidents' using errcode = '42501';
-  end if;
-  perform public.require_module(p_tenant, 'incidents');
   if coalesce(btrim(p_title), '') = '' then
     raise exception 'give the incident a title' using errcode = '22023';
   end if;
@@ -337,10 +337,14 @@ begin
   if v_site is not null and not exists (select 1 from public.sites s where s.id = v_site and s.tenant_id = p_tenant) then
     raise exception 'that site belongs to another company' using errcode = '22023';
   end if;
-  if not public.caller_can_see_site(v_site) then
+  if p_enforce_scope and not public.caller_can_see_site(v_site) then
     raise exception 'you can only open incidents at your own sites' using errcode = '42501';
   end if;
 
+  -- An incident a rule opens is nobody's, whoever's action set the rule off.
+  if p_source = 'rule' then
+    v_uid := null;
+  end if;
   if v_uid is not null then
     select coalesce(nullif(full_name, ''), email) into v_name from public.profiles where id = v_uid;
   end if;
@@ -382,6 +386,30 @@ begin
                               jsonb_build_object('priority', i.priority, 'source', i.source));
   return i;
 end $$;
+
+create or replace function public.incident_create(
+  p_tenant text,
+  p_title text,
+  p_description text default '',
+  p_priority text default 'medium',
+  p_site uuid default null,
+  p_camera uuid default null,
+  p_event_ids uuid[] default null,
+  p_alert_ids uuid[] default null,
+  p_source text default 'manual'
+) returns public.incidents
+language plpgsql security definer
+set search_path = public
+as $$
+begin
+  if not public.caller_can(p_tenant, 'manage_incidents') then
+    raise exception 'your role cannot open incidents' using errcode = '42501';
+  end if;
+  perform public.require_module(p_tenant, 'incidents');
+  return public.incident_open(p_tenant, p_title, p_description, p_priority, p_site, p_camera, p_event_ids, p_alert_ids,
+                              case when p_source = 'alert' then 'alert' else 'manual' end, true);
+end $$;
+revoke all on function public.incident_open(text, text, text, text, uuid, uuid, uuid[], uuid[], text, boolean) from public, anon, authenticated;
 
 -- From one status, where an incident may go next.
 create or replace function public.incident_next_statuses(p_status text)
