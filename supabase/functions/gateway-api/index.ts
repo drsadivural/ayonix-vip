@@ -224,11 +224,15 @@ async function watchEngine(sb: RpcClient, tenantId: string): Promise<void> {
   const down = up ? 0 : (last?.down ?? 0) + 1;
   engineChecks.set(tenantId, { at: Date.now(), down });
   if (!up && down < 2) return;
-  const { error } = await sb.rpc("alert_engine_state", {
+  const args = {
     p_tenant: tenantId,
     p_up: up,
     p_detail: up ? null : "The face engine did not answer its health check.",
-  });
+  };
+  // engine_state_report also notes when the check was made (System health);
+  // a database from before 20270108100000_fleet_health has only the alert.
+  let { error } = await sb.rpc("engine_state_report", args);
+  if (error && /engine_state_report/.test(error.message)) ({ error } = await sb.rpc("alert_engine_state", args));
   if (error) console.warn("[engine watch]", error.message);
 }
 
@@ -713,6 +717,9 @@ Deno.serve(async (req) => {
       if (tErr) return tErr;
       // An update restarts the device: an administrator's, through its own route.
       if (command_type === "AGENT_UPDATE") return err("Update a device with POST /gateways/:id/agent-update", 400);
+      // Diagnostics and logs: asked through device_command_request(), which
+      // checks the permission and records who asked.
+      if (command_type === "DIAGNOSTICS" || command_type === "COLLECT_LOGS") return err("Ask a device for diagnostics or logs from the Devices & Health page", 400);
       // The device must be this company's: its results come back to the caller.
       const { data: cmdGw } = await sb.from("gateways").select("tenant_id").eq("id", gateway_id).maybeSingle();
       if (!cmdGw || cmdGw.tenant_id !== tenant_id) return err("No such device", 404);

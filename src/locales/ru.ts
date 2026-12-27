@@ -69,6 +69,7 @@ const ru: Record<string, string> = {
   "nav.sites": "Объекты и карты",
   "nav.alertRules": "Правила оповещений",
   "nav.auditTrail": "Журнал аудита",
+  "nav.fleet": "Устройства и состояние",
   "nav.groupMonitor": "Наблюдение",
   "nav.groupRespond": "Реагирование",
   "nav.groupManage": "Управление",

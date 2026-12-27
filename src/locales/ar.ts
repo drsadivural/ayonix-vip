@@ -161,6 +161,7 @@ const ar: Record<string, string> = {
   "nav.sites": "المواقع والخرائط",
   "nav.alertRules": "قواعد التنبيه",
   "nav.auditTrail": "سجل التدقيق",
+  "nav.fleet": "الأجهزة وحالة النظام",
   "nav.groupMonitor": "المراقبة",
   "nav.groupRespond": "الاستجابة",
   "nav.groupManage": "الإدارة",

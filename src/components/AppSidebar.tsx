@@ -11,7 +11,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
   ChevronLeft, ChevronRight, Key, Server, Users, Bell, Eye, CalendarDays,
-  Siren, Workflow, MapPinned, ScanSearch, ScrollText, X,
+  Siren, Workflow, MapPinned, ScanSearch, ScrollText, X, Activity,
 } from "lucide-react";
 import type { Permission } from "@/contexts/AuthContext";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
@@ -45,6 +45,7 @@ const manageNav: NavItem[] = [
   { titleKey: "nav.enrollment", path: "/enrollment", icon: UserPlus, permission: "view_enrollment", menuKey: "enrollment" },
   { titleKey: "nav.watchlist", path: "/watchlist", icon: Eye, permission: "view_events", menuKey: "watchlist" },
   { titleKey: "nav.alertRules", path: "/alert-rules", icon: Workflow, permission: "manage_alert_rules", menuKey: "alert-rules" },
+  { titleKey: "nav.fleet", path: "/fleet", icon: Activity, permission: "view_system_health", menuKey: "fleet" },
   { titleKey: "nav.gateway", path: "/gateway", icon: Server, permission: "manage_settings", menuKey: "gateway" },
   { titleKey: "nav.integrations", path: "/integrations", icon: Key, permission: "manage_integrations", menuKey: "integrations" },
 ];

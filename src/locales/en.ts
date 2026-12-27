@@ -198,6 +198,7 @@ const en: Record<string, string> = {
   "nav.sites": "Sites & Maps",
   "nav.alertRules": "Alert Rules",
   "nav.auditTrail": "Audit Trail",
+  "nav.fleet": "Devices & Health",
   "nav.groupMonitor": "Monitor",
   "nav.groupRespond": "Respond",
   "nav.groupManage": "Manage",
