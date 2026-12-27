@@ -276,6 +276,11 @@ services:
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
+      # Alert rule notifications (notify-dispatch): who emails come from, and
+      # whether webhooks may reach machines on this server's own network (an
+      # on-premises system). The server itself is never reachable that way.
+      NOTIFY_EMAIL_FROM: ${NOTIFY_EMAIL_FROM:-}
+      NOTIFY_ALLOW_PRIVATE_HOSTS: ${NOTIFY_ALLOW_PRIVATE_HOSTS:-}
       TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
       TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
       TWILIO_WHATSAPP_FROM: ${TWILIO_WHATSAPP_FROM:-}

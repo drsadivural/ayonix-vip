@@ -36,3 +36,8 @@ verify_jwt = false
 
 [functions.license-api]
 verify_jwt = false
+
+# Woken by the database, which sends a key of its own instead of a user's
+# token (20270102100000_notify_dispatch.sql).
+[functions.notify-dispatch]
+verify_jwt = false

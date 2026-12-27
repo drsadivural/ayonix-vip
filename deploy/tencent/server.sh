@@ -635,6 +635,11 @@ cmd_migrate() {
     say "  applied $name"
     applied=$((applied + 1))
   done
+  # Alert rules queue their messages in the database, which wakes the
+  # function that sends them (notify-dispatch) at this address.
+  if [ -n "$(psql_db -tAc "select 1 from pg_proc where proname = 'notify_dispatch_configure'")" ]; then
+    psql_db -c "select public.notify_dispatch_configure('http://functions:9000/notify-dispatch')" >/dev/null
+  fi
   # The database API reads the schema once; tell it the schema changed.
   psql_db -c "notify pgrst, 'reload schema'" >/dev/null
   say "database: $applied migration(s) applied, $(psql_db -tAc 'select count(*) from supabase_migrations.schema_migrations') in all"
@@ -1197,7 +1202,7 @@ cmd_restore() {
 # (FACE_ENGINE), which is installed per machine.
 PORTABLE_SETTINGS='JWT_SECRET ANON_KEY SERVICE_ROLE_KEY JWT_EXPIRY AYONIX_API_KEY AYONIX_COMPANY
   DISABLE_SIGNUP ENABLE_EMAIL_AUTOCONFIRM SMTP_ADMIN_EMAIL SMTP_HOST SMTP_PORT SMTP_USER SMTP_PASS SMTP_SENDER_NAME
-  RESEND_API_KEY TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN TWILIO_WHATSAPP_FROM META_WHATSAPP_PHONE_ID META_WHATSAPP_TOKEN
+  RESEND_API_KEY NOTIFY_EMAIL_FROM NOTIFY_ALLOW_PRIVATE_HOSTS TWILIO_ACCOUNT_SID TWILIO_AUTH_TOKEN TWILIO_WHATSAPP_FROM META_WHATSAPP_PHONE_ID META_WHATSAPP_TOKEN
   STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET GATEWAY_RELEASE_PUBLISH_TOKEN FUNCTIONS_MEMORY_LIMIT AYONIX_PROFILE AYONIX_DEVICE'
 
 need_gpg() {
