@@ -14,8 +14,8 @@ no cameras, no GPU, no production data. Nothing was deployed.
 
 | Suite | Command | Before this work | Now |
 |---|---|---|---|
-| Console unit tests | `npm test` | 1104 passed, 4 skipped | **1326 passed, 4 skipped** (111 files) |
-| Database and API, on the real stack | `npm run test:integration` | did not exist | **75 passed, 2 skipped** |
+| Console unit tests | `npm test` | 1104 passed, 4 skipped | **1376 passed, 4 skipped** (113 files) |
+| Database and API, on the real stack | `npm run test:integration` | did not exist | **82 passed, 2 skipped** |
 | Function runtime end to end | same, with the runtime up | did not exist | **2 passed** (the 2 skipped above) |
 | Type check | `npx tsc --noEmit -p tsconfig.app.json` | clean | **clean** |
 | Lint | `node scripts/lint-ratchet.mjs` | 325 errors, 29 warnings | **323 errors, 49 warnings** (no new errors; the new warnings are a hot-reload hint on files that export helpers beside components) |
@@ -47,6 +47,16 @@ Each new page was driven in Chromium against the local stack at 1440×900 and
 them after the last changes showed no console errors and no page wider than
 the screen. A selection of screenshots is in `docs/screenshots/`.
 
+**Live monitoring (second stage).** With 1,000 demo cameras: every layout up
+to 32×32 opened; in 32×32 the browser built 77 of 1,024 tiles and requested no
+moving streams; scrolling to the far corner built that corner and dropped the
+first; a tile was dragged to another place and swapped; one was removed and the
+rest stayed put; zoom reached 1.5× from the menu; a layout was saved as shared,
+the page reloaded with its arrangement intact, and the saved layout reopened
+with every camera in the same place. No console errors. At 390×844 the page is
+one scrolling column and no wider than the screen. The demo cameras have no
+video, so no picture, overlay or frame rate was seen.
+
 | Page | Driven end to end | Not seen |
 |---|---|---|
 | Dashboard | filters, tiles, chart, failure and retry; five figures matched SQL | grace/expired licence tile; Arabic |
@@ -71,11 +81,15 @@ the screen. A selection of screenshots is in `docs/screenshots/`.
 | Deleting a building with placed cameras was refused | new work | trigger tolerates a floor that is already gone |
 | Rule messages said "similarity 93%" | new work | "similarity score 0.93" |
 | Notifications linked to the alert instead of the incident a rule opened | new work | incident is opened first |
+| The live page was unusable on a phone: it kept room for the desktop side menu and put the panels side by side | `Verification.tsx`, existing | One scrolling column on a phone; the header and layout buttons scroll sideways |
+| Opening another menu after zooming from a tile's menu closed it at once | new tile menu | The zoom items close the menu like the others |
+| In narrow tiles the clock pushed the camera's name out of the header | new tile header | The clock is shown only when the tile is wide enough |
 
 ## Not tested
 
 - Anything needing a recognition engine: live matching, photo search results, enrolment quality.
 - Upgrade of a database that already holds production data. The migrations only add, and were applied to an empty database and to the local one in steps.
-- Load and performance. No benchmark was run and no performance claim is made.
+- Load and performance. No benchmark was run and no performance claim is made. For large live grids, only the number of tiles built and streams requested was counted.
+- Live pictures, overlays and frame rates in camera tiles: no cameras or engine on the local stack.
 - Deployment scripts on a real server.
 - Email delivery through the provider; a webhook or Teams message accepted by a real endpoint.

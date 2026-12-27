@@ -72,10 +72,11 @@ const VerificationTopBar = memo(function VerificationTopBar({
   }, []);
 
   return (
-    <div className="h-14 bg-card border-b border-border/40 flex items-center justify-between gap-3 px-4 flex-shrink-0">
+    <div className="h-14 bg-card border-b border-border/40 flex items-center justify-between gap-3 px-4 flex-shrink-0 overflow-x-auto">
       {/* Left: Title + views */}
-      <div className="flex items-center gap-4 min-w-0">
-        <div className="flex items-center gap-2">
+      <div className="flex items-center gap-4 shrink-0">
+        {/* On a phone the bar scrolls sideways, and the title gives its room to the controls. */}
+        <div className="hidden md:flex items-center gap-2">
           <span className="text-lg text-foreground whitespace-nowrap">{source === "video" ? t("verifyVideo.inspection") : source === "image" ? t("verifyImage.title") : t("liveView.title")}</span>
           <ChevronRight className="w-4 h-4 text-muted-foreground" />
         </div>
@@ -122,7 +123,7 @@ const VerificationTopBar = memo(function VerificationTopBar({
       </div>
 
       {/* Right: Live | Playback and its day, time, search, alerts, settings */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 shrink-0">
         {source === "live" && onLiveChange && (
           <>
             <div className="flex items-center rounded border border-border/60 overflow-hidden" role="group" aria-label={t("liveView.mode")} data-testid="live-mode">

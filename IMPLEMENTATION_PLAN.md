@@ -53,7 +53,8 @@ and no test that could prove tenant isolation.
 
 **Stage 3. Operate (next).**
 8. Live monitoring: saved layouts, larger grids, drag and drop, status icons,
-   only rendering tiles in view.
+   only rendering tiles in view. **Done**, except recording and a per-camera
+   settings shortcut; streams not yet seen with real cameras.
 9. Enrolment and watchlists: batch and CSV import, quality report, duplicate
    check, expiry, approval, versions.
 10. Edge and server fleet page: health, versions, last contact, remote

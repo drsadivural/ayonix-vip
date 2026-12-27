@@ -3,6 +3,7 @@
 ## Unreleased: enterprise platform, first stage
 
 ### Added
+- **Live monitoring:** layouts up to 32×32, drag-and-drop arrangement, saved and shared layouts, camera filters by status, site and group, tile status icons, digital zoom. Large grids build only the tiles in view and show at most 16 moving pictures.
 - **Organisation:** sites, buildings, floors and camera groups; a user can be limited to chosen sites.
 - **Roles:** eight roles with one permission table enforced by the server.
 - **Editions:** Standard, Professional and Enterprise, with add-on modules, limits and a grace period in the signed licence; enforced by the server.
@@ -24,6 +25,7 @@
 - The console's first download is 12 kB larger.
 
 ### Fixed
+- The live page can be used on a phone.
 - A licensed user who reloaded a page was sent to the License page.
 - Two dashboard tiles had the wrong labels, and the recognition status dot never turned green.
 - The gateway's tests needed OpenCV, which its test requirements did not list.

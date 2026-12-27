@@ -22,7 +22,15 @@ const stable = vi.hoisted(() => ({
 }));
 
 vi.mock("@/contexts/AuthContext", () => ({
-  useAuth: () => ({ session: { user: { id: "u1" } }, loading: false, profileLoaded: true, isTrial: false, isPlatformAdmin: false }),
+  useAuth: () => ({ session: { user: { id: "u1" } }, loading: false, profileLoaded: true, isTrial: false, isPlatformAdmin: false, hasPermission: () => false }),
+}));
+// Saved layouts, sites and groups come from the server: not this test's subject.
+vi.mock("@/components/verification/live/data", () => ({
+  useLivePlaces: () => ({ data: undefined }),
+  useEnrolledCount: () => null,
+}));
+vi.mock("@/components/verification/live/SavedLayouts", () => ({
+  SavedLayouts: () => <button type="button">Layouts</button>,
 }));
 vi.mock("@/contexts/LicenseContext", () => ({
   useLicense: () => ({ isLicensed: true, loading: false, license: { status: "active", daysRemaining: 300, cameras: { used: 0, max: 16 } } }),

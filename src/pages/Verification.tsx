@@ -2,6 +2,7 @@ import { useState, useCallback, useMemo, useRef, useEffect } from "react";
 import type { GridPreset, LiveDetection } from "@/types/verification";
 import type { RecognitionState } from "@/hooks/useWebcamRecognition";
 import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { isOfflineMode } from "@/lib/offlineMode";
 import type { SidebarCamera } from "@/components/verification/CameraSidebar";
 import { useAnalyticsPipeline } from "@/hooks/useAnalyticsPipeline";
@@ -17,7 +18,14 @@ import RecognitionTimeline, { type TimelineCamera } from "@/components/verificat
 import { captureFrame } from "@/lib/captureFrame";
 import CameraGrid from "@/components/verification/CameraGrid";
 import LiveMatchesPanel from "@/components/verification/LiveMatchesPanel";
-import { loadOpenCameras, saveOpenCameras } from "@/lib/verificationSession";
+import { loadLayout, loadTiles, saveLayout, saveTiles } from "@/lib/verificationSession";
+import {
+  dropCamera, keepKnown, layoutFor, LIVE_STREAM_BUDGET, openIds, placeCamera, placeCameras, placesOf, removeCamera,
+  tileFunctions, type TileFunctions, type Tiles,
+} from "@/lib/liveLayout";
+import { SavedLayouts } from "@/components/verification/live/SavedLayouts";
+import { useEnrolledCount, useLivePlaces, type SavedLayout } from "@/components/verification/live/data";
+import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import {
   ResizablePanelGroup,
@@ -26,6 +34,8 @@ import {
 } from "@/components/ui/resizable";
 
 const LAYOUT_STORAGE_KEY = "verification-panel-layout";
+/** The most camera tracks the recognition timeline shows at once. */
+const MAX_TIMELINE_TRACKS = 6;
 const DEFAULT_LAYOUT = [72, 28]; // cameras and timeline 72%, recognition feed 28%
 
 interface VerificationProps {
@@ -50,9 +60,19 @@ const Verification = ({ visible = true }: VerificationProps) => {
   }, []);
 
   // The tiles that were open last time come back open (lib/verificationSession).
-  const [selectedCameraIds, setSelectedCameraIds] = useState<string[]>(loadOpenCameras);
-  useEffect(() => saveOpenCameras(selectedCameraIds), [selectedCameraIds]);
-  const [gridPreset, setGridPreset] = useState<GridPreset>(() => (loadOpenCameras().length > 2 ? "2x2" : loadOpenCameras().length === 2 ? "2x1" : "1x1"));
+  // The arrangement: which camera is in which place of the grid, and the layout.
+  const [tiles, setTiles] = useState<Tiles>(loadTiles);
+  useEffect(() => saveTiles(tiles), [tiles]);
+  const selectedCameraIds = useMemo(() => openIds(tiles), [tiles]);
+  const [gridPreset, setGridPreset] = useState<GridPreset>(loadLayout);
+  useEffect(() => saveLayout(gridPreset), [gridPreset]);
+  // A camera added is shown: the layout grows to hold it.
+  const growTo = useCallback((next: Tiles) => {
+    const n = openIds(next).length;
+    setGridPreset((p) => (n > placesOf(p) ? layoutFor(n) : p));
+  }, []);
+  // The cameras whose tiles show a moving picture now (the grid reports them).
+  const [liveIds, setLiveIds] = useState<string[]>([]);
   // The chosen tile (blue border): Capture frame takes its picture.
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -88,12 +108,12 @@ const Verification = ({ visible = true }: VerificationProps) => {
   useEffect(() => {
     if (!camerasLoaded) return;
     const known = new Set(dbCameras.map((c) => c.id));
-    setSelectedCameraIds((prev) => {
-      const next = prev.filter((id) => id === "webcam" || known.has(id));
-      return next.length === prev.length ? prev : next;
-    });
+    setTiles((prev) => keepKnown(prev, (id) => id === "webcam" || known.has(id)));
   }, [camerasLoaded, dbCameras]);
   const { currentTenant } = useTenant();
+  const { hasPermission } = useAuth();
+  const { data: places } = useLivePlaces(!isOfflineMode);
+  const enrolled = useEnrolledCount();
 
   // Warm the recognition backend the moment Verification opens, not when the
   // camera turns on.
@@ -138,10 +158,18 @@ const Verification = ({ visible = true }: VerificationProps) => {
     }
   }, []);
 
+  // A few cameras open: all of them are analysed live, in view or not. A wall
+  // of them: only those showing a moving picture, so a 16x16 grid is not 256
+  // connections to the recognition server.
+  const analysedIds = useMemo(
+    () => (selectedCameraIds.length <= LIVE_STREAM_BUDGET ? selectedCameraIds : liveIds).filter((id) => id !== "webcam"),
+    [selectedCameraIds, liveIds],
+  );
+
   // Only feed non-webcam IDs into the mock analytics pipeline (skip in offline mode — real cameras don't need fake detections)
   const analyticsCameraIds = useMemo(
-    () => isOfflineMode ? [] : selectedCameraIds.filter((id) => id !== "webcam"),
-    [selectedCameraIds]
+    () => isOfflineMode ? [] : analysedIds,
+    [analysedIds]
   );
 
   const { framesRef, detectionsRef: pipelineDetectionsRef } = useAnalyticsPipeline({
@@ -152,8 +180,8 @@ const Verification = ({ visible = true }: VerificationProps) => {
 
   // Offline: connect to backend WebSocket for real recognition on ONVIF cameras
   const offlineCameraIds = useMemo(
-    () => isOfflineMode ? selectedCameraIds.filter((id) => id !== "webcam") : [],
-    [selectedCameraIds]
+    () => isOfflineMode ? analysedIds : [],
+    [analysedIds]
   );
   const { detectionsRef: offlineDetectionsRef, framesRef: offlineFramesRef, wsDebugRef, cameraHealth } = useOfflineRecognition({
     activeCameraIds: offlineCameraIds,
@@ -187,20 +215,42 @@ const Verification = ({ visible = true }: VerificationProps) => {
     return () => clearInterval(iv);
   }, [pipelineDetectionsRef, offlineDetectionsRef]);
 
+  const tilesRef = useRef(tiles);
+  tilesRef.current = tiles;
+  const arrange = useCallback((change: (prev: Tiles) => Tiles) => {
+    const next = change(tilesRef.current);
+    if (next === tilesRef.current) return;
+    tilesRef.current = next;
+    setTiles(next);
+    growTo(next);
+  }, [growTo]);
+
   const handleToggleCamera = useCallback((camId: string) => {
-    setSelectedCameraIds((prev) => {
-      if (prev.includes(camId)) return prev.filter((id) => id !== camId);
-      if (prev.length >= MAX_TILES) return prev;
-      const next = [...prev, camId];
-      // A camera added is shown: the layout grows to hold it.
-      setGridPreset((p) => (next.length > 2 ? "2x2" : next.length === 2 && p === "1x1" ? "2x1" : p));
-      return next;
-    });
-  }, []);
+    arrange((prev) => (prev.includes(camId) ? removeCamera(prev, camId) : placeCamera(prev, camId, MAX_TILES)));
+  }, [arrange]);
 
   const handleRemoveCamera = useCallback((camId: string) => {
-    setSelectedCameraIds((prev) => prev.filter((id) => id !== camId));
-  }, []);
+    arrange((prev) => removeCamera(prev, camId));
+  }, [arrange]);
+
+  const handleAddMany = useCallback((ids: string[]) => {
+    arrange((prev) => placeCameras(prev, ids, MAX_TILES));
+  }, [arrange]);
+
+  const handleClear = useCallback(() => arrange(() => []), [arrange]);
+
+  const handlePlace = useCallback((camId: string, place: number) => {
+    arrange((prev) => dropCamera(prev, camId, place));
+  }, [arrange]);
+
+  const handleOpenLayout = useCallback((layout: SavedLayout) => {
+    const known = new Set(dbCameras.map((c) => c.id));
+    const next = keepKnown(layout.tiles, (id) => id === "webcam" || known.has(id));
+    tilesRef.current = next;
+    setTiles(next);
+    setGridPreset(layout.layout);
+    setFocusedId(null);
+  }, [dbCameras]);
 
   const handleCapture = useCallback((camId?: string | null) => {
     const id = camId ?? focusedId ?? selectedCameraIds[0];
@@ -245,31 +295,100 @@ const Verification = ({ visible = true }: VerificationProps) => {
   }, []);
 
   const handleDetectionClick = useCallback((det: LiveDetection) => {
-    if (!selectedCameraIds.includes(det.cameraId)) {
-      setSelectedCameraIds((prev) => {
-        const next = prev.length >= 4 ? [...prev.slice(1), det.cameraId] : [...prev, det.cameraId];
-        return next;
-      });
-    }
-  }, [selectedCameraIds]);
+    // Its camera comes into view, and becomes the chosen tile.
+    arrange((prev) => placeCamera(prev, det.cameraId, MAX_TILES));
+    setFocusedId(det.cameraId);
+  }, [arrange]);
 
   const hasWebcam = selectedCameraIds.includes("webcam");
 
   const toolbarCameras: ToolbarCamera[] = useMemo(
     () => [
       { id: "webcam", name: "Local Webcam", online: true, location: "This computer" },
-      ...sidebarCameras.map((c) => ({ id: c.id, name: c.name, online: c.status === "ONLINE", location: c.location })),
+      ...dbCameras.map((c) => ({
+        id: c.id, name: c.name, online: c.status === "ONLINE", location: c.ip || c.type,
+        siteId: (c as { site_id?: string | null }).site_id ?? null,
+      })),
     ],
-    [sidebarCameras],
+    [dbCameras],
   );
+  // What each camera is doing, for its tile's status icons.
+  const functions = useMemo(() => {
+    const out: Record<string, TileFunctions> = {};
+    for (const c of dbCameras) {
+      out[c.id] = tileFunctions({
+        edgeRole: c.edge_role ?? null,
+        analysing: cameraHealth?.[c.id]?.state === "ONLINE" || cameraHealth?.[c.id]?.state === "DEGRADED",
+        online: c.status === "ONLINE",
+        enrolled,
+      });
+    }
+    return out;
+  }, [dbCameras, cameraHealth, enrolled]);
+  // The timeline has a track per camera: with a wall open, the chosen tile's and the first few.
+  const timelineIds = useMemo(() => {
+    if (selectedCameraIds.length <= MAX_TIMELINE_TRACKS) return selectedCameraIds;
+    const first = selectedCameraIds.slice(0, MAX_TIMELINE_TRACKS);
+    if (focusedId && selectedCameraIds.includes(focusedId) && !first.includes(focusedId)) first[MAX_TIMELINE_TRACKS - 1] = focusedId;
+    return first;
+  }, [selectedCameraIds, focusedId]);
   const timelineCameras: TimelineCamera[] = useMemo(
-    () => selectedCameraIds
+    () => timelineIds
       .map((id) => toolbarCameras.find((c) => c.id === id))
       .filter((c): c is ToolbarCamera => !!c)
       .map(({ id, name, online }) => ({ id, name, online })),
-    [selectedCameraIds, toolbarCameras],
+    [timelineIds, toolbarCameras],
   );
-  const { width: sidebarWidth } = useSidebarCollapsed();
+  const pill = "h-10 inline-flex items-center gap-2 rounded border border-border/60 bg-background/40 px-3 text-sm text-foreground/90 transition-colors hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  const { width: desktopSidebar } = useSidebarCollapsed();
+  // On a phone the side menu is a drawer over the page, and the feed goes under the cameras.
+  const isMobile = useIsMobile();
+  const sidebarWidth = isMobile ? 0 : desktopSidebar;
+
+  const liveGridArea = (
+    <div className={isMobile ? "flex flex-col" : "h-full flex flex-col min-h-0"}>
+      <div ref={gridRef} className={isMobile ? "h-[60svh] flex bg-background" : "flex-1 min-h-0 flex bg-background"}>
+      <CameraGrid
+        selectedCameraIds={selectedCameraIds}
+        tiles={tiles}
+        onPlace={handlePlace}
+        functions={functions}
+        noEnrolled={enrolled === 0}
+        onLiveChange={setLiveIds}
+        cameras={sidebarCameras}
+        preset={gridPreset}
+        framesRef={mergedFramesRef}
+        onFullscreen={handleFullscreen}
+        onRecognitionUpdate={hasWebcam ? setWebcamRecState : undefined}
+        webcamDetectionsRef={hasWebcam ? webcamDetectionsRef : undefined}
+        webcamUnknownRecordsRef={hasWebcam ? webcamUnknownRecordsRef : undefined}
+        cameraHealth={cameraHealth}
+        wsDebugRef={wsDebugRef}
+        focusedId={focusedId}
+        onFocus={setFocusedId}
+        onCapture={handleCapture}
+        onRemove={handleRemoveCamera}
+        onAddCamera={() => setPickerOpen(true)}
+      />
+      </div>
+      <RecognitionTimeline
+        cameras={timelineCameras}
+        live={live}
+        playhead={playhead}
+        onPlayheadChange={setPlayhead}
+        onLiveChange={handleLiveChange}
+        onCaptureFrame={() => handleCapture()}
+      />
+    </div>
+  );
+  const liveFeed = (
+    <LiveMatchesPanel
+      detectionsRef={mergedDetectionsRef}
+      recognitionState={hasWebcam ? webcamRecState : undefined}
+      unknownRecordsRef={hasWebcam ? webcamUnknownRecordsRef : undefined}
+      onClickDetection={handleDetectionClick}
+    />
+  );
 
   // The console follows the app's theme. Only the video tiles stay dark in
   // both themes (they are screens, with overlays drawn over footage); see
@@ -306,49 +425,31 @@ const Verification = ({ visible = true }: VerificationProps) => {
           onFullscreen={handleGridFullscreen}
           pickerOpen={pickerOpen}
           onPickerOpenChange={setPickerOpen}
+          places={places}
+          onAddMany={handleAddMany}
+          onClear={handleClear}
+          savedLayouts={isOfflineMode ? null : (
+            <SavedLayouts preset={gridPreset} tiles={tiles} canShare={hasPermission("manage_cameras")} onOpen={handleOpenLayout} buttonClassName={pill} />
+          )}
         />
         {camerasLoading && <span className="sr-only">Loading cameras…</span>}
 
         {/* Resizable split: Camera Grid | Live Feed */}
+        {/* A phone has no room for panels side by side: the cameras, the timeline
+            and the feed follow one another down one scrolling page. */}
+        {isMobile ? (
+          <div className="flex-1 min-h-0 overflow-y-auto" data-testid="live-phone-column">
+            {liveGridArea}
+            <div className="h-[70svh] border-t border-border/40">{liveFeed}</div>
+          </div>
+        ) : (
         <ResizablePanelGroup
           direction="horizontal"
           onLayout={handleLayoutChange}
           className="flex-1 min-h-0"
         >
-          <ResizablePanel
-            defaultSize={defaultLayout[0]}
-            minSize={30}
-            maxSize={80}
-          >
-            <div className="h-full flex flex-col min-h-0">
-              <div ref={gridRef} className="flex-1 min-h-0 flex bg-background">
-              <CameraGrid
-                selectedCameraIds={selectedCameraIds}
-                cameras={sidebarCameras}
-                preset={gridPreset}
-                framesRef={mergedFramesRef}
-                onFullscreen={handleFullscreen}
-                onRecognitionUpdate={hasWebcam ? setWebcamRecState : undefined}
-                webcamDetectionsRef={hasWebcam ? webcamDetectionsRef : undefined}
-                webcamUnknownRecordsRef={hasWebcam ? webcamUnknownRecordsRef : undefined}
-                cameraHealth={cameraHealth}
-                wsDebugRef={wsDebugRef}
-                focusedId={focusedId}
-                onFocus={setFocusedId}
-                onCapture={handleCapture}
-                onRemove={handleRemoveCamera}
-                onAddCamera={() => setPickerOpen(true)}
-              />
-              </div>
-              <RecognitionTimeline
-                cameras={timelineCameras}
-                live={live}
-                playhead={playhead}
-                onPlayheadChange={setPlayhead}
-                onLiveChange={handleLiveChange}
-                onCaptureFrame={() => handleCapture()}
-              />
-            </div>
+          <ResizablePanel defaultSize={defaultLayout[0]} minSize={30} maxSize={80}>
+            {liveGridArea}
           </ResizablePanel>
 
           <ResizableHandle
@@ -356,19 +457,11 @@ const Verification = ({ visible = true }: VerificationProps) => {
             className="bg-border/20 hover:bg-primary/30 active:bg-primary/50 transition-colors data-[resize-handle-active]:bg-primary/50"
           />
 
-          <ResizablePanel
-            defaultSize={defaultLayout[1]}
-            minSize={20}
-            maxSize={55}
-          >
-            <LiveMatchesPanel
-              detectionsRef={mergedDetectionsRef}
-              recognitionState={hasWebcam ? webcamRecState : undefined}
-              unknownRecordsRef={hasWebcam ? webcamUnknownRecordsRef : undefined}
-              onClickDetection={handleDetectionClick}
-            />
+          <ResizablePanel defaultSize={defaultLayout[1]} minSize={20} maxSize={55}>
+            {liveFeed}
           </ResizablePanel>
         </ResizablePanelGroup>
+        )}
       </div>
 
       {videoOpened && (

@@ -44,6 +44,15 @@ the event, sending survives restarts, and nothing is sent twice.
 **Rejected:** a message broker (another service to run, for volumes Postgres
 handles easily).
 
+## D7. Large live grids are thinned in the browser, not by a new video service
+Only tiles in view are built, at most 16 show moving video (the camera's
+low-resolution stream), and the rest show a still every 5 seconds.
+**Why:** the existing gateway already serves a second stream and stills, so no
+new component is needed, and a browser cannot decode hundreds of streams.
+**Cost:** above 16 open cameras, live overlays follow only the tiles with
+moving video. The limits are constants in `src/lib/liveLayout.ts` and have not
+been tuned against real cameras.
+
 ## D6. Rules are evaluated in the database
 `rule_dispatch` runs from triggers on events, alerts, cameras and devices.
 **Why:** it sees exactly the rows row-level security protects, needs no extra

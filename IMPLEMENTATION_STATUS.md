@@ -19,7 +19,7 @@ Last updated: 2026-12-27.
 | | Module | Status | Done |
 |---|---|---|---|
 | A | Security Dashboard | VERIFIED | 90% |
-| B | Live Monitoring | NOT_STARTED (existing page unchanged) | existing |
+| B | Live Monitoring | VERIFIED for layouts, arrangement, saved layouts and large grids; pictures and overlays not seen (no cameras or engine here); recording and per-camera settings not built | 70% |
 | C | Video Playback | BLOCKED | 0% |
 | D | Visual Investigation | VERIFIED (identity); IMPLEMENTED (photo) | 80% |
 | E | Image Search | existing, now audited; see D | existing |
@@ -67,8 +67,23 @@ left as it was; it was covered only by the existing test suite, which passes.
 
 ## B. Live Monitoring
 - **Existing:** live view page with camera tiles.
-- **Status:** NOT_STARTED. Saved layouts, large grids, drag and drop, and rendering only tiles in view are not built.
-- **Next:** first item of the next stage in `IMPLEMENTATION_PLAN.md`.
+- **Added:**
+  - Layouts 1×1, 2×1, 2×2, 3×3, 4×4, 8×8, 16×16 and 32×32; only those the available cameras can use are offered.
+  - Every camera has a place: drag a tile onto another place to move or swap it (menu items do the same from the keyboard and on touch); removing one leaves the others where they are.
+  - Saved layouts per user, optionally shared with the company by someone who may manage cameras (`live_layouts`, migration `20270106100000`). A camera the viewer may not see, or that was removed, comes back as an empty place.
+  - Camera picker: search, online/offline filter, site and camera-group filter, "add all shown".
+  - Tile status icons for detection, feature extraction, recognition and recording: green on, gray off, amber unavailable. Recognition shows unavailable when nobody is enrolled. Recording always shows off, because the system does not record.
+  - Digital zoom (wheel, menu, drag to pan) up to 8×.
+  - Large grids: only the tiles in view are built, and at most 16 tiles show moving video (low-resolution stream); the rest show a still refreshed every 5 seconds, and tiles out of view load nothing. Recognition connections follow the same limit above 16 open cameras.
+  - The arrangement and layout are remembered in the browser across reloads.
+  - The page now works on a phone: one scrolling column instead of side-by-side panels.
+- **Measured (Chromium, 1600×950, local stack, 1,000 cameras open in 32×32):** 77 tiles built out of 1,024 places, about 2,400 page elements in total, no moving streams requested. This is a count of what the browser is asked to do, not a frame-rate or bandwidth measurement with real cameras.
+- **Tests:** 27 unit tests of the grid rules, 22 component tests, 7 integration tests of saved layouts (ownership, sharing, site limits, tenant isolation), and a browser walkthrough at desktop and phone size.
+- **Not verified:** pictures, overlays and frame rates in tiles: the local stack has no cameras and no recognition engine. In cloud mode the tiles show no picture at all, as before this work; only the on-premises mode has streams.
+- **Not built:** authorised video recording (nothing records today; see C), a per-camera settings shortcut on the tile, saved layouts in on-premises offline mode.
+- **Limits:** above 16 open cameras, live overlays and the matches feed cover only cameras currently showing moving video. The timeline shows the first 6 cameras. Dragging tiles needs a mouse; on touch, use the tile menu.
+- **Status:** VERIFIED for the items under Added, with the gaps above. **70%.**
+- **Next:** see streams with real cameras and measure frame rate and bandwidth; per-camera settings shortcut.
 
 ## C. Video Playback
 - **Status:** BLOCKED.

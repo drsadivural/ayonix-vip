@@ -42,6 +42,9 @@ What the migrations do to an existing database:
 | `20270101100000_alert_rules` | rules, channels, outbox, in-app notifications | No. No rule exists until someone creates one, so behaviour is unchanged. |
 | `20270102100000_notify_dispatch` | sender trigger and schedule | No. |
 | `20270103100000_overview_investigation` | dashboard and investigation queries | No. |
+| `20270104100000_investigation_rescan_score` | rescanned sightings show the rescan's score | No. |
+| `20270105100000_incident_export_reviews` | exported incidents carry the current verdict on each match | No. |
+| `20270106100000_live_layouts` | saved live-view layouts | No. |
 
 Existing users keep their role. Existing licences keep working: an
 `Enterprise` or `Local` key has every module.
