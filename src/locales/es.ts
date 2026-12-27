@@ -69,6 +69,7 @@ const es: Record<string, string> = {
   "nav.alertRules": "Reglas de alerta",
   "nav.auditTrail": "Registro de auditoría",
   "nav.fleet": "Dispositivos y estado",
+  "nav.reports": "Informes",
   "nav.groupMonitor": "Supervisión",
   "nav.groupRespond": "Respuesta",
   "nav.groupManage": "Gestión",

@@ -56,6 +56,7 @@ const SitesPage        = lazyPage(() => import("./pages/SitesPage"));
 const InvestigationPage = lazyPage(() => import("./pages/InvestigationPage"));
 const AuditTrailPage   = lazyPage(() => import("./pages/AuditTrailPage"));
 const FleetPage        = lazyPage(() => import("./pages/FleetPage"));
+const ReportsPage      = lazyPage(() => import("./pages/ReportsPage"));
 
 const RouteFallback = () => (
   <div className="min-h-screen bg-background" aria-label="Loading" role="status" />
@@ -117,6 +118,7 @@ const App = () => (
                 <Route path="/investigation" element={<InvestigationPage />} />
                 <Route path="/audit" element={<AuditTrailPage />} />
                 <Route path="/fleet" element={<FleetPage />} />
+                <Route path="/reports" element={<ReportsPage />} />
                 <Route path="/admin/tenants" element={<AdminTenants />} />
                 <Route path="/admin/health" element={<PlatformHealth />} />
                 <Route path="/admin/audit" element={<AdminAuditLogs />} />

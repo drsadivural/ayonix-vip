@@ -62,8 +62,11 @@ and no test that could prove tenant isolation.
    approval of photos added later, the on-premises offline gallery and
    synchronisation of lists to edge devices are open.
 10. Edge and server fleet page: health, versions, last contact, remote
-    actions that already exist in the gateway API.
-11. Reports: scheduled summaries from the same queries the dashboard uses.
+    actions that already exist in the gateway API. **Done** for health,
+    history, versions, site, diagnostics and logs; remote configuration,
+    configuration backup, list synchronisation and staged, signed updates
+    are open.
+11. Reports: periods, comparison, export, print and schedules. **Done.**
 12. Retention policies with legal hold; photo-search audit inside the gateway
     API; MFA, then SSO.
 

@@ -31,13 +31,13 @@ export const KNOWN_ACTIONS = [
 
 /** What the action filter offers: a whole family ("match": every verdict), or one action. */
 export const ACTION_FILTERS = [
-  "biometric", "match", "incident", "evidence", "events.exported", "report.exported", "audit.exported",
+  "biometric", "match", "incident", "evidence", "events.exported", "report", "device", "audit.exported",
   "enrollment", "watchlist", "role", "site_access", "license", "settings", "camera", "site", "channel", "alert_rule",
   "recording", "snapshot.exported", "copilot.query",
 ] as const;
 
 export const ENTITY_TYPES = ["person", "search", "event", "incident", "audit", "enrollment", "watchlist", "role", "site_access",
-  "license", "settings", "camera", "site", "channel", "alert_rule", "events"] as const;
+  "license", "settings", "camera", "site", "channel", "alert_rule", "events", "device", "report"] as const;
 
 export const ROLES = ["admin", "supervisor", "operator", "investigator", "viewer", "support", "distributor_admin", "platform_admin", "system"] as const;
 

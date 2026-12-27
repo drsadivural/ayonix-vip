@@ -3,6 +3,22 @@
 Short records of choices that shape the system, newest first. Each says what
 was decided, why, and what it costs.
 
+## D16. A scheduled report is kept, and only announced outside
+The finished report is stored as it was counted and opened in the console;
+email, webhook and Teams get a one-line summary and a link. **Why:** the
+figures and camera names stay behind sign-in, roles and site limits, and a
+later deletion or review does not silently change a report already read.
+**Cost:** a recipient needs an account, and no PDF arrives by email.
+Scheduling needs `manage_alert_rules`, because it decides what leaves by the
+channels.
+
+## D15. Devices answer diagnostics; nobody gets a shell
+Support can ask a device for a fixed set of facts and its recent log lines.
+The device removes secrets before sending, the request is audited, and there
+is no way to run a command. **Why:** it answers most support questions without
+opening a way into customer networks. **Cost:** a problem outside those facts
+still needs someone on site.
+
 ## D14. Named watchlists sit beside the per-person watch, not in place of it
 The existing "watch this person" entries (own channels and cooldown) are kept
 as they are. Named lists are new tables (`watchlists`, `watchlist_members`)

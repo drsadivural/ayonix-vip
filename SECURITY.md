@@ -62,6 +62,9 @@ Reviewed while building, each with an automated test unless noted.
 | 10 | Can a forged or edited licence unlock modules? | No. The signature covers the whole payload; unknown modules and out-of-range limits are dropped. Unit-tested. |
 | 11 | Does licence expiry stop monitoring or delete data? | No. Tested: grace, then Standard modules. |
 | 12 | Does a biometric search leave a trace? | Yes: `biometric.search` with who, what and how many results, for searches by identity (in the database) and by photo (in the gateway API, however it is called). Tested; the photo path was run against the real function runtime. |
+| 13 | Can someone without the permission change a device or order an update by writing to the tables? | No longer. It was possible for any member of the company; restrictive policies now require `manage_edge`. Tested. |
+| 14 | Do diagnostics or logs from a device carry secrets? | Known secret forms and the device's own keys are removed on the device before sending; requests are audited, and answers readable only with `manage_edge`. Tested with planted secrets; a secret in an unknown form could still pass. |
+| 15 | Can a report show another company's or another site's figures? | No. Counted within the caller's company and sites; a whole-company report is hidden from people limited to sites. Tested. |
 
 ## Known gaps
 

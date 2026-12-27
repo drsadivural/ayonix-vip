@@ -11,7 +11,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   LayoutDashboard, Camera, UserPlus, ShieldCheck, Clock, Settings,
   ChevronLeft, ChevronRight, Key, Server, Users, Bell, Eye, CalendarDays,
-  Siren, Workflow, MapPinned, ScanSearch, ScrollText, X, Activity,
+  Siren, Workflow, MapPinned, ScanSearch, ScrollText, X, Activity, ChartColumn,
 } from "lucide-react";
 import type { Permission } from "@/contexts/AuthContext";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
@@ -37,6 +37,7 @@ const monitorNav: NavItem[] = [
 const respondNav: NavItem[] = [
   { titleKey: "nav.incidents", path: "/incidents", icon: Siren, permission: "view_incidents", menuKey: "incidents" },
   { titleKey: "nav.investigation", path: "/investigation", icon: ScanSearch, permission: "biometric_search", menuKey: "investigation" },
+  { titleKey: "nav.reports", path: "/reports", icon: ChartColumn, permission: "view_reports", menuKey: "reports" },
 ];
 
 const manageNav: NavItem[] = [

@@ -162,6 +162,7 @@ const ar: Record<string, string> = {
   "nav.alertRules": "قواعد التنبيه",
   "nav.auditTrail": "سجل التدقيق",
   "nav.fleet": "الأجهزة وحالة النظام",
+  "nav.reports": "التقارير",
   "nav.groupMonitor": "المراقبة",
   "nav.groupRespond": "الاستجابة",
   "nav.groupManage": "الإدارة",

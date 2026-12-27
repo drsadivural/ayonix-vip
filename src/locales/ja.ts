@@ -162,6 +162,7 @@ const ja: Record<string, string> = {
   "nav.alertRules": "アラートルール",
   "nav.auditTrail": "監査記録",
   "nav.fleet": "デバイスと稼働状況",
+  "nav.reports": "レポート",
   "nav.groupMonitor": "監視",
   "nav.groupRespond": "対応",
   "nav.groupManage": "管理",

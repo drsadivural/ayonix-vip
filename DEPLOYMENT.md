@@ -46,6 +46,8 @@ What the migrations do to an existing database:
 | `20270105100000_incident_export_reviews` | exported incidents carry the current verdict on each match | No. |
 | `20270106100000_live_layouts` | saved live-view layouts | No. |
 | `20270107100000_enrolment_watchlists` | enrolment approval and end dates, company fields, CSV import, named watchlists, photo quality reports, camera faces held for review | **Yes, one.** Camera faces are no longer fused into templates automatically: they wait under Enrolment → Review for someone with the new `approve_enrollment` permission (admin, site admin, supervisor). Templates already learned are kept. Approval of new people is off until switched on; everyone enrolled before the upgrade stays approved with no end date. |
+| `20270108100000_fleet_health` | device states, health history (7 days), diagnostics and log requests, system checks | **Yes, one.** Creating, changing or deleting devices, and ordering updates, needs `manage_edge` (admin, site admin, support) in the database too. A script that wrote to these tables as another role will be refused. Deploy the `gateway-api` function with it; older agents keep working but cannot answer diagnostics or log requests. |
+| `20270109100000_reports` | reports, schedules and kept reports; a job every ten minutes | **Figures only.** The dashboard counts "unsure" reviews and stops counting rejected incidents as open. Without `pg_cron`, scheduled reports are not made; the page still works. |
 
 Existing users keep their role. Existing licences keep working: an
 `Enterprise` or `Local` key has every module.

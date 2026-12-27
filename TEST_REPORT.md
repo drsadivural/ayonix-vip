@@ -6,7 +6,7 @@ What was run, where, and the result. Date of the last full run: 2026-12-27.
 
 A development container. The server side is a local stack built from this
 repository: PostgreSQL, the sign-in service, PostgREST and storage from the
-same images the deployment uses, all 62 migrations applied from empty, and the
+same images the deployment uses, all 66 migrations applied from empty, and the
 edge functions in the deployment's function runtime. No recognition engine,
 no cameras, no GPU, no production data. Nothing was deployed.
 
@@ -14,15 +14,15 @@ no cameras, no GPU, no production data. Nothing was deployed.
 
 | Suite | Command | Before this work | Now |
 |---|---|---|---|
-| Console unit tests | `npm test` | 1104 passed, 4 skipped | **1437 passed, 4 skipped** (115 files) |
-| Database and API, on the real stack | `npm run test:integration` | did not exist | **109 passed, 2 skipped** |
+| Console unit tests | `npm test` | 1104 passed, 4 skipped | **1464 passed, 4 skipped** (117 files) |
+| Database and API, on the real stack | `npm run test:integration` | did not exist | **136 passed, 2 skipped** |
 | Function runtime end to end | same, with the runtime up | did not exist | **2 passed** (the 2 skipped above) |
 | Type check | `npx tsc --noEmit -p tsconfig.app.json` | clean | **clean** |
 | Lint | `node scripts/lint-ratchet.mjs` | 325 errors, 29 warnings | **323 errors, 50 warnings** (no new errors; the new warnings are a hot-reload hint on files that export helpers beside components) |
 | Build | `npm run build` | succeeds | **succeeds** |
-| First download | `node scripts/bundle-budget.mjs` | 1,012 kB (303 kB compressed) | **1,024 kB (307 kB compressed)**; budget raised on purpose |
+| First download | `node scripts/bundle-budget.mjs` | 1,012 kB (303 kB compressed) | **1,026 kB (307 kB compressed)**; 2 kB over the 1,024 kB target, inside the check's limit of 1,127 kB |
 | Inference server | `python -m pytest tests` in `inference-server/` | 245 passed, 2 skipped | not re-run (no change to that code) |
-| Camera gateway | `python -m pytest gateway/tests` | 332 passed, 7 skipped with OpenCV installed; one file failed to load without it | not re-run (only its test requirements changed: OpenCV added) |
+| Camera gateway | `python -m pytest gateway/tests` | 332 passed, 7 skipped with OpenCV installed; one file failed to load without it | **341 passed, 7 skipped** |
 
 The CI workflow gained a job that runs the integration suite. No CI run has
 been observed on the pull request, so that job is unproven in CI.
@@ -40,6 +40,8 @@ Each test signs in real users of at least two companies and calls the real API.
 | `notify-e2e.itest.ts` | 2 | The real function refuses private and metadata addresses and unconfigured email, and refuses callers without the key |
 | `overview-investigation.itest.ts` | 9 | Dashboard figures with every filter; identity search, its audit entry, rescan scores, permissions, licence and site scope; alert actions by role |
 | `live-layouts.itest.ts` | 7 | Saved layouts: ownership, sharing, site limits, isolation between companies |
+| `fleet-health.itest.ts` | 16 | Device states and reasons; samples and history; who may ask for diagnostics and logs, and read them; placing devices; the system checks; direct writes to device tables refused |
+| `reports.itest.ts` | 11 | Figures against known records; time zones and a clock change; site scope, roles, licence, other companies; one report per period; announcements; deleted schedules keep their reports; two dashboard corrections |
 | `enrolment-watchlists.itest.ts` | 27 | Approval and who may give it; people awaiting approval, refused or past their end date are not matched; a camera face changes no template until approved, and is deleted when discarded; named lists by site and end date, their alerts and the rule condition; company fields; file import (check, commit, update by ID, refusals); photo quality reports; history; isolation between companies |
 
 ## Checked in a browser
@@ -48,6 +50,16 @@ Each new page was driven in Chromium against the local stack at 1440×900 and
 390×844 and the results confirmed in the database. A final pass over all of
 them after the last changes showed no console errors and no page wider than
 the screen. A selection of screenshots is in `docs/screenshots/`.
+
+**Reports (fourth stage).** The 30-day report showed 43 demo events; it was
+printed (A4, no console around it) and a schedule was created, run by the
+database's own function, listed and opened. The day labels collided on a
+phone; corrected and looked at again. No console errors; nothing wider than
+the screen at 390 px. The CSV download was tested in unit tests only.
+
+**Devices & Health (fourth stage).** A real gateway agent was paired with the
+local stack, reported its health, and answered a diagnostics and a log request
+from the page.
 
 **Enrolment and watchlists (third stage).** A CSV file of four rows was
 checked and imported (one person added, one updated by ID, two refused with
@@ -99,7 +111,14 @@ video, so no picture, overlay or frame rate was seen.
 | Photo quality measured the detector's guesses as faces: a blurred photo with no usable face was reported as a 471-pixel face | new photo quality report, found in the browser check | Only detections of 0.5 confidence and above count |
 | File import failed on any row with a problem ("malformed array literal") | new `persons_import`, found by the integration tests | Reasons are collected with `array_append` |
 
+| The dashboard never counted reviews marked "unsure", and counted rejected incidents as open | `security_overview`, first stage | Corrected in `20270109100000_reports`, tested |
+| Any member of a company could change or delete its devices, or order an update, by writing to the tables directly | existing policies, found by the fleet tests | Restrictive policies: only `manage_edge` |
+
 ## Not tested
+
+- A message about a scheduled report accepted by a real endpoint; reports over millions of events.
+- The recognition service check with a running engine; the agent's diagnostics on Windows or an AI box.
+- One incidents page test takes 3 s of its 5 s limit and failed once when four suites ran side by side; it passed alone and in the full run after.
 
 - Anything needing a recognition engine: live matching, photo search results, and whether approved camera faces improve matching.
 - The photo quality limits against a real set of enrolment photos: the report was run in a browser on one sample portrait and a degraded copy.

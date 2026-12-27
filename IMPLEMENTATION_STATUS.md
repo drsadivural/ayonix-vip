@@ -30,13 +30,13 @@ Last updated: 2026-12-27.
 | J | Incident and Case Management | VERIFIED | 90% |
 | K | Maps and Floor Plans | VERIFIED (indoor); outdoor tiles not built | 80% |
 | L | Security Copilot | NOT_STARTED | 0% |
-| M | Reports and Analytics | NOT_STARTED (dashboard queries reusable) | 0% |
+| M | Reports and Analytics | VERIFIED (figures, scheduling, CSV, print); a scheduled report arriving at a real endpoint not seen | 85% |
 | N | Camera Management | existing; site/building/floor and groups added | existing + |
-| O | Edge and Server Management | NOT_STARTED (existing Gateway page unchanged) | existing |
+| O | Edge and Server Management | VERIFIED for the fleet page, health history, site assignment, remote diagnostics and log collection; remote configuration, configuration backup, list synchronisation and staged updates NOT_STARTED | 55% |
 | P | VMS Integrations | BLOCKED (ONVIF/RTSP exist) | existing |
 | Q | User Management | IMPLEMENTED (roles and site access on the server; role picker for new roles not added to the existing page) | 60% |
 | R | License Management | VERIFIED (server, generator); IMPLEMENTED (License page does not list modules yet) | 80% |
-| S | System Health | NOT_STARTED (gateway health card exists) | existing |
+| S | System Health | VERIFIED for the eight checks on test data; recognition service not seen healthy (no engine here); server CPU, memory and disk not collected | 75% |
 | T | Settings and Audit Logs | Audit trail VERIFIED; Settings unchanged | 80% |
 | — | Foundations: tenancy, roles, sites, entitlements | VERIFIED | 95% |
 | — | Mobile shell (responsive layout) | VERIFIED; installable PWA not built | 60% |
@@ -162,12 +162,21 @@ left as it was; it was covered only by the existing test suite, which passes.
 - **External dependency:** a model provider key to verify it.
 
 ## M. Reports and Analytics
-- **Status:** NOT_STARTED. The dashboard query can feed scheduled summaries.
+- **Status:** VERIFIED for what is listed here.
+- **Added:** the Reports page (Professional and Enterprise, permission `view_reports`): events, matches, alerts and time to handle them, incidents, human reviews, by day, by hour, by camera and by site, against the equal period before, in the reader's time zone and within their sites. CSV export and print/PDF, both audited before the file is made. Scheduled reports (daily, weekly, monthly) are kept as counted and announced on the notification channels with a short summary and a link.
+- **Rules kept:** every figure is counted from stored records; what cannot be compared says so instead of showing a percentage; a match is labelled as a camera's opinion, apart from what people confirmed.
+- **Evidence:** `tests/integration/reports.itest.ts` (11), `src/test/reports-page.test.tsx` (13), browser check with screenshots `docs/screenshots/reports-*.png`.
+- **Not built:** choosing which sections a report has, Excel files, a PDF attached to the message (the link needs sign-in), re-running a past schedule by hand. A server that was down makes only the last period's report, not each one it missed.
+- **Not seen:** a report message accepted by a real endpoint; speed on millions of events.
 
 ## N. Camera Management / O. Edge and Server Management / S. System Health
 - **Existing:** camera pages, gateway pairing and the gateway page, gateway health on the dashboard.
-- **Added:** cameras carry site, building, floor, plan position and groups; rules can fire on camera, device and engine going offline.
-- **Status:** fleet page, remote actions and a health page are NOT_STARTED.
+- **Added (cameras):** site, building, floor, plan position and groups; rules can fire on camera, device and engine going offline.
+- **Added (Devices & Health page, permission `view_system_health`):** every device with its state and the reasons for it, version and whether it is behind, cameras, last contact; placing a device at a site; a week of history (CPU, memory, disk, temperature, queue); diagnostics and recent log lines requested from the device, with secrets removed on the device; eight system checks (database, devices, cameras, recognition service, notifications, scheduler, licence, camera limit), each "unknown" when it cannot be told.
+- **Edition:** history, diagnostics and logs need the Enterprise `edge_fleet` module; the overview and checks do not.
+- **Evidence:** `tests/integration/fleet-health.itest.ts` (16), `src/test/fleet-page.test.tsx` (14), `gateway/tests/test_remote_support.py`; a real gateway agent was paired, sent heartbeats and answered both requests in the browser.
+- **NOT_STARTED:** remote configuration, backup of a device's configuration, synchronising lists to devices, checking model versions, signed updates with rollback, staged rollout, the server's own CPU, memory and disk.
+- **Known limits:** warning limits (disk 85/95 %, memory 90/95 %, CPU 95 %, temperature 75/85 °C) are chosen defaults, not settings. The recognition check updates only while a device reports. The agent was run on Linux only.
 
 ## P. VMS Integrations
 - **Existing:** ONVIF discovery and RTSP through the gateway; outbound webhooks (module I).
