@@ -112,7 +112,40 @@ DEV_STACK_JWT_SECRET=$JWT_SECRET
 ENV
 }
 
+# The edge functions, in the runtime a server runs them in. On the host's
+# network, so that the functions reach the gateway (one address for the
+# stack's services) and the database reaches the functions.
+#   LICENSE_PUBLIC_KEY=...  a development signing key's public half, to try
+#                           licences made with scripts/generate-license.mjs
+cmd_functions() {
+  local dir="$STATE/functions" gateway="${DEV_STACK_GATEWAY_PORT:-54321}" image
+  [ -f "$STATE/stack.env" ] || die "start the stack first: stack.sh up"
+  # shellcheck disable=SC1091
+  . "$STATE/stack.env"
+  image="$(sed -n 's/^ *image: *\(ghcr.io\/supabase\/edge-runtime:[^ ]*\).*/\1/p' "$REPO/deploy/tencent/compose.yml" | head -n1)"
+  [ -n "$image" ] || die "no functions image in deploy/tencent/compose.yml"
+  rm -rf "$dir" && mkdir -p "$dir"
+  cp -R "$REPO/deploy/tencent/supabase/functions/." "$dir/"
+  cp -R "$REPO/supabase/functions/." "$dir/"
+  local skip
+  skip="$(awk '/^\[functions\./{n=$0; sub(/^\[functions\./,"",n); sub(/\].*/,"",n); next} /^\[/{n=""} n!="" && /^[[:space:]]*verify_jwt[[:space:]]*=[[:space:]]*false/{print n}' "$REPO/supabase/config.toml" | paste -sd, -)"
+  local -a proxy=()
+  if [ -n "${HTTPS_PROXY:-}" ]; then
+    proxy+=(-e "HTTPS_PROXY=$HTTPS_PROXY" -e "HTTP_PROXY=$HTTPS_PROXY" -e "NO_PROXY=127.0.0.1,localhost")
+    [ -n "${DEV_STACK_CA:-}" ] && proxy+=(-v "$DEV_STACK_CA:/ca.crt:ro" -e DENO_CERT=/ca.crt -e SSL_CERT_FILE=/ca.crt)
+  fi
+  docker rm -f "$PROJECT-functions" >/dev/null 2>&1 || true
+  docker run -d --name "$PROJECT-functions" --network host -v "$dir:/home/deno/functions:ro" "${proxy[@]}" \
+    -e "JWT_SECRET=$DEV_STACK_JWT_SECRET" -e "SUPABASE_URL=http://127.0.0.1:$gateway" \
+    -e "SUPABASE_ANON_KEY=$DEV_STACK_ANON_KEY" -e "SUPABASE_SERVICE_ROLE_KEY=$DEV_STACK_SERVICE_ROLE_KEY" \
+    -e VERIFY_JWT=true -e "FUNCTIONS_SKIP_JWT=$skip" -e "SUPABASE_PUBLIC_URL=http://127.0.0.1:5180" \
+    -e "AYONIX_LICENSE_PUBLIC_KEY=${LICENSE_PUBLIC_KEY:-}" \
+    "$image" start --main-service /home/deno/functions/main >/dev/null
+  say "dev-stack: functions on http://127.0.0.1:9000 (through the gateway: /functions/v1)"
+}
+
 case "${1:-}" in
+  functions) cmd_functions ;;
   up)
     write_env
     compose up -d "${SERVICES[@]}"
@@ -126,8 +159,9 @@ case "${1:-}" in
   psql) shift; docker exec -i "$PROJECT-db" psql -X -U postgres -d postgres "$@" ;;
   down)
     [ -f "$STATE/compose.env" ] || write_env
+    docker rm -f "$PROJECT-functions" >/dev/null 2>&1 || true
     compose down -v --remove-orphans
     rm -rf "$STATE"
     ;;
-  *) die "usage: stack.sh up | migrate | env | psql ... | down" ;;
+  *) die "usage: stack.sh up | functions | migrate | env | psql ... | down" ;;
 esac

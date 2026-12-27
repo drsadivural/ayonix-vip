@@ -38,7 +38,21 @@
  *                      and not after another reset; it can only bring the mark
  *                      back to now.
  *   --customer NAME    shown on the console's License page
- *   --edition NAME     Enterprise (default), Local or Trial
+ *   --edition NAME     Standard, Professional, Enterprise (default), Local or
+ *                      Trial. Standard: live view, matching, enrolment, events
+ *                      and alerts. Professional adds investigation, watchlist
+ *                      tools, alert rules, incidents, reports and mobile.
+ *                      Enterprise adds sites, the device fleet, maps, enterprise
+ *                      integrations, the copilot and the audit trail.
+ *   --add-ons A,B      modules on top of the edition's, by name
+ *   --modules A,B      instead of the edition's modules: exactly these (and
+ *                      the Standard ones, which every licence has)
+ *   --sites N          how many sites the company may have (no limit if left out)
+ *   --users N          how many users (recorded in the licence)
+ *   --edge-devices N   how many edge devices (recorded in the licence)
+ *   --grace-days N     days the licence keeps working after it expires (14; 90 at most)
+ *   --type KIND        perpetual, subscription, trial, poc, site or enterprise
+ *   --maintenance DATE maintenance and updates until that day, YYYY-MM-DD
  *   --keys FILE        the signing key (default ~/.ayonix-license-keys.json)
  *   --out FILE         also write the licence key to FILE
  *   --ask              ask for what the options leave out, even when the
@@ -64,7 +78,14 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 
 const PRODUCT = "FRS";
-const EDITIONS = ["Enterprise", "Local", "Trial"];
+const EDITIONS = ["Standard", "Professional", "Enterprise", "Local", "Trial"];
+// As LICENCE_MODULES and LICENCE_TYPES in supabase/functions/_shared/license.ts.
+const MODULES = [
+  "live", "image_match", "video_match", "enrollment", "events", "alerts",
+  "investigation", "watchlists_advanced", "alert_rules", "incidents", "reports", "mobile",
+  "multi_site", "edge_fleet", "maps", "integrations_enterprise", "copilot", "audit",
+];
+const LICENCE_TYPES = ["perpetual", "subscription", "trial", "poc", "site", "enterprise"];
 
 const args = process.argv.slice(2);
 const has = (name) => args.includes(`--${name}`);
@@ -246,6 +267,7 @@ if (has("verify")) {
   }
   say(`  Licence ${p.licenseId} · ${p.customerName ?? "(no customer)"} · ${p.edition ?? ""}`);
   say(`  Cameras: ${p.features?.maxCameras ?? 0}`);
+  if (p.entitlements) say(`  Also:    ${describeEntitlements(p.entitlements)}`);
   if (p.v === 2 && p.machine?.parts?.length) {
     say(`  Machine: ${describeMachine({ platform: p.machine.platform ?? "unknown", parts: p.machine.parts })}`);
   } else {
@@ -422,6 +444,40 @@ async function main() {
   const edition = arg("edition") ?? "Enterprise";
   if (!EDITIONS.includes(edition)) fail(`--edition must be one of ${EDITIONS.join(", ")}`);
 
+  // What the edition does not say by itself. Left out entirely when nothing
+  // was asked for, so such a key is as keys always were.
+  const entitlements = {};
+  const whole = (name, max) => {
+    const v = arg(name);
+    if (v === null || v === undefined) return undefined;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0 || n > max) fail(`--${name} must be a whole number from 0 to ${max}`);
+    return n;
+  };
+  for (const [option, key] of [["add-ons", "addons"], ["modules", "modules"]]) {
+    const given = arg(option);
+    if (!given) continue;
+    const asked = given.split(",").map((m) => m.trim()).filter(Boolean);
+    const unknown = asked.filter((m) => !MODULES.includes(m));
+    if (unknown.length) fail(`--${option}: no such module: ${unknown.join(", ")}. The modules are: ${MODULES.join(", ")}`);
+    entitlements[key] = [...new Set(asked)].sort();
+  }
+  for (const [option, key, max] of [["sites", "maxSites", 100000], ["users", "maxUsers", 1000000], ["edge-devices", "maxEdgeDevices", 100000], ["grace-days", "graceDays", 90]]) {
+    const n = whole(option, max);
+    if (n !== undefined) entitlements[key] = n;
+  }
+  const typeArg = arg("type");
+  if (typeArg) {
+    if (!LICENCE_TYPES.includes(typeArg)) fail(`--type must be one of ${LICENCE_TYPES.join(", ")}`);
+    entitlements.licenceType = typeArg;
+  }
+  const maintenanceArg = arg("maintenance");
+  if (maintenanceArg) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(maintenanceArg)) fail("--maintenance must be a date, YYYY-MM-DD");
+    entitlements.maintenanceUntil = new Date(`${maintenanceArg}T23:59:59.999Z`).toISOString();
+  }
+  const extra = Object.keys(entitlements).length ? { entitlements } : {};
+
   const { privateKey } = loadKeys();
   const payload = machine
     ? {
@@ -435,6 +491,7 @@ async function main() {
       issuedUtc: now.toISOString(),
       machine: { v: 2, platform: machine.platform, parts: machine.parts, ...(need !== undefined ? { need } : {}) },
       features: { maxCameras: cameras, onvif: true, rtsp: true, faceRecognition: true },
+      ...extra,
     }
     : {
       licenseId: randomUUID(),
@@ -446,6 +503,7 @@ async function main() {
       issuedUtc: now.toISOString(),
       machineBinding: server ? { enabled: true, machineId: server } : { enabled: false },
       features: { maxCameras: cameras, onvif: true, rtsp: true, faceRecognition: true },
+      ...extra,
     };
   const licenceKey = signKey(payload, privateKey);
 
@@ -453,11 +511,25 @@ async function main() {
   say(`✓ Licence made`);
   say(`  Company:  ${customer || "(none)"} · Edition: ${edition}`);
   say(`  Cameras:  ${cameras}`);
+  if (extra.entitlements) say(`  Also:     ${describeEntitlements(extra.entitlements)}`);
   if (machine) say(`  Machine:  ${describeMachine(machine)}`);
   else say(`  Server:   ${server ?? "any (not bound): a customer's own server (the install package) will not take it"}`);
   say(`  Expires:  ${payload.expiryUtc.slice(0, 10)}`);
   say(`  Licence ID (for your records; it is not the key): ${payload.licenseId}`);
   hand(licenceKey, "licence key", "On the server's License page: Activate License (or Replace with another key), click in the box, paste, Activate.");
+}
+
+function describeEntitlements(e) {
+  const bits = [];
+  if (e.licenceType) bits.push(e.licenceType);
+  if (e.addons?.length) bits.push(`add-ons: ${e.addons.join(", ")}`);
+  if (e.modules) bits.push(`exactly these modules: ${e.modules.join(", ") || "(Standard only)"}`);
+  if (e.maxSites !== undefined) bits.push(`${e.maxSites} site(s)`);
+  if (e.maxUsers !== undefined) bits.push(`${e.maxUsers} user(s)`);
+  if (e.maxEdgeDevices !== undefined) bits.push(`${e.maxEdgeDevices} edge device(s)`);
+  if (e.graceDays !== undefined) bits.push(`${e.graceDays} days of grace`);
+  if (e.maintenanceUntil) bits.push(`maintenance until ${e.maintenanceUntil.slice(0, 10)}`);
+  return bits.join(" · ") || "(nothing)";
 }
 
 main().catch((e) => fail(e?.message ?? String(e)));

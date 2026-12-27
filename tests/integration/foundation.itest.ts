@@ -212,3 +212,23 @@ describe("entitlements", () => {
     expect(second.error?.message).toMatch(/allows 1 site/);
   });
 });
+
+describe("the console's copy of the permission matrix", () => {
+  it("is the server's", async () => {
+    // Read as text: importing the console's auth module here would start a browser client.
+    const { readFileSync } = await import("node:fs");
+    const src = readFileSync("src/contexts/AuthContext.tsx", "utf8");
+    const table = /export const ROLE_PERMISSIONS[^=]*= \{([\s\S]*?)\n\};/.exec(src)![1];
+    const consoleSide: Record<string, string[]> = {};
+    for (const m of table.matchAll(/^ {2}(\w+): \[([\s\S]*?)\n {2}\],/gm)) {
+      consoleSide[m[1]] = [...m[2].matchAll(/"(\w+)"/g)].map((x) => x[1]).filter((x) => !x.startsWith("admin_")).sort();
+    }
+    const roles = ["admin", "site_admin", "supervisor", "operator", "investigator", "viewer", "support", "distributor_admin"];
+    expect(Object.keys(consoleSide).sort()).toEqual([...roles].sort());
+    for (const role of roles) {
+      const { data, error } = await service.rpc("role_permissions", { p_role: role });
+      expect(error).toBeNull();
+      expect(consoleSide[role], role).toEqual([...(data as string[])].sort());
+    }
+  });
+});

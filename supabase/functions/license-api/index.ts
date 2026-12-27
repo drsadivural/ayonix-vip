@@ -21,6 +21,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import {
   STRICT_LICENCE, checkLicenseKey, clockMark, companyLicence, engineLicence, forgetLicence, machineBound, observeClock,
   serverIdFrom, type CompanyLicence, type LicensePayload,
+  licenceEntitlements,
 } from "../_shared/license.ts";
 
 const corsHeaders = {
@@ -57,6 +58,7 @@ function shown(p: LicensePayload | undefined | null) {
     expiryUtc: p.expiryUtc,
     maxCameras: p.features?.maxCameras ?? null,
     features: p.features ?? null,
+    entitlements: licenceEntitlements(p),
     serverId: !machineBound(p) && p.machineBinding?.enabled ? p.machineBinding.machineId ?? null : null,
     // What it is bound to: this machine (version 2), one installation (version 1), or nothing.
     binding: machineBound(p) ? "machine" : p.machineBinding?.enabled ? "server" : null,
@@ -145,9 +147,13 @@ Deno.serve(async (req) => {
       // What the database enforces follows the key (a licence stored before
       // the server kept these, or changed by hand, is put right here).
       if (st.status === "active" && st.license) {
-        const { data: row } = await sb.from("tenant_licenses").select("max_cameras, expires_at, license_id").eq("tenant_id", tenantId).maybeSingle();
-        const want = { max_cameras: st.cameras.max, expires_at: st.license.expiryUtc, license_id: st.license.licenseId };
-        if (row && (row.max_cameras !== want.max_cameras || Date.parse(row.expires_at ?? "") !== Date.parse(want.expires_at) || row.license_id !== want.license_id)) {
+        const { data: row } = await sb.from("tenant_licenses").select("max_cameras, expires_at, license_id, entitlements").eq("tenant_id", tenantId).maybeSingle();
+        const want = {
+          max_cameras: st.cameras.max, expires_at: st.license.expiryUtc, license_id: st.license.licenseId,
+          entitlements: st.license.entitlements ?? {},
+        };
+        if (row && (row.max_cameras !== want.max_cameras || Date.parse(row.expires_at ?? "") !== Date.parse(want.expires_at) || row.license_id !== want.license_id
+          || JSON.stringify(row.entitlements ?? {}) !== JSON.stringify(want.entitlements))) {
           await sb.from("tenant_licenses").update({
             ...want,
             customer_name: st.license.customerName,
@@ -198,6 +204,9 @@ Deno.serve(async (req) => {
         customer_name: p.customerName ?? null,
         edition: p.edition ?? null,
         max_cameras: verdict.maxCameras,
+        // Modules beyond the edition's, limits and the grace period: what the
+        // database's entitlements are worked out from (tenant_entitlements).
+        entitlements: licenceEntitlements(p),
         issued_at: p.issuedUtc ?? null,
         expires_at: verdict.expiresAt,
         verified_at: new Date().toISOString(),

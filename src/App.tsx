@@ -50,6 +50,11 @@ const MenuVisibility   = lazyPage(() => import("./pages/admin/MenuVisibility"));
 const UserManagement   = lazyPage(() => import("./pages/UserManagement"));
 const LicensePage      = lazyPage(() => import("./pages/LicensePage"));
 const WatchlistPage    = lazyPage(() => import("./pages/Watchlist"));
+const IncidentsPage    = lazyPage(() => import("./pages/IncidentsPage"));
+const AlertRulesPage   = lazyPage(() => import("./pages/AlertRulesPage"));
+const SitesPage        = lazyPage(() => import("./pages/SitesPage"));
+const InvestigationPage = lazyPage(() => import("./pages/InvestigationPage"));
+const AuditTrailPage   = lazyPage(() => import("./pages/AuditTrailPage"));
 
 const RouteFallback = () => (
   <div className="min-h-screen bg-background" aria-label="Loading" role="status" />
@@ -105,6 +110,11 @@ const App = () => (
                 <Route path="/pipeline-audit" element={<PipelineAudit />} />
                 <Route path="/users" element={<UserManagement />} />
                 <Route path="/watchlist" element={<WatchlistPage />} />
+                <Route path="/incidents" element={<IncidentsPage />} />
+                <Route path="/alert-rules" element={<AlertRulesPage />} />
+                <Route path="/sites" element={<SitesPage />} />
+                <Route path="/investigation" element={<InvestigationPage />} />
+                <Route path="/audit" element={<AuditTrailPage />} />
                 <Route path="/admin/tenants" element={<AdminTenants />} />
                 <Route path="/admin/health" element={<PlatformHealth />} />
                 <Route path="/admin/audit" element={<AdminAuditLogs />} />

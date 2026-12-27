@@ -4,7 +4,13 @@ import { invokeFunction } from "@/lib/edgeFunctions";
 import { isServiceUnreachable } from "@/lib/authErrors";
 import type { Session } from "@supabase/supabase-js";
 
-export type AppRole = "admin" | "operator" | "viewer";
+/**
+ * The roles a person can hold in a company. What each may do is decided by
+ * the server (role_permissions in the database); the table below is only
+ * what the console assumes until the server has answered.
+ */
+export type AppRole =
+  | "admin" | "site_admin" | "supervisor" | "operator" | "investigator" | "viewer" | "support" | "distributor_admin";
 
 export type Permission =
   | "view_dashboard"
@@ -19,22 +25,68 @@ export type Permission =
   | "manage_billing"
   | "manage_integrations"
   | "view_audit"
+  | "manage_sites"
+  | "manage_watchlists"
+  | "biometric_search"
+  | "review_matches"
+  | "act_alerts"
+  | "manage_alert_rules"
+  | "view_incidents"
+  | "manage_incidents"
+  | "export_evidence"
+  | "view_reports"
+  | "view_system_health"
+  | "manage_edge"
+  | "manage_license"
+  | "use_copilot"
   | "admin_tenants"
   | "admin_platform";
 
-const ROLE_PERMISSIONS: Record<AppRole, Permission[]> = {
+// As role_permissions() in the database (20261229100000_enterprise_foundation.sql);
+// tests/integration/foundation.itest.ts fails if the two drift apart. The
+// server's answer replaces this once the profile has loaded, and the server
+// enforces it whatever the console believes. The two admin_* entries are the
+// console's own (platform pages), not part of a company's matrix.
+export const ROLE_PERMISSIONS: Record<AppRole, Permission[]> = {
   admin: [
-    "view_dashboard", "manage_cameras", "view_cameras", "manage_enrollment",
-    "view_enrollment", "run_verification", "view_events", "manage_settings",
-    "manage_users", "manage_billing", "manage_integrations", "view_audit",
+    "view_dashboard", "view_cameras", "manage_cameras", "view_enrollment", "manage_enrollment",
+    "run_verification", "view_events", "manage_settings", "manage_users", "manage_billing",
+    "manage_integrations", "view_audit", "manage_sites", "manage_watchlists", "biometric_search",
+    "review_matches", "act_alerts", "manage_alert_rules", "view_incidents", "manage_incidents",
+    "export_evidence", "view_reports", "view_system_health", "manage_edge", "manage_license", "use_copilot",
     "admin_tenants", "admin_platform",
   ],
+  site_admin: [
+    "view_dashboard", "view_cameras", "manage_cameras", "view_enrollment", "manage_enrollment",
+    "run_verification", "view_events", "manage_settings", "manage_integrations", "view_audit", "manage_sites",
+    "manage_watchlists", "biometric_search", "review_matches", "act_alerts", "manage_alert_rules",
+    "view_incidents", "manage_incidents", "export_evidence", "view_reports", "view_system_health",
+    "manage_edge", "use_copilot",
+  ],
+  supervisor: [
+    "view_dashboard", "view_cameras", "view_enrollment", "manage_enrollment", "run_verification",
+    "view_events", "view_audit", "manage_watchlists", "biometric_search", "review_matches", "act_alerts",
+    "manage_alert_rules", "view_incidents", "manage_incidents", "export_evidence", "view_reports",
+    "view_system_health", "use_copilot",
+  ],
   operator: [
-    "view_dashboard", "view_cameras", "manage_cameras", "view_enrollment",
-    "manage_enrollment", "run_verification", "view_events",
+    "view_dashboard", "view_cameras", "manage_cameras", "view_enrollment", "manage_enrollment",
+    "run_verification", "view_events", "manage_watchlists", "review_matches", "act_alerts", "view_incidents",
+    "manage_incidents",
+  ],
+  investigator: [
+    "view_dashboard", "view_cameras", "view_enrollment", "run_verification", "view_events", "biometric_search",
+    "review_matches", "view_incidents", "manage_incidents", "export_evidence", "view_reports",
   ],
   viewer: [
-    "view_dashboard", "view_events", "view_cameras", "view_enrollment",
+    "view_dashboard", "view_cameras", "view_enrollment", "view_events", "view_incidents",
+  ],
+  support: [
+    "view_dashboard", "view_cameras", "manage_cameras", "manage_settings", "manage_integrations", "view_audit",
+    "view_system_health", "manage_edge",
+  ],
+  distributor_admin: [
+    "view_dashboard", "manage_users", "manage_license", "view_system_health",
   ],
 };
 
@@ -45,6 +97,8 @@ export interface UserProfile {
   avatarUrl?: string;
   status: string;
   role: AppRole;
+  /** What the server says this person may do; null until it has answered (or on an older server). */
+  permissions: Permission[] | null;
   tenantId: string | null;
   isPlatformAdmin: boolean;
   isTrial: boolean;
@@ -101,6 +155,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             .single();
           isTrial = tenantData?.is_trial ?? false;
         }
+        // The server's own answer about what this role may do. An older
+        // server has no such function: the table above stands in.
+        let permissions: Permission[] | null = null;
+        try {
+          const { data: mine } = await (supabase as any).rpc("my_permissions");
+          const row = Array.isArray(mine) ? mine[0] : mine;
+          if (row && Array.isArray(row.permissions)) permissions = row.permissions as Permission[];
+        } catch {
+          permissions = null;
+        }
         setUserProfile({
           id: p.id,
           email: p.email,
@@ -108,6 +172,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           avatarUrl: p.avatar_url ?? undefined,
           status: p.status,
           role: (roleRes.data?.role as AppRole) ?? "viewer",
+          permissions,
           tenantId: p.tenant_id ?? null,
           isPlatformAdmin: p.is_platform_admin ?? false,
           isTrial,
@@ -172,9 +237,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     (p: Permission) => {
       // Platform admins have all permissions
       if (isPlatformAdmin) return true;
-      return ROLE_PERMISSIONS[currentRole]?.includes(p) ?? false;
+      const fallback = ROLE_PERMISSIONS[currentRole] ?? [];
+      // Platform pages are not in the server's company matrix.
+      if (p === "admin_tenants" || p === "admin_platform") return fallback.includes(p);
+      const granted = userProfile?.permissions;
+      return granted ? granted.includes(p) : fallback.includes(p);
     },
-    [currentRole, isPlatformAdmin]
+    [currentRole, isPlatformAdmin, userProfile?.permissions]
   );
 
   const login = useCallback(async (email: string, password: string) => {

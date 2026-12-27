@@ -48,6 +48,14 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
   const tenantId = currentTenant?.id ?? null;
   const [license, setLicense] = useState<LicenseState>(NO_LICENSE);
   const [loading, setLoading] = useState(true);
+  // The company the current answer is for. Until the server has answered for
+  // the signed-in person's company the licence is unknown, not absent: the
+  // profile, the company and the licence each arrive in their own render,
+  // and a guard that read "no licence" in between sent a licensed person to
+  // the License page on every reload.
+  const [settledFor, setSettledFor] = useState<string | null>(null);
+  const expectedTenant = tenantId ?? user?.tenantId ?? null;
+  const pending = !isOfflineMode && !!userId && expectedTenant !== null && settledFor !== expectedTenant;
   // Answers for a company switched away from are dropped.
   const asked = useRef<string | null>(null);
 
@@ -115,6 +123,7 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
         startOver();
         answered = true;
         setLicense(state);
+        setSettledFor(tenantId);
         setLoading(false);
         schedule(RECHECK_INTERVAL_MS);
         return;
@@ -134,6 +143,7 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
       const keepWaiting = answered ? !lasting : failures < FIRST_TRIES;
       if (!keepWaiting) {
         setLicense(state);
+        setSettledFor(tenantId);
         setLoading(false);
       }
       schedule(RETRY_MS[Math.min(failures - 1, RETRY_MS.length - 1)]);
@@ -170,7 +180,7 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
   }, [tenantId]);
 
   return (
-    <LicenseContext.Provider value={{ license, isLicensed: isRunnable(license), loading, activate, deactivate, recheck }}>
+    <LicenseContext.Provider value={{ license, isLicensed: isRunnable(license), loading: loading || pending, activate, deactivate, recheck }}>
       {children}
     </LicenseContext.Provider>
   );

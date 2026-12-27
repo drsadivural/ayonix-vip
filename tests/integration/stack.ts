@@ -11,7 +11,8 @@ import { readStackEnv } from "../../scripts/dev-stack/gateway.mjs";
 import { GATEWAY_PORT } from "./global-setup";
 
 const env = readStackEnv() as Record<string, string>;
-export const URL_BASE = `http://127.0.0.1:${GATEWAY_PORT}`;
+/** The stack's one address: the test run's own gateway, or another already running (scripts/dev-stack/seed.ts). */
+export const URL_BASE = process.env.DEV_STACK_URL || `http://127.0.0.1:${GATEWAY_PORT}`;
 export const ANON_KEY = env.DEV_STACK_ANON_KEY;
 const SERVICE_KEY = env.DEV_STACK_SERVICE_ROLE_KEY;
 
@@ -59,10 +60,10 @@ export async function must<T>(q: PromiseLike<{ data: T; error: { message: string
 }
 
 /** A new company with its administrator, licensed Enterprise unless told otherwise. */
-export async function makeCompany(label = "co", edition: string | null = "Enterprise"): Promise<Company> {
+export async function makeCompany(label = "co", edition: string | null = "Enterprise", opts: { email?: string } = {}): Promise<Company> {
   const tag = randomUUID().slice(0, 8);
   const name = `${label}-${tag}`;
-  const email = `admin-${tag}@example.test`;
+  const email = opts.email ?? `admin-${tag}@example.test`;
   const created = await service.auth.admin.createUser({
     email, password: PASSWORD, email_confirm: true,
     user_metadata: { full_name: `Admin ${tag}`, company_name: name },

@@ -30,6 +30,8 @@ export function startGateway(port = 54321, env = readStackEnv()) {
     ["/auth/v1", new URL(env.DEV_STACK_AUTH), { "x-forwarded-prefix": "/auth/v1" }],
     ["/rest/v1", new URL(env.DEV_STACK_REST), {}],
     ["/storage/v1", new URL(env.DEV_STACK_STORAGE), { "x-forwarded-prefix": "/storage/v1" }],
+    // The functions runtime, when it is running (stack.sh functions).
+    ["/functions/v1", new URL(process.env.DEV_STACK_FUNCTIONS || env.DEV_STACK_FUNCTIONS || "http://127.0.0.1:9000"), {}],
   ];
   const cors = {
     "access-control-allow-origin": "*",
