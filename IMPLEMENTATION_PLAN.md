@@ -56,7 +56,11 @@ and no test that could prove tenant isolation.
    only rendering tiles in view. **Done**, except recording and a per-camera
    settings shortcut; streams not yet seen with real cameras.
 9. Enrolment and watchlists: batch and CSV import, quality report, duplicate
-   check, expiry, approval, versions.
+   check, expiry, approval, versions. **Done** for approval, end dates,
+   company fields, CSV import, named watchlists by site, photo quality report,
+   history, and camera faces held for review; photos in a file import,
+   approval of photos added later, the on-premises offline gallery and
+   synchronisation of lists to edge devices are open.
 10. Edge and server fleet page: health, versions, last contact, remote
     actions that already exist in the gateway API.
 11. Reports: scheduled summaries from the same queries the dashboard uses.

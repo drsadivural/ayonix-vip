@@ -23,7 +23,7 @@ Last updated: 2026-12-27.
 | C | Video Playback | BLOCKED | 0% |
 | D | Visual Investigation | VERIFIED (identity); IMPLEMENTED (photo) | 80% |
 | E | Image Search | existing, now audited; see D | existing |
-| F | Enrollment and Watchlists | NOT_STARTED (existing pages unchanged) | existing |
+| F | Enrollment and Watchlists | VERIFIED for approval, end dates, company fields, CSV import, named lists, history and review of camera faces; photo quality report VERIFIED in the browser on one sample photo; edge synchronisation and the offline gallery not done | 75% |
 | G | Events | existing, unchanged | existing |
 | H | Alert Center | existing; "Create incident" added, VERIFIED | existing + |
 | I | Alert Rules | VERIFIED (delivery to a real endpoint not seen) | 85% |
@@ -98,6 +98,32 @@ left as it was; it was covered only by the existing test suite, which passes.
 - **Known issues:** photo-mode filters apply in the browser after the search; period is 24 h / 7 d / 30 d / all; a cancelled identity search may already have been recorded; thumbnails not seen with real photos.
 - **External dependency:** a running recognition engine to verify photo search.
 - **Wording:** scores are "similarity score", never a probability; results are "potential match, unverified" until a person confirms.
+
+## F. Enrollment and Watchlists
+- **Existing:** individual and batch enrolment from photos, camera and video, several photos per person, duplicate check at enrolment, four categories (Employee, VIP, Visitor, Blacklist), per-person watch entries with their own alert channels, best-face selection and multi-frame fusion in the engine.
+- **Added (migration `20270107100000`):**
+  - **Approval.** A company can require approval of new people. Someone enrolled by a user who may not approve is not matched until an approver accepts them; nobody approves their own request. New permission `approve_enrollment` (admin, site admin, supervisor).
+  - **End dates.** A person, a list and a list membership can each have an end date. After it, matching stops; nothing is deleted.
+  - **Company fields.** Text, number, date or choice fields defined per company, optionally required, kept with each person.
+  - **CSV import.** The file is read in the browser, every row is checked by the server without writing, then the good rows are imported. A row whose ID exists updates that person, changing only the columns in the file. Up to 2,000 rows; a file of the rows with problems can be downloaded.
+  - **Named watchlists** for the whole company or chosen sites. A sighting of someone on an applicable list raises a watchlist alert, named after the list; alert rules gained an "On a watchlist" condition.
+  - **Photo quality report** per enrolment photo, measured in the browser with the console's own face detector: photo size, face size, pose, sharpness, brightness, contrast, lower-face detail (cover), face points, and whether the engine made a template. It names the best photo and says which to replace and why. The score is a guide, not a probability, and takes no part in recognition.
+  - **History** of a person: every change, approval, photo, list and template decision, from the audit trail.
+  - **Camera faces wait for review.** A sure camera match is no longer fused into the template by itself (see DECISIONS D13). The reviewer sees the enrolment photo beside the camera face with the similarity score, and approves or discards.
+  - Enrolment page: Review (with a count), Import file, settings, a state filter, state chips, and a record button on every person.
+- **Tests:** 27 integration tests on the real database (approval, matching exclusion, end dates, review of camera faces, lists by site, alerts, rule condition, import, isolation between companies, audit), 24 unit tests (quality measures, CSV reading, states), 37 component tests, and a browser walkthrough at desktop and phone size.
+- **Checked in a browser:** import of a 4-row file (1 added, 1 updated, 2 refused with reasons), approval switch, approving a person and a camera face, creating a list and adding a member, the rule condition. The quality report was run on one public-domain portrait (graded good) and a blurred, darkened copy (no face found); that is a check that it works, not an evaluation of its limits.
+- **Not verified:** the quality limits against a real set of enrolment photos; whether the engine's templates of approved camera faces improve matching (no recognition engine on the local stack; the fusion itself is the existing code path, now run at approval).
+- **Not built:**
+  - Photos in a file import: people arrive without photos, which are added afterwards (batch enrolment from photos exists separately).
+  - Approval covers new people, not photos added later to an approved person.
+  - Approval and end dates are enforced where the cloud database matches faces. The on-premises offline gallery (`inference-server/app/offline_db.py`) was not changed or checked, and the new screens are hidden in offline mode.
+  - Synchronisation of watchlists to edge devices.
+  - Categories beyond the four built in (named lists and company fields cover most uses).
+  - A reminder before an end date, and bulk approval.
+- **Unchanged and not measured:** recognition thresholds, preprocessing, template format, best-face selection and multi-frame fusion.
+- **Status:** VERIFIED for the items under Added, with the gaps above. **75%.**
+- **Next:** offline gallery, approval of added photos, list synchronisation to edge devices, quality limits checked against real photos.
 
 ## H. Alert Center
 - **Existing:** alert inbox with acknowledge, assign, resolve.

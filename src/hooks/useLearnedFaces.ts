@@ -15,6 +15,8 @@ export interface LearnedFace {
   photoUrl: string | null;
   confidence: number;
   learnedAt: string;
+  /** Kept for review, not in the template until an approver accepts it. */
+  awaiting: boolean;
 }
 
 interface CaptureRow {
@@ -24,6 +26,7 @@ interface CaptureRow {
   photo_path: string | null;
   confidence: number;
   created_at: string;
+  status?: string | null;
 }
 
 // The tables are newer than the generated types.
@@ -36,12 +39,17 @@ export function useLearnedFaces(personId: string | null) {
     queryKey: ["learned-faces", personId],
     enabled: !!personId && !isOfflineMode,
     queryFn: async (): Promise<LearnedFace[]> => {
-      const { data, error } = await db
+      const read = (columns: string) => db
         .from("face_captures")
-        .select("id, face_embedding_id, camera_id, photo_path, confidence, created_at")
+        .select(columns)
         .eq("person_id", personId)
         .order("created_at", { ascending: false })
         .limit(30);
+      let { data, error } = await read("id, face_embedding_id, camera_id, photo_path, confidence, created_at, status");
+      // A server from before review: every kept face is in the template.
+      if (error && /status/.test(error.message ?? "")) {
+        ({ data, error } = await read("id, face_embedding_id, camera_id, photo_path, confidence, created_at"));
+      }
       if (error) {
         // A server from before learning: nothing learned.
         if (/face_captures/.test(error.message ?? "")) return [];
@@ -67,6 +75,7 @@ export function useLearnedFaces(personId: string | null) {
         photoUrl: r.photo_path ? links.get(r.photo_path) ?? null : null,
         confidence: Number(r.confidence) || 0,
         learnedAt: r.created_at,
+        awaiting: r.status === "pending",
       }));
     },
   });

@@ -149,6 +149,11 @@ export function RuleEditor({ initial, channels, onClose, onOpenChannels }: {
                   <PickMany testId="pick-sites" label={text("cond.sites")} options={options.sites} value={d.siteIds} onChange={(v) => set("siteIds", v)} emptyLabel={text("pick.any")} />
                 </Field>
               )}
+              {has("lists") && options.lists.length > 0 && (
+                <Field label={text("cond.lists")}>
+                  <PickMany testId="pick-lists" label={text("cond.lists")} options={options.lists} value={d.listIds} onChange={(v) => set("listIds", v)} emptyLabel={text("pick.any")} />
+                </Field>
+              )}
               {has("people") && (
                 <Field label={text("cond.people")}>
                   <PickMany testId="pick-people" label={text("cond.people")} options={people.found} known={people.chosen} onSearch={setPeopleQuery}

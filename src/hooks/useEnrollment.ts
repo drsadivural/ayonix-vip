@@ -34,6 +34,12 @@ export interface PersonRow {
   status: string;
   created_at: string;
   updated_at: string;
+  /** 'pending' | 'approved' | 'rejected'; absent on a server from before approval. */
+  approval?: string | null;
+  /** Cameras stop looking for the person at this moment. */
+  valid_until?: string | null;
+  /** The company's own fields (person_fields), by key. */
+  metadata?: Record<string, unknown> | null;
 }
 
 export interface EnrollmentImageRow {

@@ -17,7 +17,7 @@ export const PRIORITIES = ["critical", "high", "medium", "low"] as const;
 export type RulePriority = (typeof PRIORITIES)[number];
 
 export type ConditionField =
-  | "cameras" | "groups" | "sites" | "people" | "devices" | "min_similarity" | "min_quality"
+  | "cameras" | "groups" | "sites" | "people" | "lists" | "devices" | "min_similarity" | "min_quality"
   | "statuses" | "metric" | "above" | "days_before" | "actor_roles_except" | "entities";
 
 /**
@@ -26,7 +26,7 @@ export type ConditionField =
  * that never fires.
  */
 export const TRIGGER_FIELDS: Record<RuleTrigger, ConditionField[]> = {
-  watchlist_match: ["cameras", "groups", "sites", "people", "min_similarity", "min_quality"],
+  watchlist_match: ["cameras", "groups", "sites", "people", "lists", "min_similarity", "min_quality"],
   person_match: ["cameras", "groups", "sites", "people", "min_similarity", "min_quality"],
   camera_offline: ["cameras", "groups", "sites"],
   camera_online: ["cameras", "groups", "sites"],
@@ -69,6 +69,8 @@ export interface RuleDraft {
   cameraIds: string[];
   groupIds: string[];
   siteIds: string[];
+  /** Named watchlists (watchlists.id): the person must be on one of them. */
+  listIds: string[];
   personIds: string[];
   deviceIds: string[];
   /** 0–100 as typed; empty for no floor. */
@@ -121,7 +123,7 @@ export const newWindow = (): RuleWindow => ({ days: [1, 2, 3, 4, 5], from: "09:0
 export function emptyDraft(timezone = "UTC"): RuleDraft {
   return {
     id: null, name: "", description: "", trigger: "watchlist_match", priority: "high", enabled: false,
-    cameraIds: [], groupIds: [], siteIds: [], personIds: [], deviceIds: [], minSimilarity: "", minQuality: "",
+    cameraIds: [], groupIds: [], siteIds: [], listIds: [], personIds: [], deviceIds: [], minSimilarity: "", minQuality: "",
     statuses: [], metric: "", above: "", daysBefore: "30, 7, 1", actorRolesExcept: [], entities: [],
     scheduled: false, timezone, windows: [newWindow()],
     notify: true, notifyRoles: [...DEFAULT_NOTIFY_ROLES], notifyUsers: [],
@@ -162,6 +164,7 @@ export function draftFromRule(rule: AlertRule, timezone = "UTC"): RuleDraft {
     cameraIds: strings(c.camera_ids),
     groupIds: strings(c.group_ids),
     siteIds: strings(c.site_ids),
+    listIds: strings(c.watchlist_ids),
     personIds: strings(c.person_ids),
     deviceIds: strings(c.device_ids),
     minSimilarity: asPercent(c.min_similarity),
@@ -223,6 +226,7 @@ export function ruleFromDraft(d: RuleDraft): RulePayload {
   if (has("groups") && d.groupIds.length) conditions.group_ids = d.groupIds;
   if (has("sites") && d.siteIds.length) conditions.site_ids = d.siteIds;
   if (has("people") && d.personIds.length) conditions.person_ids = d.personIds;
+  if (has("lists") && d.listIds.length) conditions.watchlist_ids = d.listIds;
   if (has("devices") && d.deviceIds.length) conditions.device_ids = d.deviceIds;
   const similarity = number(d.minSimilarity);
   if (has("min_similarity") && similarity !== null) conditions.min_similarity = Math.round(similarity * 10) / 1000;

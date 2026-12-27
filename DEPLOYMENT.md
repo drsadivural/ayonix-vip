@@ -45,6 +45,7 @@ What the migrations do to an existing database:
 | `20270104100000_investigation_rescan_score` | rescanned sightings show the rescan's score | No. |
 | `20270105100000_incident_export_reviews` | exported incidents carry the current verdict on each match | No. |
 | `20270106100000_live_layouts` | saved live-view layouts | No. |
+| `20270107100000_enrolment_watchlists` | enrolment approval and end dates, company fields, CSV import, named watchlists, photo quality reports, camera faces held for review | **Yes, one.** Camera faces are no longer fused into templates automatically: they wait under Enrolment → Review for someone with the new `approve_enrollment` permission (admin, site admin, supervisor). Templates already learned are kept. Approval of new people is off until switched on; everyone enrolled before the upgrade stays approved with no end date. |
 
 Existing users keep their role. Existing licences keep working: an
 `Enterprise` or `Local` key has every module.

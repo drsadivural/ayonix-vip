@@ -275,13 +275,13 @@ describe("a section's settings", () => {
   it("switches learning from cameras for the whole company, an administrator only", () => {
     h.learning = true;
     renderAt("/settings/face-recognition");
-    const sw = screen.getByLabelText("Learn faces from sure camera matches");
+    const sw = screen.getByLabelText("Collect faces from sure camera matches for review");
     expect(sw).toBeChecked();
     fireEvent.click(sw);
     expect(h.setLearning).toHaveBeenCalledWith(false);
     h.auth = { ...h.auth, currentRole: "operator" };
     renderAt("/settings/face-recognition");
-    expect(screen.getAllByLabelText("Learn faces from sure camera matches").at(-1)).toBeDisabled();
+    expect(screen.getAllByLabelText("Collect faces from sure camera matches for review").at(-1)).toBeDisabled();
     expect(screen.getByText("Only an administrator can change this.")).toBeInTheDocument();
   });
 

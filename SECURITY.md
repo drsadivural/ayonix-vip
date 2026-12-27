@@ -20,7 +20,9 @@ vulnerability. Include what you did, what happened and what you expected.
    systems because of a match wait for that confirmation.
 3. **Templates stay put.** Biometric templates are not written to logs, the
    audit trail, notifications, exports or any outside service. Enrolled
-   templates are not updated from surveillance observations.
+   templates are not updated from surveillance observations alone: a camera
+   face offered to a template waits until someone with the permission to
+   approve enrolments accepts it, and the decision is audited.
 4. **Secrets are write-only.** A notification channel's secret can be set and
    replaced, never read back. No secret belongs in a tracked file; a test
    fails the build if one appears.

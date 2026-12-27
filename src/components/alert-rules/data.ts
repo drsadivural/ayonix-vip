@@ -316,6 +316,8 @@ export function useRuleOptions() {
   const groups = useQuery({ queryKey: ["alert-rules", "options", "groups", tenantId], queryFn: named("camera_groups"), ...opts });
   const sites = useQuery({ queryKey: ["alert-rules", "options", "sites", tenantId], queryFn: named("sites"), ...opts });
   const devices = useQuery({ queryKey: ["alert-rules", "options", "devices", tenantId], queryFn: named("gateways"), ...opts });
+  // Named watchlists; none on a server from before them.
+  const lists = useQuery({ queryKey: ["alert-rules", "options", "lists", tenantId], queryFn: () => named("watchlists")().catch(() => [] as Named[]), ...opts });
   // Who can be told by name. An administrator reads the company's members;
   // other roles are shown whoever the assignment lists name.
   const members = useQuery({
@@ -345,6 +347,7 @@ export function useRuleOptions() {
     groups: groups.data ?? [],
     sites: sites.data ?? [],
     devices: devices.data ?? [],
+    lists: lists.data ?? [],
     members: members.data ?? [],
   };
 }

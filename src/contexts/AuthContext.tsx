@@ -27,6 +27,7 @@ export type Permission =
   | "view_audit"
   | "manage_sites"
   | "manage_watchlists"
+  | "approve_enrollment"
   | "biometric_search"
   | "review_matches"
   | "act_alerts"
@@ -54,20 +55,20 @@ export const ROLE_PERMISSIONS: Record<AppRole, Permission[]> = {
     "manage_integrations", "view_audit", "manage_sites", "manage_watchlists", "biometric_search",
     "review_matches", "act_alerts", "manage_alert_rules", "view_incidents", "manage_incidents",
     "export_evidence", "view_reports", "view_system_health", "manage_edge", "manage_license", "use_copilot",
-    "admin_tenants", "admin_platform",
+    "approve_enrollment", "admin_tenants", "admin_platform",
   ],
   site_admin: [
     "view_dashboard", "view_cameras", "manage_cameras", "view_enrollment", "manage_enrollment",
     "run_verification", "view_events", "manage_settings", "manage_integrations", "view_audit", "manage_sites",
     "manage_watchlists", "biometric_search", "review_matches", "act_alerts", "manage_alert_rules",
     "view_incidents", "manage_incidents", "export_evidence", "view_reports", "view_system_health",
-    "manage_edge", "use_copilot",
+    "manage_edge", "use_copilot", "approve_enrollment",
   ],
   supervisor: [
     "view_dashboard", "view_cameras", "view_enrollment", "manage_enrollment", "run_verification",
     "view_events", "view_audit", "manage_watchlists", "biometric_search", "review_matches", "act_alerts",
     "manage_alert_rules", "view_incidents", "manage_incidents", "export_evidence", "view_reports",
-    "view_system_health", "use_copilot",
+    "view_system_health", "use_copilot", "approve_enrollment",
   ],
   operator: [
     "view_dashboard", "view_cameras", "manage_cameras", "view_enrollment", "manage_enrollment",

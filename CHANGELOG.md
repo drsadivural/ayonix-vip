@@ -3,6 +3,8 @@
 ## Unreleased: enterprise platform, first stage
 
 ### Added
+- **Enrolment:** approval of new people (optional, per company), an end date per person, company-defined fields, import from a CSV file with a check before anything is written, a photo quality report with advice on which photo to replace, and a history of every change to a person.
+- **Watchlists:** named lists for the whole company or chosen sites, with an end date; alert rules can ask for particular lists.
 - **Live monitoring:** layouts up to 32×32, drag-and-drop arrangement, saved and shared layouts, camera filters by status, site and group, tile status icons, digital zoom. Large grids build only the tiles in view and show at most 16 moving pictures.
 - **Organisation:** sites, buildings, floors and camera groups; a user can be limited to chosen sites.
 - **Roles:** eight roles with one permission table enforced by the server.
@@ -19,6 +21,8 @@
 - **Documentation:** architecture, plan, status, decisions, security, deployment, test report, licence editions.
 
 ### Changed
+- **Camera faces need approval before a template learns them.** Until now a sure camera match updated the person's template at once. It now waits under Enrolment → Review for someone allowed to approve enrolments. Templates already learned are kept. After upgrading, tell an admin, site admin or supervisor to check the review queue.
+- A person awaiting approval, refused, or past their end date is not matched by cameras or photo search. Nothing is deleted.
 - Navigation is grouped into Monitor, Respond, Manage and Administration.
 - Alert actions follow the permission table.
 - Photo searches are recorded in the audit trail by the server.

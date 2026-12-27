@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
-import { User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, LayoutGrid, List, FolderOpen, Search, ImageIcon, Building2 } from "lucide-react";
+import { User, Plus, Star, Shield, Eye, UserCheck, X, Loader2, Trash2, LayoutGrid, List, FolderOpen, Search, ImageIcon, Building2, FileUp, ClipboardCheck, Settings2, FileText } from "lucide-react";
 import { useI18n } from "@/contexts/I18nContext";
 import { usePersons, useDeletePerson, type PersonRow } from "@/hooks/useEnrollment";
 import { supabase } from "@/integrations/supabase/client";
@@ -24,6 +24,19 @@ import CreatePersonDialog from "@/components/enrollment/CreatePersonDialog";
 import BulkActionToolbar from "@/components/enrollment/BulkActionToolbar";
 import AddToWatchlistButton from "@/components/watchlist/AddToWatchlistButton";
 import { SUPABASE_ANON_KEY, functionUrl } from "@/lib/backend";
+import { isSearchedFor, personState, type PersonState } from "@/lib/personState";
+import { usePeopleText, type PeopleKey } from "@/components/people/strings";
+import { useReviews } from "@/components/people/data";
+import PersonRecordSheet from "@/components/people/PersonRecordSheet";
+import { STATE_STYLE } from "@/components/people/present";
+import ReviewQueueDialog from "@/components/people/ReviewQueueDialog";
+import ImportPeopleDialog from "@/components/people/ImportPeopleDialog";
+import EnrolmentSettingsDialog from "@/components/people/EnrolmentSettingsDialog";
+
+type StateFilter = "all" | "searched" | "awaiting_approval" | "refused" | "expired" | "expiring";
+const STATE_FILTERS: StateFilter[] = ["all", "searched", "awaiting_approval", "refused", "expired", "expiring"];
+/** The states worth a chip of their own: the others are what the status chip already says. */
+const CHIP_STATES: PersonState[] = ["awaiting_approval", "refused", "expired", "expiring"];
 
 const tagStyles: Record<string, string> = {
   VIP: "bg-primary/20 text-primary",
@@ -55,7 +68,10 @@ function PersonThumb({ photo, name, iconClass }: { photo: PersonPhoto | undefine
 const Enrollment = () => {
   const { t } = useI18n();
   const { data: persons = [], isLoading } = usePersons();
-  const { isPlatformAdmin } = useAuth();
+  const { isPlatformAdmin, hasPermission } = useAuth();
+  const people = usePeopleText();
+  const reviews = useReviews(!isOfflineMode);
+  const waiting = (reviews.data?.people.length ?? 0) + (reviews.data?.updates.length ?? 0);
   const { currentTenant, tenants, switchTenant } = useTenant();
   const deletePerson = useDeletePerson();
 
@@ -64,6 +80,11 @@ const Enrollment = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [editPerson, setEditPerson] = useState<PersonRow | null>(null);
   const [searchText, setSearchText] = useState("");
+  const [stateFilter, setStateFilter] = useState<StateFilter>("all");
+  const [recordPerson, setRecordPerson] = useState<PersonRow | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [photoSearching, setPhotoSearching] = useState(false);
   const [photoMatchIds, setPhotoMatchIds] = useState<string[] | null>(null);
   const photoSearchRef = useRef<HTMLInputElement>(null);
@@ -94,6 +115,8 @@ const Enrollment = () => {
       list = list.filter(p => idSet.has(p.id));
     }
     if (bounds) list = list.filter((p) => isWithin(p.created_at, bounds));
+    if (stateFilter === "searched") list = list.filter((p) => isSearchedFor(p));
+    else if (stateFilter !== "all") list = list.filter((p) => personState(p) === stateFilter);
     if (!searchText.trim()) return list;
     const q = searchText.toLowerCase();
     return list.filter(p =>
@@ -102,7 +125,7 @@ const Enrollment = () => {
       (p.tags && p.tags.some(t => t.toLowerCase().includes(q))) ||
       p.status.toLowerCase().includes(q)
     );
-  }, [persons, searchText, photoMatchIds, bounds]);
+  }, [persons, searchText, photoMatchIds, bounds, stateFilter]);
 
   const allFilteredIds = useMemo(() => filteredPersons.map(p => p.id), [filteredPersons]);
 
@@ -220,7 +243,7 @@ const Enrollment = () => {
             {persons.length} {t("enrollment.registeredIdentities")}
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
           {isPlatformAdmin && tenants.length > 1 && (
             <Select value={currentTenant?.id ?? ""} onValueChange={switchTenant}>
               <SelectTrigger className="w-[220px] bg-background border-border">
@@ -244,6 +267,25 @@ const Enrollment = () => {
               <List className="w-4 h-4" strokeWidth={1.5} />
             </button>
           </div>
+          {!isOfflineMode && (
+            <>
+              <button onClick={() => setReviewOpen(true)} data-testid="open-review"
+                className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent/20 transition-colors">
+                <ClipboardCheck className="w-4 h-4" strokeWidth={1.5} />{people("page.review")}
+                {waiting > 0 && <span className="text-xs px-1.5 rounded bg-warning/20 text-warning">{waiting}</span>}
+              </button>
+              <button onClick={() => setImportOpen(true)} data-testid="open-import"
+                className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent/20 transition-colors">
+                <FileUp className="w-4 h-4" strokeWidth={1.5} />{people("page.import")}
+              </button>
+              {hasPermission("manage_settings") && (
+                <button onClick={() => setSettingsOpen(true)} aria-label={people("page.settings")} title={people("page.settings")} data-testid="open-enrolment-settings"
+                  className="p-2 border border-border text-foreground rounded hover:bg-accent/20 transition-colors">
+                  <Settings2 className="w-4 h-4" strokeWidth={1.5} />
+                </button>
+              )}
+            </>
+          )}
           <button onClick={() => setBatchOpen(true)}
             className="flex items-center gap-2 px-4 py-2 text-sm border border-border text-foreground rounded hover:bg-accent/20 transition-colors">
             <FolderOpen className="w-4 h-4" strokeWidth={1.5} />Batch Enroll
@@ -269,6 +311,12 @@ const Enrollment = () => {
           )}
         </div>
         <DateRangeFilter value={range} onChange={setRange} label={t("dates.enrolled")} />
+        {!isOfflineMode && (
+          <select value={stateFilter} onChange={(e) => setStateFilter(e.target.value as StateFilter)} aria-label={people("page.show")} data-testid="state-filter"
+            className="bg-background border border-border rounded px-3 py-2.5 text-xs text-foreground focus:border-primary/50 focus:outline-none">
+            {STATE_FILTERS.map((f) => <option key={f} value={f}>{people(`filter.${f}` as PeopleKey)}</option>)}
+          </select>
+        )}
         <div className="flex items-center gap-2">
           <button onClick={() => photoSearchRef.current?.click()} disabled={photoSearching}
             className="flex items-center gap-2 px-3 py-2.5 text-xs border border-border rounded hover:bg-accent/20 transition-colors disabled:opacity-50">
@@ -285,7 +333,7 @@ const Enrollment = () => {
         </div>
       </div>
 
-      {!isLoading && persons.length > 0 && bounds && filteredPersons.length === 0 && (
+      {!isLoading && persons.length > 0 && (bounds || stateFilter !== "all") && filteredPersons.length === 0 && (
         <p className="py-8 text-center text-sm text-muted-foreground">{t("dates.none")}</p>
       )}
 
@@ -342,7 +390,7 @@ const Enrollment = () => {
                 </div>
                 <div className="flex-1 min-w-0 space-y-1.5">
                   <p className="text-sm text-foreground truncate">{person.display_name}</p>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className={`inline-flex items-center gap-1 text-10 px-2 py-0.5 rounded ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
                       <TagIcon className="w-3 h-3" strokeWidth={1.5} />{mainTag}
                     </span>
@@ -353,10 +401,22 @@ const Enrollment = () => {
                     }`}>
                       {person.status === "enrolled" ? "completed" : person.status}
                     </span>
+                    {(() => {
+                      const st = personState(person);
+                      return CHIP_STATES.includes(st) ? (
+                        <span data-testid="state-chip" className={`text-10 whitespace-nowrap px-2 py-0.5 rounded ${STATE_STYLE[st]}`}>
+                          {people(`state.${st}` as PeopleKey, { date: person.valid_until ? new Date(new Date(person.valid_until).getTime() - 1).toLocaleDateString() : "" })}
+                        </span>
+                      ) : null;
+                    })()}
                   </div>
                   <p className="text-10 text-muted-foreground">{t("enrollment.enrolled")} {new Date(person.created_at).toLocaleDateString()}</p>
                 </div>
-                <div className="self-start flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div className="self-start flex items-center gap-1 opacity-0 max-md:opacity-100 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                  {!isOfflineMode && <button onClick={(e) => { e.stopPropagation(); setRecordPerson(person); }} aria-label={`${people("page.record")}: ${person.display_name}`} title={people("page.record")}
+                    data-testid="open-record" className="p-1 text-muted-foreground hover:text-foreground hover:bg-accent/20 rounded">
+                    <FileText className="w-3.5 h-3.5" />
+                  </button>}
                   <div onClick={(e) => e.stopPropagation()}>
                     <AddToWatchlistButton personId={person.id} personName={person.display_name} size="sm" variant="ghost" />
                   </div>
@@ -410,8 +470,16 @@ const Enrollment = () => {
                 <div className="w-10 h-10 rounded bg-background border border-border flex items-center justify-center flex-shrink-0 overflow-hidden">
                   <PersonThumb photo={thumb} name={person.display_name} iconClass="w-5 h-5" />
                 </div>
-                <div className="flex-1 min-w-0">
+                <div className="flex-1 min-w-0 flex items-center gap-2">
                   <p className="text-sm text-foreground truncate">{person.display_name}</p>
+                  {(() => {
+                    const st = personState(person);
+                    return CHIP_STATES.includes(st) ? (
+                      <span data-testid="state-chip" className={`text-10 whitespace-nowrap px-2 py-0.5 rounded ${STATE_STYLE[st]}`}>
+                        {people(`state.${st}` as PeopleKey, { date: person.valid_until ? new Date(new Date(person.valid_until).getTime() - 1).toLocaleDateString() : "" })}
+                      </span>
+                    ) : null;
+                  })()}
                 </div>
                 <span className={`inline-flex items-center gap-1 text-10 px-2 py-0.5 rounded w-24 ${tagStyles[mainTag] || "bg-muted text-muted-foreground"}`}>
                   <TagIcon className="w-3 h-3" strokeWidth={1.5} />{mainTag}
@@ -424,6 +492,10 @@ const Enrollment = () => {
                   {person.status === "enrolled" ? "completed" : person.status}
                 </span>
                 <p className="text-10 text-muted-foreground w-24 text-right">{new Date(person.created_at).toLocaleDateString()}</p>
+                {!isOfflineMode && <span className="opacity-0 max-md:opacity-100 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"><button onClick={(e) => { e.stopPropagation(); setRecordPerson(person); }} aria-label={`${people("page.record")}: ${person.display_name}`} title={people("page.record")}
+                    data-testid="open-record" className="p-1 text-muted-foreground hover:text-foreground hover:bg-accent/20 rounded">
+                    <FileText className="w-3.5 h-3.5" />
+                  </button></span>}
                 <div onClick={(e) => e.stopPropagation()} className="opacity-0 group-hover:opacity-100 transition-opacity">
                   <AddToWatchlistButton personId={person.id} personName={person.display_name} size="sm" variant="ghost" />
                 </div>
@@ -442,6 +514,15 @@ const Enrollment = () => {
       )}
 
       <BatchEnrollDialog open={batchOpen} onOpenChange={setBatchOpen} />
+      {!isOfflineMode && (
+        <>
+          <PersonRecordSheet open={!!recordPerson} onOpenChange={(o) => !o && setRecordPerson(null)}
+            person={recordPerson ? persons.find((p) => p.id === recordPerson.id) ?? recordPerson : null} />
+          <ReviewQueueDialog open={reviewOpen} onOpenChange={setReviewOpen} />
+          <ImportPeopleDialog open={importOpen} onOpenChange={setImportOpen} />
+          <EnrolmentSettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+        </>
+      )}
       <CreatePersonDialog 
         open={createOpen} 
         onOpenChange={(open) => {

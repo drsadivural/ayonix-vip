@@ -3,6 +3,25 @@
 Short records of choices that shape the system, newest first. Each says what
 was decided, why, and what it costs.
 
+## D14. Named watchlists sit beside the per-person watch, not in place of it
+The existing "watch this person" entries (own channels and cooldown) are kept
+as they are. Named lists are new tables (`watchlists`, `watchlist_members`)
+with sites and an end date; a sighting of someone on an applicable list raises
+the same `watchlist_match` alert, and a rule can ask for particular lists.
+**Why:** existing customers' watch entries and alerts keep working unchanged.
+**Cost:** two ways to watch a person; the Watchlist page shows both as tabs.
+
+## D13. A camera never changes a template by itself
+Before this stage a sure camera match was fused into the person's template at
+once (on by default). Now the face is only kept, marked as awaiting review; it
+enters the template when someone with `approve_enrollment` accepts it, and is
+deleted when they discard it. Templates learned before the upgrade are kept.
+No "automatic" setting is offered. **Why:** a wrong automated match would
+otherwise teach the template the wrong face with nobody having looked, and the
+project's rules require authorised review. **Cost:** the accuracy gain from
+camera faces now waits for a person; an unattended queue means no gain.
+The engine, thresholds and template format are untouched.
+
 ## D12. Console pages read permissions from the server
 The role table lives in the database (`role_permissions()`); the console asks
 `my_permissions()` at sign-in. The console keeps a fallback copy for an older

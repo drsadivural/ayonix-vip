@@ -14,11 +14,15 @@ import { useDateRangeParam } from "@/hooks/useDateRangeParam";
 import { isWithin } from "@/lib/dateRange";
 import { useI18n } from "@/contexts/I18nContext";
 import { toast } from "sonner";
+import NamedLists from "@/components/people/NamedLists";
+import { usePeopleText } from "@/components/people/strings";
 
 const channelIcon: Record<string, any> = { email: Mail, http: Globe, whatsapp: MessageSquare };
 
 export default function WatchlistPage() {
   const { t } = useI18n();
+  const people = usePeopleText();
+  const [view, setView] = useState<"people" | "lists">("people");
   const { data: items = [], isLoading } = useWatchlist();
   const { range, bounds, setRange } = useDateRangeParam();
   // Added in the chosen days, or alerted in them.
@@ -42,10 +46,21 @@ export default function WatchlistPage() {
           <h1 className="font-display text-3xl tracking-tight">Watchlist</h1>
           <p className="text-sm text-muted-foreground mt-1">Per-person alert rules with independent channels and cooldowns.</p>
         </div>
-        {items.length > 0 && <DateRangeFilter value={range} onChange={setRange} label={t("dates.addedOrAlerted")} />}
+        {view === "people" && items.length > 0 && <DateRangeFilter value={range} onChange={setRange} label={t("dates.addedOrAlerted")} />}
       </div>
 
-      {isLoading ? (
+      <div role="tablist" className="flex gap-1 border-b border-border">
+        {(["people", "lists"] as const).map((k) => (
+          <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)}
+            className={`px-3 py-2 text-sm border-b-2 -mb-px transition-colors ${view === k ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
+            {people(k === "people" ? "lists.tabPeople" : "lists.tabLists")}
+          </button>
+        ))}
+      </div>
+
+      {view === "lists" ? (
+        <NamedLists />
+      ) : isLoading ? (
         <div className="flex items-center gap-2 text-muted-foreground"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</div>
       ) : items.length === 0 ? (
         <div className="border border-dashed border-border rounded-lg p-12 text-center">

@@ -14,11 +14,11 @@ no cameras, no GPU, no production data. Nothing was deployed.
 
 | Suite | Command | Before this work | Now |
 |---|---|---|---|
-| Console unit tests | `npm test` | 1104 passed, 4 skipped | **1376 passed, 4 skipped** (113 files) |
-| Database and API, on the real stack | `npm run test:integration` | did not exist | **82 passed, 2 skipped** |
+| Console unit tests | `npm test` | 1104 passed, 4 skipped | **1437 passed, 4 skipped** (115 files) |
+| Database and API, on the real stack | `npm run test:integration` | did not exist | **109 passed, 2 skipped** |
 | Function runtime end to end | same, with the runtime up | did not exist | **2 passed** (the 2 skipped above) |
 | Type check | `npx tsc --noEmit -p tsconfig.app.json` | clean | **clean** |
-| Lint | `node scripts/lint-ratchet.mjs` | 325 errors, 29 warnings | **323 errors, 49 warnings** (no new errors; the new warnings are a hot-reload hint on files that export helpers beside components) |
+| Lint | `node scripts/lint-ratchet.mjs` | 325 errors, 29 warnings | **323 errors, 50 warnings** (no new errors; the new warnings are a hot-reload hint on files that export helpers beside components) |
 | Build | `npm run build` | succeeds | **succeeds** |
 | First download | `node scripts/bundle-budget.mjs` | 1,012 kB (303 kB compressed) | **1,024 kB (307 kB compressed)**; budget raised on purpose |
 | Inference server | `python -m pytest tests` in `inference-server/` | 245 passed, 2 skipped | not re-run (no change to that code) |
@@ -39,6 +39,8 @@ Each test signs in real users of at least two companies and calls the real API.
 | `notify-dispatch.itest.ts` | 4 | The trigger that wakes the sender; its key; delivery status |
 | `notify-e2e.itest.ts` | 2 | The real function refuses private and metadata addresses and unconfigured email, and refuses callers without the key |
 | `overview-investigation.itest.ts` | 9 | Dashboard figures with every filter; identity search, its audit entry, rescan scores, permissions, licence and site scope; alert actions by role |
+| `live-layouts.itest.ts` | 7 | Saved layouts: ownership, sharing, site limits, isolation between companies |
+| `enrolment-watchlists.itest.ts` | 27 | Approval and who may give it; people awaiting approval, refused or past their end date are not matched; a camera face changes no template until approved, and is deleted when discarded; named lists by site and end date, their alerts and the rule condition; company fields; file import (check, commit, update by ID, refusals); photo quality reports; history; isolation between companies |
 
 ## Checked in a browser
 
@@ -46,6 +48,16 @@ Each new page was driven in Chromium against the local stack at 1440×900 and
 390×844 and the results confirmed in the database. A final pass over all of
 them after the last changes showed no console errors and no page wider than
 the screen. A selection of screenshots is in `docs/screenshots/`.
+
+**Enrolment and watchlists (third stage).** A CSV file of four rows was
+checked and imported (one person added, one updated by ID, two refused with
+their reasons, one unknown column reported). The approval switch was turned on
+and off. A person awaiting approval and a camera face awaiting review were
+approved from the queue and left it. A named list was created and a person
+added. Photos were measured with the real detector: a sample portrait graded
+good, a blurred dark copy "no face found". The state filter and chips matched
+the database. The rule editor showed the watchlist condition. No console
+errors from these pages; nothing wider than the screen at 390 px.
 
 **Live monitoring (second stage).** With 1,000 demo cameras: every layout up
 to 32×32 opened; in 32×32 the browser built 77 of 1,024 tiles and requested no
@@ -84,10 +96,14 @@ video, so no picture, overlay or frame rate was seen.
 | The live page was unusable on a phone: it kept room for the desktop side menu and put the panels side by side | `Verification.tsx`, existing | One scrolling column on a phone; the header and layout buttons scroll sideways |
 | Opening another menu after zooming from a tile's menu closed it at once | new tile menu | The zoom items close the menu like the others |
 | In narrow tiles the clock pushed the camera's name out of the header | new tile header | The clock is shown only when the tile is wide enough |
+| Photo quality measured the detector's guesses as faces: a blurred photo with no usable face was reported as a 471-pixel face | new photo quality report, found in the browser check | Only detections of 0.5 confidence and above count |
+| File import failed on any row with a problem ("malformed array literal") | new `persons_import`, found by the integration tests | Reasons are collected with `array_append` |
 
 ## Not tested
 
-- Anything needing a recognition engine: live matching, photo search results, enrolment quality.
+- Anything needing a recognition engine: live matching, photo search results, and whether approved camera faces improve matching.
+- The photo quality limits against a real set of enrolment photos: the report was run in a browser on one sample portrait and a degraded copy.
+- Enrolment approval and end dates in on-premises offline mode (not built there).
 - Upgrade of a database that already holds production data. The migrations only add, and were applied to an empty database and to the local one in steps.
 - Load and performance. No benchmark was run and no performance claim is made. For large live grids, only the number of tiles built and streams requested was counted.
 - Live pictures, overlays and frame rates in camera tiles: no cameras or engine on the local stack.
