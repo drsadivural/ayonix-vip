@@ -12,7 +12,10 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:integration": "vitest run -c vitest.integration.config.ts",
+    "stack:up": "scripts/dev-stack/stack.sh up",
+    "stack:down": "scripts/dev-stack/stack.sh down"
   },
   "dependencies": {
     "@fontsource/cormorant-garamond": "5.3.1",

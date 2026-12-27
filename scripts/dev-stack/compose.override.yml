@@ -1,0 +1,7 @@
+# The development stack's own container names, so it never collides with a
+# real install (ayonix-*) on the same machine.
+services:
+  db: { container_name: frsdev-db, restart: "no" }
+  auth: { container_name: frsdev-auth, restart: "no" }
+  rest: { container_name: frsdev-rest, restart: "no" }
+  storage: { container_name: frsdev-storage, restart: "no" }
